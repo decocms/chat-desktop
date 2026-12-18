@@ -621,13 +621,13 @@ mod tests {
         let msg = |id, epic: Option<&str>, from: &str, text: &str| Message {
             id, at: "2026-11-30T12:00:00Z".into(), epic_id: epic.map(String::from), from: from.into(), by_agent: false, from_agent: None, text: text.into(),
             reply_to: None, reply_quote: None, choices: None, files: vec![], card: None, reactions: None, via: None, tag: None, edited: false, deleted: false, poll: None,
-            quiet: false, for_who: None, client_id: None, sent_via: None, agent_model: None, bot: None,
+            quiet: false, for_who: None, client_id: None, sent_via: None, agent_model: None, bot: None, mentions: None,
         };
         Room {
             room_id: "r1".into(),
             title: "Sala".into(),
             epics: vec![Epic { id: "e1".into(), title: "Épico".into(), archived: false, status: String::new(), from_message_id: None, owner: None, doc: None,
-                tasks: vec![crate::api::Task { id: "t1".into(), title: "Tarefa".into(), done: false, owner: Some("Ana <ana@x.test>".into()), status: "doing".into() }], pinned: false, created: None, last: None, done: false, prod: None }],
+                tasks: vec![crate::api::Task { id: "t1".into(), title: "Tarefa".into(), done: false, owner: Some("Ana <ana@x.test>".into()), status: "doing".into() }], pinned: false, created: None, last: None, done: false, prod: None, can_kill: None }],
             messages: vec![msg(1, None, "Ana <ana@x.test>", "oi"), msg(2, Some("e1"), "@vibe", "no épico")],
             members: vec!["ana@x.test @ana".into()],
             ..Default::default()

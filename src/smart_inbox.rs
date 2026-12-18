@@ -6,11 +6,12 @@
 //! flag here: the server decides.
 //!
 //! In that room (`is_id`: "si" + 20 hex, shared/dm.ts isSmartInboxId):
-//! - the sidebar is "Pra você | DMs" (web SmartSidebar, web d38765e6): Pra você one flat
+//! - the sidebar is "Pra você | DMs" (web SmartSidebar, web d38765e6), as a room sidebar's chips (`smart_tabs`, no
+//!   number on them: Pamela, Dec 2026): Pra você one flat
 //!   list, newest first, of the threads you follow (`/api/inbox/threads`, the home's read, kept while the list shows;
-//!   no rooms: being in one is not following its threads) and your DMs and groups, with the red number of what is
-//!   unread for you (99+; the DMs counted there, none on DMs) and unread conversations first;
-//!   DMs is the DM list (DmNav without its header), always by time, with the + of a new DM. A thread's row has the face
+//!   no rooms: being in one is not following its threads) and your DMs and groups, unread conversations first;
+//!   DMs the same rows in one list by time, "Você" among them (`dm_tab`, DmNav without its header), with the + of a
+//!   new DM. A thread's row has the face
 //!   of who opened it with its room's icon in the corner, and its unsent draft ("Rascunho: …") over the last line. A
 //!   row opens beside the list (the sidebar stays: `beside`), and keeps its place while open (`hold_open`). The list
 //!   slides in from the side of the tab you went to (200 ms, fading; still with reduced motion).
@@ -287,8 +288,21 @@ impl Conv<'_> {
 /// Web inboxDms: the dedicated DM tab has a shortcut even before you write to yourself.
 /// The mixed list only includes that conversation once it has a preview.
 fn inbox_dms(talked: &[(RoomRef, String)], own: Option<&RoomRef>, me: &str) -> Vec<(RoomRef, String)> {
+    with_own_dm(talked, own.filter(|r| !r.last_text.is_empty()), me)
+}
+
+/// The DMs tab's conversations (Pamela, Dec 2026: Pra você's pattern, one list): the DMs you talked in and your own
+/// ("Você", always: the tab is its shortcut), each placed by its time with the groups (groups.rs `conversations`).
+/// Before you ever wrote in "Você" it has no room (`own_ref` None) and no time: it goes at the bottom (web DmNav `flat`,
+/// decocms/chat#1328: `updated_at ?? 0`).
+pub fn dm_tab(talked: &[(RoomRef, String)], own: &str, own_ref: Option<&RoomRef>, me: &str) -> Vec<(RoomRef, String)> {
+    let room = own_ref.cloned().or_else(|| (!own.is_empty()).then(|| RoomRef { room_id: own.to_string(), ..Default::default() }));
+    with_own_dm(talked, room.as_ref(), me)
+}
+
+fn with_own_dm(talked: &[(RoomRef, String)], own: Option<&RoomRef>, me: &str) -> Vec<(RoomRef, String)> {
     let mut entries = talked.to_vec();
-    if let Some(room) = own.filter(|r| !r.last_text.is_empty() && !r.room_id.is_empty() && !me.is_empty()) {
+    if let Some(room) = own.filter(|r| !r.room_id.is_empty() && !me.is_empty()) {
         entries.retain(|(r, _)| r.room_id != room.room_id);
         let mut row = room.clone();
         row.title = tr("Você").to_string();
@@ -430,44 +444,21 @@ fn meter(painter: &egui::Painter, r: Rect, value: f64, expected: Option<f64>, p:
     }
 }
 
-// Desktop sidebar filter chips use 13 px.
-fn sidebar_tab_font() -> egui::FontId {
-    crate::ds::font(13.0, crate::ds::weight::MEDIUM)
-}
-
 /// A segmented control (web ToggleGroup `segmented`): a muted track, the chosen one on a card. Answers the index
-/// clicked.
-/// Each label with its red number after it (none at 0; 99+ past 99), the two centered together in the tab.
-fn segmented(ui: &mut egui::Ui, r: Rect, labels: &[(&str, u64); 2], chosen: usize, salt: &str, p: &Palette, sidebar: Option<f32>) -> Option<usize> {
-    let round = sidebar.is_some();
-    ui.painter().rect_filled(r, if round { r.height() / 2.0 } else { radius::LG }, p.muted);
-    let gap = if round { 2.0 } else { 0.0 };
-    let available = (r.width() - 4.0 - gap).max(0.0);
-    let first = sidebar.unwrap_or(available / 2.0).min(available);
-    let cell_at = |t: f32| Rect::from_min_size(
-        pos2(r.left() + 2.0 + t * (first + gap), r.top() + 2.0),
-        vec2(egui::lerp(first..=available - first, t), r.height() - 4.0),
-    );
-    let position = crate::ds::motion::tween(ui.ctx(), egui::Id::new((salt, "pill")), chosen as f32, 0.2, crate::ds::motion::EASE_TW);
-    let pill = cell_at(position);
-    let corner = if round { pill.height() / 2.0 } else { radius::MD };
-    ui.painter().rect_filled(pill, corner, p.card);
-    ui.painter().rect_stroke(pill, corner, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+/// clicked. Only the "Seus agents" dialog's tabs; the sidebar's are chips (`smart_tabs`).
+fn segmented(ui: &mut egui::Ui, r: Rect, labels: &[&str], chosen: usize, salt: &str, p: &Palette) -> Option<usize> {
+    ui.painter().rect_filled(r, radius::LG, p.muted);
+    let w = (r.width() - 4.0) / labels.len() as f32;
     let mut hit = None;
-    for (i, (label, count)) in labels.iter().enumerate() {
-        let cell = cell_at(i as f32);
+    for (i, label) in labels.iter().enumerate() {
+        let cell = Rect::from_min_size(pos2(r.left() + 2.0 + i as f32 * w, r.top() + 2.0), vec2(w, r.height() - 4.0));
         let resp = ui.interact(cell, egui::Id::new((salt, i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-        let ink = if i == chosen || resp.hovered() { p.foreground } else { p.muted_fg };
-        let g = ui.painter().layout_no_wrap((*label).to_string(), if round { sidebar_tab_font() } else { crate::ds::body(crate::ds::weight::MEDIUM) }, ink);
-        let pill = (*count > 0).then(|| crate::ds::badge::label(*count));
-        let pill_w = pill.as_ref().map_or(0.0, |t| 4.0 + crate::ds::badge::measure(ui.painter(), t, crate::ds::badge::SIZE));
-        let x = cell.center().x - (g.size().x + pill_w) / 2.0;
-        let gw = g.size().x;
-        ui.painter().galley(pos2(x, cell.center().y - g.size().y / 2.0), g, ink);
-        if let Some(t) = pill {
-            let w = pill_w - 4.0;
-            crate::ds::badge::paint(ui.painter(), pos2(x + gw + 4.0 + w / 2.0, cell.center().y), &t, crate::ds::badge::SIZE, None, p);
+        if i == chosen {
+            ui.painter().rect_filled(cell, radius::MD, p.card);
+            ui.painter().rect_stroke(cell, radius::MD, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
         }
+        let ink = if i == chosen || resp.hovered() { p.foreground } else { p.muted_fg };
+        ui.painter().text(cell.center(), Align2::CENTER_CENTER, *label, crate::ds::body(crate::ds::weight::MEDIUM), ink);
         if resp.clicked() && i != chosen {
             hit = Some(i);
         }
@@ -475,9 +466,66 @@ fn segmented(ui: &mut egui::Ui, r: Rect, labels: &[(&str, u64); 2], chosen: usiz
     hit
 }
 
+/// The sidebar's tabs, "Pra você" and "DMs" (Pamela, Dec 2026: the pattern of a room's sidebar, not a segmented
+/// control): the room's filter chips (main.rs `filter_chip`), two separate pills from `at`, the chosen one inverted.
+/// No number on them: what is unread is on its row. Answers the tab clicked (never the one chosen) and the bar's rect.
+pub(crate) fn smart_tabs(ui: &mut egui::Ui, at: egui::Pos2, h: f32, dms: bool, p: &Palette) -> (Option<bool>, Rect) {
+    let mut x = at.x;
+    let mut bar = Rect::NOTHING;
+    let mut hit = None;
+    for (i, label) in [tr("Pra você"), tr("DMs")].into_iter().enumerate() {
+        let on = (i == 1) == dms;
+        let resp = crate::filter_chip(ui, pos2(x, at.y), h, label, on, egui::Id::new(("smart_tab", i)), p);
+        x = resp.rect.right() + 4.0;
+        bar = bar.union(resp.rect);
+        if resp.clicked() && !on {
+            hit = Some(i == 1);
+        }
+    }
+    (hit, bar)
+}
+
 /// A bordered card (rounded-surface border bg-card).
 fn card_frame(p: &Palette) -> egui::Frame {
     egui::Frame::new().fill(p.card).stroke(Stroke::new(1.0, p.border)).corner_radius(radius::SURFACE).inner_margin(egui::Margin::same(12))
+}
+
+/// A card row's text and what goes at its end (a button, a "Renova …"): one row, or the end under the text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RowFit {
+    /// Side by side: the text on the left, the end on the right.
+    Inline,
+    /// The text wraps over the whole width; the end goes under it, aligned left.
+    Stacked,
+}
+
+/// Side by side only when the text on one line, the gap and the end fit in the row's width (Cecilia, Dec 2026: a
+/// narrow window drew "Ligar agent" over "Ligue um agent para receber a revisão do dia").
+fn row_fit(row: f32, text: f32, end: f32, gap: f32) -> RowFit {
+    if text + gap + end <= row { RowFit::Inline } else { RowFit::Stacked }
+}
+
+/// A card's text and its action button: one row with the button on the right when both fit, else the text wraps and
+/// the button goes under it, on the left (`row_fit`). Answers the button's response.
+fn text_and_button(ui: &mut egui::Ui, text: egui::RichText, button: crate::ds::button::Button) -> egui::Response {
+    let row = ui.available_width();
+    let gap = ui.spacing().item_spacing.x;
+    let one_line = egui::WidgetText::from(text.clone()).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body).size().x;
+    let end = button.measure(ui);
+    match row_fit(row, one_line, end.x, gap) {
+        RowFit::Inline => {
+            ui.horizontal(|ui| {
+                ui.add(egui::Label::new(text).extend());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.add(button)).inner
+            })
+            .inner
+        }
+        RowFit::Stacked => {
+            ui.add(egui::Label::new(text).wrap());
+            ui.add_space(8.0);
+            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| ui.add(button)).inner
+        }
+    }
 }
 
 impl App {
@@ -604,26 +652,21 @@ impl App {
             || (self.smart.id.is_some() && self.room_id.as_deref().is_some_and(|id| self.is_conversation(id) || self.smart.beside.as_deref() == Some(id)) && !self.nav.home)
     }
 
-    /// The sidebar's list part (web SmartSidebar): Todas (with the red number of what is unread for you, the DMs
-    /// counted in it) | DMs (no number), the + of a new DM on both tabs; then
-    /// the list picked, sliding in from the side of the tab you went to.
+    /// The sidebar's list part (web SmartSidebar): the chips Pra você | DMs (`smart_tabs`, a room sidebar's look, no
+    /// number), the + of a new DM on both tabs; then the list picked, sliding in from the side of the tab you went to.
     pub(crate) fn smart_nav(&mut self, ui: &mut egui::Ui, area: Rect, p: &Palette) {
         let head = Rect::from_min_max(area.min, pos2(area.right(), area.top() + 52.0));
         let plus = Rect::from_center_size(pos2(area.right() - 24.0, head.center().y), Vec2::splat(32.0));
         let current = self.room_id.clone();
-        let all = self.todas_count(current.as_deref());
-        let labels = [(tr("Pra você"), all), (tr("DMs"), 0)];
-        let width = |label: &str| ui.painter().layout_no_wrap(label.into(), sidebar_tab_font(), p.foreground).size().x + 16.0;
-        let badge = if all == 0 { 0.0 } else { 4.0 + crate::ds::badge::measure(ui.painter(), &crate::ds::badge::label(all), crate::ds::badge::SIZE) };
-        let first = width(labels[0].0) + badge;
-        let natural = first + width(labels[1].0) + 6.0;
-        let seg = Rect::from_min_max(pos2(area.left() + 8.0, head.center().y - 16.0), pos2((plus.left() - 8.0).min(area.left() + 8.0 + natural), head.center().y + 16.0));
+        // 12 in from the sidebar's edge and 30 high, as a room's chips (main.rs `sidebar`)
+        let (tab, seg) = smart_tabs(ui, pos2(area.left() + 12.0, head.center().y - 15.0), 30.0, self.smart.dms, p);
         self.hits.insert("smart_tabs".into(), seg);
-        if let Some(i) = segmented(ui, seg, &labels, usize::from(self.smart.dms), "smart_tab", p, Some(first)) {
-            self.smart.dms = i == 1;
+        if let Some(dms) = tab {
+            self.smart.dms = dms;
             let now = ui.input(|i| i.time);
             self.smart.switched = (!crate::ds::motion::reduce_motion()).then_some((now, self.smart.dms));
         }
+        self.hits.insert("new_dm".into(), plus);
         let pr = ui.interact(plus, egui::Id::new("smart_new_dm"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         self.hits.insert("smart_new_dm".into(), plus);
         if pr.hovered() {
@@ -653,13 +696,6 @@ impl App {
             return self.dm_nav_in(&mut lui, list, current.as_deref(), false, p);
         }
         self.conversas_list(&mut lui, list, p);
-    }
-
-    /// Todas' red number (web inboxNeedsYou + unreadDms): what is unread for you in threads (/api/me `counts`, not the
-    /// rooms' main) and your unread DMs, but the one open.
-    fn todas_count(&self, current: Option<&str>) -> u64 {
-        let threads: u64 = self.thread_counts.values().flat_map(|t| t.iter()).filter(|(t, _)| t.as_str() != "main").map(|(_, n)| u64::from(*n)).sum();
-        threads + crate::live::unread_dms(&self.dms, current).len() as u64
     }
 
     fn conversas_list(&mut self, ui: &mut egui::Ui, list: Rect, p: &Palette) {
@@ -768,12 +804,8 @@ impl App {
                         // the DM list's row (DmNav): the face with its presence dot, or a group's two faces
                         let r = cv.room();
                         let here = current.0.as_deref() == Some(r.room_id.as_str());
-                        let signal = match r.unread.as_deref() {
-                            _ if here => Signal::None,
-                            Some("human") => Signal::Unread(r.new_messages.max(1)),
-                            Some(_) => Signal::Dot,
-                            None => Signal::None,
-                        };
+                        // no dot without a number (#243): unread with no count is only bold
+                        let (signal, strong) = if here { (Signal::None, false) } else { crate::news_signal(r) };
                         let group = matches!(cv, crate::groups::Convo::Group(_));
                         let who = (!r.last_text.is_empty())
                             .then(|| {
@@ -796,7 +828,7 @@ impl App {
                         let it = Item {
                             title: &title,
                             time: (at > 0).then(|| crate::short_ago(at, now)),
-                            strong: signal != Signal::None,
+                            strong,
                             muted: false,
                             done: false,
                             preview: (!r.last_text.is_empty()).then(|| (who.as_ref(), r.last_text.as_str())),
@@ -852,15 +884,12 @@ impl App {
         {
             card_frame(p).show(ui, |ui| {
                 ui.set_width(w - 26.0);
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(tr("Ligue um agent para receber a revisão do dia")).color(p.foreground));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let b = ui.add(crate::ds::button::Button::new(tr("Ligar agent")).size(crate::ds::button::Size::Sm));
-                        if b.clicked() {
-                            self.smart.modal = Some(Tab::Agents);
-                        }
-                    });
-                });
+                let text = egui::RichText::new(tr("Ligue um agent para receber a revisão do dia")).color(p.foreground);
+                let b = text_and_button(ui, text, crate::ds::button::Button::new(tr("Ligar agent")).size(crate::ds::button::Size::Sm));
+                self.hits.insert("smart_review_hint_button".into(), b.rect);
+                if b.clicked() {
+                    self.smart.modal = Some(Tab::Agents);
+                }
             });
             ui.add_space(12.0);
         }
@@ -869,19 +898,26 @@ impl App {
         let renews = lines.iter().find_map(|l| l.pace.as_ref().map(|p| p.resets_at).filter(|r| *r > 0));
         let lh = 22.0;
         let body_h = if lines.is_empty() { 20.0 } else { lines.iter().map(|l| if l.pace.is_some() { lh + 18.0 } else { lh }).sum::<f32>() + (lines.len() - 1) as f32 * 8.0 };
-        let (card, resp) = ui.allocate_exact_size(vec2(w, 24.0 + 32.0 + body_h), Sense::click());
+        // the title and "Renova …" (left of the chevron, 20 from the edge) share the top row when they fit, else
+        // "Renova …" goes under the title (row_fit, as the hint's button)
+        let title = ui.painter().layout_no_wrap(tr("Uso da semana").into(), crate::ds::body(crate::ds::weight::SEMIBOLD), p.foreground);
+        let renew = renews.map(|at| ui.painter().layout_no_wrap(trf("Renova {day}", &[("day", weekday(at, en))]), crate::ds::meta(), p.muted_fg));
+        let renew_under = renew.as_ref().is_some_and(|g| row_fit(w - 24.0, title.size().x, g.size().x + 20.0, 8.0) == RowFit::Stacked);
+        let under_h = if renew_under { 18.0 } else { 0.0 };
+        let (card, resp) = ui.allocate_exact_size(vec2(w, 24.0 + 32.0 + body_h + under_h), Sense::click());
         self.hits.insert("smart_usage_card".into(), card);
         let painter = ui.painter();
         painter.rect_filled(card, radius::SURFACE, if resp.hovered() { theme::mix(p.card, p.accent, 0.4) } else { p.card });
         painter.rect_stroke(card, radius::SURFACE, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
         let (x0, x1) = (card.left() + 12.0, card.right() - 12.0);
         let mut y = card.top() + 12.0 + 10.0;
-        painter.text(pos2(x0, y), Align2::LEFT_CENTER, tr("Uso da semana"), crate::ds::body(crate::ds::weight::SEMIBOLD), p.foreground);
+        painter.galley(pos2(x0, y - title.size().y / 2.0), title, p.foreground);
         icons::paint(painter, Rect::from_center_size(pos2(x1 - 7.0, y), Vec2::splat(14.0)), Icon::ChevronRight, 14.0, p.muted_fg);
-        if let Some(at) = renews {
-            painter.text(pos2(x1 - 20.0, y), Align2::RIGHT_CENTER, trf("Renova {day}", &[("day", weekday(at, en))]), crate::ds::meta(), p.muted_fg);
+        if let Some(g) = renew {
+            let at = if renew_under { pos2(x0, y + under_h - g.size().y / 2.0) } else { pos2(x1 - 20.0 - g.size().x, y - g.size().y / 2.0) };
+            painter.galley(at, g, p.muted_fg);
         }
-        y += 10.0 + 12.0;
+        y += 10.0 + 12.0 + under_h;
         if lines.is_empty() {
             painter.text(pos2(x0, y + 10.0), Align2::LEFT_CENTER, tr("Nenhum agent seu com leitura de plano ainda."), crate::ds::meta(), p.muted_fg);
         }
@@ -971,7 +1007,7 @@ impl App {
             let w = ui.available_width();
             let (seg, _) = ui.allocate_exact_size(vec2(w, 36.0), Sense::hover());
             self.hits.insert("smart_modal_tabs".into(), seg);
-            if let Some(i) = segmented(ui, seg, &[(tr("Agents"), 0), (tr("Uso e ritmo"), 0)], usize::from(tab == Tab::Usage), "smart_modal_tab", p, None) {
+            if let Some(i) = segmented(ui, seg, &[tr("Agents"), tr("Uso e ritmo")], usize::from(tab == Tab::Usage), "smart_modal_tab", p) {
                 tab_now = if i == 1 { Tab::Usage } else { Tab::Agents };
             }
             ui.add_space(12.0);
@@ -1113,6 +1149,48 @@ mod tests {
 
     fn wait(book: &str, r: &str, thread: &str, ts: i64, text: &str, author: &str) -> Wait {
         Wait { book_id: book.into(), r#ref: r.into(), thread: thread.into(), ts, text: text.into(), author: author.into(), room: "Sala".into(), ..Default::default() }
+    }
+
+    /// Cecilia (Dec 2026): in a narrow window "Ligar agent" was drawn over "Ligue um agent para receber a revisão do
+    /// dia". The button stays on the text's row only when both fit; else it goes under the text.
+    #[test]
+    fn a_card_button_goes_under_its_text_when_they_do_not_fit() {
+        // the hint card in her print: ~330 px of text, an Sm button of ~100 px, an inner width of ~370
+        assert_eq!(row_fit(370.0, 330.0, 100.0, 8.0), RowFit::Stacked);
+        assert_eq!(row_fit(900.0, 330.0, 100.0, 8.0), RowFit::Inline);
+        // exactly enough room is one row; a point less is not
+        assert_eq!(row_fit(438.0, 330.0, 100.0, 8.0), RowFit::Inline);
+        assert_eq!(row_fit(437.0, 330.0, 100.0, 8.0), RowFit::Stacked);
+        // the gap counts
+        assert_eq!(row_fit(430.0, 330.0, 100.0, 0.0), RowFit::Inline);
+        assert_eq!(row_fit(430.0, 330.0, 100.0, 8.0), RowFit::Stacked);
+    }
+
+    /// The helper lays it out that way: with a narrow card the button's left edge is the text's and it sits below it;
+    /// in a wide one it is on the same row, at the right edge.
+    #[test]
+    fn text_and_button_stacks_in_a_narrow_card_and_not_in_a_wide_one() {
+        let lay = |width: f32| {
+            let ctx = egui::Context::default();
+            crate::install_fonts(&ctx);
+            let mut out = (Rect::NOTHING, Rect::NOTHING);
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 600.0))), ..Default::default() };
+            let mut frame = ctx.run_ui(input, |ui| {
+                let (left, top) = (ui.cursor().left(), ui.cursor().top());
+                let b = text_and_button(ui, egui::RichText::new("Ligue um agent para receber a revisão do dia"), crate::ds::button::Button::new("Ligar agent").size(crate::ds::button::Size::Sm));
+                out = (Rect::from_min_max(pos2(left, top), pos2(width, b.rect.top())), b.rect.translate(vec2(-left, -top)));
+            });
+            frame.textures_delta.clear();
+            out
+        };
+        let (above, b) = lay(260.0);
+        assert!(b.left().abs() <= 0.5, "narrow: the button on the left, {b:?}");
+        assert!(above.height() > 30.0, "narrow: the button under the wrapped text, {above:?} {b:?}");
+        assert!(b.right() <= 260.0);
+        let (above, b) = lay(900.0);
+        assert!((b.right() - (900.0 - above.left())).abs() <= 0.5 + above.left(), "wide: the button at the right edge, {b:?}");
+        assert!(b.left() > 400.0, "wide: right of the text, {b:?}");
+        assert!(b.top() < 8.0, "wide: on the text's row, {b:?}");
     }
 
     #[test]
@@ -1276,6 +1354,96 @@ mod tests {
         let rows = todas(&threads, crate::groups::conversations(&talked, &groups));
         let got: Vec<String> = rows.iter().map(Conv::key).collect();
         assert_eq!(got, ["dm:dm000000000000000000b1", "si0123456789abcdef0123/e3", "dm:g1", "r1/e1", "dm:dm000000000000000000c1"]);
+    }
+
+    /// The DMs tab is Pra você's pattern (Pamela, Dec 2026): one list by time, "Você" among the others where its time
+    /// puts it (not pinned over a "Conversas" header), even before anything was written there (the tab is its shortcut).
+    #[test]
+    fn the_dms_tab_is_one_list_by_time_with_you_in_it() {
+        let room = |id: &str, at: &str| RoomRef { room_id: id.into(), last_activity: at.into(), ..Default::default() };
+        let talked = vec![(room("new", "3000"), "bia@x".into()), (room("old", "1000"), "caio@x".into())];
+        let own = room("self", "2000");
+        let entries = dm_tab(&talked, "self", Some(&own), "me@x");
+        let rows = crate::groups::conversations(&entries, &[]);
+        assert_eq!(rows.iter().map(|c| c.room().room_id.as_str()).collect::<Vec<_>>(), ["new", "self", "old"]);
+        assert_eq!(rows[1].room().title, tr("Você"));
+        assert_eq!(dm_tab(&entries, "self", Some(&own), "me@x").len(), 3, "never twice");
+        assert_eq!(dm_tab(&talked, "", None, "me@x").len(), 2, "no own DM known: nothing to add");
+    }
+
+    /// Never written in "Você" (no room for it in /api/me yet, live.rs `dms` gives its id and no RoomRef): the DMs tab
+    /// is still the one flat list, and "Você" is in it, at the bottom (no time), as the web's DmNav `flat`.
+    #[test]
+    fn the_dms_tab_has_you_at_the_bottom_before_you_ever_wrote_there() {
+        let room = |id: &str, at: &str| RoomRef { room_id: id.into(), last_activity: at.into(), ..Default::default() };
+        let talked = vec![(room("new", "3000"), "bia@x".into()), (room("old", "1000"), "caio@x".into())];
+        let group = crate::groups::Group { room: room("g1", "2000"), ..Default::default() };
+        let entries = dm_tab(&talked, "self", None, "me@x");
+        let groups = [group];
+        let rows = crate::groups::conversations(&entries, &groups);
+        assert_eq!(rows.iter().map(|c| c.room().room_id.as_str()).collect::<Vec<_>>(), ["new", "g1", "old", "self"]);
+        assert_eq!(rows[3].room().title, tr("Você"));
+        assert!(matches!(rows[3], crate::groups::Convo::Dm(_, "me@x")), "your own DM, with your email");
+    }
+
+    /// Pra você lists the server's set as it is (GET /api/inbox/threads, src/forYou.ts: you wrote, you were mentioned,
+    /// your agent wrote, or something waits on you), open threads only, plus your DMs and groups: a thread of a room
+    /// you are only in, or one the server did not send, never shows (main had every room of yours in it).
+    #[test]
+    fn pra_voce_is_the_servers_threads_and_your_conversations_only() {
+        let t = |thread: &str, why: &[&str], done: bool| InboxThread {
+            book_id: "r1".into(),
+            thread: thread.into(),
+            ts: 1_000_000_000_000.0,
+            done,
+            status: if done { "done".into() } else { "doing".into() },
+            why: why.iter().map(|w| w.to_string()).collect(),
+            ..Default::default()
+        };
+        let threads = vec![t("agent", &["agent"], false), t("mention", &["mentioned"], false), t("closed", &["wrote"], true)];
+        let rows = todas(&threads, vec![]);
+        assert_eq!(rows.iter().map(Conv::key).collect::<Vec<_>>(), ["r1/agent", "r1/mention"]);
+        assert!(rows.iter().all(|c| matches!(c, Conv::Thread(_))), "no room rows");
+    }
+
+    /// The Inbox's tabs are a room sidebar's chips (main.rs `filter_chip`): two pills apart, the chosen one inverted,
+    /// the other muted, the same shapes as a room's "Todas"; only "Pra você" and "DMs" as text, no number.
+    #[test]
+    fn the_inbox_tabs_are_the_rooms_chips_with_no_number() {
+        let ctx = egui::Context::default();
+        crate::install_fonts(&ctx);
+        let p = &theme::LIGHT;
+        let draw = |f: &dyn Fn(&mut egui::Ui)| {
+            let mut out = ctx.run_ui(Default::default(), |ui| f(ui));
+            out.textures_delta.clear();
+            let mut pills = vec![];
+            let mut texts = vec![];
+            for c in out.shapes {
+                match c.shape {
+                    egui::Shape::Rect(r) => pills.push((r.rect, r.fill, r.corner_radius)),
+                    egui::Shape::Text(t) => texts.push(t.galley.job.text.clone()),
+                    _ => {}
+                }
+            }
+            (pills, texts)
+        };
+        let (pills, texts) = draw(&|ui| {
+            smart_tabs(ui, pos2(12.0, 11.0), 30.0, false, p);
+        });
+        assert_eq!(texts, [tr("Pra você"), tr("DMs")], "no count beside the labels");
+        assert_eq!(pills.len(), 2);
+        assert_eq!((pills[0].1, pills[1].1), (p.foreground, p.muted), "the chosen one inverted, the other muted");
+        assert!(pills[1].0.left() > pills[0].0.right(), "two pills apart, not one track");
+        assert!(pills.iter().all(|(r, _, c)| r.height() == 30.0 && *c == egui::CornerRadius::same(15)), "round pills");
+        let (dms, _) = draw(&|ui| {
+            smart_tabs(ui, pos2(12.0, 11.0), 30.0, true, p);
+        });
+        assert_eq!((dms[0].1, dms[1].1), (p.muted, p.foreground));
+        // a room's chip with the same label and state draws the same pill
+        let (room, _) = draw(&|ui| {
+            crate::filter_chip(ui, pos2(12.0, 11.0), 30.0, tr("Pra você"), true, egui::Id::new("room_chip"), p);
+        });
+        assert_eq!(room[0], pills[0]);
     }
 
     /// "Não lidas primeiro": the unread on top, each part by time; the open row keeps its place.

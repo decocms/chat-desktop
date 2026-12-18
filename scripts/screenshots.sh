@@ -4,21 +4,67 @@
 # server. Each state is drawn light and dark at DECO_SIZE; the app saves its own frame (DECO_SCREENSHOT) and exits.
 #   scripts/screenshots.sh [out dir] [state,…]     (default bench/out/screenshots; every state; the build in target/debug, or DECO_APP)
 #   Linux without a display: xvfb-run -a -s "-screen 0 1600x1000x24" scripts/screenshots.sh
-# States: room (a room: rail with badges, chat, doc), cards (agent cards, links, buttons and choices), inbox (the home's
-# Inbox, on Pendentes), inbox-filter (its filter open), inbox-done (on Concluídas), group (a group conversation), notifications (a room's Notificações menu), panel (the menu bar panel),
+# States: room (a room: rail with badges, chat, doc), agents (a room where an agent of each kind posts, with a code block), cards (agent cards, links, buttons and choices), inbox (the home's
+# Inbox, on Pendentes), inbox-filter (its filter open), inbox-done (on Concluídas), pins (the star under the cube, its folder open with the starred rooms, the first one's hover list open), pins-closed (the folder closed: only the star), group (a group conversation), notifications (a room's Notificações menu), panel (the menu bar panel),
 # settings (Configurações, your row's page), smart (the new Inbox the cube opens: Pra você, the doc Hoje), smart-dms (its
-# DMs tab), smart-agents and smart-usage ("Seus agents" on Agents / Uso e ritmo), search-empty (a room's search that
+# DMs tab), smart-hint and smart-hint-narrow (Hoje with no agent of yours on: the daily review's hint and its "Ligar
+# agent" over "Uso da semana", at DECO_SIZE and in a 1100 px window, where the doc pane is too narrow for the hint and its button on one row), smart-agents and smart-usage ("Seus agents" on Agents / Uso e ritmo), search-empty (a room's search that
 # finds nothing: "Nada encontrado para “boleto”"), search-empty-person (the same words and a person), search-empty-only-person
-# (a person alone: "Nada encontrado nesta sala") and search-empty-long (a long term with %s {q} <b>: two lines, then …).
+# (a person alone: "Nada encontrado nesta sala"), search-empty-long (a long term with %s {q} <b>: two lines, then …),
+# for-you-landing (a room with 3 open threads and nothing for you: it opens on Todas), for-you-3, for-you-1 and for-you-0
+# (its empty Pra você: "Nada esperando você" and the open-threads pill, or the phrase alone) and for-you-hover (the pill
+# under the pointer), team (a room's Equipe: one row per person, Online then Offline, each with their agents' marks and
+# status dots, "Conectar agent" under your row), team-hover (the tooltip of Bia's agent mark) and team-wizard (the
+# "Conectar agent" dialog: on your computer, in the cloud, in an open session),
+# thread-menu (a thread row's menu with "Deletar thread"), thread-title-hover (the open thread's title under the pointer:
+# accent and the pencil), thread-rename (the title as a field, all selected) and thread-deleted ("Thread deletada · Desfazer" after deleting a row; nothing is sent: a probe's steps), invite (its access card's "Convidar pessoas":
+# the invite dialog, empty, with an invite that waits), invite-chips (an email as a chip, "d" typed: the suggestions)
+# and invite-sent (that invite sent: the dialog closed, the pill "Convite enviado para …"),
+# ask-permission (your Claude's permission in the composer's place, the foot's "2 precisam de você"), ask-always (one with
+# a URL: "Aprovar sempre para <host>" and the input as fields), ask-many and ask-review (three at once: the tabs, Revisar),
+# ask-other ("Outra coisa…": the composer, its pill and that the text counts as Negar), ask-refused (the rule refused:
+# nothing approved), ask-card (a ⏸ message's own buttons, and someone else's), ask-done (how answered ones read),
+# ask-rules (your "Aprovar sempre" rules in Equipe's "Seus agents"), ask-inbox (the same request, opened from the home's Inbox),
+# palette-recents (⌘K with nothing typed: Recentes, then Salas), palette-link and palette-link-other-room (a link pasted
+# there: a thread of a room of Ana's, a message of a room she isn't in) and digits-hover (a room's row under the pointer:
+# ⌘5 on its face and in its tooltip),
+# forward-hover (Encaminhar in a message's bar), forward-one and forward-range (picking messages: checkboxes, and the bar
+# in the composer's place), forward-picker and forward-search (Encaminhar para…, then a query with a thread of another
+# room), forward-error (a file that could not be copied), forward-composer (the package and its files waiting in the
+# destination's composer), forward-copied ("Copiado" after Copiar) and forward-over-ask (picking while your Claude asks),
+# thread-dismissed ("Notificações
+# dispensadas" after the row's menu; the mock takes it), room-menu (a right click on a hovered room of the rail: its menu
+# and no tooltip over it; rooms with a colour on their blocks), folder-menu (a folder's), new-room and folder-settings
+# (the simple dialogs, their buttons at the left), settings-account (Configurações at its end: Conta), archived (the
+# Archive: two rooms and a DM) and archived-restored (one restored: it leaves with the list that no longer has it).
+# rows (each kind of row in the chat: system lines, a thread's card, an agent's quote, a mention of you and a question that
+# waits on you), rows-system (the folded system row open: each line with its time), thread-files (a thread's files under its header).
+# and invite-sent (that invite sent: the dialog closed, the pill "Convite enviado para …").
+# composer-lines (four lines typed: the buttons on the last one), composer-mention and composer-rooms (the @ and #
+# lists; # with the groups), composer-emoji (the picker with its categories), composer-emoji-recent (opened again
+# after a search and Enter: Recentes first) and composer-attach (a file's card after a failed upload).
+# files (a room's Arquivos: kinds, folders, tiles), files-folder (inside reminders/: one name with two versions),
+# files-versions (that file open, its versions' menu) and files-empty (a room with no file yet).
+# reminders (a room's Lembretes: running, off, one whose schedule could not be read), reminders-form, reminders-refused
+# (a switch the room refused), reminders-delete, reminders-empty, decisions (the doc's ⋯ → Decisões), decisions-empty,
+# doc-versions (the doc bar's versions menu), doc-version (an old one open) and doc-edit (the editor's Markdown).
 # Out: <out>/<state>-<theme>.png, and <out>/screenshots.png (all of them on one sheet) when ImageMagick is installed.
+# The side panel (web #1370): panel-card (closed: the card), panel-tabs (open on its tabs), panel-launcher (◫ with no
+# tab: the colored launcher), panel-last-tab (the last tab closed: the launcher), panel-crowded (every pane a tab);
+# dm and dm-files (a DM's card, and its panel).
+# Every state light first, then every state dark, each pass with mocks of its own. SHOTS_BUDGET (seconds; 780 on GitHub
+# Actions, whose step stops the script at 900; none by default) skips the prints left once it is spent, so the dark
+# pass is cut short rather than the whole run timing out (main's Linux build did, Dec 18, at ~190 prints).
 # Exits 1 when a state gave no PNG or a blank one.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 APP=${DECO_APP:-$ROOT/target/debug/deco-chat-desktop}
 OUT=$(mkdir -p "${1:-$ROOT/bench/out/screenshots}" && cd "${1:-$ROOT/bench/out/screenshots}" && pwd)
-ONLY=${2:-room,cards,inbox,inbox-filter,inbox-done,group,notifications,panel,settings,smart,smart-dms,smart-agents,smart-usage,search-empty,search-empty-person,search-empty-only-person,search-empty-long}
+ONLY=${2:-room,agents,cards,inbox,inbox-filter,inbox-done,pins,pins-closed,group,notifications,panel,settings,smart,smart-dms,smart-hint,smart-hint-narrow,smart-agents,smart-usage,search-empty,search-empty-person,search-empty-only-person,search-empty-long,for-you-landing,for-you-3,for-you-1,for-you-0,for-you-hover,team,team-hover,team-you-hover,team-mine,team-wizard,thread-menu,thread-title-hover,thread-rename,thread-deleted,invite,invite-chips,invite-sent,ask-permission,ask-always,ask-many,ask-review,ask-other,ask-refused,ask-card,ask-done,ask-rules,ask-inbox,palette-recents,palette-link,palette-link-other-room,digits-hover,forward-hover,forward-one,forward-range,forward-picker,forward-search,forward-error,forward-composer,forward-copied,forward-over-ask,thread-dismissed,room-menu,folder-menu,new-room,folder-settings,settings-account,archived,archived-restored,rows,rows-system,thread-files,composer-lines,composer-mention,composer-rooms,composer-emoji,composer-emoji-recent,composer-attach,files,files-folder,files-versions,files-empty,reminders,reminders-form,reminders-refused,reminders-delete,reminders-empty,decisions,decisions-empty,doc-versions,doc-version,doc-edit}
 SIZE=${DECO_SIZE:-1360x860}
 THEMES=${THEMES:-light dark}
+BUDGET=${SHOTS_BUDGET:-$([ "${GITHUB_ACTIONS:-}" = true ] && echo 780 || echo 0)}
+skipped=0
 [ -x "$APP" ] || { echo "no app at $APP (cargo build, or DECO_APP=<binary>)" >&2; exit 2; }
 WORK=$(mktemp -d)
 MOCKS=()
@@ -26,7 +72,7 @@ trap 'for p in "${MOCKS[@]}"; do kill "$p" 2>/dev/null; done; rm -rf "$WORK"' EX
 
 # One mock per mode, started on first use (in this shell, not a $(…): its stdout would hold that open); sets ORIGIN.
 mock() {
-  local mode=$1 dir=$WORK/mock-$1
+  local mode=$1 dir=$WORK/mock-$1-${PASS:-}
   if [ ! -s "$dir/port" ]; then
     mkdir -p "$dir"
     python3 -I "$ROOT/bench/session-mock.py" "$dir/port" "$dir/mock.log" "$mode" > "$dir/mock.out" 2>&1 &
@@ -43,6 +89,9 @@ made=()
 shot() {
   local state=$1 theme=$2 mode=$3; shift 3
   local name=$state-$theme d=$WORK/$state-$theme png=$OUT/$state-$theme.png
+  if [ "$BUDGET" -gt 0 ] && [ $SECONDS -ge "$BUDGET" ]; then
+    echo "skip $name: the ${BUDGET}s budget is spent"; skipped=$((skipped + 1)); return
+  fi
   mkdir -p "$d/home" "$d/vb"; rm -f "$png"
   local origin=http://127.0.0.1:9
   if [ "$mode" != - ]; then
@@ -75,20 +124,33 @@ shot() {
   made+=("$png")
 }
 
-for state in ${ONLY//,/ }; do
-  for theme in $THEMES; do
+for theme in $THEMES; do
+  PASS=$theme
+  for state in ${ONLY//,/ }; do
     case $state in
       room) shot room "$theme" rail DECO_ROOM=room-expiry ;;
+      agents) shot agents "$theme" agents DECO_ROOM=r-agents ;;
       cards) shot cards "$theme" pills DECO_ROOM=r-pills ;;
       inbox) shot inbox "$theme" inbox DECO_HOME=1 ;;
       inbox-filter) shot inbox-filter "$theme" inbox DECO_HOME=1 DECO_INBOX_FILTER=menu ;;
       inbox-done) shot inbox-done "$theme" inbox DECO_HOME=1 DECO_INBOX_FILTER=done ;;
+      pins) shot pins "$theme" inbox DECO_HOME=1 DECO_PINS=open DECO_ACTIVE_CONVOS=hover ;;
+      pins-closed) shot pins-closed "$theme" inbox DECO_HOME=1 DECO_PINS=closed DECO_ACTIVE_CONVOS=1 ;;
       group) shot group "$theme" groups DECO_ROOM=g-lancamento ;;
+      panel-card) shot panel-card "$theme" rail DECO_ROOM=room-expiry DECO_DOC=0 ;;
+      panel-tabs) shot panel-tabs "$theme" rail DECO_ROOM=room-expiry ;;
+      panel-launcher) shot panel-launcher "$theme" rail DECO_ROOM=room-expiry DECO_DOC=0 DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:doc_toggle,wait:60 ;;
+      panel-last-tab) shot panel-last-tab "$theme" rail DECO_ROOM=room-expiry DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:people_button_close,wait:20,tap:doc_button_close,wait:60 ;;
+      panel-crowded) shot panel-crowded "$theme" rail DECO_ROOM=room-expiry DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:panel_add,wait:20,tap:add_files_button,wait:20,tap:panel_add,wait:20,tap:add_apps_button,wait:20,tap:panel_add,wait:20,tap:add_reminders_button,wait:60 ;;
+      dm) shot dm "$theme" groups DECO_ROOM=dm000000000000000000b1 ;;
+      dm-files) shot dm-files "$theme" groups DECO_ROOM=dm000000000000000000b1 DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:doc_toggle,wait:60 ;;
       notifications) shot notifications "$theme" rail DECO_ROOM=room-expiry DECO_NAV=menu-notify:r-suporte ;;
       panel) shot panel "$theme" - DECO_ROOM=x DECO_SKELETON=1 DECO_TRAY_PANEL=demo ;;
       settings) shot settings "$theme" inbox DECO_HOME=1 DECO_SETTINGS=1 ;;
       smart) shot smart "$theme" smart DECO_SMART=1 ;;
       smart-dms) shot smart-dms "$theme" smart DECO_SMART=dms ;;
+      smart-hint) shot smart-hint "$theme" smart-off DECO_SMART=1 ;;
+      smart-hint-narrow) shot smart-hint-narrow "$theme" smart-off DECO_SMART=1 DECO_SIZE=${NARROW_SIZE:-1100x860} ;;
       smart-agents) shot smart-agents "$theme" smart DECO_SMART=agents ;;
       smart-usage) shot smart-usage "$theme" smart DECO_SMART=usage ;;
       # the room Produto's search (its sidebar field, the Search pane beside the chat); Fabi never wrote there
@@ -100,16 +162,152 @@ for state in ${ONLY//,/ }; do
         DECO_PROBE_STEPS=wait:90,tap:room_search,wait:5,text:zz,wait:60,tap:room_search_people,wait:10,tap:room_search_option_fabi@example.test,wait:10,tap:room_search,wait:5,key:Backspace,key:Backspace,wait:120 ;;
       search-empty-long) shot search-empty-long "$theme" groups DECO_ROOM=r-produto DECO_PROBE=steps \
         "DECO_PROBE_STEPS=wait:90,tap:room_search,wait:5,text:%s {q} <b>negrito</b> e um termo bem comprido que não cabe em duas linhas do painel de busca da sala de jeito nenhum mesmo,wait:120" ;;
+      # the room inbox's chips (Pra você · Todas · Done, always): a room with nothing for you lands on Todas; a click
+      # on Pra você shows its empty state
+      for-you-landing) shot for-you-landing "$theme" foryou DECO_ROOM=r-foryou-3 DECO_PROBE=steps DECO_PROBE_STEPS=wait:90 ;;
+      for-you-3|for-you-1|for-you-0) shot "$state" "$theme" foryou DECO_ROOM=r-foryou-${state#for-you-} DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:filter_you,wait:30 ;;
+      for-you-hover) shot for-you-hover "$theme" foryou DECO_ROOM=r-foryou-3 DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:filter_you,wait:30,hover:for_you_open_threads,wait:30 ;;
+      team) shot team "$theme" team DECO_ROOM=r-produto DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:people_button,wait:60 ;;
+      team-hover) shot team-hover "$theme" team DECO_ROOM=r-produto DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:people_button,wait:60,hover:team_mark_bia@example.test_0,wait:30 ;;
+      team-you-hover) shot team-you-hover "$theme" team DECO_ROOM=r-produto DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:people_button,wait:60,hover:team_you,wait:30 ;;
+      team-mine) shot team-mine "$theme" team DECO_ROOM=r-produto DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:people_button,wait:60,tap:team_you,wait:30 ;;
+      team-wizard) shot team-wizard "$theme" team DECO_ROOM=r-produto DECO_ADD_AGENT=1 DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:people_button,wait:60 ;;
+      # the room Produto with threads (session-mock.py `threads`), the thread "Corrigir login no Android" open; the
+      # menu on "Revisar contrato de API", which Ana may delete (its can_kill)
+      thread-menu) shot thread-menu "$theme" threads DECO_ROOM=r-produto DECO_EPIC=e1 DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:filter_all,wait:10,rclick:epic_row_e4,wait:30 ;;
+      thread-title-hover) shot thread-title-hover "$theme" threads DECO_ROOM=r-produto DECO_EPIC=e1 DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:filter_all,wait:10,hover:thread_title,wait:10 ;;
+      thread-rename) shot thread-rename "$theme" threads DECO_ROOM=r-produto DECO_EPIC=e1 DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:filter_all,wait:10,tap:thread_title,wait:30 ;;
+      thread-deleted) shot thread-deleted "$theme" threads DECO_ROOM=r-produto DECO_EPIC=e1 DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:filter_all,wait:10,rclick:epic_row_e4,wait:20,tap:thread_menu_kill,wait:30 ;;
+      invite) shot invite "$theme" groups DECO_ROOM=r-produto DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:people_button,wait:60,tap:invite_toggle,wait:40 ;;
+      invite-chips) shot invite-chips "$theme" groups DECO_ROOM=r-produto DECO_PROBE=steps \
+        "DECO_PROBE_STEPS=wait:90,tap:people_button,wait:60,tap:invite_toggle,wait:30,text:gabi@example.test;,wait:10,text:d,wait:40" ;;
+      # write_steps: the invite really goes out, to the loopback mock only (actions.rs probe_writes)
+      invite-sent) shot invite-sent "$theme" groups DECO_ROOM=r-produto DECO_PROBE=write_steps \
+        "DECO_PROBE_STEPS=wait:90,tap:people_button,wait:60,tap:invite_toggle,wait:30,text:gabi@example.test;,wait:10,key:Enter,wait:90" ;;
+      # each kind of row in the chat (session-mock.py `linhas`), the system row's popover, and a thread's files
+      rows) shot rows "$theme" linhas DECO_ROOM=r-linhas ;;
+      rows-system) shot rows-system "$theme" linhas DECO_ROOM=r-linhas DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:system_line,wait:40 ;;
+      thread-files) shot thread-files "$theme" linhas DECO_ROOM=r-linhas DECO_EPIC=e1 DECO_PROBE=steps DECO_PROBE_STEPS=wait:90 ;;
+      # the room's files (session-mock.py `files`), the pane at its own side (DECO_SIDE)
+      files) shot files "$theme" files DECO_ROOM=r-arquivos DECO_SIDE=files DECO_PROBE=steps DECO_PROBE_STEPS=wait:150 ;;
+      files-folder) shot files-folder "$theme" files DECO_ROOM=r-arquivos DECO_SIDE=files DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:120,tap:file_dir_reminders,wait:40 ;;
+      files-versions) shot files-versions "$theme" files DECO_ROOM=r-arquivos DECO_SIDE=files DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:120,tap:file_dir_reminders,wait:40,tap:file_tile,wait:60,tap:file_version,wait:40 ;;
+      files-empty) shot files-empty "$theme" files DECO_ROOM=r-vazia DECO_SIDE=files DECO_PROBE=steps DECO_PROBE_STEPS=wait:120 ;;
+      # your Claude's requests (src/askbar.rs). Each takes no click in its first 400 ms: the waits are past it
+      ask-permission) shot ask-permission "$theme" asks DECO_ROOM=r-ask-bash DECO_PROBE=steps DECO_PROBE_STEPS=wait:120 ;;
+      ask-always) shot ask-always "$theme" asks DECO_ROOM=r-ask-site DECO_PROBE=steps DECO_PROBE_STEPS=wait:120 ;;
+      ask-many) shot ask-many "$theme" asks DECO_ROOM=r-ask-many DECO_PROBE=steps DECO_PROBE_STEPS=wait:120,tap:ask_option_0,wait:60 ;;
+      ask-review) shot ask-review "$theme" asks DECO_ROOM=r-ask-many DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:120,tap:ask_option_0,wait:20,tap:ask_option_0,wait:20,tap:ask_tab_review,wait:60 ;;
+      ask-other) shot ask-other "$theme" asks DECO_ROOM=r-ask-bash DECO_PROBE=steps \
+        "DECO_PROBE_STEPS=wait:120,tap:ask_option_2,wait:30,text:ok mas espera a Bia,wait:60" ;;
+      ask-refused) shot ask-refused "$theme" asks DECO_ROOM=r-ask-norule DECO_PROBE=write_steps \
+        DECO_PROBE_STEPS=wait:120,tap:ask_always,wait:120 ;;
+      ask-inbox) shot ask-inbox "$theme" asks DECO_HOME=1 DECO_PROBE=steps DECO_PROBE_STEPS=wait:120,tap:home_card_0,wait:120 ;;
+      ask-card) shot ask-card "$theme" asks DECO_ROOM=r-ask-card DECO_PROBE=steps DECO_PROBE_STEPS=wait:120 ;;
+      ask-done) shot ask-done "$theme" asks DECO_ROOM=r-ask-done DECO_PROBE=steps DECO_PROBE_STEPS=wait:120 ;;
+      ask-rules) shot ask-rules "$theme" asks DECO_ROOM=r-ask-rules DECO_PROBE=steps DECO_PROBE_STEPS=wait:120,tap:people_button,wait:90,tap:team_you,wait:30 ;;
+      # ⌘K with nothing typed after three places (a room, its thread, another room), and with a link pasted: to a thread
+      # of a room of Ana's, to a message of a room she isn't in
+      palette-recents) shot palette-recents "$theme" busca DECO_ROOM=aurora000001 DECO_PROBE=steps \
+        "DECO_PROBE_STEPS=wait:90,tap:filter_all,wait:10,tap:epic_row_e0000002,wait:30,tap:rail_room_Sala de apoio,wait:60,cmd:K,wait:30" ;;
+      palette-link) shot palette-link "$theme" busca DECO_ROOM=apoio0000001 DECO_PROBE=steps \
+        "DECO_PROBE_STEPS=wait:90,cmd:K,wait:5,text:https://chat.decocms.com/b/aurora000001?t=e0000002,wait:40" ;;
+      palette-link-other-room) shot palette-link-other-room "$theme" busca DECO_ROOM=apoio0000001 DECO_PROBE=steps \
+        "DECO_PROBE_STEPS=wait:90,cmd:K,wait:5,text:chat.decocms.com/b/abc123def456#m7,wait:40" ;;
+      # the room's list: the pointer on a row shows the row's keys on its face, and its tooltip names them
+      digits-hover) shot digits-hover "$theme" busca DECO_ROOM=atalhos00001 DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:filter_all,wait:10,hover:epic_row_d0000007,wait:60 ;;
+      # a request of your Claude waits: picking messages takes its place (src/composer.rs), as on the web
+      forward-over-ask) shot forward-over-ask "$theme" asks DECO_ROOM=r-ask-bash DECO_PROBE=steps DECO_PROBE_MSG=1 \
+        DECO_PROBE_STEPS=wait:120,hover:target,wait:10,tap:tb_forward,wait:40 ;;
+      # the room Produto with a conversation to pick from (session-mock.py `forward`): from Ana's line 32
+      forward-*)
+        pick=wait:90,hover:target,wait:10 go=tap:tb_forward,wait:15 mock=forward
+        range=shift-tap:forward_pick_36,wait:10,hover:forward_bar,wait:5
+        case $state in
+          forward-hover) steps=$pick ;;
+          forward-one) steps=$pick,$go,hover:forward_bar,wait:5 ;;
+          forward-range) steps=$pick,$go,$range ;;
+          forward-picker) steps=$pick,$go,$range,tap:forward_open,wait:20 ;;
+          forward-search) steps=$pick,$go,$range,tap:forward_open,wait:20,text:evento,wait:90 ;;
+          forward-error) steps=$pick,$go,$range,tap:forward_open,wait:20,text:bia,wait:60,tap:forward_to_dm000000000000000000b1:main,wait:60 mock=forward-fail ;;
+          forward-composer) steps=$pick,$go,$range,tap:forward_open,wait:20,tap:forward_to_room-expiry:main,wait:150 ;;
+          forward-copied) steps=$pick,$go,tap:forward_copy,wait:20 ;;
+          *) echo "unknown state: $state" >&2; fail=1; continue ;;
+        esac
+        shot "$state" "$theme" "$mock" DECO_ROOM=r-produto DECO_PROBE=steps DECO_PROBE_MSG=32 DECO_PROBE_STEPS="$steps" ;;
+      thread-dismissed) shot thread-dismissed "$theme" threads DECO_ROOM=r-produto DECO_EPIC=e1 DECO_PROBE=write_steps \
+        DECO_PROBE_STEPS=wait:90,tap:filter_all,wait:10,rclick:epic_row_e4,wait:20,tap:thread_menu_dismiss,wait:40 ;;
+      room-menu) shot room-menu "$theme" menus DECO_ROOM=room-expiry DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,hover:rail_room_Suporte,wait:10,rclick:rail_room_Suporte,wait:30 ;;
+      folder-menu) shot folder-menu "$theme" menus DECO_ROOM=room-expiry DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,rclick:rail_folder,wait:30 ;;
+      new-room) shot new-room "$theme" menus DECO_ROOM=room-expiry DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:rail_new,wait:30 ;;
+      folder-settings) shot folder-settings "$theme" menus DECO_ROOM=room-expiry DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,rclick:rail_folder,wait:20,tap:folder_menu_settings,wait:30 ;;
+      settings-account) shot settings-account "$theme" inbox DECO_HOME=1 DECO_SETTINGS=account ;;
+      archived) shot archived "$theme" menus DECO_HOME=1 DECO_SETTINGS=archived ;;
+      archived-restored) shot archived-restored "$theme" menus DECO_HOME=1 DECO_SETTINGS=archived DECO_PROBE=write_steps \
+        "DECO_PROBE_STEPS=wait:60,tap:archived_restore_Site antigo,wait:160" ;;
+      # the composer of the room Produto
+      composer-lines) shot composer-lines "$theme" groups DECO_ROOM=r-produto DECO_PROBE=steps \
+        DECO_PROBE_STEPS=$'wait:90,tap:composer,text:Pauta de hoje:\n- revisar o contrato\n- fechar o orçamento\n- marcar a reunião,wait:20' ;;
+      composer-mention) shot composer-mention "$theme" groups DECO_ROOM=r-produto DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:composer,text:@,wait:30 ;;
+      composer-rooms) shot composer-rooms "$theme" groups DECO_ROOM=r-produto DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:composer,text:#,wait:30 ;;
+      composer-emoji) shot composer-emoji "$theme" groups DECO_ROOM=r-produto DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:emoji_button,wait:40 ;;
+      composer-emoji-recent) shot composer-emoji-recent "$theme" groups DECO_ROOM=r-produto DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:emoji_button,wait:20,text:tada,wait:5,key:Enter,wait:20,tap:emoji_button,wait:40 ;;
+      composer-attach) shot composer-attach "$theme" groups DECO_ROOM=r-produto DECO_COMPOSER_DEMO=attach-failed ;;
+      # the boards and the doc (session-mock.py `boards`)
+      reminders) shot reminders "$theme" boards DECO_ROOM=r-quadros DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:reminders_button,wait:40 ;;
+      reminders-form) shot reminders-form "$theme" boards DECO_ROOM=r-quadros DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:reminders_button,wait:40,tap:rem_new,wait:30 ;;
+      reminders-refused) shot reminders-refused "$theme" boards-refuse DECO_ROOM=r-quadros DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:reminders_button,wait:40,tap:rem_open,wait:5,tap:rem_del,wait:30,tap:rem_confirm,wait:60 ;;
+      reminders-delete) shot reminders-delete "$theme" boards DECO_ROOM=r-quadros DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:reminders_button,wait:40,tap:rem_del,wait:40 ;;
+      reminders-empty) shot reminders-empty "$theme" boards DECO_ROOM=r-vazia DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:reminders_button,wait:40 ;;
+      decisions) shot decisions "$theme" boards DECO_ROOM=r-quadros DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:doc_more,wait:10,tap:doc_decisions,wait:40 ;;
+      decisions-empty) shot decisions-empty "$theme" boards DECO_ROOM=r-vazia DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:doc_more,wait:10,tap:doc_decisions,wait:40 ;;
+      doc-versions) shot doc-versions "$theme" boards DECO_ROOM=r-quadros DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:doc_versions,wait:40 ;;
+      doc-version) shot doc-version "$theme" boards DECO_ROOM=r-quadros DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:doc_versions,wait:20,tap:doc_version_1,wait:150 ;;
+      doc-edit) shot doc-edit "$theme" boards DECO_ROOM=r-quadros DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:doc_edit,wait:40 ;;
       *) echo "unknown state: $state" >&2; fail=1 ;;
     esac
   done
 done
 
+[ $skipped -gt 0 ] && echo "$skipped prints skipped (SHOTS_BUDGET=$BUDGET s; run the rest locally)"
+
 # one sheet with every print, labelled (the PR comment links it)
 if [ ${#made[@]} -gt 0 ] && { command -v montage > /dev/null || command -v magick > /dev/null; }; then
   m=$(command -v magick > /dev/null && echo "magick montage" || echo montage)
   font=(); f=$(fc-match -f '%{file}' sans 2>/dev/null) && [ -f "$f" ] && font=(-font "$f")
-  $m "${made[@]}" -set label '%t' "${font[@]}" -pointsize 18 -depth 8 -geometry 800x506+12+12 -tile 2x -background '#e5e5e5' "$OUT/screenshots.png" \
-    && echo "sheet $OUT/screenshots.png"
+  # ImageMagick's policy caps a picture at 16K pixels a side (Ubuntu's: "width or height exceeds limit"): two columns of
+  # 800 while they fit, else smaller prints in a roughly square sheet
+  n=${#made[@]} geo=800x506 cols=2 pts=18
+  if [ $(( (n + 1) / 2 * 560 )) -gt 15000 ]; then
+    geo=400x253 pts=12 cols=2
+    while [ $(( (n + cols - 1) / cols * 290 )) -gt $(( cols * 424 )) ]; do cols=$((cols + 1)); done
+  fi
+  $m "${made[@]}" -set label '%t' "${font[@]}" -pointsize $pts -depth 8 -geometry $geo+12+12 -tile ${cols}x -background '#e5e5e5' "$OUT/screenshots.png" \
+    && echo "sheet $OUT/screenshots.png ($n prints, $cols columns)"
 fi
 exit $fail

@@ -6,7 +6,10 @@ mod agents;
 mod api;
 mod app_update;
 mod applinks;
+mod archived;
 mod arrive;
+mod askbar;
+mod asks;
 mod apps;
 mod audio;
 mod avatar;
@@ -18,19 +21,25 @@ mod cube;
 mod dayline;
 mod composer;
 mod convo_search;
+mod digits;
 mod doc_edit;
+mod doc_text;
 mod ds;
 mod emoji;
 #[cfg(target_os = "macos")]
 mod emoji_apple;
 mod files;
+mod files_pane;
 mod fileview;
 mod folders;
+mod forward;
+mod forward_ui;
 mod groups;
 mod github;
 mod i18n;
 mod icons;
 mod inbox;
+mod invite_dialog;
 mod invites;
 mod jobs;
 mod jump;
@@ -58,6 +67,7 @@ mod native_app;
 mod notices;
 mod notify;
 mod outbox;
+mod pane;
 mod palette;
 mod blur;
 mod bridge;
@@ -72,11 +82,16 @@ mod people;
 mod person;
 mod probe;
 mod rail;
+mod recent;
 mod room_menu;
 mod rooms;
+mod rows;
 mod settings;
 mod skeleton;
+mod system_line;
 mod theme;
+mod thread_actions;
+mod thread_files;
 mod thread_menu;
 mod tray;
 mod tray_menu;
@@ -172,6 +187,9 @@ enum Cmd {
     InboxMore(String),
     /// Live only: the threads for you that are done (the Inbox's Concluídas).
     InboxDone,
+    /// The pinned rooms' hover list opened (convos.rs): your threads of every room.
+    /// `via`: "pins" (a hover list) or "folder" (the star opened the folder), counted apart by the server.
+    Pins(&'static str),
     /// Live only: peek at the home's open item's room and thread (None: stop).
     Work(Option<(String, String)>),
     /// Live only: the home's item's page of `thread` before message `before` (its conversation scrolled to the top).
@@ -214,6 +232,8 @@ enum Ev {
     Done(String, String),
     /// A command or post that didn't go (its room, why): that room's composer stops "sending".
     Failed(String, String),
+    /// The answer to a thread's delete, restore or rename (live.rs `Out::Epic`).
+    Epic { room: String, method: String, id: String, failed: Option<thread_actions::Failure> },
     /// A room's agents changed ("*" = any): People reads them again.
     Agents(String),
     /// Reading live as the person (true) or polling /mcp as the agent (false).
@@ -237,6 +257,8 @@ enum Ev {
     HomeInbox(inbox::InboxResult),
     HomeInboxMore(inbox::ThreadsPage),
     HomeInboxDone(Result<Vec<inbox::InboxThread>, String>),
+    /// Your open threads of every room, for the pinned rooms' hover list (convos.rs).
+    Pins(Result<Vec<inbox::InboxThread>, String>),
     HomeInboxFailed(String),
     /// Who you can DM at once (/api/me people + friends): the new-message search.
     Contacts(Vec<(String, String)>),
@@ -264,7 +286,7 @@ fn stale_after_sign_out(ev: &Ev, signed_out: bool, expired: bool) -> bool {
         && matches!(
             ev,
             Ev::Me(_) | Ev::Name(_) | Ev::Inbox(_) | Ev::Dms(..) | Ev::Presence(..) | Ev::Room(_) | Ev::Work(_) | Ev::Waiting(_) | Ev::Counts(_) | Ev::Invites(_)
-                | Ev::Alert { .. } | Ev::HomeInbox(_) | Ev::HomeInboxMore(_) | Ev::HomeInboxDone(_) | Ev::Contacts(_) | Ev::Folders(_) | Ev::Agents(_) | Ev::Ring(_)
+                | Ev::Alert { .. } | Ev::HomeInbox(_) | Ev::HomeInboxMore(_) | Ev::HomeInboxDone(_) | Ev::Pins(_) | Ev::Contacts(_) | Ev::Folders(_) | Ev::Agents(_) | Ev::Ring(_)
         )
 }
 
@@ -347,6 +369,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     live::Out::NoAccess(r) => Ev::NoAccess(r),
                     live::Out::Done(room, m) => Ev::Done(room, m),
                     live::Out::Failed(room, e) => Ev::Failed(room, e),
+                    live::Out::Epic { room, method, id, failed } => Ev::Epic { room, method, id, failed },
                     live::Out::Left(c) => Ev::Left(c),
                     live::Out::Sent(c, r) => Ev::Sent(c, r),
                     live::Out::Agents(b) => Ev::Agents(b),
@@ -361,6 +384,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     live::Out::HomeInbox(Err(e)) => Ev::HomeInboxFailed(e),
                     live::Out::HomeInboxMore(Ok(page)) => Ev::HomeInboxMore(page),
                     live::Out::HomeInboxDone(r) => Ev::HomeInboxDone(r),
+                    live::Out::Pins(r) => Ev::Pins(r),
                     // a page that did not come: the foot asks again when it comes into view
                     live::Out::HomeInboxMore(Err(e)) => {
                         eprintln!("{e}");
@@ -449,6 +473,14 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     }
                     continue;
                 }
+                (Cmd::Pins(via), l) => {
+                    match l {
+                        Some(l) => l.pins(via),
+                        // no person session: nothing reads it (the list says it could not)
+                        None => send(Ev::Pins(Err("no person session".into()))),
+                    }
+                    continue;
+                }
                 (Cmd::Work(at), l) => {
                     if let Some(l) = l {
                         l.work(at);
@@ -522,12 +554,24 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     Ev::Live(true)
                 }),
                 // not live: `room.command` over /api/rpc on this thread
-                Cmd::RoomCmd { room, cmd } => Ok(match person::with(&origin, |p| p.command(&room, cmd)) {
-                    Ok(_) => Ev::Posted(room),
-                    Err(e) => Ev::Failed(room, format!("{e:#}")),
-                }),
+                Cmd::RoomCmd { room, cmd } => {
+                    let epic = live::epic_answer(&cmd).map(|id| (cmd["t"].as_str().unwrap_or("").to_string(), id));
+                    let out = person::with(&origin, |p| p.command(&room, cmd));
+                    // a thread's delete, restore or rename: its own answer, never the "Failed" banner
+                    if let Some((method, id)) = epic {
+                        let failed = out.as_ref().err().map(thread_actions::failure);
+                        send(Ev::Epic { room: room.clone(), method, id, failed });
+                        if out.is_err() {
+                            continue;
+                        }
+                    }
+                    Ok(match out {
+                        Ok(_) => Ev::Posted(room),
+                        Err(e) => Ev::Failed(room, format!("{e:#}")),
+                    })
+                }
                 // handled above (the fetches on their own thread)
-                Cmd::Older { .. } | Cmd::Thread(_) | Cmd::Warm(_) | Cmd::Me | Cmd::Home(_) | Cmd::InboxMore(_) | Cmd::InboxDone | Cmd::Work(_) | Cmd::WorkOlder { .. } | Cmd::Forget | Cmd::CallRoom(_) | Cmd::Typing { .. } => continue,
+                Cmd::Older { .. } | Cmd::Thread(_) | Cmd::Warm(_) | Cmd::Me | Cmd::Home(_) | Cmd::InboxMore(_) | Cmd::InboxDone | Cmd::Pins(_) | Cmd::Work(_) | Cmd::WorkOlder { .. } | Cmd::Forget | Cmd::CallRoom(_) | Cmd::Typing { .. } => continue,
                 Cmd::App { .. } | Cmd::DocWeb { .. } | Cmd::Tool(..) | Cmd::Spec { .. } | Cmd::File { .. } | Cmd::Write { .. } => continue,
             };
             send(r.unwrap_or_else(|e| Ev::Error(format!("{e:#}"))));
@@ -584,9 +628,9 @@ const ROOM_VIEWS_KEY: &str = "room_views";
 /// eframe storage: the deploy cards dismissed with their × (`App::prod_dismissed`, live_ui.rs `prod_dismiss_key`), as
 /// the web's localStorage `vb.prod.dismissed.<email>`.
 const PROD_DISMISSED_KEY: &str = "prod_dismissed";
-/// What eframe storage keeps of one account: its rail, folders open, Ctrl+Tab order, rooms' views, unsent messages and
+/// What eframe storage keeps of one account: its recent places, rail, folders open, Ctrl+Tab order, rooms' views, unsent messages and
 /// dismissed deploy cards (removed on a sign-out).
-const ACCOUNT_KEYS: [&str; 8] = [CACHE_KEY, folders::OPEN_KEY, switcher::MRU_KEY, ROOM_VIEWS_KEY, OUTBOX_KEY, convos::KEY, convos::SLOTS_KEY, PROD_DISMISSED_KEY];
+const ACCOUNT_KEYS: [&str; 9] = [recent::KEY, CACHE_KEY, folders::OPEN_KEY, switcher::MRU_KEY, ROOM_VIEWS_KEY, OUTBOX_KEY, convos::KEY, convos::SLOTS_KEY, PROD_DISMISSED_KEY];
 
 /// What the next launch draws before the network answers: the rail and which room was open, for the account they
 /// belong to (the rooms themselves are in rooms.rs's disk cache).
@@ -639,6 +683,12 @@ fn cache_on() -> bool {
 
 /// Where the window is, for back and forward: a room's view, or the home (None), like the web's history entries.
 type Place = Option<(String, View)>;
+
+/// The rooms in the back and forward stacks that are not yours any more. Your Inbox's room (`inbox`) is a place like the
+/// others though /api/me never lists it: without it ⌘[ and ⌘] skipped the Inbox.
+fn gone_rooms(history: &history::Stack<Place>, inbox: Option<&str>, listed: impl Fn(&str) -> bool) -> Vec<String> {
+    history.places().flatten().map(|(r, _)| r).filter(|r| inbox != Some(r.as_str()) && !listed(r)).cloned().collect()
+}
 
 #[derive(Clone, PartialEq, Debug, Default)]
 enum View {
@@ -764,6 +814,11 @@ struct App {
     /// The guided onboarding after a login (onboarding.rs).
     onb: onboarding::Onboarding,
     room_menu: room_menu::RoomMenuUi,
+    /// "Deletar thread" and "Renomear thread" (thread_actions.rs): what is drawn before the room takes it, the
+    /// notice's Desfazer, the title being edited.
+    thread_acts: thread_actions::ThreadActs,
+    /// Picking messages to copy or forward, and a forward on its way to a composer (forward.rs).
+    forward: forward::Forward,
     room_id: Option<String>,
     room: Option<Room>,
     /// Whether each room's live connection was up when last seen (outbox.live_again fires on false → true).
@@ -779,6 +834,8 @@ struct App {
     expired: bool,
     /// Your messages the room did not echo yet, every room's (outbox.rs): drawn at the end of their thread.
     outbox: outbox::Outbox,
+    /// Your Claude's questions in the composer's place, by thread (askbar.rs).
+    asks: askbar::Asks,
     /// The chat's rows popping in (arrive.rs: a live append, your send).
     arrivals: arrive::Arrivals,
     /// The conversations unread for you in all rooms (live, the sum of /api/me `counts`): the red number on the
@@ -862,6 +919,8 @@ struct App {
     focus_msg: Option<i64>,
     /// The thread last open in each room ("main" or an epic id), as the web's: a room opens where you left it.
     room_views: HashMap<String, String>,
+    /// The places you had on screen last, for ⌘K (recent.rs).
+    places: recent::Places,
     /// The deploy cards at a thread's end dismissed on this device, oldest first (live_ui.rs `prod_dismiss_key`).
     prod_dismissed: Vec<String>,
     /// A room just opened: its message list goes to the bottom once drawn.
@@ -879,6 +938,14 @@ struct App {
     doc_dragged: bool,
     /// The pane a room opens on is People, not the doc (web restingPane): the last of the two you chose.
     resting_people: bool,
+    /// The open panes, as chips in the top bar (Rafael's mockups, Dec 2026): the pane opened from the card and Equipe,
+    /// then the ones added with +; each closes with its ×. Kept in memory while you switch rooms (`pane_chips`), one
+    /// list per kind of place: a DM's or the Inbox's chips never take a room's Equipe away.
+    pane_tabs: HashMap<PaneSet, Vec<Pane>>,
+    /// The side panel is open with no tab (web #1367/#1370, state 3): its column shows the colored launcher, centered.
+    launcher: bool,
+    /// The column's last open width: it slides shut from there.
+    col_last: f32,
     /// (pointer x, width) when the drag started: the edge follows the pointer, as on the web.
     resize_from: Option<(f32, f32)>,
     /// Message list scroll offset, for the bench's scroll check.
@@ -907,6 +974,8 @@ struct App {
     toolbar: Option<(i64, egui::Rect)>,
     /// The sidebar inbox's chip: "you" (Pra você), "all" (Todas) or "done".
     filter: &'static str,
+    /// The chip you last picked and the room whose landing chip is decided (ChipLanding).
+    chip_landing: ChipLanding,
     /// DECO_FRAMES: the UI's time per frame.
     frame_times: Vec<Duration>,
     born: Instant,
@@ -926,7 +995,7 @@ struct App {
     board: board::Board,
     /// Ctrl+Tab's room switcher (switcher.rs).
     switcher: switcher::Switcher,
-    /// Conversas ativas (convos.rs).
+    /// The rooms you starred, pinned under the cube, and their hover list (convos.rs).
     convos: convos::Convos,
     /// The foot's agent picker (agents.rs).
     picker: agents::Picker,
@@ -1117,6 +1186,7 @@ impl App {
         let mut app = Self {
             tx,
             rx,
+            places: kept().and_then(|s| eframe::get_value::<recent::Places>(s, recent::KEY)).unwrap_or_default().kept(&cache.me),
             me: cache.me,
             my_name: cache.name,
             live: false,
@@ -1135,6 +1205,8 @@ impl App {
             online: Default::default(),
             folders: cache.folders,
             room_menu: room_menu::RoomMenuUi::new(),
+            thread_acts: Default::default(),
+            forward: Default::default(),
             company: Default::default(),
             invites: invites::Invites::demo().unwrap_or_default(),
             relogin_hidden: false,
@@ -1154,6 +1226,7 @@ impl App {
             expired: false,
             arrivals: Default::default(),
             outbox: cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value::<outbox::Outbox>(s, OUTBOX_KEY)).unwrap_or_default().loaded(),
+            asks: Default::default(),
             waiting: 0,
             window_title: String::new(),
             thread_counts: Default::default(),
@@ -1197,12 +1270,15 @@ impl App {
             room_views: kept().and_then(|s| eframe::get_value(s, ROOM_VIEWS_KEY)).unwrap_or_default(),
             prod_dismissed: kept().and_then(|s| eframe::get_value(s, PROD_DISMISSED_KEY)).unwrap_or_default(),
             to_bottom: true,
-            focus_composer: false,
+            focus_composer: cache_on(), // as the web: the caret is in the composer of the room it opens on (not in a scripted run)
             msg_at_bottom: true,
             swipe: Default::default(),
             doc_w: saved_doc_w.unwrap_or(0.0),
             doc_dragged: saved_doc_w.is_some(),
             resting_people,
+            pane_tabs: HashMap::new(),
+            launcher: false,
+            col_last: 0.0,
             resize_from: None,
             msg_scroll: 0.0,
             msg_content_h: 0.0,
@@ -1218,6 +1294,7 @@ impl App {
             new_task: String::new(),
             toolbar: None,
             filter: "you",
+            chip_landing: ChipLanding::default(),
             frame_times: vec![],
             born: Instant::now(),
             acts: actions::Acts::default(),
@@ -1233,9 +1310,10 @@ impl App {
                 pinned: std::env::var_os("DECO_SWITCHER").is_some(),
                 ..Default::default()
             },
-            convos: convos::Convos {
-                recent: kept().and_then(|s| eframe::get_value(s, convos::KEY)).unwrap_or_default(),
-                slots: kept().and_then(|s| eframe::get_value(s, convos::SLOTS_KEY)).unwrap_or_default(),
+            convos: {
+                let mut c = convos::Convos::default();
+                c.closed = std::env::var("DECO_PINS").map(|v| v == "closed").unwrap_or_else(|_| kept().and_then(|s| s.get_string(convos::PINS_CLOSED_KEY)).is_some_and(|v| v == "1"));
+                c
             },
             picker: Default::default(),
             notify: notify::Notifier::new(cc.storage, &cc.egui_ctx),
@@ -1301,9 +1379,21 @@ impl App {
         if std::env::var("DECO_SIDE").as_deref() == Ok("people") {
             app.nav.side = Some(panels::Side::People); // the web's remembered pane (vb.restingPane), for the bench
             app.resting_people = true;
+            app.pane_tabs.insert(PaneSet::Room, vec![Pane::Doc, Pane::People]); // as after a card's Doc row, then the Equipe chip
+        }
+        // DECO_EXPAND=1: the doc expanded with the column's ⤢ (screenshots)
+        if std::env::var("DECO_EXPAND").as_deref() == Ok("1") {
+            app.doc.expanded = true;
+        }
+        // DECO_OPEN_FILE=<file id>: the room's file opens beside the chat once its messages show it (screenshots)
+        if let Ok(id) = std::env::var("DECO_OPEN_FILE") {
+            app.link_file = Some((id, Instant::now()));
         }
         if std::env::var("DECO_SIDE").as_deref() == Ok("apps") {
             app.nav.side = Some(panels::Side::Apps); // the Apps pane, for screenshots
+        }
+        if std::env::var("DECO_SIDE").as_deref() == Ok("files") {
+            app.nav.side = Some(panels::Side::Files);
         }
         if std::env::var("DECO_SIDE").as_deref() == Ok("decisions") {
             app.doc.decisions = true; // the doc's ⋯ → Decisões, for screenshots
@@ -1420,15 +1510,28 @@ impl App {
     /// Whether a key belongs to something else this frame: a focused text field, a dialog or confirm, a menu or popover
     /// (ds::float), an egui popup or modal, ⌘K's search, the room switcher or the home over the room.
     pub(crate) fn keys_elsewhere(&self, ctx: &egui::Context) -> bool {
+        self.keys_taken(ctx) || self.nav.home
+    }
+
+    /// The same, the home apart: for a request drawn on the home (askbar.rs), whose keys the home leaves to it.
+    pub(crate) fn keys_taken(&self, ctx: &egui::Context) -> bool {
         ctx.egui_wants_keyboard_input()
             || self.nav.dialog.is_some()
             || self.acts.confirm.is_some()
             || self.acts.history.is_some()
             || self.nav.search.open
-            || self.nav.home
             || !self.switcher.items.is_empty()
             || ds::float::any_open(ctx)
             || egui::Popup::is_any_open(ctx)
+            || ctx.memory(|m| m.top_modal_layer()).is_some()
+    }
+
+    /// A dialog or a confirm is up (⌘K and the room switcher too), over the room.
+    fn dialog_up(&self, ctx: &egui::Context) -> bool {
+        self.nav.dialog.is_some()
+            || self.acts.confirm.is_some()
+            || self.nav.search.open
+            || self.switcher.active()
             || ctx.memory(|m| m.top_modal_layer()).is_some()
     }
 
@@ -1633,8 +1736,7 @@ impl App {
         if self.rooms.is_empty() {
             return; // /api/me not here yet: nothing to tell them by
         }
-        let gone: Vec<String> = self.history.places().filter_map(|p| p.as_ref().map(|(r, _)| r.clone())).filter(|r| !self.knows_room(r)).collect();
-        for r in gone {
+        for r in gone_rooms(&self.history, self.smart.id.as_deref(), |r| self.knows_room(r)) {
             self.forget_room(&r);
         }
     }
@@ -1887,10 +1989,14 @@ impl App {
     fn drain(&mut self, here: &notify::Here) {
         // any call as the person may be the one that found the session over (live, a write, an avatar)
         self.expired = person::expired();
-        while let Ok(ev) = self.rx.try_recv() {
+        while let Ok(mut ev) = self.rx.try_recv() {
             // after "Sair da conta", until a login: what was on its way for the old account doesn't bring it back
             if stale_after_sign_out(&ev, self.signed_out, person::expired()) {
                 continue;
+            }
+            // a room's copy: the threads deleted here stay gone, the titles renamed here stay new, until it shows them
+            if let Ev::Room(r) = &mut ev {
+                self.thread_acts.apply(r, Instant::now());
             }
             if let Ev::Error(e) = &ev {
                 eprintln!("error: {e}");
@@ -1966,6 +2072,7 @@ impl App {
                     }
                     self.inbox.done_answered(r);
                 }
+                Ev::Pins(r) => self.convos.answered(r),
                 Ev::HomeInboxFailed(e) => {
                     eprintln!("error: {e}");
                     self.inbox.error = Some(outbox::readable(e));
@@ -2041,7 +2148,7 @@ impl App {
                         }
                     }
                     self.rooms = rooms;
-                    room_menu::settle_stars(&mut self.room_menu.stars, &self.rooms);
+                    room_menu::settle_stars(&mut self.room_menu.stars, &self.rooms, &self.groups);
                     self.apply_levels();
                     if reload {
                         if let Some(id) = self.room_id.clone() {
@@ -2091,6 +2198,12 @@ impl App {
                     }
                 }
                 Ev::Left(client) => self.outbox.left(&client, Instant::now()),
+                Ev::Epic { room, method, id, failed } => {
+                    let open = self.room.as_mut();
+                    if let Some(text) = self.thread_acts.answered(&room, &method, &id, failed, open, Instant::now()) {
+                        self.say(i18n::tr(text));
+                    }
+                }
                 Ev::Sent(client, r) => self.sent(&client, r),
                 Ev::App { name, html, tool } => {
                     if let Some(a) = self.app.as_mut().filter(|a| a.name == name && a.view.is_none()) {
@@ -2211,6 +2324,9 @@ impl App {
             return;
         }
         let Some(room) = self.room_id.clone() else { return };
+        // a typed reply to your Claude's permission is a deny: "ok, …" would approve it (asks.rs)
+        let asked = self.acts.reply.and_then(|id| self.room.as_ref()?.messages.iter().find(|m| m.id == id));
+        let text = asks::reply_text(asked, &self.me_email(), &text);
         // the web's submit checks (drafts.ts): uploads first, then the reply, then the length
         let Some(files) = self.comp.ready_files() else {
             self.comp.error = Some(outbox::error_text("attachments-pending"));
@@ -2336,7 +2452,7 @@ impl App {
                     reply_to: item.reply_to,
                     reply_quote: quote.map(|q| {
                         let from = if q.bot.is_some() { api::bot_from(q.via.as_deref(), &person(&q.from).1) } else { q.from.clone() };
-                        json!({"id": q.id, "from": from, "text": q.text})
+                        rows::quote_of(q, &from)
                     }),
                     files: item.files.clone(),
                     client_id: Some(item.client_id.clone()),
@@ -2349,7 +2465,7 @@ impl App {
 
     /// Under an unsent row (web Message.svelte `data-outgoing-status`): "enviando…" hangs in the gap under it,
     /// right-aligned (text-xs muted, no height), so the room's copy moves nothing when it takes its place; a failed one
-    /// gets the line "⚠ Não enviada  Tentar de novo  Apagar" (min-h-6, text-xs, under the text column).
+    /// gets the line "⚠ Não enviada  Tentar de novo  Apagar" (min-h-6, 14 px, under the text column).
     fn unsent_status(&mut self, ui: &mut egui::Ui, item: &outbox::Item, row_w: f32, p: &Palette) {
         // while it goes the row is only faded (arrive::SENDING_OPACITY), no words
         if item.status == outbox::Status::Sending {
@@ -2379,7 +2495,7 @@ impl App {
             ui.painter().galley(pos2(x, cy - g.size().y / 2.0), g.clone(), p.muted_fg);
             x += g.size().x + 4.0;
         }
-        // Button variant link, size sm, h-auto px-1 text-xs: foreground/80, hover foreground; Apagar muted
+        // Button variant link, size sm, h-auto px-1, at 14 px: foreground/80, hover foreground; Apagar muted
         let mut link = |ui: &mut egui::Ui, x: &mut f32, text: &str, color: Color32, key: &str| {
             let g = ui.painter().layout_no_wrap(text.into(), font.clone(), color);
             let r = egui::Rect::from_min_size(pos2(*x, line.top()), vec2(g.size().x + 8.0, 24.0));
@@ -2507,7 +2623,7 @@ pub(crate) fn install_fonts(ctx: &egui::Context) {
         Arc::new(FontData::from_static(include_bytes!("../assets/Inter-SemiBold.ttf"))),
     );
     fonts.font_data.insert("inter-italic".into(), Arc::new(FontData::from_static(include_bytes!("../assets/Inter-Italic.ttf"))));
-    // Agent marks (✻ ✦ ◎ ▲ ◉) and arrows: Inter lacks them; the system has them (macOS Menlo, Windows Segoe UI
+    // Agent marks (✻ ✦ ◎ ▲ ◉ ▣) and arrows: Inter lacks them; the system has them (macOS Menlo, Windows Segoe UI
     // Symbol, Linux DejaVu Sans). ponytail: a Linux without DejaVu draws boxes; bundle a symbols font if that shows up.
     let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
     let symbols = ["/System/Library/Fonts/Menlo.ttc".to_string(), format!(r"{windir}\Fonts\seguisym.ttf"),
@@ -2519,6 +2635,11 @@ pub(crate) fn install_fonts(ctx: &egui::Context) {
     // Every emoji (egui's NotoEmoji is an old subset: 🦸 was a box): the full Noto Emoji, monochrome, OFL.
     fonts.font_data.insert("noto-emoji".into(), Arc::new(FontData::from_static(include_bytes!("../assets/NotoEmoji.ttf"))));
     fonts.families.get_mut(&FontFamily::Proportional).unwrap().push("noto-emoji".into());
+    // Code: CommitMono, the web's font-mono (Latin, Greek, Cyrillic, arrows and box drawing: assets/CommitMono.md);
+    // egui's Hack draws what it lacks. Also the last resort for the marks it has (▣) where the system has no symbols font.
+    fonts.font_data.insert("commit-mono".into(), Arc::new(FontData::from_static(include_bytes!("../assets/CommitMono-Regular.ttf"))));
+    fonts.families.get_mut(&FontFamily::Monospace).unwrap().insert(0, "commit-mono".into());
+    fonts.families.get_mut(&FontFamily::Proportional).unwrap().push("commit-mono".into());
     let fallback = fonts.families[&FontFamily::Proportional].clone();
     fonts.families.get_mut(&FontFamily::Proportional).unwrap().insert(0, "inter".into());
     for (family, face) in [(ds::MEDIUM_FAMILY, "inter-medium"), (ds::SEMIBOLD_FAMILY, "inter-semibold"), (ds::ITALIC_FAMILY, "inter-italic")] {
@@ -2622,51 +2743,372 @@ fn tab_width(ui: &egui::Ui, label: &str, count: Option<String>) -> f32 {
     12.0 + 16.0 + 8.0 + g.size().x + n.as_ref().map_or(0.0, |n| 8.0 + n.size().x) + 12.0
 }
 
-/// The top bar's buttons, left to right, with the web's icons (documents/paneIcons.ts); None = Doc. Not Fixados (the
-/// sidebar's Fixados adds, opens and unpins) nor Decisões (the doc bar's ⋯ opens them inside the Doc pane: Gui, Dec 2026).
-fn bar_buttons() -> [(Option<panels::Side>, Icon, &'static str, &'static str); 5] {
-    [
-        (None, Icon::Doc, "Doc", "doc_toggle"),
-        (Some(panels::Side::People), Icon::Users, i18n::tr("Equipe"), "people_button"),
-        (Some(panels::Side::Files), Icon::Paperclip, i18n::tr("Arquivos"), "files_button"),
-        (Some(panels::Side::Apps), Icon::Poll, "Apps", "apps_button"),
-        (Some(panels::Side::Reminders), Icon::Clock, i18n::tr("Lembretes"), "reminders_button"),
-    ]
+/// A pane of the room side panel (Rafael, Dec 2026, web counterpart decocms/chat feat/room-side-panel): what the card
+/// beside the chat lists when no pane is open, and what the panel's tabs and its + show when one is. The web's icons
+/// (documents/paneIcons.ts). Not Fixados (the sidebar's Fixados has them) nor Decisões (the doc bar's ⋯, Gui, Dec 2026).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pane {
+    Doc,
+    People,
+    Files,
+    Apps,
+    Reminders,
 }
 
-/// The thread title's width before the bar's buttons give up their labels, then their places.
-const TITLE_MIN: f32 = 160.0;
+/// The pencil after a title that renames (web `size-5`, after the title's `gap-1`): its place is always kept.
+const PENCIL_W: f32 = 24.0;
 
-/// How a top bar button shows (fit_bar).
+impl Pane {
+    /// The card's tile ink: the web's `--vb-project-*` for each pane (SidePanelLauncher `launcherTint`), the same in light
+    /// and dark; the tile is this at 15 %.
+    fn tint(self) -> Color32 {
+        match self {
+            Pane::Doc => Color32::from_rgb(0xa8, 0x55, 0xf7),       // project-purple
+            Pane::Files => Color32::from_rgb(0x3b, 0x82, 0xf6),     // project-blue
+            Pane::Apps => Color32::from_rgb(0x22, 0xc5, 0x5e),      // project-green
+            Pane::Reminders => Color32::from_rgb(0xf5, 0x9e, 0x0b), // project-amber
+            Pane::People => Color32::from_rgb(0xef, 0x44, 0x44),    // project-red
+        }
+    }
+
+    /// Every pane, in the card's order: the web's (sidePanelItems: Doc, Arquivos, Apps, Lembretes, Equipe).
+    const ALL: [Pane; 5] = [Pane::Doc, Pane::Files, Pane::Apps, Pane::Reminders, Pane::People];
+
+    /// The side pane it opens; None = the Doc.
+    fn side(self) -> Option<panels::Side> {
+        match self {
+            Pane::Doc => None,
+            Pane::People => Some(panels::Side::People),
+            Pane::Files => Some(panels::Side::Files),
+            Pane::Apps => Some(panels::Side::Apps),
+            Pane::Reminders => Some(panels::Side::Reminders),
+        }
+    }
+
+    /// The pane a side shows, if it is one of these (a file, the browser or the search is not).
+    fn of(side: &Option<panels::Side>) -> Option<Pane> {
+        match side {
+            None => Some(Pane::Doc),
+            Some(panels::Side::People) => Some(Pane::People),
+            Some(panels::Side::Files) => Some(Pane::Files),
+            Some(panels::Side::Apps) => Some(Pane::Apps),
+            Some(panels::Side::Reminders) => Some(Pane::Reminders),
+            Some(panels::Side::File(_) | panels::Side::Browser | panels::Side::Search) => None,
+        }
+    }
+
+    fn icon(self) -> Icon {
+        match self {
+            Pane::Doc => Icon::Doc,
+            Pane::People => Icon::Users,
+            Pane::Files => Icon::Paperclip,
+            Pane::Apps => Icon::Poll,
+            Pane::Reminders => Icon::Clock,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Pane::Doc => "Doc",
+            Pane::People => i18n::tr("Equipe"),
+            Pane::Files => i18n::tr("Arquivos"),
+            Pane::Apps => "Apps",
+            Pane::Reminders => i18n::tr("Lembretes"),
+        }
+    }
+
+    /// Its hit (probes): the same name on the card's row and on its tab.
+    fn hit(self) -> &'static str {
+        match self {
+            Pane::Doc => "doc_button",
+            Pane::People => "people_button",
+            Pane::Files => "files_button",
+            Pane::Apps => "apps_button",
+            Pane::Reminders => "reminders_button",
+        }
+    }
+
+    /// The panes a place has: a DM or a group has no Doc and no Equipe; the Inbox (a room of one person,
+    /// smart_inbox.rs) has no Equipe.
+    fn available(place: PaneSet) -> Vec<Pane> {
+        Pane::ALL
+            .into_iter()
+            .filter(|p| match place {
+                PaneSet::Room => true,
+                PaneSet::Inbox => *p != Pane::People,
+                PaneSet::Conversation => !matches!(p, Pane::Doc | Pane::People),
+            })
+            .collect()
+    }
+}
+
+/// Where the side panel is: its panes differ (`Pane::available`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum PaneSet {
+    Room,
+    /// The smart Inbox's room (one person: no Equipe).
+    Inbox,
+    /// A DM or a group conversation (no Doc, no Equipe).
+    Conversation,
+}
+
+impl PaneSet {
+    /// The card's heading: a DM or a group is a conversation, not a room (Valls, DMs on the side panel; web RoomScene).
+    fn heading(self) -> &'static str {
+        match self {
+            PaneSet::Room | PaneSet::Inbox => "Abrir nesta sala",
+            PaneSet::Conversation => "Abrir nesta conversa",
+        }
+    }
+}
+
+/// The top bar's chips of open panes (Rafael's mockups, Dec 2026): the ones kept, in order, with the pane on screen
+/// added when it is missing. None kept yet (a launch on an open panel): the pane on screen, then Equipe in a room, as a
+/// card row opens them. Nothing twice, nothing the conversation lacks.
+fn pane_chips(chips: &[Pane], open: Option<Pane>, place: PaneSet) -> Vec<Pane> {
+    let can = Pane::available(place);
+    let mut out: Vec<Pane> = chips.iter().copied().filter(|c| can.contains(c)).collect();
+    out.dedup();
+    if out.is_empty() {
+        return open.map(|o| opened_from_card(o, place)).unwrap_or_default();
+    }
+    if let Some(o) = open.filter(|o| can.contains(o) && !out.contains(o)) {
+        out.push(o);
+    }
+    out
+}
+
+/// A card row opens its pane and adds Equipe as the second chip (unless it is Equipe, or a DM has none).
+fn opened_from_card(pane: Pane, place: PaneSet) -> Vec<Pane> {
+    if Pane::available(place).contains(&Pane::People) && pane != Pane::People { vec![pane, Pane::People] } else { vec![pane] }
+}
+
+/// What the top bar's + offers: every pane of the conversation that is not a chip yet.
+fn panel_more(chips: &[Pane], place: PaneSet) -> Vec<Pane> {
+    Pane::available(place).into_iter().filter(|p| !chips.contains(p)).collect()
+}
+
+/// After a chip's ×.
+#[derive(Debug, PartialEq)]
+enum AfterClose {
+    /// Another chip closed: the pane on screen stays.
+    Keep,
+    /// The one on screen closed: show its left neighbour (else the first left).
+    Show(Pane),
+    /// The last chip closed: the panel stays open on the colored launcher (web #1370).
+    Launcher,
+}
+
+/// The side panel's three states (web #1370): closed (the floating card beside the chat), open on a tab, open with no
+/// tab (the colored launcher centered in the column).
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Fit {
-    Label,
-    Icon,
-    More,
+enum PanelState {
+    Closed,
+    Open,
+    Launcher,
 }
 
-/// The bar's buttons fitted into `room` (the bar less the title's minimum and the fixed pieces); `w` is each one's
-/// (labelled, icon-only) width, `more` the ⋯'s, 4 apart. All labelled when they fit, else all icons at once (calmer
-/// than a bar half labelled), else as many icons as fit beside the ⋯, the rest in it.
-fn fit_bar(w: &[(f32, f32)], room: f32, more: f32) -> Vec<Fit> {
-    const GAP: f32 = 4.0;
-    if w.iter().map(|x| x.0 + GAP).sum::<f32>() <= room {
-        return vec![Fit::Label; w.len()];
+/// ◫ and ⌥⌘B: open closes; closed opens on its tabs, or on the launcher when there are none; the launcher closes.
+fn toggled(now: PanelState, has_tabs: bool) -> PanelState {
+    match now {
+        PanelState::Open | PanelState::Launcher => PanelState::Closed,
+        PanelState::Closed if has_tabs => PanelState::Open,
+        PanelState::Closed => PanelState::Launcher,
     }
-    if w.iter().map(|x| x.1 + GAP).sum::<f32>() <= room {
-        return vec![Fit::Icon; w.len()];
+}
+
+/// The launcher's columns: two when two buttons fit side by side, else one (web #1370: never cut a name).
+fn launcher_columns(room: f32, cell: f32, gap: f32) -> usize {
+    if room >= cell * 2.0 + gap { 2 } else { 1 }
+}
+
+/// Takes chip `i` out of `chips`.
+fn close_chip(chips: &mut Vec<Pane>, i: usize, open: Option<Pane>) -> AfterClose {
+    if i >= chips.len() {
+        return AfterClose::Keep;
     }
-    let mut used = more + GAP;
-    w.iter()
-        .map(|x| {
-            used += x.1 + GAP;
-            if used <= room { Fit::Icon } else { Fit::More }
-        })
-        .collect()
+    let gone = chips.remove(i);
+    if chips.is_empty() {
+        return AfterClose::Launcher;
+    }
+    if open != Some(gone) {
+        return AfterClose::Keep;
+    }
+    AfterClose::Show(chips[i.saturating_sub(1).min(chips.len() - 1)])
+}
+
+/// A chip of an open pane (the mockups' `Doc ×`): h-8 rounded-lg, the name (14/500) and an icon-xs ×; the one on
+/// screen on `accent`, the others plain (accent on hover). (body clicked, × clicked, its rect).
+fn open_chip(ui: &mut egui::Ui, id: &str, label: &str, max: f32, width: Option<f32>, on: bool, p: &Palette) -> (bool, bool, egui::Rect) {
+    let c = ds::colors(ui.ctx());
+    let g = chip_label(ui, label, max, p.foreground);
+    let natural = chip_w(ui, label, max);
+    // web HEADER_PANEL_TAB: h-7; squeezed (narrower than its name needs, many tabs) its name fades out under the ×
+    let w = width.unwrap_or(natural).min(natural);
+    let (rect, body) = ui.allocate_exact_size(vec2(w, CHIP_H), Sense::click());
+    // balanced: the ×'s glyph sits as far from the right edge as the name from the left (10)
+    let x = chip_x(rect);
+    let close = ui.interact(x, ui.id().with(("open_chip_x", id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let lit = on || body.hovered() || close.hovered();
+    if lit {
+        ui.painter().rect_filled(rect, radius::LG, c.accent);
+    }
+    let ink = if on || body.hovered() { p.foreground } else { p.muted_fg };
+    let text = egui::Rect::from_min_max(pos2(rect.left() + 10.0, rect.top()), pos2(x.left() - 2.0, rect.bottom()));
+    ui.painter().with_clip_rect(text.intersect(ui.clip_rect())).galley(pos2(text.left(), rect.center().y - g.size().y / 2.0), g, ink);
+    if w < natural {
+        fade_right(ui.painter(), egui::Rect::from_min_max(pos2(text.right() - 14.0, rect.top() + 1.0), pos2(text.right(), rect.bottom() - 1.0)), if lit { c.accent } else { p.background });
+    }
+    if close.hovered() {
+        ui.painter().rect_filled(x, radius::MD, c.background);
+    }
+    icons::paint(ui.painter(), x, Icon::X, 14.0, if close.hovered() { p.foreground } else { p.muted_fg });
+    // Tab reaches the chip and its ×: each shows where the keyboard is
+    if body.has_focus() {
+        ds::elevation::focus_ring(ui.painter(), rect, radius::LG, c.ring);
+    }
+    if close.has_focus() {
+        ds::elevation::focus_ring(ui.painter(), x, radius::MD, c.ring);
+    }
+    let close = close.ds_tooltip(i18n::tr("Fechar {pane}").replace("{pane}", label));
+    let body = body.on_hover_cursor(egui::CursorIcon::PointingHand);
+    (body.clicked() && !close.clicked(), close.clicked(), rect)
+}
+
+/// The chips' height: the default button's, as every control of the bars (Rafael, msg 1530: 32 px).
+const CHIP_H: f32 = 32.0;
+/// A tab's narrowest width (web sidePanel TAB_MIN_WIDTH); the open one never shrinks.
+const CHIP_MIN: f32 = 80.0;
+/// A tab's widest (web `max-w-40`) and so its name's widest: its padding, the gap and the × take the rest.
+const CHIP_MAX: f32 = 160.0;
+const CHIP_LABEL_MAX: f32 = CHIP_MAX - 10.0 - 4.0 - 27.0;
+
+/// A chip's × target: 24 square, its 14 pt glyph 10 from the chip's right edge.
+fn chip_x(rect: egui::Rect) -> egui::Rect {
+    egui::Rect::from_center_size(pos2(rect.right() - 17.0, rect.center().y), Vec2::splat(24.0))
+}
+
+/// A fade from clear to `ink` across `rect`, left to right: a name that goes on under it fades out (web mask-image).
+fn fade_right(painter: &egui::Painter, rect: egui::Rect, ink: Color32) {
+    let mut mesh = egui::Mesh::default();
+    let clear = Color32::from_rgba_unmultiplied(ink.r(), ink.g(), ink.b(), 0);
+    mesh.colored_vertex(rect.left_top(), clear);
+    mesh.colored_vertex(rect.right_top(), ink);
+    mesh.colored_vertex(rect.right_bottom(), ink);
+    mesh.colored_vertex(rect.left_bottom(), clear);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(mesh);
+}
+
+/// The shown tabs' widths when crowded (web: the open tab does not shrink; the others shrink toward 80 pt, evenly, each
+/// no wider than its name needs). `room` is what the row has for them, gaps of 4 pt included.
+fn squeeze_chips(natural: &[f32], on: Option<usize>, room: f32) -> Vec<f32> {
+    let gaps = 4.0 * natural.len().saturating_sub(1) as f32;
+    if natural.iter().sum::<f32>() + gaps <= room {
+        return natural.to_vec();
+    }
+    let mut out = natural.to_vec();
+    let mut left = room - gaps - on.map_or(0.0, |i| natural[i]);
+    let mut rest: Vec<usize> = (0..natural.len()).filter(|&i| Some(i) != on).collect();
+    rest.sort_by(|a, b| natural[*a].total_cmp(&natural[*b]));
+    let mut n = rest.len();
+    for i in rest {
+        let share = (left / n as f32).max(CHIP_MIN.min(natural[i]));
+        out[i] = natural[i].min(share);
+        left -= out[i];
+        n -= 1;
+    }
+    out
+}
+
+/// A chip's name, cut at `max` pt (140 for a pane; a long file name never pushes the others out).
+fn chip_label(ui: &egui::Ui, label: &str, max: f32, ink: Color32) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(label.to_string(), ds::body(ds::weight::MEDIUM), ink);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(max);
+    ui.painter().layout_job(job)
+}
+
+/// A chip's width: its name, the gap and its ×.
+fn chip_w(ui: &egui::Ui, label: &str, max: f32) -> f32 {
+    10.0 + chip_label(ui, label, max, Color32::WHITE).size().x + 4.0 + 27.0
+}
+
+/// The chips that fit in `room` (pt), in order, the one on screen always among them; the rest go to ⌄ (web
+/// splitTabs). `widths[i]` is chip i's width; each chip after the first takes a 4 pt gap.
+fn fit_chips(widths: &[f32], on: Option<usize>, room: f32) -> (Vec<usize>, Vec<usize>) {
+    let need = |set: &[usize]| set.iter().map(|&i| widths[i]).sum::<f32>() + 4.0 * set.len().saturating_sub(1) as f32;
+    let all: Vec<usize> = (0..widths.len()).collect();
+    if need(&all) <= room {
+        return (all, Vec::new());
+    }
+    let mut shown: Vec<usize> = on.into_iter().collect();
+    for i in 0..widths.len() {
+        if Some(i) == on {
+            continue;
+        }
+        let mut next = shown.clone();
+        next.push(i);
+        if need(&next) > room {
+            break;
+        }
+        shown = next;
+    }
+    shown.sort_unstable();
+    let hidden = all.into_iter().filter(|i| !shown.contains(i)).collect();
+    (shown, hidden)
+}
+
+/// The full-screen header's way back to the chat (web SidePanelHeader `data-side-panel-back`): a ghost 32 px button
+/// with 💬 and the chat's name in muted ink, cut at 240 px; hover fills it, keyboard focus rings it, its tooltip says
+/// where it goes. Enter on it clicks (egui's focused-widget activation).
+fn back_crumb(ui: &mut egui::Ui, label: &str, p: &Palette) -> egui::Response {
+    let c = ds::colors(ui.ctx());
+    let painter = ui.painter().clone();
+    let cut = |ink| {
+        let mut job = egui::text::LayoutJob::simple_singleline(label.to_string(), ds::body(ds::weight::REGULAR), ink);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(240.0 - 8.0 - 16.0 - 6.0 - 8.0);
+        painter.layout_job(job)
+    };
+    let w = 8.0 + 16.0 + 6.0 + cut(p.muted_fg).size().x + 8.0;
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 32.0), Sense::click());
+    let on = resp.hovered() || resp.has_focus();
+    if on {
+        painter.rect_filled(rect, radius::LG, c.accent);
+    }
+    let ink = if on { p.foreground } else { p.muted_fg };
+    icons::paint(&painter, egui::Rect::from_min_size(pos2(rect.left() + 8.0, rect.center().y - 8.0), Vec2::splat(16.0)), Icon::MessageCircle, 16.0, ink);
+    let g = cut(ink);
+    painter.galley(pos2(rect.left() + 30.0, rect.center().y - g.size().y / 2.0), g, ink);
+    if resp.has_focus() {
+        ds::elevation::focus_ring(&painter, rect, radius::LG, c.ring);
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(i18n::tr("Voltar para o chat"))
+}
+
+/// The room side card's width (the card and its 12 pt margin), and the chat it must leave: under that the card
+/// folds into the top bar's panel button.
+const SIDE_CARD_W: f32 = 184.0;
+
+/// The top bar's one panel button (layout-right, the bar's 32 px ghost IconButton): opens or closes the side panel;
+/// its tooltip names the keys (⌥⌘B, Ctrl+Alt+B).
+fn panel_toggle(ui: &mut egui::Ui, open: bool, p: &Palette) -> egui::Response {
+    let label = i18n::tr(if open { "Fechar painel" } else { "Abrir painel" });
+    let keys: [&str; 3] = if cfg!(target_os = "macos") { ["⌥", "⌘", "B"] } else { ["Ctrl", "Alt", "B"] };
+    ui.add(
+        ds::button::Button::icon(Icon::LayoutRight, label)
+            .size(ds::button::Size::Icon)
+            .tip(Tip::new(label).keys(keys))
+            .color(p.muted_fg)
+            .hover(p.accent, p.foreground),
+    )
 }
 
 /// status_pill's width (pill: 8 in, its icon, 4, the label, 4, the chevron, 8 in).
-fn status_pill_w(ui: &egui::Ui, e: &Epic) -> f32 {
+fn status_pill_w(ui: &egui::Ui, e: &Epic, compact: bool) -> f32 {
+    if compact {
+        return 8.0 + 14.0 + 8.0;
+    }
     let label = i18n::tr(match e.status.as_str() {
         "doing" => "Fazendo",
         "review" => "Em revisão",
@@ -2674,29 +3116,6 @@ fn status_pill_w(ui: &egui::Ui, e: &Epic) -> f32 {
         _ => "A fazer",
     });
     8.0 + 14.0 + 4.0 + ui.painter().layout_no_wrap(label.into(), ds::body(ds::weight::MEDIUM), Color32::WHITE).size().x + 4.0 + 14.0 + 8.0
-}
-
-/// web data-header-pane-chip: h-8 rounded-lg bg-accent pl-2.5 pr-0.5, the name (14/500, at most 160 wide) and an
-/// icon-xs × (24, hover bg-background). Whether the × was clicked.
-fn pane_chip(ui: &mut egui::Ui, label: &str, hits: &mut Hits, p: &Palette) -> bool {
-    let c = ds::colors(ui.ctx());
-    let mut job = egui::text::LayoutJob::simple_singleline(label.to_string(), ds::body(ds::weight::MEDIUM), p.foreground);
-    job.wrap = egui::text::TextWrapping::truncate_at_width(160.0);
-    let g = ui.fonts_mut(|f| f.layout_job(job));
-    let w = 10.0 + g.size().x + 4.0 + 24.0 + 2.0;
-    let (rect, _) = ui.allocate_exact_size(vec2(w, 32.0), Sense::hover());
-    ui.painter().rect_filled(rect, radius::LG, c.accent);
-    ui.painter().galley(pos2(rect.left() + 10.0, rect.center().y - g.size().y / 2.0), g, p.foreground);
-    let x = egui::Rect::from_min_size(pos2(rect.right() - 26.0, rect.center().y - 12.0), Vec2::splat(24.0));
-    let close = ui.interact(x, ui.id().with(("pane_chip", label)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-    if close.hovered() {
-        ui.painter().rect_filled(x, radius::MD, c.background);
-    }
-    icons::paint(ui.painter(), x, Icon::X, 14.0, if close.hovered() { p.foreground } else { p.muted_fg });
-    let close = close.ds_tooltip(i18n::tr("Fechar {pane}").replace("{pane}", label));
-    hits.insert("pane_chip".into(), rect);
-    hits.insert("pane_chip_close".into(), x);
-    close.clicked()
 }
 
 /// A pin's tile in the sidebar (web PinnedItems `data-pin-icon`).
@@ -2830,6 +3249,167 @@ fn inbox_passes(r: &InboxLine, filter: &str) -> bool {
     }
 }
 
+/// The room inbox's chips (web inbox.ts `inboxChips`, Pamela 2026-12-16): "Pra você", "Todas" and "Done", always, in
+/// this order, with no count. An empty chip shows its empty state, so the bar keeps its shape from room to room.
+const INBOX_CHIPS: [(&str, &str); 3] = [("you", "Pra você"), ("all", "Todas"), ("done", "Done")];
+
+/// The chip a room opens on (web inbox.ts `inboxLanding`): the one you last picked, but "Todas" when "Pra você" has
+/// nothing.
+fn inbox_landing(picked: &'static str, n_you: usize) -> &'static str {
+    if picked == "you" && n_you == 0 { "all" } else { picked }
+}
+
+/// Which room's landing chip is decided and the chip you last picked (web InboxList `landed` / `picked`). One pick
+/// follows you from room to room, as before; there is no per-room memory of the chip.
+struct ChipLanding {
+    picked: &'static str,
+    room: String,
+}
+
+impl Default for ChipLanding {
+    fn default() -> Self {
+        ChipLanding { picked: "you", room: String::new() }
+    }
+}
+
+impl ChipLanding {
+    /// Once per room, when its threads are there (`loading` false): `filter` becomes `inbox_landing`. A later change in
+    /// the room does not move it, so "Pra você" shows its empty state after you close your last thread there.
+    fn land(&mut self, room: &str, loading: bool, n_you: usize, filter: &mut &'static str) {
+        if self.room == room {
+            return;
+        }
+        if loading {
+            *filter = self.picked;
+            return;
+        }
+        self.room = room.to_string();
+        *filter = inbox_landing(self.picked, n_you);
+    }
+
+    /// A chip (or the open-threads pill) picked in `room`.
+    fn pick(&mut self, room: &str, key: &'static str, filter: &mut &'static str) {
+        self.room = room.to_string();
+        self.picked = key;
+        *filter = key;
+    }
+}
+
+/// One face of the empty "Pra você" pill (web inbox.ts `InboxFace`): a person, an agent (its person and its name) or a
+/// bot.
+#[derive(Clone, Debug, PartialEq)]
+enum OpenFace {
+    Person(String),
+    Agent { email: String, name: String },
+    Bot { author: String, bot: api::Bot },
+}
+
+impl OpenFace {
+    fn of(m: &Message) -> OpenFace {
+        let email = person(&m.from).1;
+        if let Some(bot) = &m.bot {
+            OpenFace::Bot { author: email, bot: bot.clone() }
+        } else if m.by_agent {
+            OpenFace::Agent { email, name: m.from_agent.clone().unwrap_or_default() }
+        } else {
+            OpenFace::Person(email)
+        }
+    }
+}
+
+/// The empty "Pra você" pill (web inbox.ts `openThreads`): how many of the room's threads are open (not done: the rows
+/// "Todas" shows above "Done"), and the last `max` distinct people, agents and bots who posted in them, newest first.
+/// It reads only the loaded messages; an open thread with none loaded gives its row's face (its creator).
+fn open_threads(lines: &[InboxLine], messages: &[Message], max: usize) -> (usize, Vec<OpenFace>) {
+    let open: Vec<&InboxLine> = lines.iter().filter(|r| !r.done).collect();
+    let ids: HashSet<&str> = open.iter().map(|r| r.id.as_str()).collect();
+    let mut posts: Vec<&Message> = messages.iter().filter(|m| !m.deleted && m.epic_id.as_deref().is_some_and(|t| ids.contains(t))).collect();
+    posts.sort_by(|a, b| msg_ms(b).cmp(&msg_ms(a)).then(b.id.cmp(&a.id)));
+    let mut faces: Vec<OpenFace> = vec![];
+    let mut add = |f: OpenFace| {
+        if faces.len() < max && !faces.contains(&f) {
+            faces.push(f);
+        }
+    };
+    for m in &posts {
+        if !person(&m.from).1.is_empty() {
+            add(OpenFace::of(m));
+        }
+    }
+    let loaded: HashSet<&str> = posts.iter().filter_map(|m| m.epic_id.as_deref()).collect();
+    let mut rest: Vec<&&InboxLine> = open.iter().filter(|r| !loaded.contains(r.id.as_str()) && !r.face.is_empty()).collect();
+    rest.sort_by(|a, b| b.at.cmp(&a.at));
+    for r in rest {
+        add(OpenFace::Person(r.face.clone()));
+    }
+    (open.len(), faces)
+}
+
+/// "Nada esperando você" of the empty "Pra você" in English, as the web's copy.ts: "Nothing waiting on you". The same
+/// pt-BR key is the home Inbox's and the menu bar panel's "Nothing waiting for you" (i18n.rs), which stays theirs.
+fn nothing_waiting(en: bool) -> &'static str {
+    if en { "Nothing waiting on you" } else { "Nada esperando você" }
+}
+
+/// "N threads abertas" (web InboxList `openLabel`).
+fn open_threads_label(n: usize) -> String {
+    if n == 1 { i18n::tr("1 thread aberta").to_string() } else { i18n::trf("{n} threads abertas", &[("n", &n.to_string())]) }
+}
+
+/// The empty "Pra você" (web InboxList `data-inbox-empty="you"`, mock v3 "linha viva"), centred in `area`: "Nada
+/// esperando você" (13 px, muted, no icon) and, with open threads, a pill (h-7 rounded-full, pl 6 pr 10, gap 8, 12 px):
+/// up to three 18 px faces 5 apart, each ringed 2 in the pill's colour, and "N threads abertas". The pill rests on the
+/// row accent at 70% (frame 2's hover look is the default) and takes the full accent on hover; it takes the keyboard
+/// focus (Tab, then Enter or Space) with the ring. Returns the pill's rect and whether it was clicked (→ "Todas").
+fn for_you_empty(ui: &mut egui::Ui, area: egui::Rect, room: &str, count: usize, faces: &[OpenFace], p: &Palette) -> (Option<egui::Rect>, bool) {
+    let painter = ui.painter().clone();
+    let phrase = painter.layout_no_wrap(nothing_waiting(i18n::english()).to_string(), ds::font(13.0, ds::weight::REGULAR), p.muted_fg);
+    let line_h = 20.0;
+    let (pill_h, gap) = (28.0, 10.0);
+    let label = open_threads_label(count);
+    let text = painter.layout_no_wrap(label.clone(), ds::font(12.0, ds::weight::REGULAR), p.foreground);
+    let (face, step) = (18.0, 13.0);
+    let faces_w = if faces.is_empty() { 0.0 } else { face + step * (faces.len() - 1) as f32 + 8.0 };
+    let block_h = if count > 0 { line_h + gap + pill_h } else { line_h };
+    let top = area.center().y - block_h / 2.0;
+    painter.galley(pos2(area.center().x - phrase.size().x / 2.0, top + (line_h - phrase.size().y) / 2.0), phrase, p.muted_fg);
+    if count == 0 {
+        return (None, false);
+    }
+    let w = 6.0 + faces_w + text.size().x + 10.0;
+    let pill = egui::Rect::from_min_size(pos2(area.center().x - w / 2.0, top + line_h + gap), vec2(w, pill_h));
+    let resp = ui.interact(pill, egui::Id::new(("for_you_open_threads", room)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let aria = i18n::trf("Ver {label} em Todas", &[("label", &label)]);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &aria));
+    let t = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), 0.15);
+    let fill = theme::mix(p.sidebar, p.sidebar_accent, 0.7).lerp_to_gamma(p.sidebar_accent, t);
+    painter.rect_filled(pill, radius::FULL, fill);
+    if resp.has_focus() {
+        ds::elevation::focus_ring(&painter, pill, pill_h / 2.0, ds::colors(ui.ctx()).ring);
+    }
+    let mut x = pill.left() + 6.0;
+    for f in faces {
+        let r = egui::Rect::from_min_size(pos2(x, pill.center().y - face / 2.0), Vec2::splat(face));
+        painter.circle_filled(r.center(), face / 2.0 + 2.0, fill);
+        match f {
+            OpenFace::Person(email) => {
+                avatar::paint(ui.ctx(), &painter, r, email);
+            }
+            OpenFace::Agent { name, .. } => {
+                // AgentMark `tint`: its provider's mark on its colour, round at this size
+                let (glyph, bg, fg) = theme::agent_glyph(name, p);
+                painter.circle_filled(r.center(), face / 2.0, bg);
+                painter.text(r.center(), egui::Align2::CENTER_CENTER, glyph, FontId::proportional(face / 2.0), fg);
+            }
+            OpenFace::Bot { bot, .. } => paint_bot(ui, r, room, bot, p),
+        }
+        x += step;
+    }
+    let tx = pill.left() + 6.0 + faces_w;
+    painter.galley(ds::text_pos(tx, pill.center().y, &text), text, p.foreground);
+    (Some(pill), resp.clicked())
+}
+
 /// When you last sent in each of `room`'s threads, from the sends it has not echoed yet (the web's
 /// ComposerDrafts.sending): thread → ms.
 fn sending_at(outbox: &outbox::Outbox, room: &str) -> HashMap<String, i64> {
@@ -2843,7 +3423,7 @@ fn sending_at(outbox: &outbox::Outbox, room: &str) -> HashMap<String, i64> {
 }
 
 /// Whose face a thread's row shows: its owner, else whoever wrote first in it (the sidebar's thread rows and
-/// Conversas ativas, convos.rs).
+/// the pinned rooms' hover list, convos.rs).
 pub(crate) fn thread_face(room: &Room, e: &Epic) -> String {
     e.owner
         .as_deref()
@@ -2901,7 +3481,7 @@ fn inbox_lines(room: &Room, me: &str, handles: &[String], waiting: &std::collect
                 // forYou too, while the thread is unread)
                 mention: mentioned && is_unread,
                 unread: is_unread,
-                for_you: !done && (wrote || mentioned || agent_wrote || need),
+                for_you: !done && !room.dismissed(&e.id) && (wrote || mentioned || agent_wrote || need),
                 at: row_at(msgs.last().map(|m| msg_ms(m)), e.last, e.created, sending.get(&e.id).copied()),
                 unloaded: if last.is_some() { 0 } else { room.live.as_ref().and_then(|l| l.counts.get(&e.id).copied()).unwrap_or(0) },
                 needs_you: 0,
@@ -2920,10 +3500,9 @@ enum Signal {
     Need,
     /// An unread @ of you: the red "@" badge.
     Mention,
-    /// Unread: the red count badge.
+    /// Unread: the red count badge. Unread without a number (only an agent wrote) is no signal: the row's title is bold,
+    /// as the web (waits/badge.ts: a red number, bold, or nothing).
     Unread(u64),
-    /// Unread, no count (only an agent wrote): a red dot.
-    Dot,
 }
 
 /// A thread row's tasks under its time (Rafael, 2026-12-07: in place of the web's progress bar).
@@ -2971,6 +3550,27 @@ struct Item<'a> {
 
 /// A done thread's face in its inbox row (web InboxRow.svelte `opacity-45`).
 const DONE_FACE_OPACITY: f32 = 0.45;
+
+/// One of a sidebar's filter chips (web room-sidebar InboxList's tablist): a pill `h` high from `at`, its label at 13 px
+/// (Rafael's call: a step under the 14 px rows) with 8 either side (#212: three chips fit in 272 pt); the chosen one
+/// inverted (foreground fill), the others muted, accent on hover. The Inbox's "Pra você / DMs" (smart_inbox.rs
+/// `smart_tabs`) draws a room's "Pra você / Todas / Done" chip with it.
+pub(crate) fn filter_chip(ui: &mut egui::Ui, at: egui::Pos2, h: f32, label: &str, on: bool, id: egui::Id, p: &Palette) -> egui::Response {
+    let font = ds::font(13.0, ds::weight::REGULAR);
+    let w = ui.painter().layout_no_wrap(label.to_string(), font.clone(), p.foreground).size().x;
+    let cell = egui::Rect::from_min_size(at, vec2(w + 16.0, h));
+    let resp = ui.interact(cell, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let (fill, ink) = if on {
+        (p.foreground, p.background)
+    } else if resp.hovered() {
+        (p.accent, p.foreground)
+    } else {
+        (p.muted, p.foreground)
+    };
+    ui.painter().rect(cell, h / 2.0, fill, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+    ui.painter().text(cell.center(), egui::Align2::CENTER_CENTER, label, font, ink);
+    resp
+}
 
 /// InboxRow: `px-3 py-2.5 gap-2.5`, a 32 px face (`face` paints it), the title (14/20, 500; 600 when strong) and its
 /// time (12), the last line (14, muted, "Name:" and "✓✓ Você:" at 500 in the same muted ink, as WhatsApp), the signal at its end
@@ -3057,8 +3657,8 @@ fn inbox_item_at(ui: &mut egui::Ui, it: &Item, place: &str, priority: Option<(&s
     };
     match it.signal {
         Signal::None => {}
-        Signal::Need | Signal::Dot => {
-            ui.painter().circle_filled(pos2(pend - 4.0, cy), 4.0, if it.signal == Signal::Need { p.warning } else { p.destructive });
+        Signal::Need => {
+            ui.painter().circle_filled(pos2(pend - 4.0, cy), 4.0, p.warning);
             pend -= 14.0;
         }
         Signal::Mention => pend = badge(ui.painter(), pend, "@".into()),
@@ -3214,7 +3814,7 @@ fn row_check_rect(painter: &egui::Painter, row: egui::Rect, count: &Count) -> eg
 
 /// The one signal at the end of a thread's row: the red number (web InboxList `badge.count`, /api/me counts for the
 /// thread, 1 per conversation unread for you) first, as it is what the room's tile adds up; then what waits on you,
-/// an unread @, news. A done thread: none.
+/// an unread @. News that is not for you has no mark: its title is bold (`inbox_row`). A done thread: none.
 fn row_signal(e: &InboxLine) -> Signal {
     if e.done {
         Signal::None
@@ -3224,16 +3824,25 @@ fn row_signal(e: &InboxLine) -> Signal {
         Signal::Need
     } else if e.mention {
         Signal::Mention
-    } else if e.unread {
-        Signal::Dot
     } else {
         Signal::None
     }
 }
 
-/// A thread's row in the room's inbox. Its tooltip (the title) waits 400 ms. On hover its task count (or, without one,
+/// A room's or a DM's row by who wrote since you last looked (/api/me): the signal at its end and whether its title is
+/// bold. People: their new messages' red number. Only agents: bold, with no mark (web waits/badge.ts).
+fn news_signal(r: &RoomRef) -> (Signal, bool) {
+    match r.unread.as_deref() {
+        Some("human") => (Signal::Unread(r.new_messages.max(1)), true),
+        Some(_) => (Signal::None, true),
+        None => (Signal::None, false),
+    }
+}
+
+/// A thread's row in the room's inbox. Its tooltip (the title, then the keys of `digit`, its place among the first
+/// rows, which show on its face while the pointer is on it: digits.rs) waits 400 ms. On hover its task count (or, without one,
 /// that spot) gives way to ✓ (mark done) or, in Done, to reopen; a click there does not open the thread.
-fn inbox_row(ui: &mut egui::Ui, e: &InboxLine, selected: bool, hits: &mut HashMap<String, egui::Rect>, p: &Palette) -> (RowHit, egui::Response) {
+fn inbox_row(ui: &mut egui::Ui, e: &InboxLine, selected: bool, digit: Option<usize>, hits: &mut HashMap<String, egui::Rect>, p: &Palette) -> (RowHit, egui::Response) {
     let strong = e.unread && !selected;
     let count = row_count(e);
     let signal = row_signal(e);
@@ -3260,12 +3869,17 @@ fn inbox_row(ui: &mut egui::Ui, e: &InboxLine, selected: bool, hits: &mut HashMa
         avatar::paint(painter.ctx(), painter, r, &e.face);
     }, p);
     hits.entry("epic_row".into()).or_insert(resp.rect);
+    hits.insert(format!("epic_row_{}", e.id), resp.rect); // each row by its thread (probe steps: rclick:epic_row_<id>)
     let row = resp.rect;
     // the ✓ always in the count's place, under the time (the time stays): on the row's hover, in place of "3/7" (muted)
     // or of the green "7/7" (green); also on a thread without tasks. The green "7/7" takes the click at rest too. A
     // click marks the thread done (in Done: reopens it) and stays off the row.
     let complete = matches!(count, Count::Complete(_));
     let pointed = ui.rect_contains_pointer(row);
+    if let Some(n) = digit.filter(|_| pointed) {
+        let face = egui::Rect::from_min_size(row.min + vec2(12.0, 10.0), Vec2::splat(32.0));
+        hits.insert("epic_row_digit".into(), digits::paint_hint(ui.painter(), face, n, p));
+    }
     if let Some(action) = row_action(e).filter(|_| pointed || complete) {
         let b = row_check_rect(ui.painter(), row, &count);
         let br = ui
@@ -3284,7 +3898,11 @@ fn inbox_row(ui: &mut egui::Ui, e: &InboxLine, selected: bool, hits: &mut HashMa
             return (RowHit::Status(e.id.clone(), action), resp);
         }
     }
-    let resp = resp.ds_tip(Tip::new(&e.title).side(Side::Right, 6.0).max_width(256.0).delay(400));
+    let mut tip = Tip::new(&e.title).side(Side::Right, 6.0).max_width(256.0).delay(400);
+    if let Some(n) = digit {
+        tip = tip.note(digits::tip(n));
+    }
+    let resp = resp.ds_tip(tip);
     (if resp.clicked() { RowHit::Open(e.id.clone()) } else { RowHit::None }, resp)
 }
 
@@ -3315,31 +3933,20 @@ fn is_member(members: &[String], email: &str) -> bool {
 
 /// An agent's @name family from its model or client (read_room has no agent_name): "claude", "codex", …
 fn agent_base(via: &str) -> &'static str {
-    match theme::agent_glyph(via).0 {
+    match theme::agent_mark(via) {
         "◎" => "codex",
         "✦" => "gemini",
         "▲" => "cursor",
         "◉" => "copilot",
+        "▣" => "opencode",
         _ => "claude",
-    }
-}
-
-/// The time zone after a message's time, as the web's chatZone ("GMT-3").
-fn zone(t: &DateTime<Local>) -> String {
-    use chrono::Offset;
-    let secs = t.offset().fix().local_minus_utc();
-    let (h, m) = (secs / 3600, (secs.abs() % 3600) / 60);
-    match (secs, m) {
-        (0, _) => "GMT".into(),
-        (_, 0) => format!("GMT{h:+}"),
-        _ => format!("GMT{h:+}:{m:02}"),
     }
 }
 
 /// The agent's 40 px tile with the person it speaks for at its corner (20 px, ringed in the background colour).
 fn agent_tile(ui: &mut egui::Ui, via: &str, email: &str, p: &Palette) -> egui::Rect {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
-    let (glyph, bg, fg) = theme::agent_glyph(via);
+    let (glyph, bg, fg) = theme::agent_glyph(via, p);
     ui.painter().rect_filled(rect, radius::XL, bg);
     ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, glyph, FontId::proportional(18.0), fg);
     let c = rect.right_bottom() + vec2(-4.0, -4.0);
@@ -3385,11 +3992,17 @@ fn icon_button(ui: &mut egui::Ui, icon: Icon, p: &Palette, tip: &str) -> egui::R
     ui.add(ds::button::Button::icon(icon, tip).size(ds::button::Size::Icon).color(p.muted_fg).hover(p.accent, p.foreground))
 }
 
+/// The bars' IconButton (Rafael, msg 1530; web #1375): every control of the room's top bar and the panel's header is the
+/// default 32 px button, one variant and one ink (muted, `accent` with `foreground` on hover).
+fn bar_icon_button(ui: &mut egui::Ui, icon: Icon, p: &Palette, tip: &str) -> egui::Response {
+    ui.add(ds::button::Button::icon(icon, tip).size(ds::button::Size::Icon).color(p.muted_fg).hover(p.accent, p.foreground))
+}
+
 /// The top bar's ◧: the bar's IconButton (32, ghost), its glyph at 60 % of the muted ink until hovered (quiet chrome); the
 /// tooltip names what it does and its keys (⌘\).
 fn sidebar_toggle(ui: &mut egui::Ui, open: bool, p: &Palette) -> egui::Response {
     let label = i18n::tr(if open { "Fechar barra lateral" } else { "Abrir barra lateral" });
-    ui.add(ds::button::Button::icon(Icon::LayoutLeft, label).size(ds::button::Size::Icon).tip(Tip::new(label).keys(sidebar_keys())).color(p.muted_fg.gamma_multiply(0.6)).hover(p.accent, p.foreground))
+    ui.add(ds::button::Button::icon(Icon::LayoutLeft, label).size(ds::button::Size::Icon).tip(Tip::new(label).keys(sidebar_keys())).color(p.muted_fg).hover(p.accent, p.foreground))
 }
 
 /// A 24 px rounded-full chip (the web's ghost xs button): icon, semibold 12 px label, optional trailing chevron.
@@ -3433,14 +4046,20 @@ fn status_look(status: &str, p: &Palette) -> (Icon, Color32, Color32) {
 
 /// The thread's status pill (web room-sidebar/model.ts epicStatusLooks); a click opens the four states, each with its
 /// icon in its color (the web's status menu). "Feito" is one of them: no separate "Marcar feito" beside it.
-fn status_pill(ui: &mut egui::Ui, e: &Epic, hits: &mut Hits, p: &Palette) -> Option<TaskAct> {
+/// The room bar is narrow (web #1368: `@xl` on the bar, 36rem): its labelled controls show their icon alone.
+fn bar_compact(width: f32) -> bool {
+    width < 576.0
+}
+
+fn status_pill(ui: &mut egui::Ui, e: &Epic, compact: bool, hits: &mut Hits, p: &Palette) -> Option<TaskAct> {
     const STATES: [(&str, &str); 4] = [("todo", "A fazer"), ("doing", "Fazendo"), ("review", "Em revisão"), ("done", "Feito")];
     let current = if e.status == "dismissed" { "done" } else { e.status.as_str() };
     let label = i18n::tr(STATES.iter().find(|s| s.0 == current).map_or("A fazer", |s| s.1));
     let (icon, fg, bg) = status_look(current, p);
     // the tooltip names ⌘⇧E (thread_menu.rs), as the web's EpicActions
     let hint = if current == "done" { "Reabrir thread ({keys})" } else { "Marcar como feita ({keys})" };
-    let r = pill(ui, Some(icon), label, Some(Icon::ChevronDown), fg, bg, p).ds_tooltip(i18n::tr(hint).replace("{keys}", thread_menu::done_keys()));
+    let tip = i18n::tr(hint).replace("{keys}", thread_menu::done_keys());
+    let r = if compact { pill(ui, Some(icon), "", None, fg, bg, p).ds_tooltip(format!("{label} · {tip}")) } else { pill(ui, Some(icon), label, Some(Icon::ChevronDown), fg, bg, p).ds_tooltip(tip) };
     hits.insert("status_pill".into(), r.rect);
     let mut act = None;
     // EpicActions: align="end", w-52, the "Status" heading text-xs muted
@@ -3606,14 +4225,14 @@ impl eframe::App for App {
         }
         if cache_on() {
             eframe::set_value(storage, switcher::MRU_KEY, &self.switcher.mru);
-            eframe::set_value(storage, convos::KEY, &self.convos.recent);
-            eframe::set_value(storage, convos::SLOTS_KEY, &self.convos.slots);
             let mut views = self.room_views.clone();
             if let Some(r) = &self.room_id {
                 views.insert(r.clone(), match &self.view { View::Main => "main".into(), View::Epic(e) => e.clone() });
             }
             eframe::set_value(storage, ROOM_VIEWS_KEY, &views);
+            eframe::set_value(storage, recent::KEY, &self.places);
             eframe::set_value(storage, PROD_DISMISSED_KEY, &self.prod_dismissed);
+            storage.set_string(convos::PINS_CLOSED_KEY, if self.convos.closed { "1" } else { "0" }.into());
         }
         self.notify.save(storage);
     }
@@ -3642,7 +4261,6 @@ impl eframe::App for App {
             }
         }
         self.switcher_input(raw);
-        self.convos_touch();
         // DECO_TRAY_CLICK's `row` (tray_test): a click on the foot's update row
         if let Some(r) = self.hits.get("update_row").filter(|_| self.tray_row_click) {
             self.tray_row_click = false;
@@ -3763,8 +4381,8 @@ impl App {
         self.outbox = Default::default();
         (self.draft, self.acts.reply) = (String::new(), None);
         (self.switcher.mru, self.room_views, self.history) = Default::default();
-        self.convos.recent.clear();
-        self.convos.slots.clear();
+        self.places = Default::default(); // they keep titles
+        self.convos = Default::default();
     }
 
     /// The menu bar's "Sair da conta" (person.rs `Person::logout` ends the session and revokes it on the server): the
@@ -3848,6 +4466,7 @@ impl App {
         self.back_input(&ctx);
         self.hits.clear();
         parity::clear(&ctx);
+        self.note_place();
         self.nav_frame(&ctx);
         let p = palette(&ctx);
         apply_visuals(&ctx, &p);
@@ -3883,6 +4502,7 @@ impl App {
         }
         // Esc with a file (or the doc) expanded closes it before anything else drawn this frame sees the key
         self.esc_expanded(&ctx);
+        self.forward_frame(&ctx);
         self.rail(ui, &p);
         // The room is a rounded card on the chrome colour, 7 px from the top and 6 from the right and bottom (web).
         let full = ui.available_rect_before_wrap();
@@ -3897,7 +4517,7 @@ impl App {
         let app_full = self.nav.full && self.show_doc && self.nav.side.is_none() && self.app.is_some() && !self.nav.home;
         // ⌥⌘B (Ctrl+Alt+B): closes or opens the side pane, from anywhere in a room (web isPanelToggleKey)
         if !self.nav.home && ctx.memory(|m| m.top_modal_layer()).is_none() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::ALT, Key::B)) {
-            self.show_doc = !self.show_doc;
+            self.toggle_panel();
         }
         // ⌘\ (Ctrl+\): closes or opens the room sidebar, from anywhere in a room (a text field has no use for it)
         if !self.nav.home && ctx.memory(|m| m.top_modal_layer()).is_none() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Backslash)) {
@@ -3905,32 +4525,67 @@ impl App {
         }
         if !file_full && !app_full {
             self.sidebar(ui, &p);
-            self.top_bar(ui, &p);
         }
-        let mut rest = ui.available_rect_before_wrap();
+        // what is right of the sidebar: the room's top bar and chat on the left, the side panel's column on the right
+        let area = ui.available_rect_before_wrap();
         let mut handle = None;
         // a DM has no doc (web RoomHeader: no Doc or Pessoas there): its pane shows only what ⋮ opens (People left
         // open in a room doesn't follow you into a DM, whose bar has no button to close it)
         let dm_doc = (self.dm_peer().is_some() || self.open_group().is_some()) && matches!(self.nav.side, None | Some(panels::Side::People)) && self.app.is_none() && self.native.is_none();
-        if self.show_doc && !dm_doc {
-            // 260 ≤ doc ≤ room − sidebar − 320 of chat (web/features/room-layout/model.ts); until its edge is dragged
-            // the doc is half of what is right of the sidebar (chat and doc 50/50, dashboards and apps too).
+        let panel = (self.show_doc && !dm_doc) || self.launcher;
+        // the column slides open and shut (web #1370: 220 ms, ease-out; at once with reduced motion, and not on the
+        // first frame)
+        let slide = ctx.animate_bool_with_time_and_easing(egui::Id::new("column_slide"), panel, if ds::motion::reduce_motion() { 0.0 } else { 0.22 }, ds::motion::ease_out_cubic);
+        // the column's width: 260 ≤ doc ≤ room − sidebar − 320 of chat (web/features/room-layout/model.ts); until its
+        // edge is dragged the doc is half of what is right of the sidebar (chat and doc 50/50, dashboards and apps too).
+        let max = (area.width() - CHAT_MIN).max(DOC_MIN);
+        let mut col_w = 0.0;
+        if panel {
             if !self.doc_dragged {
-                self.doc_w = doc_default(rest.width());
+                self.doc_w = doc_default(area.width());
             }
-            let max = (rest.width() - CHAT_MIN).max(DOC_MIN);
-            // ⤢ (doc_edit.rs): the doc takes the room, the chat waits behind it
+            // ⤢ (the column header): the doc takes the room, the chat waits behind it
             // a file viewer or an app opened full screen (panels.rs `full`) too
             let full = self.nav.full && (matches!(self.nav.side, Some(panels::Side::File(_))) || (self.nav.side.is_none() && self.app.is_some()));
             if self.nav.full && !full {
                 self.nav.full = false; // what was full closed: the next viewer opens beside again
             }
-            let mut w = if (self.doc.expanded && self.nav.side.is_none()) || full { rest.width() } else { self.doc_w.clamp(DOC_MIN, max) };
-            if self.nav.side == Some(panels::Side::People) {
-                w = w.min(330.0); // a member list never needs more, whatever the doc was dragged to (web max-w-[330px])
+            col_w = if !self.launcher && ((self.doc.expanded && self.nav.side.is_none()) || full) { area.width() } else { self.doc_w.clamp(DOC_MIN, max) };
+            if self.nav.side == Some(panels::Side::People) && !self.launcher {
+                // a member list never needs more, whatever the doc was dragged to (web max-w-[330px]); the team's
+                // options at a wide column (people.rs TeamWide): a, the column snaps to 360 while Equipe is on screen
+                // (the doc's width comes back with the Doc chip); b, the column keeps its width and Equipe is a grid
+                col_w = match people::team_wide() {
+                    None => col_w.min(330.0),
+                    Some(people::TeamWide::Snap) => col_w.min(360.0),
+                    Some(people::TeamWide::Grid) => col_w,
+                };
             }
-            let mut doc = egui::Rect::from_min_max(egui::pos2(rest.max.x - w, rest.min.y), rest.max);
-            rest.max.x = doc.min.x;
+        }
+        // the open width, or the last one while it slides shut; what shows of it now
+        let full_w = if panel { col_w } else { self.col_last.min(max) };
+        if panel {
+            self.col_last = col_w;
+        }
+        let col_w = full_w * slide;
+        // The room's top bar ends at the column's left border (Rafael, Dec 2026: the panel is a full-height column)
+        let left = egui::Rect::from_min_max(area.min, pos2(area.max.x - col_w, area.max.y));
+        let mut rest = left;
+        if !file_full && !app_full && left.width() > 1.0 {
+            let mut bar_ui = ui.new_child(egui::UiBuilder::new().id_salt("room_bar").max_rect(left));
+            self.top_bar(&mut bar_ui, &p);
+            rest = bar_ui.available_rect_before_wrap();
+        }
+        if panel {
+            // while it slides, the column keeps its full width and is cut at the window's edge (clipped, not squeezed)
+            let mut doc = egui::Rect::from_min_size(pos2(area.max.x - col_w, area.min.y), vec2(full_w, area.height()));
+            let ui = &mut ui.new_child(egui::UiBuilder::new().id_salt("column_clip").max_rect(doc));
+            ui.set_clip_rect(doc.intersect(area));
+            // the column's own header (52, aligned with the room's top bar): chips, +, ⤢ and ◫; also over a file or an
+            // app in full screen, where its ⤢ is the way back (and Esc)
+            let head = egui::Rect::from_min_size(doc.min, vec2(doc.width(), 52.0));
+            self.column_header(ui, head, &p);
+            doc.min.y = head.max.y;
             // a file or an app expanded keeps the conversation's composer floating at its foot, centered (web paneFocus:
             // max-w-3xl): a card with a border and a shadow; the pane ends above it (a webview can't be drawn over)
             if (file_full || app_full) && (self.expired || !(self.no_access.is_some() && self.no_access == self.room_id)) {
@@ -3944,19 +4599,32 @@ impl App {
             }
             self.hits.insert("doc".into(), doc);
             let mut doc_ui = ui.new_child(egui::UiBuilder::new().id_salt("doc_ui").max_rect(doc));
-            doc_ui.set_clip_rect(doc);
-            if self.side_pane(&mut doc_ui, &p) {
+            doc_ui.set_clip_rect(doc.intersect(area));
+            if self.launcher {
+                self.app = None; // no tab: no app's webview over the launcher
+                self.column_launcher(&mut doc_ui, doc, &p);
+            } else if self.side_pane(&mut doc_ui, &p) {
                 self.app = None; // another pane took the right side: its webview would float over it
             } else {
                 self.doc_pane(&mut doc_ui, &p, frame);
             }
-            handle = Some((doc, max)).filter(|_| doc.min.x > rest.min.x);
-            // one hairline between the chat and the pane (web border-l)
-            if doc.min.x > rest.min.x {
-                ui.painter().vline(doc.min.x + 0.5, doc.y_range(), Stroke::new(1.0, p.border));
+            handle = (doc.min.x > area.min.x && slide >= 1.0 && !self.launcher).then_some((doc, max));
+            // one hairline between the chat and the column, the whole height (web border-l)
+            if doc.min.x > area.min.x {
+                ui.painter().vline(doc.min.x + 0.5, area.y_range(), Stroke::new(1.0, p.border));
             }
         } else {
             self.app = None; // hiding the doc pane closes its app (the webview would float over the chat)
+            if col_w > 0.5 {
+                // sliding shut: the column's empty frame, its hairline on the left
+                let gone = egui::Rect::from_min_max(pos2(area.max.x - col_w, area.min.y), area.max);
+                ui.painter().rect_filled(gone, 0.0, p.background);
+                ui.painter().vline(gone.min.x + 0.5, area.y_range(), Stroke::new(1.0, p.border));
+            }
+        }
+        // no pane open: the card of panes beside the chat (crossfades in as the column goes)
+        if !panel && !file_full && !app_full && self.room_in_view() && self.room_id.is_some() {
+            rest = self.side_card(ui, rest, &p);
         }
         // under the home (an Area over the room), the room's conversation is not drawn: the home's workspace draws
         // the same composer and messages for its item (one "composer", one message list on screen)
@@ -4070,7 +4738,7 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.window_title = title;
         }
-        let Some((room, thread, msg)) = self.notify.tick(ctx, here, self.live, self.waiting, &self.rooms) else { return };
+        let Some((room, thread, msg)) = self.notify.tick(ctx, here, self.live, self.waiting) else { return };
         self.reveal_room(ctx, &room, thread);
         // the banner's message: the list goes to it once it is drawn (looking in older pages when it isn't loaded)
         match msg {
@@ -4280,6 +4948,7 @@ impl App {
             p.want = Some(id.clone());
             self.card_link(&format!("#m{id}"));
         }
+        self.nav.was_inbox |= self.in_smart() && self.hits.contains_key("smart_tabs");
         let Some(p) = self.probe.as_mut() else { return };
         ctx.request_repaint();
         if self.room.is_none() && !home_ready {
@@ -4385,12 +5054,6 @@ impl App {
             "room_switcher" => {
                 let ok = p.want.is_some() && self.room_id == p.want && !self.switcher.active();
                 (ok, format!("opened {:?}, expected {:?} ({} rooms)", self.room_id, p.want, self.rooms.len()))
-            }
-            // the tabs count what the web's count (the bench passes the web's "foryou,mentions,tasks")
-            "home_inbox_counts" => {
-                let got = format!("{},{},{}", inbox_lists.foryou.len(), inbox_lists.mentions.len(), inbox_lists.tasks.len());
-                let want = std::env::var("DECO_PROBE_MSG").unwrap_or_default();
-                (got == want, format!("desktop {got}, web {want}"))
             }
             // ⌘[ / Esc with an item open: the briefing again, still at home
             "home_inbox_back" | "home_inbox_esc" => {
@@ -4635,13 +5298,13 @@ impl App {
                 window_drag(ui, egui::Rect::from_min_size(full.min, vec2(full.width(), 62.0 + lift)), "rail_drag");
                 // The web's motion runs on a clock; scripted runs (screenshots, probes) stay still, as the bench's web
                 // does (reduced motion).
-                let still = std::env::var_os("DECO_SCREENSHOT").is_some() || std::env::var_os("DECO_PROBE").is_some();
+                let still = ds::motion::reduce_motion();
                 let now = live_ui::now_ms();
                 let working = !still && self.rooms.iter().any(|r| r.busy_until > now);
                 let mut moving = self.spin.tick(working);
                 // the cube (RailCube.svelte): a 48 pt canvas around the 36 pt tile, the shader's own picture
                 let home_c = pos2(col, full.top() + lift + 42.0);
-                // Conversas ativas (convos.rs): tiles under the cube, in one block with it; 0 when off (DECO_ACTIVE_CONVOS=0)
+                // the rooms you starred (convos.rs): tiles under the cube, in one block with it; 0 when off (DECO_ACTIVE_CONVOS=0)
                 let below = self.rail_convos(ui, home_c, full.left(), p);
                 ui.painter().add(cube::callback(egui::Rect::from_center_size(home_c, Vec2::splat(48.0)), &self.spin, ui.visuals().dark_mode));
                 if self.waiting > 0 {
@@ -4829,7 +5492,8 @@ impl App {
                 // A DM or a group conversation: the sidebar is the home's (web Sidebar with a DM and appNavigation →
                 // DmNav; a group too, decocms/chat#1098: no thread list, no room bar), you at its foot.
                 let dm = self.room_id.clone().filter(|id| self.is_conversation(id));
-                // the Inbox room, a DM once the Inbox is known and a thread opened from Todas: Todas | DMs (smart_inbox.rs)
+                // the Inbox room, a DM once the Inbox is known and a thread opened from Pra você: Pra você | DMs (smart_inbox.rs,
+                // web SmartSidebar)
                 let smart = self.smart_sidebar_here();
                 if smart || dm.is_some() {
                     let id = dm.unwrap_or_default();
@@ -4860,9 +5524,10 @@ impl App {
                 // of yours), 🔗 "Copiar link da sala", ⚡ "Webhooks" (the browser's HooksDialog: none here)
                 let listed = self.rooms.iter().find(|x| x.room_id == room.room_id);
                 let starred = listed.map(|x| room_menu::is_favorite(x, self.room_menu.stars.get(&x.room_id).copied()));
-                let hooks = egui::Rect::from_center_size(pos2(r - 16.0, head.center().y), Vec2::splat(28.0));
-                let share = hooks.translate(vec2(-28.0, 0.0));
-                let star = share.translate(vec2(-28.0, 0.0));
+                // the default 32 px icon buttons, as the top bar's (Rafael, msg 1530)
+                let hooks = egui::Rect::from_center_size(pos2(r - 16.0, head.center().y), Vec2::splat(32.0));
+                let share = hooks.translate(vec2(-32.0, 0.0));
+                let star = share.translate(vec2(-32.0, 0.0));
                 let first = if starred.is_some() { star } else { share };
                 if room.title.is_empty() {
                     let c = skeleton::ink(ui.ctx(), p);
@@ -4890,7 +5555,7 @@ impl App {
                     self.hits.insert(id.into(), rect);
                     let b = b.ds_tip(Tip::new(i18n::tr(tip)));
                     if b.hovered() {
-                        ui.painter().rect_filled(rect, radius::SM, p.sidebar_accent);
+                        ui.painter().rect_filled(rect, radius::FULL, p.sidebar_accent);
                     }
                     icons::paint(ui.painter(), rect, glyph, 16.0, if b.hovered() { p.foreground } else { p.muted_fg });
                     if b.clicked() {
@@ -4909,7 +5574,7 @@ impl App {
                     self.hits.insert("room_favorite".into(), star);
                     let st = st.ds_tip(Tip::new(i18n::tr(tip)));
                     if st.hovered() {
-                        ui.painter().rect_filled(star, radius::SM, p.sidebar_accent);
+                        ui.painter().rect_filled(star, radius::FULL, p.sidebar_accent);
                     }
                     // text-warning when on (filled), muted otherwise
                     let ink = if on { p.warning } else if st.hovered() { p.foreground } else { p.muted_fg };
@@ -4935,22 +5600,15 @@ impl App {
                 let mut lines = inbox_lines(&room, &me, &handles, &waiting, &sending_at(&self.outbox, &room.room_id));
                 if let Some(counts) = self.thread_counts.get(&room.room_id) {
                     for l in lines.iter_mut() {
-                        l.needs_you = counts.get(&l.id).copied().unwrap_or(0);
+                        l.needs_you = counts.get(&l.id).copied().filter(|_| !room.dismissed(&l.id)).unwrap_or(0);
                     }
                 }
-                let (n_you, n_done) = (lines.iter().filter(|r| r.for_you).count(), lines.iter().filter(|r| r.done).count());
-                // inboxChips: "Pra você" and "Done" only with threads, "Todas" always; a chip gone hands over
-                let mut chips = vec![];
-                if n_you > 0 {
-                    chips.push(("you", i18n::tr("Pra você")));
-                }
-                chips.push(("all", i18n::tr("Todas")));
-                if n_done > 0 {
-                    chips.push(("done", i18n::tr("Done")));
-                }
-                if !loading && !chips.iter().any(|c| c.0 == self.filter) {
-                    self.filter = if n_you > 0 { "you" } else { "all" };
-                }
+                let n_you = lines.iter().filter(|r| r.for_you).count();
+                // inboxChips: the three, always (INBOX_CHIPS); the room lands on Todas when Pra você is empty
+                // (inbox_landing), once, when its threads are there
+                let chips: Vec<(&'static str, &'static str)> = INBOX_CHIPS.iter().map(|(k, l)| (*k, i18n::tr(l))).collect();
+                self.chip_landing.land(&room.room_id, loading, n_you, &mut self.filter);
+                let landed_on = self.filter;
                 let pins_id = egui::Id::new("inbox_pins_open");
                 let mut searching = self.inbox_search;
                 let mut pins_open = ui.ctx().data(|d| d.get_temp::<bool>(pins_id)).unwrap_or(false);
@@ -5004,13 +5662,14 @@ impl App {
                     }
                     self.convo_search_frame(ui.ctx());
                 } else {
-                    // the filter chips' labels at 13 px (Rafael's call: a step under the 14 px rows)
+                    // the filter chips' labels at 13 px (Rafael's call: a step under the 14 px rows), 8 either side: the
+                    // three chips always show now and fit beside 🔍 📌 (12 either side ran Done under the 🔍)
                     let font = ds::font(13.0, ds::weight::REGULAR);
                     let mut x = bl;
                     let mut row = egui::Rect::NOTHING;
                     for (key, label) in &chips {
                         let w = ui.painter().layout_no_wrap(label.to_string(), font.clone(), p.foreground).size().x;
-                        let cell = egui::Rect::from_min_size(pos2(x, bar_y), vec2(w + 24.0, bar_h));
+                        let cell = egui::Rect::from_min_size(pos2(x, bar_y), vec2(w + 16.0, bar_h));
                         x = cell.right() + 4.0;
                         row = row.union(cell);
                         let on = self.filter == *key;
@@ -5065,6 +5724,11 @@ impl App {
                     }
                 }
                 self.inbox_search = searching;
+                // a chip clicked above is your pick: the next rooms open on it too (ChipLanding)
+                if self.filter != landed_on {
+                    let key = self.filter;
+                    self.chip_landing.pick(&room.room_id, key, &mut self.filter);
+                }
                 ui.ctx().data_mut(|d| {
                     d.insert_temp(pins_id, pins_open);
                 });
@@ -5234,21 +5898,33 @@ impl App {
                 } else {
                     rows.sort_by(|a, b| inbox_order(a, b));
                 }
+                // "Pra você" with nothing in it: the room's open threads and who posted in them last (open_threads)
+                let open_now = (rows.is_empty() && filter == "you" && !(searching && !query.is_empty())).then(|| open_threads(&lines, &room.messages, 3));
+                let mut to_all = false;
                 egui::ScrollArea::vertical().id_salt("epics").auto_shrink(false).show(&mut mid_ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    if rows.is_empty() {
+                    if let Some((count, faces)) = &open_now {
+                        // in the middle of the list's area, both ways
+                        let (b, _) = ui.allocate_exact_size(vec2(mid.width(), mid.height()), Sense::hover());
+                        let (pill, clicked) = for_you_empty(ui, b, &room.room_id, *count, faces, p);
+                        if let Some(pill) = pill {
+                            self.hits.insert("for_you_open_threads".into(), pill); // probes: the pill
+                        }
+                        to_all = clicked;
+                    } else if rows.is_empty() {
                         let (b, _) = ui.allocate_exact_size(vec2(mid.width(), 68.0), Sense::hover());
-                        let msg = if room.epics.is_empty() {
-                            "Nenhuma conversa ainda"
-                        } else if filter == "you" {
-                            "Nada pra você agora."
-                        } else {
-                            "Nenhuma thread aqui."
-                        };
+                        let msg = if room.epics.is_empty() { "Nenhuma conversa ainda" } else { "Nenhuma thread aqui." };
                         ui.painter().text(b.center(), egui::Align2::CENTER_CENTER, i18n::tr(msg), ds::body(ds::weight::REGULAR), p.muted_fg);
                     }
-                    for e in rows {
-                        let (hit, resp) = inbox_row(ui, e, open.as_deref() == Some(e.id.as_str()), &mut self.hits, p);
+                    // ⌘1…⌘8: these rows, in this order (digits.rs); the search's results are another list
+                    if !searching && self.sidebar_open && self.room_in_view() && !self.dialog_up(ui.ctx()) {
+                        if let Some(e) = ui.input_mut(|i| digits::take(i, rows.len().min(digits::ROWS))).and_then(|n| rows.get(n)) {
+                            self.go(View::Epic(e.id.clone()));
+                        }
+                    }
+                    for (n, e) in rows.into_iter().enumerate() {
+                        let digit = (!searching && n < digits::ROWS).then_some(n);
+                        let (hit, resp) = inbox_row(ui, e, open.as_deref() == Some(e.id.as_str()), digit, &mut self.hits, p);
                         match hit {
                             RowHit::None => {}
                             RowHit::Open(id) => self.go(View::Epic(id)),
@@ -5256,9 +5932,13 @@ impl App {
                         }
                         // a right click: the thread's menu at the pointer (web ThreadMenu)
                         let action = row_action(e);
-                        ds::menu::ContextMenu::new(&resp).kind(ds::menu::Kind::Dropdown).width(thread_menu::WIDTH).show(|m| self.thread_menu_items(m, &room.room_id, &e.id, action));
+                        ds::menu::ContextMenu::new(&resp).kind(ds::menu::Kind::Dropdown).width(thread_menu::WIDTH).show(|m| self.thread_menu_items(m, &room.room_id, &e.id, action, thread_actions::Via::Menu));
                     }
                 });
+                // the pill opens Todas, as a click on its chip
+                if to_all {
+                    self.chip_landing.pick(&room.room_id, "all", &mut self.filter);
+                }
             });
     }
 
@@ -5280,7 +5960,7 @@ impl App {
     /// what waits on you), "Você" (your own DM), "Conversas" and one InboxRow per DM you talked in, newest first: the
     /// face with its presence dot (online: brand, else subtle), the name, the time (shortAgo), the last line ("✓✓
     /// Você:", "claude:", or the other person's text alone) and one signal (@, waits on you, unread count). Bold while
-    /// it has a signal. A click opens that DM.
+    /// it has a signal or is unread. A click opens that DM.
     pub(crate) fn dm_nav(&mut self, ui: &mut egui::Ui, area: egui::Rect, current: Option<&str>, p: &Palette) {
         let head = egui::Rect::from_min_max(area.min, pos2(area.right(), area.top() + 52.0));
         let list = egui::Rect::from_min_max(pos2(area.left(), head.bottom() + 12.0), area.max);
@@ -5308,7 +5988,9 @@ impl App {
     }
 
     /// DmNav's list in `list`: the Caixa de entrada row (`inbox_row`; not in the Inbox's sidebar, where the cube is
-    /// the Inbox), "Você", then the conversations.
+    /// the Inbox), "Você", then the conversations. In the Inbox's DMs tab (no `inbox_row`) it is the Pra você list's
+    /// pattern instead (Pamela, Dec 2026): one list of the same rows, newest first, "Você" among them by its time, no
+    /// "Conversas" header (smart_inbox.rs `dm_tab`).
     pub(crate) fn dm_nav_in(&mut self, ui: &mut egui::Ui, list: egui::Rect, current: Option<&str>, inbox_row: bool, p: &Palette) {
         let ptr = egui::CursorIcon::PointingHand;
         let mut lui = ui.new_child(egui::UiBuilder::new().id_salt("dm_nav").max_rect(list));
@@ -5362,18 +6044,13 @@ impl App {
                 // Nada: not even its waits' @ (mute.rs)
                 let waits_here: Vec<&api::Wait> = waits.iter().filter(|w| w.book_id == id && level.alerts_for_you()).collect();
                 let here = current == Some(id);
-                let signal = if waits_here.iter().any(|w| w.r#ref.starts_with('m')) {
-                    Signal::Mention
+                let (signal, strong) = if waits_here.iter().any(|w| w.r#ref.starts_with('m')) {
+                    (Signal::Mention, true)
                 } else if !waits_here.is_empty() {
-                    Signal::Need
-                } else if here {
-                    Signal::None
+                    (Signal::Need, true)
                 } else {
-                    match r.and_then(|r| r.unread.as_deref()) {
-                        Some("human") => Signal::Unread(r.map_or(1, |r| r.new_messages.max(1))),
-                        Some(_) => Signal::Dot,
-                        None => Signal::None,
-                    }
+                    // the open one is being read
+                    r.filter(|_| !here).map_or((Signal::None, false), news_signal)
                 };
                 let who = r.filter(|r| !r.last_text.is_empty()).map(|r| {
                     if r.last_agent {
@@ -5392,7 +6069,7 @@ impl App {
                 let it = Item {
                     title,
                     time,
-                    strong: signal != Signal::None,
+                    strong,
                     muted: level.quiet(),
                     done: false,
                     preview: r.filter(|r| !r.last_text.is_empty()).map(|r| (who.as_ref().and_then(|w| w.as_ref()), r.last_text.as_str())),
@@ -5418,7 +6095,10 @@ impl App {
                 // names and photos can be anyone's (Gui #7256): the row tells whose email it is
                 if !is_self && title != email { resp.ds_tip(Tip::new(title).meta(email).side(Side::Right, 6.0).max_width(256.0).delay(400)) } else { resp }
             };
-            if !own.is_empty() {
+            // the Inbox's DMs tab: "Você" goes into the one list by its time (below), not pinned over a header, also
+            // before you ever wrote there (no room yet: at the bottom, web DmNav `flat`, decocms/chat#1328)
+            let flat = !inbox_row;
+            if !own.is_empty() && !flat {
                 let resp = dm_row(ui, &own, i18n::tr("Você"), &me, own_ref.as_ref(), true, None);
                 if resp.clicked() {
                     open = Some(own.clone());
@@ -5428,18 +6108,23 @@ impl App {
                 }
             }
             // "Conversas": the DMs you talked in and your group conversations, newest first (groups.rs)
-            let mut convos = groups::conversations(&dms, &groups);
-            if !inbox_row {
+            let talked = if flat { smart_inbox::dm_tab(&dms, &own, own_ref.as_ref(), &me) } else { dms.clone() };
+            let mut convos = groups::conversations(&talked, &groups);
+            if flat {
+                // the DMs tab keeps the open row in its place (smart_inbox.rs `hold_dm`)
                 smart_inbox::hold_dm(&mut convos, |c| c.room().room_id.clone(), current, &mut self.smart.dm_hold);
             }
-            if !convos.is_empty() {
+            if !convos.is_empty() && !flat {
                 // SectionHeader (mt-3, h-7, pl-2 inside the list's inset): "Conversas"
                 let (h, _) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
                 ui.painter().text(pos2(h.left() + 16.0, h.bottom() - 14.0), egui::Align2::LEFT_CENTER, i18n::tr("Conversas"), ds::body(ds::weight::MEDIUM), p.muted_fg);
             }
             for (index, c) in convos.into_iter().enumerate() {
+                let own_dm = matches!(c, groups::Convo::Dm(r, _) if r.room_id == own);
+                // "Você" with no room yet (never written in): a row to open it, no room behind it for a menu
+                let unborn = own_dm && own_ref.is_none();
                 let (r, resp, dm) = match c {
-                    groups::Convo::Dm(r, email) => (r, dm_row(ui, &r.room_id, &r.title, email, Some(r), false, None), true),
+                    groups::Convo::Dm(r, email) => (r, dm_row(ui, &r.room_id, &r.title, email, (!unborn).then_some(r), own_dm, None), true),
                     groups::Convo::Group(g) => {
                         let resp = dm_row(ui, &g.room.room_id, &g.title(), "", Some(&g.room), false, Some(g));
                         self.hits.insert(format!("dm_group:{}", g.room.room_id), resp.rect);
@@ -5454,10 +6139,12 @@ impl App {
                 }
                 // a group's menu is a room's (web RoomMenu: it is not a DM), without Mover (it is not on the rail)
                 let held = self.room_menu.held_menu(&r.room_id).then(|| resp.rect.center());
-                ds::menu::ContextMenu::new(&resp).kind(ds::menu::Kind::Dropdown).width(room_menu::WIDTH).held(held).show(|m| self.room_menu_items(m, r, dm, false, p));
+                if !unborn {
+                    ds::menu::ContextMenu::new(&resp).kind(ds::menu::Kind::Dropdown).width(room_menu::WIDTH).held(held).show(|m| self.room_menu_items(m, r, dm, own_dm, p));
+                }
             }
             // the DMs and groups you archived stay out of the list: one row says how many (web DmNav data-dm-archived:
-            // RoomRow faded, archive icon, the count at its end); the Archive is the web's, so it opens there
+            // RoomRow faded, archive icon, the count at its end); it opens the Archive (archived.rs)
             if archived > 0 {
                 ui.add_space(12.0);
                 let (cell, ar) = ui.allocate_exact_size(vec2(w, 36.0), Sense::click());
@@ -5473,7 +6160,7 @@ impl App {
             }
         });
         if archive {
-            let _ = open_url(&format!("{}/archived", jobs::origin()));
+            self.open_archived();
         }
         if inbox {
             self.go_home(true);
@@ -5527,7 +6214,7 @@ impl App {
         let lead = listening.first().copied().or_else(|| rows.iter().find(|r| r.on));
         match dot {
             Some(dot) => {
-                let (glyph, bg, fg) = theme::agent_glyph(lead.map_or("claude", |a| a.via.as_str()));
+                let (glyph, bg, fg) = theme::agent_glyph(lead.map_or("claude", |a| a.via.as_str()), p);
                 ui.painter().rect_filled(tile, radius::MD, bg);
                 ui.painter().text(tile.center(), egui::Align2::CENTER_CENTER, glyph, ds::body(ds::weight::REGULAR), fg);
                 let c = tile.right_bottom() - vec2(3.0, 3.0);
@@ -5606,6 +6293,19 @@ impl App {
         room.members.iter().filter_map(|m| m.split_whitespace().next()).find(|e| !e.eq_ignore_ascii_case(&me)).map(str::to_string).or(Some(me))
     }
 
+    /// The open room's name: the room's title, else the DM's, else the group's (the top bar; the full-screen crumb).
+    fn room_title(&self) -> String {
+        let group = if self.dm_peer().is_none() { self.open_group().cloned() } else { None };
+        self.room
+            .as_ref()
+            .filter(|r| Some(&r.room_id) == self.room_id.as_ref())
+            .map(|r| r.title.clone())
+            .filter(|t| !t.is_empty())
+            .or_else(|| self.dms.iter().find(|(r, _)| Some(&r.room_id) == self.room_id.as_ref()).map(|(r, _)| r.title.clone()))
+            .or_else(|| group.as_ref().map(|g| g.title()))
+            .unwrap_or_default()
+    }
+
     fn current_epic(&self) -> Option<&Epic> {
         let View::Epic(id) = &self.view else { return None };
         self.room.as_ref()?.epics.iter().find(|e| &e.id == id)
@@ -5615,134 +6315,417 @@ impl App {
     /// thread's face, 14/500, its status pill (Feito is in its menu); a room's main thread nothing, as the web), then at
     /// the end Doc and Pessoas as tab buttons (no tooltip: they show their text) and ⋮ "Mais opções". The room's
     /// search is in the sidebar's inbox (InboxList), not here.
+    /// A DM or a group whose panel has nothing to show (they have no Doc and no Equipe).
+    fn dm_without_pane(&self) -> bool {
+        (self.dm_peer().is_some() || self.open_group().is_some()) && matches!(self.nav.side, None | Some(panels::Side::People)) && self.app.is_none() && self.native.is_none()
+    }
+
+    fn in_conversation(&self) -> bool {
+        self.dm_peer().is_some() || self.open_group().is_some()
+    }
+
+    /// Which panes the side panel offers here.
+    fn pane_set(&self) -> PaneSet {
+        if self.in_conversation() {
+            PaneSet::Conversation
+        } else if self.in_smart() {
+            PaneSet::Inbox
+        } else {
+            PaneSet::Room
+        }
+    }
+
+    /// Where the side panel is now (web #1370's three states).
+    fn panel_state(&self) -> PanelState {
+        if self.launcher {
+            PanelState::Launcher
+        } else if self.show_doc && !self.dm_without_pane() {
+            PanelState::Open
+        } else {
+            PanelState::Closed
+        }
+    }
+
+    /// The top bar's panel button and ⌥⌘B: closes the panel (back to the card), or opens it on the tab it had, or
+    /// with no tab, on the colored launcher (web #1370).
+    fn toggle_panel(&mut self) {
+        let place = self.pane_set();
+        let tabs = self.pane_tabs.get(&place).cloned().unwrap_or_default();
+        match toggled(self.panel_state(), !tabs.is_empty()) {
+            PanelState::Closed => {
+                self.launcher = false;
+                self.show_doc = false;
+            }
+            PanelState::Launcher => {
+                self.launcher = true;
+                self.show_doc = false;
+            }
+            PanelState::Open => {
+                let on = Pane::of(&self.nav.side).filter(|p| tabs.contains(p));
+                match on {
+                    Some(_) if !self.dm_without_pane() => self.show_doc = true,
+                    _ => self.open_pane(on.unwrap_or(tabs[0])),
+                }
+            }
+        }
+    }
+
+    /// Opens a pane in the side panel (a card row, a tab, a + item).
+    fn open_pane(&mut self, pane: Pane) {
+        let conversation = self.in_conversation();
+        match pane {
+            Pane::Doc => {
+                if !conversation {
+                    self.resting_people = false;
+                }
+                self.app = None; // the Doc chip over an open app shows the doc (side None alone would keep the app)
+            }
+            Pane::People => {
+                if !conversation {
+                    self.resting_people = true;
+                }
+            }
+            Pane::Apps => self.nav.apps_for = None, // the web's loadFiles on each opening: the list read anew
+            Pane::Files | Pane::Reminders => {}
+        }
+        self.nav.side = pane.side();
+        self.show_doc = true;
+        self.launcher = false;
+    }
+
+    /// The doc's task count for its row and tab ("2/4").
+    fn doc_count(&self) -> Option<String> {
+        self.current_epic().filter(|e| !e.tasks.is_empty()).map(|e| format!("{}/{}", e.tasks.iter().filter(|t| t.done).count(), e.tasks.len()))
+    }
+
+    /// No pane open: a compact card on the right of the chat lists every pane under "Abrir nesta sala" ("Abrir nesta
+    /// conversa" in a DM or a group), icon and label,
+    /// all visible (Rafael's mockups, Dec 2026; "Obvious before clean": nothing behind a ⋯). A row opens its pane and
+    /// makes the chips that pane, then Equipe. Returns the chat's rect;
+    /// when the chat would get narrower than `CHAT_MIN` the card folds into the top bar's panel button.
+    fn side_card(&mut self, ui: &mut egui::Ui, rest: egui::Rect, p: &Palette) -> egui::Rect {
+        if rest.width() < CHAT_MIN + SIDE_CARD_W {
+            return rest;
+        }
+        let items = Pane::available(self.pane_set());
+        let count = self.doc_count();
+        // one pane per row, stacked, each with a small tinted tile (Valls, web SidePanelLauncher: h-10 rows, size-7 tiles
+        // with a 16 px icon)
+        const ROW: f32 = 40.0;
+        const TILE: f32 = 28.0;
+        const HEAD: f32 = 26.0;
+        let card = egui::Rect::from_min_size(pos2(rest.max.x - SIDE_CARD_W, rest.min.y + 12.0), vec2(SIDE_CARD_W - 12.0, 12.0 + HEAD + ROW * items.len() as f32));
+        ui.painter().rect(card, radius::LG, p.card, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+        // a small muted heading (the mockup's "Abrir nesta sala"; "Abrir nesta conversa" in a DM or a group)
+        ui.painter().text(pos2(card.left() + 14.0, card.top() + 6.0 + HEAD / 2.0), egui::Align2::LEFT_CENTER, i18n::tr(self.pane_set().heading()), ds::meta(), p.muted_fg);
+        self.hits.insert("side_card".into(), card);
+        let mut picked = None;
+        for (i, pane) in items.iter().enumerate() {
+            let row = egui::Rect::from_min_size(pos2(card.left() + 6.0, card.top() + 6.0 + HEAD + ROW * i as f32), vec2(card.width() - 12.0, ROW));
+            let r = ui.interact(row, ui.id().with(("side_card", pane.hit())), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            if r.hovered() {
+                ui.painter().rect_filled(row, radius::MD, p.accent);
+            }
+            if r.has_focus() {
+                ds::elevation::focus_ring(ui.painter(), row, radius::MD, ds::colors(ui.ctx()).ring);
+            }
+            let tint = pane.tint();
+            let tile = egui::Rect::from_min_size(pos2(row.left() + 6.0, row.center().y - TILE / 2.0), Vec2::splat(TILE));
+            ui.painter().rect_filled(tile, radius::MD, tint.gamma_multiply(0.15));
+            icons::paint(ui.painter(), egui::Rect::from_center_size(tile.center(), Vec2::splat(16.0)), pane.icon(), 16.0, tint);
+            ui.painter().text(pos2(tile.right() + 10.0, row.center().y), egui::Align2::LEFT_CENTER, pane.label(), ds::body(ds::weight::MEDIUM), p.foreground);
+            if let (Pane::Doc, Some(n)) = (pane, &count) {
+                ui.painter().text(pos2(row.right() - 8.0, row.center().y), egui::Align2::RIGHT_CENTER, n, ds::meta(), p.muted_fg);
+            }
+            self.hits.insert(pane.hit().into(), row);
+            if r.clicked() {
+                picked = Some(*pane);
+            }
+        }
+        if let Some(pane) = picked {
+            let place = self.pane_set();
+            self.pane_tabs.insert(place, opened_from_card(pane, place));
+            self.open_pane(pane);
+        }
+        egui::Rect::from_min_max(rest.min, pos2(rest.max.x - SIDE_CARD_W, rest.max.y))
+    }
+
+    /// The open panel with no tab (web SidePanelLauncher, #1370): the place's panes as colored buttons, two columns
+    /// centered in the column (one when two would cut their names), under the card's heading. A pick opens its pane as
+    /// the card's rows do.
+    fn column_launcher(&mut self, ui: &mut egui::Ui, area: egui::Rect, p: &Palette) {
+        let place = self.pane_set();
+        let items = Pane::available(place);
+        let count = self.doc_count();
+        // web: h-12 buttons, size-8 rounded-lg tiles with a 16 px icon, gap-2
+        const ROW: f32 = 48.0;
+        const TILE: f32 = 32.0;
+        const GAP: f32 = 8.0;
+        const HEAD: f32 = 28.0;
+        let label_w = items.iter().map(|i| ui.painter().layout_no_wrap(i.label().into(), ds::body(ds::weight::MEDIUM), Color32::WHITE).size().x).fold(0.0, f32::max);
+        let count_w = count.as_ref().map_or(0.0, |n| 8.0 + ui.painter().layout_no_wrap(n.clone(), ds::meta(), Color32::WHITE).size().x);
+        let cell_w = (8.0 + TILE + 12.0 + label_w + count_w + 12.0).max(160.0);
+        let cols = launcher_columns(area.width() - 48.0, cell_w, GAP);
+        let rows = items.len().div_ceil(cols);
+        let grid_w = cell_w * cols as f32 + GAP * (cols - 1) as f32;
+        let grid_h = HEAD + rows as f32 * ROW + rows.saturating_sub(1) as f32 * GAP;
+        let origin = pos2((area.center().x - grid_w / 2.0).max(area.left() + 24.0), (area.center().y - grid_h / 2.0).max(area.top() + 24.0));
+        self.hits.insert("side_panel_launcher".into(), egui::Rect::from_min_size(origin, vec2(grid_w, grid_h)));
+        ui.painter().text(pos2(origin.x + 4.0, origin.y + HEAD / 2.0 - 4.0), egui::Align2::LEFT_CENTER, i18n::tr(place.heading()), ds::meta(), p.muted_fg);
+        let mut picked = None;
+        for (i, pane) in items.iter().enumerate() {
+            let (r, c) = (i / cols, i % cols);
+            let cell = egui::Rect::from_min_size(pos2(origin.x + c as f32 * (cell_w + GAP), origin.y + HEAD + r as f32 * (ROW + GAP)), vec2(cell_w, ROW));
+            let resp = ui.interact(cell, ui.id().with(("column_launcher", pane.hit())), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            if resp.hovered() {
+                ui.painter().rect_filled(cell, radius::LG, p.accent);
+            }
+            if resp.has_focus() {
+                ds::elevation::focus_ring(ui.painter(), cell, radius::LG, ds::colors(ui.ctx()).ring);
+            }
+            let tint = pane.tint();
+            let tile = egui::Rect::from_min_size(pos2(cell.left() + 8.0, cell.center().y - TILE / 2.0), Vec2::splat(TILE));
+            ui.painter().rect_filled(tile, radius::LG, tint.gamma_multiply(0.15));
+            icons::paint(ui.painter(), egui::Rect::from_center_size(tile.center(), Vec2::splat(16.0)), pane.icon(), 16.0, tint);
+            ui.painter().text(pos2(tile.right() + 12.0, cell.center().y), egui::Align2::LEFT_CENTER, pane.label(), ds::body(ds::weight::MEDIUM), p.foreground);
+            if let (Pane::Doc, Some(n)) = (pane, &count) {
+                ui.painter().text(pos2(cell.right() - 12.0, cell.center().y), egui::Align2::RIGHT_CENTER, n, ds::meta(), p.muted_fg);
+            }
+            self.hits.insert(format!("launcher_{}", pane.hit()), cell);
+            if resp.clicked() {
+                picked = Some(*pane);
+            }
+        }
+        if let Some(pane) = picked {
+            self.pane_tabs.insert(place, opened_from_card(pane, place));
+            self.open_pane(pane);
+        }
+    }
+
+    /// The side panel column's header (Rafael, Dec 2026: the panel is a full-height column; 52 tall, aligned with
+    /// the room's top bar, a hairline under it): the open panes as chips on the left, `[Doc ×] [Equipe ×] [+]` (the one
+    /// on screen on accent, each closes with its ×; + adds a pane not open yet), and on the right ⤢ (the doc's expand:
+    /// the only one, the doc's own bar has none) and ◫ (closes the panel: the card comes back).
+    fn column_header(&mut self, ui: &mut egui::Ui, head: egui::Rect, p: &Palette) {
+        let place = self.pane_set();
+        // read once: ◫ below may close the launcher this frame, and its chips must not come from the resting pane
+        let launcher = self.launcher;
+        ui.painter().rect_filled(head, 0.0, p.background);
+        ui.painter().hline(head.x_range(), head.bottom() - 0.5, Stroke::new(1.0, p.border));
+        window_drag(ui, head, "column_drag");
+        self.hits.insert("column_header".into(), head);
+        let inner = egui::Rect::from_min_max(pos2(head.left() + 12.0, head.top()), pos2(head.right() - 13.0, head.bottom()));
+        // the right side first: ◫, then ⤢ (only for the doc; a file and an app have their own)
+        let mut right = ui.new_child(egui::UiBuilder::new().id_salt("column_right").max_rect(inner).layout(Layout::right_to_left(Align::Center)));
+        right.spacing_mut().item_spacing.x = 4.0;
+        let toggle = panel_toggle(&mut right, true, p);
+        self.hits.insert("doc_toggle".into(), toggle.rect);
+        if toggle.clicked() {
+            self.toggle_panel();
+        }
+        // ⤢: the doc's expand, a file's or an app's full screen (the one expand: their own bars have none)
+        let file_open = matches!(self.nav.side, Some(panels::Side::File(_)));
+        let app_open = self.nav.side.is_none() && (self.app.is_some() || self.native.is_some());
+        let doc_open = self.nav.side.is_none() && !app_open && !launcher;
+        let file_open = file_open && !launcher;
+        // the launcher has nothing to expand
+        if !launcher && (doc_open || file_open || (self.nav.side.is_none() && self.app.is_some())) {
+            let big = if doc_open { self.doc.expanded } else { self.nav.full };
+            let (icon, tip) = if big { (Icon::Shrink, i18n::tr("Sair da tela cheia")) } else { (Icon::Expand, i18n::tr("Expandir")) };
+            let e = bar_icon_button(&mut right, icon, p, tip);
+            let hit = if doc_open { "doc_expand" } else if file_open { "viewer_full" } else { "app_full" };
+            self.hits.insert(hit.into(), e.rect);
+            if e.clicked() {
+                if doc_open {
+                    self.doc.expanded = !self.doc.expanded;
+                } else {
+                    self.nav.full = !self.nav.full;
+                }
+            }
+        }
+        let used = inner.right() - right.min_rect().left();
+        let chips_rect = egui::Rect::from_min_max(inner.min, pos2(inner.right() - used - 8.0, inner.bottom()));
+        let mut ui = ui.new_child(egui::UiBuilder::new().id_salt("column_chips").max_rect(chips_rect).layout(Layout::left_to_right(Align::Center)));
+        ui.set_clip_rect(chips_rect.intersect(head));
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let ui = &mut ui;
+        // full screen: where the chat was first, as a breadcrumb (web SidePanelHeader `data-side-panel-back`, Valls):
+        // 💬 the thread's title (else the room's name), muted and cut, then ›, then the chips. A click (or Enter) leaves
+        // full screen, back to the chat; ⤡ and Esc still do too
+        let expanded = if doc_open { self.doc.expanded } else { (file_open || app_open) && self.nav.full };
+        if expanded {
+            let label = self.current_epic().map(|e| e.title.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| self.room_title());
+            let back = back_crumb(ui, &label, p);
+            self.hits.insert("column_back".into(), back.rect);
+            let (chevron, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+            icons::paint(ui.painter(), chevron, Icon::ChevronRight, 16.0, p.muted_fg);
+            if back.clicked() {
+                if doc_open {
+                    self.doc.expanded = false;
+                } else {
+                    self.nav.full = false;
+                }
+            }
+        }
+        // an app on screen (side None) is not the Doc: no chip shows as on screen for it
+        let on = if app_open || launcher { None } else { Pane::of(&self.nav.side) };
+        let tabs = self.pane_tabs.entry(place).or_default();
+        let chips = pane_chips(tabs, on, place);
+        tabs.clone_from(&chips);
+        let more = panel_more(&chips, place);
+        // what doesn't fit (the file's chip and + keep their room) goes to ⌄ at the row's end
+        let file_name = match &self.nav.side {
+            Some(panels::Side::File(f)) => Some(f["name"].as_str().unwrap_or("").to_string()),
+            _ => None,
+        };
+        // the file's chip keeps its × in a narrow column: its name gives way first (room for ⌄ and + kept)
+        let file_max = (ui.available_width() - 42.0 - 4.0 - if more.is_empty() { 0.0 } else { 36.0 } - if chips.is_empty() { 0.0 } else { 36.0 }).clamp(24.0, 140.0);
+        let fixed = file_name.as_deref().map_or(0.0, |n| chip_w(ui, n, file_max) + 4.0) + if more.is_empty() { 0.0 } else { 36.0 };
+        let natural: Vec<f32> = chips.iter().map(|c| chip_w(ui, c.label(), CHIP_LABEL_MAX)).collect();
+        let on_at = chips.iter().position(|c| Some(*c) == on);
+        // what goes to ⌄ is decided at the tabs' narrowest (web splitTabs), then the shown ones shrink to fit
+        let narrowest: Vec<f32> = natural.iter().enumerate().map(|(i, w)| if Some(i) == on_at { *w } else { w.min(CHIP_MIN) }).collect();
+        let mut room = ui.available_width() - fixed;
+        let (mut shown, mut hidden) = fit_chips(&narrowest, on_at, room);
+        if !hidden.is_empty() {
+            room -= 36.0;
+            (shown, hidden) = fit_chips(&narrowest, on_at, room);
+        }
+        let shown_natural: Vec<f32> = shown.iter().map(|&i| natural[i]).collect();
+        let squeezed = squeeze_chips(&shown_natural, shown.iter().position(|&i| Some(i) == on_at), room);
+        let mut picked = None;
+        let mut closed = None;
+        for (k, &i) in shown.iter().enumerate() {
+            let c = &chips[i];
+            let (body, x, rect) = open_chip(ui, c.hit(), c.label(), CHIP_LABEL_MAX, Some(squeezed[k]), on == Some(*c), p);
+            self.hits.insert(c.hit().into(), rect);
+            self.hits.insert(format!("{}_close", c.hit()), chip_x(rect));
+            if body {
+                picked = Some(*c);
+            }
+            if x {
+                closed = Some(i);
+            }
+        }
+        if !hidden.is_empty() {
+            let fold = bar_icon_button(ui, Icon::ChevronDown, p, i18n::tr("Mais abas"));
+            self.hits.insert("panel_more".into(), fold.rect);
+            ds::menu::Dropdown::new(&fold).width(200.0).show(|menu| {
+                for &i in &hidden {
+                    let c = chips[i];
+                    let r = menu.item(ds::menu::Item::new(c.label()).icon(c.icon()));
+                    self.hits.insert(format!("more_{}", c.hit()), r.rect);
+                    if r.clicked() {
+                        picked = Some(c);
+                    }
+                }
+            });
+        }
+        // a file open beside the chat is a chip too, on screen, its × closes it (back to the chip on its left)
+        let mut file_closed = false;
+        if let Some(name) = &file_name {
+            let (_, x, rect) = open_chip(ui, "file", name, file_max, None, true, p);
+            self.hits.insert("file_chip".into(), rect);
+            self.hits.insert("viewer_close".into(), chip_x(rect));
+            file_closed = x;
+        }
+        if !more.is_empty() {
+            let plus = bar_icon_button(ui, Icon::Plus, p, i18n::tr("Adicionar painel"));
+            self.hits.insert("panel_add".into(), plus.rect);
+            // DECO_PANEL_ADD=1 holds it open (screenshots)
+            let held = std::env::var("DECO_PANEL_ADD").is_ok_and(|v| v == "1");
+            ds::menu::Dropdown::new(&plus).width(200.0).open(held).show(|menu| {
+                for m in &more {
+                    let r = menu.item(ds::menu::Item::new(m.label()).icon(m.icon()));
+                    self.hits.insert(format!("add_{}", m.hit()), r.rect);
+                    if r.clicked() {
+                        picked = Some(*m);
+                    }
+                }
+            });
+        }
+        if file_closed {
+            self.nav.full = false;
+            match chips.last().copied() {
+                Some(t) => self.open_pane(t),
+                None => {
+                    // the file is gone too: the next ◫ must not bring it back; the panel shows the launcher
+                    self.nav.side = None;
+                    self.show_doc = false;
+                    self.launcher = true;
+                }
+            }
+        } else if let Some(i) = closed {
+            let mut view = chips.clone();
+            let after = close_chip(&mut view, i, on);
+            self.pane_tabs.insert(place, view.clone());
+            match after {
+                AfterClose::Keep => {}
+                AfterClose::Show(next) => self.open_pane(next),
+                AfterClose::Launcher => {
+                    // the launcher, centered in the column; a pick there opens its pane as the one tab
+                    self.show_doc = false;
+                    self.launcher = true;
+                    self.nav.side = resting_side(None, self.resting_people && !self.in_conversation());
+                }
+            }
+        } else if let Some(t) = picked {
+            let tabs = self.pane_tabs.entry(place).or_default();
+            if !tabs.contains(&t) {
+                tabs.push(t);
+            }
+            self.open_pane(t);
+        }
+    }
+
     fn top_bar(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let epic = self.current_epic().cloned();
+        // a click on the open thread's title renames it (web RoomBarTitle); the field closes without saving when the
+        // thread changes or can't be renamed any more
+        let me = self.me_email();
+        let renamable = epic.as_ref().is_some_and(|e| self.room.as_ref().is_some_and(|r| thread_actions::can_rename_thread(r, &e.id, &me)));
+        self.thread_acts.keep_edit(self.room.as_ref().map(|r| r.room_id.as_str()), epic.as_ref().map(|e| e.id.as_str()), renamable);
         let peer = self.dm_peer();
         // a group conversation (decocms/chat#1098): a DM's bar with its two faces and its title, no Doc, no Pessoas
         // (#1104), no "Ligar para" (a DM's)
         let group = if peer.is_none() { self.open_group().cloned() } else { None };
-        let room_title = self
-            .room
-            .as_ref()
-            .filter(|r| Some(&r.room_id) == self.room_id.as_ref())
-            .map(|r| r.title.clone())
-            .filter(|t| !t.is_empty())
-            .or_else(|| self.dms.iter().find(|(r, _)| Some(&r.room_id) == self.room_id.as_ref()).map(|(r, _)| r.title.clone()))
-            .or_else(|| group.as_ref().map(|g| g.title()))
-            .unwrap_or_default();
+        let room_title = self.room_title();
         let conversation = peer.is_some() || group.is_some();
         let mut act = None;
         egui::Panel::top("top")
             .exact_size(52.0)
-            .frame(Frame::new().fill(p.background).inner_margin(Margin { left: 20, right: 13, top: 0, bottom: 0 }))
+            .frame(Frame::new().fill(p.background).inner_margin(Margin { left: 13, right: 13, top: 0, bottom: 0 }))
             .show_separator_line(false)
             .show(ui, |ui| {
-                // the whole bar (the content sits where the web's does: 20 in, 13 from the card's right)
+                // the whole bar: 13 in on both sides, so ◧ and ◫ sit as far from their edges (Rafael, msg 1530)
                 let m = ui.max_rect();
-                let bar = egui::Rect::from_min_max(pos2(m.left() - 20.0, m.top()), pos2(m.right() + 13.0, m.bottom()));
+                let bar = egui::Rect::from_min_max(pos2(m.left() - 13.0, m.top()), pos2(m.right() + 13.0, m.bottom()));
                 // one hairline under it (web border-b); the card's outline is the other edges
                 ui.painter().hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0, p.border));
                 window_drag(ui, bar, "top_drag");
                 let browser = self.browser.state().filter(|s| s.open);
-                // The buttons (Doc, Pessoas, Arquivos, Apps, Lembretes; a DM or group has no Doc or Pessoas) fit what the bar
-                // leaves after the title's minimum and the fixed pieces, measured: all labelled, else all icons,
-                // else icons and a trailing ⋯ with the rest (fit_bar).
-                let count = epic.as_ref().filter(|e| !e.tasks.is_empty()).map(|e| format!("{}/{}", e.tasks.iter().filter(|t| t.done).count(), e.tasks.len()));
-                // a DM, a group and the Inbox (a room of one person, smart_inbox.rs) have no Equipe
-                let solo = conversation || self.in_smart();
-                let buttons: Vec<_> = bar_buttons().into_iter().filter(|b| !solo || b.0.as_ref().is_some_and(|s| *s != panels::Side::People)).collect();
-                let (shown, open) = (self.show_doc, self.nav.side.clone());
-                let on = |s: &Option<panels::Side>| shown && open == *s;
-                let widths: Vec<(f32, f32)> = buttons.iter().map(|(s, _, label, _)| (tab_width(ui, label, s.is_none().then(|| count.clone()).flatten()), 32.0)).collect();
-                let title = match (&epic, conversation) {
-                    (Some(e), _) => e.title.clone(),
-                    (None, true) => room_title.clone(),
-                    (None, false) => String::new(),
-                };
-                let title_w = ui.painter().layout_no_wrap(title, ds::body(ds::weight::MEDIUM), p.foreground).size().x;
-                // the left side's pieces around the title: back, face; status pill and link after it (a DM: its face)
-                let after_title = epic.as_ref().map_or(0.0, |e| 4.0 + status_pill_w(ui, e) + 4.0 + 32.0);
-                let left_min = match (&epic, conversation) {
-                    (Some(_), _) => 32.0 + 4.0 + 4.0 + 24.0 + 4.0 + 4.0 + title_w.min(TITLE_MIN) + after_title,
-                    (None, true) => 4.0 + 24.0 + 4.0 + 4.0 + title_w.min(TITLE_MIN),
-                    (None, false) => 0.0,
-                } + 8.0
-                    // the ◧ that closes or opens the sidebar, first in the bar
-                    + 32.0
-                    + 4.0;
+                // the title's pieces after it: the status pill and the link
+                let room_search = !conversation && self.room_id.is_some();
+                // a narrow bar (web #1368: under 36rem of the bar itself, a container query) keeps the thread's status
+                // as its icon alone, its name in the tooltip
+                let compact = bar_compact(bar.width());
+                let after_title = epic.as_ref().map_or(0.0, |e| 4.0 + status_pill_w(ui, e, compact) + 4.0 + 28.0) + if renamable { PENCIL_W } else { 0.0 } + if room_search { 8.0 + self.convo_search_w(ui.ctx()) } else { 0.0 };
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    // web data-header-pane-chip: the file open beside the chat (it has no button), its name and
-                    // a × that closes it
-                    let chip = match self.nav.side.as_ref().filter(|_| self.show_doc && !self.nav.home) {
-                        Some(panels::Side::File(f)) => Some(f["name"].as_str().unwrap_or("").to_string()),
-                        _ => None,
-                    };
-                    if let Some(label) = chip
-                        && pane_chip(ui, &label, &mut self.hits, p)
-                    {
-                        self.nav.side = None;
-                        self.nav.full = false;
+                    // The room side panel: while it is closed, ◫ at the bar's end opens it; while it is open, ◫, the
+                    // chips and + are in the column's own header (column_header), and this bar ends at its border.
+                    if self.panel_state() == PanelState::Closed {
+                        let toggle = panel_toggle(ui, false, p);
+                        self.hits.insert("doc_toggle".into(), toggle.rect);
+                        if toggle.clicked() {
+                            self.toggle_panel();
+                        }
                     }
-                    // the room's call: "Iniciar chamada" after the tabs, the green phone before them (CallControls)
+                    // the room's call: "Iniciar chamada", the green phone before it (CallControls)
                     let peer_name = peer.as_ref().map(|_| room_title.split_whitespace().next().unwrap_or("").to_string());
                     self.call_start_button(ui, peer_name.as_deref(), p);
-                    let fixed = left_min
-                        + browser.as_ref().filter(|_| !conversation).map_or(0.0, |_| tab_width(ui, i18n::tr("Browser"), None) + 4.0)
-                        + if conversation { self.convo_search_w(ui.ctx()) } else { 0.0 }
-                        + self.call_controls_w(ui);
-                    let fit = fit_bar(&widths, ui.available_width() - fixed, 32.0);
-                    let mut clicked = None;
-                    let more: Vec<_> = buttons.iter().zip(&fit).filter(|(_, f)| **f == Fit::More).map(|(b, _)| b).collect();
-                    if !more.is_empty() {
-                        let any_on = more.iter().any(|b| on(&b.0));
-                        let m = tab_button(ui, Icon::MoreH, "", None, any_on, p).ds_tooltip(i18n::tr("Mais opções"));
-                        self.hits.insert("bar_more".into(), m.rect);
-                        ds::menu::Dropdown::new(&m).align(ds::float::Align::End).width(200.0).show(|menu| {
-                            for (side, icon, label, hit) in &more {
-                                let r = menu.item(ds::menu::Item::new(*label).icon(*icon).current(on(side)));
-                                self.hits.insert((*hit).into(), r.rect);
-                                if r.clicked() {
-                                    clicked = Some(side.clone());
-                                }
-                            }
-                        });
-                    }
-                    for ((side, icon, label, hit), f) in buttons.iter().zip(&fit).rev().filter(|(_, f)| **f != Fit::More) {
-                        let labels = *f == Fit::Label;
-                        let n = if side.is_none() && labels { count.clone() } else { None };
-                        let b = tab_button(ui, *icon, if labels { label } else { "" }, n, on(side), p);
-                        self.hits.insert((*hit).into(), b.rect);
-                        let b = if labels { b } else { b.ds_tooltip(*label) };
-                        if b.clicked() {
-                            clicked = Some(side.clone());
-                        }
-                    }
-                    match clicked {
-                        // Doc: with another pane open it brings the doc back; otherwise it opens or closes the pane
-                        Some(None) => {
-                            if self.nav.side.take().is_none() || !self.show_doc {
-                                self.show_doc = !self.show_doc;
-                            }
-                            if !conversation {
-                                self.resting_people = false;
-                            }
-                        }
-                        Some(Some(side)) => {
-                            if side == panels::Side::People && !conversation {
-                                self.resting_people = true;
-                            }
-                            if side == panels::Side::Apps {
-                                self.nav.apps_for = None; // the web's loadFiles on each opening: the list read anew
-                            }
-                            let was = on(&Some(side.clone()));
-                            self.nav.side = if was { None } else { Some(side) };
-                            self.show_doc = true;
-                        }
-                        None => {}
-                    }
-                    // a DM's or a group's search, before the tabs (web RoomHeader: "a DM (no inbox) keeps it here, at
-                    // the bar's end"); a room's is in its sidebar inbox
+                    // a DM's or a group's search at the bar's end (web RoomHeader: "a DM (no inbox) keeps it here");
+                    // a room's is on the bar's left (below)
                     if conversation {
                         self.convo_search_field(ui, p);
                     }
@@ -5781,7 +6764,7 @@ impl App {
                         match &epic {
                             Some(e) => {
                                 let owner = person(e.owner.as_deref().unwrap_or("")).1;
-                                let back = icon_button(ui, Icon::ArrowLeft, p, i18n::tr("Voltar pra sala principal"));
+                                let back = bar_icon_button(ui, Icon::ArrowLeft, p, i18n::tr("Voltar pra sala principal"));
                                 self.hits.insert("thread_back".into(), back.rect);
                                 if back.clicked() {
                                     // always this room's main chat (back() is the browser's history: it went to the place
@@ -5791,19 +6774,43 @@ impl App {
                                 ui.add_space(4.0); // the h2's pl-1
                                 face(ui, &owner, 24.0);
                                 ui.add_space(4.0);
-                                let mut job = egui::text::LayoutJob::simple_singleline(e.title.clone(), ds::body(ds::weight::MEDIUM), p.foreground);
-                                job.wrap = egui::text::TextWrapping::truncate_at_width((ui.available_width() - after_title - 8.0).max(40.0));
-                                let g = ui.fonts_mut(|f| f.layout_job(job));
-                                let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
-                                ui.painter().galley(r.min, g, p.foreground);
-                                // a right click on the title: the thread's menu; a drag still moves the window
-                                let title = window_drag(ui, r, "thread_title");
-                                self.hits.insert("thread_title".into(), r);
-                                if let Some(room) = self.room_id.clone() {
-                                    ds::menu::ContextMenu::new(&title).kind(ds::menu::Kind::Dropdown).width(thread_menu::WIDTH).show(|m| self.thread_menu_items(m, &room, &e.id, epic_action(e)));
+                                let room_id = self.room_id.clone();
+                                let editing = self.thread_acts.editing.as_ref().is_some_and(|x| x.id == e.id);
+                                if editing {
+                                    self.thread_title_field(ui, (ui.available_width() - after_title - 8.0).max(40.0), p);
+                                } else {
+                                    let mut job = egui::text::LayoutJob::simple_singleline(e.title.clone(), ds::body(ds::weight::MEDIUM), p.foreground);
+                                    job.wrap = egui::text::TextWrapping::truncate_at_width((ui.available_width() - after_title - 8.0).max(40.0));
+                                    let g = ui.fonts_mut(|f| f.layout_job(job));
+                                    let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
+                                    // a right click on the title: the thread's menu; a drag still moves the window; a click
+                                    // (no drag) renames
+                                    let title = window_drag(ui, r, "thread_title");
+                                    self.hits.insert("thread_title".into(), r);
+                                    let pencil = renamable.then(|| ui.allocate_exact_size(vec2(PENCIL_W - 4.0, PENCIL_W - 4.0), Sense::click()));
+                                    let pencil_hot = pencil.as_ref().is_some_and(|(_, pr)| pr.hovered());
+                                    if renamable && (title.hovered() || pencil_hot) {
+                                        // hover: the title on `accent`, the pencil after it
+                                        ui.painter().rect_filled(r.expand2(vec2(4.0, 2.0)), radius::SM, p.accent);
+                                    }
+                                    ui.painter().galley(r.min, g, p.foreground);
+                                    let mut rename = renamable && title.clicked();
+                                    if let Some((pr, presp)) = pencil {
+                                        self.hits.insert("thread_title_edit".into(), pr);
+                                        if title.hovered() || pencil_hot {
+                                            icons::paint(ui.painter(), pr, Icon::Pencil, 14.0, if pencil_hot { p.foreground } else { p.muted_fg });
+                                        }
+                                        rename |= presp.on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(i18n::tr("Renomear thread")).clicked();
+                                    }
+                                    if rename && let Some(room) = room_id.as_deref() {
+                                        self.thread_acts.start_edit(room, &e.id, &e.title);
+                                    }
+                                    if let Some(room) = room_id.clone() {
+                                        ds::menu::ContextMenu::new(&title).kind(ds::menu::Kind::Dropdown).width(thread_menu::WIDTH).show(|m| self.thread_menu_items(m, &room, &e.id, epic_action(e), thread_actions::Via::Header));
+                                    }
                                 }
-                                act = status_pill(ui, e, &mut self.hits, p);
-                                let link = icon_button(ui, Icon::Link, p, i18n::tr("Copiar link da thread"));
+                                act = status_pill(ui, e, compact, &mut self.hits, p);
+                                let link = bar_icon_button(ui, Icon::Link, p, i18n::tr("Copiar link da thread"));
                                 self.hits.insert("thread_link".into(), link.rect);
                                 if link.clicked() {
                                     if let Some(room) = self.room_id.clone() {
@@ -5841,7 +6848,7 @@ impl App {
                                 let mut job = egui::text::LayoutJob::default();
                                 job.append("Inbox", 0.0, egui::TextFormat::simple(ds::body(ds::weight::MEDIUM), p.foreground));
                                 job.append(&format!(" · {}", i18n::tr("Só você e seus agents veem")), 0.0, egui::TextFormat::simple(ds::body(ds::weight::REGULAR), p.muted_fg));
-                                job.wrap = egui::text::TextWrapping::truncate_at_width(ui.available_width().max(40.0));
+                                job.wrap = egui::text::TextWrapping::truncate_at_width((ui.available_width() - after_title - 8.0).max(40.0));
                                 let g = ui.fonts_mut(|f| f.layout_job(job));
                                 let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
                                 ui.painter().galley(r.min, g, p.foreground);
@@ -5850,6 +6857,12 @@ impl App {
                             // a room's main thread: no name in the bar (web RoomHeader `mainNoName`: the room's name and
                             // actions are in the sidebar's top row)
                             None => {}
+                        }
+                        // a room's search on the bar's left (Rafael's mockups: "Buscar em <sala>"); the same field and
+                        // Search pane as a DM's (convo_search.rs)
+                        if room_search {
+                            ui.add_space(4.0);
+                            self.convo_search_field(ui, p);
                         }
                     });
                 });
@@ -5889,7 +6902,7 @@ impl App {
                 self.doc_bar(ui, p, &name, epic.as_ref().map(|e| e.id.as_str()), &raw);
                 if self.doc.decisions {
                     egui::ScrollArea::vertical().id_salt("doc_decisions").auto_shrink(false).show(ui, |ui| {
-                        Frame::new().inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| self.decisions_pane(ui, p));
+                        Frame::new().inner_margin(Margin::same(16)).show(ui, |ui| self.decisions_pane(ui, p));
                     });
                     return;
                 }
@@ -6189,13 +7202,7 @@ impl App {
                         ui.label(RichText::new(name).font(semibold(14.0)));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             close = ui.add(ds::button::Button::new(i18n::tr("Fechar")).variant(ds::button::Variant::Ghost).size(ds::button::Size::Sm)).clicked();
-                            // "Expandir" from its card: the app takes the room; this (or Esc) gives the chat back
-                            let (icon, tip) = if self.nav.full { (Icon::Shrink, i18n::tr("Sair da tela cheia")) } else { (Icon::Expand, i18n::tr("Expandir")) };
-                            let r = icon_button(ui, icon, p, tip);
-                            self.hits.insert("app_full".into(), r.rect);
-                            if r.clicked() {
-                                self.nav.full = !self.nav.full;
-                            }
+                            // its full screen is the side panel column's ⤢ (column_header), and Esc
                             // the app's link, for someone in the room (beside the chat and in full screen)
                             let app = self.app.as_ref().map(|a| (a.generation, a.bridge.conn.clone(), a.name.clone()));
                             if let (Some((g, conn, tool)), Some(room)) = (app, self.room_id.clone()) {
@@ -6331,7 +7338,23 @@ impl App {
                 }
             }
         }
-        let msgs: Vec<&Message> = room.messages.iter().filter(|m| m.epic_id.as_deref().unwrap_or("main") == view_epic).collect();
+        // your Claude's questions (asks.rs): the composer holds the open ones, a line says how the others ended
+        let asks = asks::thread(&room, &view_epic, live_ui::now_ms());
+        if let Some(line) = reveal.and_then(|id| asks.hidden.get(&id)) {
+            reveal = *line; // your answer: its question's line; one that waits: it is under the list
+            if line.is_none() {
+                (self.jump, self.to_bottom) = (None, true);
+            }
+        }
+        let msgs: Vec<&Message> = room.messages.iter().filter(|m| m.epic_id.as_deref().unwrap_or("main") == view_epic && !asks.hidden.contains_key(&m.id)).collect();
+        let files = thread_files::list(&room, &view_epic);
+        if !files.is_empty() {
+            let strip = Frame::new().fill(p.background).inner_margin(Margin::symmetric(16, 0));
+            let open = egui::Panel::top("thread_files").frame(strip).show_separator_line(false).resizable(false).show(ui, |ui| thread_files::show(ui, &files, p, &mut self.hits)).inner;
+            if let Some(f) = open {
+                if files::kind(&f) == files::Kind::Beside { self.view_file(&f, false) } else { self.open_viewer(&f) }
+            }
+        }
         // The list's ScrollArea spans the whole panel, its 24 px gutters a content margin, so the wheel scrolls it over
         // the gutters too and its bar sits at the panel's edge; the rows keep their place and width.
         egui::CentralPanel::default()
@@ -6393,17 +7416,22 @@ impl App {
                         // the rows the chat draws (notices folded, @vibe's routine lines hidden in them): what the origin
                         // card counts, what a jump lands on, where footers go
                         let day_of = |m: &Message| dayline::day_in(&m.at, &Local);
-                        let rows = notices::fold(&msgs, |a, b| day_of(a) == day_of(b));
+                        let rows = notices::fold(&msgs, |a, b| day_of(a) == day_of(b), notices::standalone(&room));
+                        // your unsent messages at the end of the thread (outbox.rs, web withOutbox), until the room's copy
+                        let unsent = self.unsent_rows(&room, &view_epic);
+                        // which rows mention you or wait on you, until you answer (rows.rs)
+                        let sending = unsent.iter().any(|(_, i)| i.status == outbox::Status::Sending);
+                        let reader = rows::Reader::new(&room, &view_epic, &self.me_email(), &self.waits, sending);
                         if let Some(e) = self.current_epic() {
                             let live_origins = room.live.iter().flat_map(|l| l.origins.iter());
                             let origin = e.from_message_id.and_then(|id| room.messages.iter().chain(live_origins).find(|m| m.id == id));
                             if let Some(o) = origin.cloned() {
                                 // its replies, all of them but @vibe's routine lines (hidden in the notices they fold under)
                                 let replies = rows.iter().map(|r| r.group.len()).sum();
-                                self.thread_origin(ui, &room, &o, replies, row_w, p);
+                                self.thread_origin(ui, &room, &o, reader.origin(&o), replies, row_w, p);
                             }
                         }
-                        if rows.is_empty() && (room.live.is_none() || live_ui::workers(&room, &view_epic).is_empty()) {
+                        if rows.is_empty() && unsent.is_empty() && (room.live.is_none() || live_ui::workers(&room, &view_epic).is_empty()) {
                             // an empty thread says what it is for (Chat.svelte data-chat-empty: p-6, centred, muted)
                             let text = match view_epic.as_str() {
                                 "main" => i18n::tr("Comece a conversa. Os agents ligados nesta sala leem e respondem; o seu age com o seu OK. Ex.: organiza o projeto em threads: site novo, aluguéis e domínio."),
@@ -6424,12 +7452,9 @@ impl App {
                         let seen_at = msgs.iter().rev().find(|m| !(m.by_agent && person(&m.from).1 == me)).map(|m| m.id);
                         // Live: every agent's acks and receipts (web messageFooters) instead of your own agent's face.
                         let footers = live_ui::footers(&room, &view_epic);
+                        let works = live_ui::works(&room, live_ui::now_ms());
                         // a jump's message: the row that holds it (a hidden notice's is the row it sits under)
                         let target = reveal.and_then(|id| rows.iter().position(|r| r.holds(id)));
-                        // your unsent messages at the end of the thread (outbox.rs, web withOutbox), until the room's copy
-                        let unsent = self.unsent_rows(&room, &view_epic);
-                        let marks = unanswered_rows(&msgs, &me, &self.waits, &room.room_id,
-                            unsent.iter().any(|(_, item)| item.status == outbox::Status::Sending));
                         // the rows that pop in (arrive.rs): yours by client_id, so the room's copy goes on from the unsent row
                         let row_key = |m: &Message| match &m.client_id {
                             Some(c) if !m.by_agent && person(&m.from).1 == me => format!("c:{c}"),
@@ -6443,25 +7468,17 @@ impl App {
                         let live_now = room.live.as_ref().is_some_and(|l| l.connected);
                         self.arrivals.see(&format!("{}:{view_epic}", room.room_id), &seen, live_now, !ds::motion::reduce_motion(), now);
                         let mut prev: Option<&Message> = None;
-                        // presence lines PRESENCE_RUN or more in a row: one line that opens on a click (its state in
-                        // egui's memory, per run); a folded run's other rows are not drawn
-                        let runs = notices::presence_runs(&rows, |a, b| day_of(a) == day_of(b));
                         let mut skip_to = 0;
                         for (i, row) in rows.iter().enumerate() {
                             if i < skip_to {
                                 continue;
                             }
                             let m = row.m();
-                            let run = runs.iter().find(|r| r.0 == i).map(|&(_, n)| {
-                                let id = egui::Id::new(("presence_run", &room.room_id, &view_epic, row.id()));
-                                let open = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
-                                (&rows[i..i + n], id, open)
-                            });
-                            // the rows this one stands for: a folded run's all, else its own
-                            let span = match run {
-                                Some((span, _, false)) => span,
-                                _ => &rows[i..=i],
-                            };
+                            // approved permissions of one agent in a row are one line too (web AskRun)
+                            let approved = |r: &notices::Row| asks.done.get(&r.m().id).is_some_and(asks::Done::approval) && day_of(r.m()) == day_of(m) && r.m().from == m.from && r.m().via == m.via;
+                            let approvals = rows[i..].iter().take_while(|r| approved(r)).count();
+                            // the rows this one stands for: an approvals run's all, else its own
+                            let span = if approvals > 1 { &rows[i..i + approvals] } else { &rows[i..=i] };
                             let holds = |id: i64| span.iter().any(|r| r.holds(id));
                             let day = day_of(row.group[0]);
                             let new_day = prev.is_none_or(|pm| day_of(pm) != day);
@@ -6485,9 +7502,11 @@ impl App {
                             if prev.is_none() {
                                 first = Some((m.id, top - start));
                             }
-                            let row_kind = if m.tag.as_deref() == Some("call") { RowKind::Call } else if notices::is_presence(m) { RowKind::Presence } else if notices::kind(m) != notices::Kind::Regular { RowKind::Notice } else { RowKind::Message };
+                            let row_kind = if asks.done.contains_key(&m.id) { RowKind::Ask } else if m.tag.as_deref() == Some("call") { RowKind::Call } else if row.system { RowKind::System } else if notices::is_presence(m) { RowKind::Presence } else if notices::kind(m) != notices::Kind::Regular { RowKind::Notice } else { RowKind::Message };
                             // the message the home's item cites (web [data-inbox-target]: bg-muted), under the row
                             let lit = ui.painter().add(egui::Shape::Noop);
+                            // right under another small centred line, none of the 12 px above one
+                            let after_small = prev.is_some_and(|pm| notices::is_presence(pm) || notices::is_system(pm));
                             // under a call's line or a notice: where a jump's highlight goes
                             let row_bg = ui.painter().add(egui::Shape::Noop);
                             let key = &keys[i];
@@ -6502,33 +7521,42 @@ impl App {
                                         ui.add_space(12.0);
                                         self.call_row(ui, &room, m, row_w, p);
                                         self.row_foot(ui, m.id, foot, Under::Media, row_w, p);
+                                    } else if row_kind == RowKind::Ask {
+                                        let run: Vec<&asks::Done> = span.iter().filter_map(|r| asks.done.get(&r.m().id)).collect();
+                                        self.ask_line(ui, m.id, &run, if new_day { ds::sp(3.0) } else { ds::sp(2.0) }, row_w, p);
+                                        self.row_foot(ui, m.id, foot, Under::Text, row_w, p);
                                     } else if row_kind == RowKind::Presence {
-                                        // who joined, whose agent started or stopped listening (web Chat.svelte
-                                        // `data-presence-line`): lines in a row sit together; no footer, as the web's
-                                        let above = if new_day { ds::sp(3.0) } else { notices::presence_above(prev.is_some_and(notices::is_presence)) };
-                                        ui.add_space(above);
-                                        if let Some((span, id, open)) = run {
-                                            let msgs: Vec<&Message> = span.iter().map(|r| r.m()).collect();
-                                            if self.presence_run_row(ui, &msgs, open, row_w, p) {
-                                                ui.data_mut(|d| d.insert_temp(id, !open));
+                                        // where a message moved to (web `data-presence-line`)
+                                        if !m.text.is_empty() {
+                                            ui.add_space(small_above(new_day, after_small));
+                                            if system_line::moved(ui, m, row_w, p, &mut self.hits) {
+                                                self.jump_to(m.reply_to.unwrap_or_default(), None);
                                             }
-                                            if open {
-                                                self.presence_row(ui, m, row_w, p);
-                                            }
-                                        } else {
-                                            self.presence_row(ui, m, row_w, p);
+                                        }
+                                    } else if row_kind == RowKind::System {
+                                        // who joined, whose agent listens, reminders, deploys (web SystemLine.svelte)
+                                        ui.add_space(small_above(new_day, after_small));
+                                        let ids: Vec<i64> = row.group.iter().map(|m| m.id).collect();
+                                        let line = system_line::Row { lines: &row.group, footer: live_ui::system_footer(&ids, &footers), works: &works, live: room.live.as_ref() };
+                                        system_line::show(ui, &line, row_w, p, &mut self.hits);
+                                        if row.group.len() == 1 {
+                                            // a line alone may have started a thread: its card under it
+                                            Frame::new().inner_margin(Margin::symmetric(12, 0)).show(ui, |ui| self.thread_cards(ui, &room, m.id, p));
                                         }
                                     } else if row_kind == RowKind::Notice {
                                         // a reminder, an issue or a deploy: one small line (web Message.svelte `compact`)
                                         ui.add_space(if new_day { ds::sp(3.0) } else { 0.0 });
-                                        self.notice_row(ui, row, notices::kind(m), row_w, p);
-                                        self.row_foot(ui, m.id, foot, Under::Text, row_w, p);
+                                        let lit = reader.lit(&room, m);
+                                        self.forward_shift(ui, m, row_w, |a, ui, w| {
+                                            a.notice_row(ui, row, notices::kind(m), lit, w, p);
+                                            a.row_foot(ui, m.id, foot, Under::Text, w, p);
+                                        });
                                     } else {
                                         // a call's line, a presence line or a notice ends a run: the next message starts a
                                         // group (web: only a regular message continues one)
-                                        let run = prev.is_some_and(|pm| continues(pm, m) && pm.tag.as_deref() != Some("call") && !notices::is_presence(pm) && notices::kind(pm) == notices::Kind::Regular);
+                                        let run = prev.is_some_and(|pm| continues(pm, m) && !asks.done.contains_key(&pm.id) && pm.tag.as_deref() != Some("call") && !notices::is_presence(pm) && notices::kind(pm) == notices::Kind::Regular);
                                         let lead = lead_of(new_day, run);
-                                        self.message_row(ui, &room, m, lead, foot, row_w, false, marks.get(&m.id).copied(), p);
+                                        self.forward_row(ui, &room, m, lead, foot, reader.lit(&room, m), row_w, p);
                                     }
                                 })
                                 .inner
@@ -6562,7 +7590,14 @@ impl App {
                         }
                         for (j, (m, item)) in unsent.iter().enumerate() {
                             let key = &keys[rows.len() + j];
-                            let lead = lead_of(false, prev.is_some_and(|pm| continues(pm, m)));
+                            // the day's line before the first one of today, as the room's copy will have it
+                            let day = day_of(m);
+                            let new_day = prev.is_none_or(|pm| day_of(pm) != day);
+                            if let (true, Some(d)) = (new_day, day) {
+                                day_rows.push((ui.cursor().top(), d));
+                                dividers.push(day_divider(ui, &dayline::divider_label(d, today, i18n::english()), p));
+                            }
+                            let lead = lead_of(new_day, prev.is_some_and(|pm| continues(pm, m) && !notices::is_system(pm)));
                             // Message.svelte: the row at 55 % while it goes (200 ms to and from), a failed one whole
                             let target = if item.status == outbox::Status::Sending { arrive::SENDING_OPACITY } else { 1.0 };
                             let fade = ds::motion::tween(ui.ctx(), egui::Id::new(("outgoing", key)), target, arrive::FADE_SECS, ds::motion::EASE_TW);
@@ -6570,7 +7605,7 @@ impl App {
                             let (_, h) = arrive::row(ui, t, full, |ui| {
                                 ui.scope(|ui| {
                                     ui.multiply_opacity(fade);
-                                    self.message_row(ui, &room, m, lead, Foot::None, row_w, false, None, p);
+                                    self.message_row(ui, &room, m, lead, Foot::None, rows::Lit::No, row_w, false, p);
                                 });
                                 self.unsent_status(ui, item, row_w, p);
                             });
@@ -6789,42 +7824,6 @@ impl App {
         });
     }
 
-    /// A presence line (web Chat.svelte `data-presence-line`): its text and its time, centred, px-3 py-1, at the message
-    /// body's size (14 px) in a paler muted (Rafael: the 12 px line read as small print, and too strong). An empty one
-    /// draws nothing.
-    fn presence_row(&mut self, ui: &mut egui::Ui, m: &Message, row_w: f32, p: &Palette) {
-        if m.text.is_empty() {
-            return;
-        }
-        let hhmm = local_time(&m.at).map(|t| t.format("%H:%M").to_string()).unwrap_or_default();
-        let fg = presence_fg(p);
-        let r = presence_line(ui, &m.text, &hhmm, None, row_w, fg, fg).rect;
-        self.hits.insert(format!("presence_line_{}", m.id), r);
-    }
-
-    /// A folded run of presence lines (notices::presence_runs): what happened and how many times, and the first and last
-    /// times ("Thales's ＠claude started listening 30 times · 04:40–15:50"). A click opens it, its lines under it, and
-    /// shuts it again ("ocultar" at its end while open). Returns whether it was clicked.
-    fn presence_run_row(&mut self, ui: &mut egui::Ui, run: &[&Message], open: bool, row_w: f32, p: &Palette) -> bool {
-        let hhmm = |m: Option<&&Message>| m.and_then(|m| local_time(&m.at)).map(|t| t.format("%H:%M").to_string()).unwrap_or_default();
-        let (from, to) = (hhmm(run.first()), hhmm(run.last()));
-        let mut text = notices::presence_run_text(run, i18n::english());
-        text.push_str(" · ");
-        text.push_str(&from);
-        if to != from {
-            text.push('–');
-            text.push_str(&to);
-        }
-        let end = if open { format!("· {}", i18n::tr("ocultar")) } else { String::new() };
-        let id = egui::Id::new(("presence_run", run[0].id));
-        let r = presence_line(ui, &text, &end, Some(id), row_w, presence_fg(p), p.muted_fg);
-        if r.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
-        self.hits.insert(format!("presence_run_{}", run[0].id), r.rect);
-        r.clicked()
-    }
-
     /// The footer under a notice's or a call's line (acks, receipts, "Visto por"), in the message body's column: its own
     /// 24 px line in the flow, faces alone too (decocms/chat#1036), right under a notice's text, 8 under a call's line.
     fn row_foot(&mut self, ui: &mut egui::Ui, key: i64, foot: Foot, under: Under, row_w: f32, p: &Palette) {
@@ -6848,10 +7847,10 @@ impl App {
         ui.allocate_exact_size(vec2(row_w, 24.0), Sense::hover());
     }
 
-    /// A reminder, an issue or a deploy banner as the web draws them (Message.svelte `compact`, Gui #6969): no avatar or
-    /// name, its icon where the avatar goes, one muted 14 px line (its time at 12) cut with an ellipsis; a click opens
-    /// what it says (`details`). A folded run says how many.
-    fn notice_row(&mut self, ui: &mut egui::Ui, row: &notices::Row, kind: notices::Kind, row_w: f32, p: &Palette) {
+    /// A person's reminder or an issue as the web draws them (Message.svelte `compact`, Gui #6969): no avatar or name, its
+    /// icon where the avatar goes, one muted 14 px line (its time at 12) cut with an ellipsis; a click opens what it says (`details`). A
+    /// folded run says how many.
+    fn notice_row(&mut self, ui: &mut egui::Ui, row: &notices::Row, kind: notices::Kind, lit: rows::Lit, row_w: f32, p: &Palette) {
         let m = row.m();
         let n = row.group.len();
         let key = (self.room_id.clone().unwrap_or_default(), row.id());
@@ -6864,22 +7863,6 @@ impl App {
                 let runs = if n > 1 { format!("{} · ", i18n::trf("rodou {n}×", &[("n", &n.to_string())])) } else { String::new() };
                 (name.unwrap_or_default(), format!("{}{head} · {runs}", if bold_gap(&m.text) { " " } else { "" }))
             }
-            notices::Kind::Deploy => {
-                let (title, changes) = notices::deploy_parts(m).unwrap_or_default();
-                let (name, email) = person(&m.from);
-                let mut rest = String::new();
-                let bold = if n > 1 {
-                    rest.push_str(&format!(" · {title}"));
-                    i18n::trf("{n} deploys", &[("n", &n.to_string())])
-                } else {
-                    title
-                };
-                if n == 1 && changes > 0 {
-                    rest.push_str(&format!(" · {}", if changes == 1 { i18n::tr("1 mudança").to_string() } else { i18n::trf("{n} mudanças", &[("n", &changes.to_string())]) }));
-                }
-                let author = if m.by_agent { mention::agent_of_person(&m.via.clone().unwrap_or_else(|| agent_base(m.from_agent.as_deref().unwrap_or("")).to_string()), &email, &name) } else { name };
-                (bold, format!("{rest} · {author} · "))
-            }
             _ => {
                 let (_, body) = notices::issue_parts(&m.text);
                 let bold = if n > 1 { i18n::trf("{n} issues dos agents", &[("n", &n.to_string())]) } else { i18n::tr("Issue de um agent").to_string() };
@@ -6889,7 +7872,6 @@ impl App {
         };
         let icon = match kind {
             notices::Kind::Reminder => icons::Icon::Bell,
-            notices::Kind::Deploy => icons::Icon::Rocket,
             _ => icons::Icon::AlertTriangle,
         };
         let hover_bg = ui.painter().add(egui::Shape::Noop);
@@ -6918,7 +7900,7 @@ impl App {
                     job.wrap = egui::text::TextWrapping::truncate_at_width(body_w);
                     let g = ui.fonts_mut(|f| f.layout_job(job));
                     ui.painter().galley(pos2(line.left(), line.center().y - g.size().y / 2.0), g, ink);
-                    self.hits.insert(format!("notice_{}", match kind { notices::Kind::Reminder => "reminder", notices::Kind::Deploy => "deploy", _ => "issue" }), line);
+                    self.hits.insert(format!("notice_{}", if kind == notices::Kind::Reminder { "reminder" } else { "issue" }), line);
                     if open {
                         match kind {
                             notices::Kind::Reminder => {
@@ -6929,13 +7911,6 @@ impl App {
                                 if n > 1 {
                                     let days: Vec<String> = row.group.iter().map(|g| when(g)).collect();
                                     ui.label(RichText::new(days.join(" · ")).size(12.0).color(p.muted_fg));
-                                }
-                            }
-                            notices::Kind::Deploy => {
-                                for b in row.group.iter().rev() {
-                                    if let Some(card) = &b.card {
-                                        self.card_ui(ui, b.id, card, native_app::CardCx { actionable: false, picked: None }, p);
-                                    }
                                 }
                             }
                             _ => {
@@ -6960,6 +7935,10 @@ impl App {
             });
         });
         let rect = Rect::from_min_max(pos2(ui.max_rect().left(), top), pos2(ui.max_rect().left() + row_w, ui.cursor().top()));
+        // one that waits on you (rows.rs): no bar's 2 px here, the line has its icon at the left
+        if let Some(c) = rows::lit_colors(lit, ds::colors(ui.ctx())) {
+            ui.painter().set(hover_bg, rows::lit_shape(rect, c));
+        }
         // the jump's highlight on this row (row_flash) wins over the hover's grey while it shows, as on a message
         let lit = self.flash.filter(|f| row.holds(f.id)).and_then(|f| f.level(Instant::now(), ds::motion::reduce_motion()));
         if ui.rect_contains_pointer(rect) && lit.is_none_or(|a| a < 0.05) {
@@ -7008,7 +7987,7 @@ impl App {
     /// `origin`: drawn inside the thread's origin card (no toolbar, no thread cards). `lead` sets the space above it;
     /// `foot` is what goes under it.
     #[allow(clippy::too_many_arguments)]
-    fn message_row(&mut self, ui: &mut egui::Ui, room: &Room, m: &Message, lead: Lead, foot: Foot, row_w: f32, origin: bool, attention: Option<Attention>, p: &Palette) {
+    fn message_row(&mut self, ui: &mut egui::Ui, room: &Room, m: &Message, lead: Lead, foot: Foot, lit: rows::Lit, row_w: f32, origin: bool, p: &Palette) {
         let cont = lead == Lead::Run;
         let (name, email) = person(&m.from);
         let via = m.from_agent.clone().unwrap_or_default();
@@ -7016,12 +7995,19 @@ impl App {
         let agent = m.by_agent;
         let time = local_time(&m.at);
         let hhmm = time.map(|t| t.format("%H:%M").to_string()).unwrap_or_default();
-        // the origin card keeps its own tighter top (its frame is the group's edge)
-        let (above, pad) = if origin { (4.0, 4.0) } else { lead_space(lead) };
+        let (above, mut pad) = lead_space(lead);
         ui.add_space(above);
-        if let Some(q) = &m.reply_quote {
-            // a click goes to the message it answers and highlights it (Message.svelte data-quote)
-            let quote = quote_line(ui, q, row_w, origin, p);
+        // under everything, the quote line too: the hover's grey, a jump's highlight, or the tint and the bar of a row
+        // that mentions you or waits on you (rows.rs)
+        let lit_top = ui.cursor().top();
+        let lit_bg = ui.painter().add(egui::Shape::Noop);
+        let lit = rows::lit_colors(lit, ds::colors(ui.ctx())).filter(|_| attention(ui, room, m.id, lit));
+        let bar = if lit.is_some() { rows::BAR } else { 0.0 };
+        if m.reply_to.is_some() || m.reply_quote.is_some() {
+            // a click goes to the message it answers and highlights it (Message.svelte data-quote). The row's top padding
+            // is over the quote, not between it and the name.
+            ui.add_space(std::mem::take(&mut pad));
+            let quote = quote_line(ui, room, m.reply_quote.as_ref(), bar, row_w, origin, p);
             self.hits.insert("quote_line".into(), quote.rect);
             if quote.clicked() && !origin {
                 if let Some(id) = m.reply_to {
@@ -7029,7 +8015,7 @@ impl App {
                 }
             }
         }
-        let body_w = row_w - 24.0 - 56.0;
+        let body_w = row_w - 24.0 - 56.0 - bar;
         // An agent's message opens its person's DM. Only a member's: with someone who left, /api/friends would send a
         // request instead (decocms/chat#878).
         let dm_with = !cont && !is_vibe && m.bot.is_none() && self.live && !self.nav.busy && is_member(&room.members, &email) && email != self.me_email();
@@ -7038,19 +8024,18 @@ impl App {
         let mut author = None;
         let mut copy = None;
         let mut photo = None;
-        let hover_bg = ui.painter().add(egui::Shape::Noop);
         let row = Frame::new()
-            .inner_margin(Margin { left: 12, right: 12, top: pad as i8, bottom: 0 })
+            .inner_margin(Margin { left: 12 + bar as i8, right: 12, top: pad as i8, bottom: 0 })
             .show(ui, |ui| {
                 // a block row as the web's (px-3, w-full): the hover tint and its hit area reach the toolbar's edge
-                ui.set_min_width(row_w - 24.0);
+                ui.set_min_width(row_w - 24.0 - bar);
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 16.0;
                     if cont {
                         ui.allocate_exact_size(vec2(40.0, 1.0), Sense::hover());
                     } else if is_vibe {
                         let (rect, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
-                        ui.painter().rect_filled(rect, radius::XL, theme::agent_glyph("gemini").1);
+                        ui.painter().rect_filled(rect, radius::XL, theme::agent_glyph("gemini", p).1);
                         ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "✦", FontId::proportional(18.0), Color32::WHITE);
                     } else {
                         let rect = if let Some(b) = &m.bot {
@@ -7082,7 +8067,7 @@ impl App {
                                     // its own name, not its creator's: a webhook is not a person's agent (messageAuthor)
                                     (m.via.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| i18n::tr("Webhook").to_string()), p.foreground)
                                 } else if agent {
-                                    let c = if theme::agent_glyph(&via).0 == "✻" { p.claude_name } else { p.foreground };
+                                    let c = theme::agent_name(&via, p);
                                     // live gives the agent's own name (claude-2, Claude Opus 5.5); read_room only its family
                                     let base = m.via.clone().unwrap_or_else(|| agent_base(&via).to_string());
                                     (format!("{base} de {name}"), c)
@@ -7108,13 +8093,8 @@ impl App {
                                 let r = ui.label(RichText::new(&hhmm).size(12.0).color(p.muted_fg));
                                 parity::mark(ui, "message.time", r.rect);
                                 if let Some(t) = time {
-                                    ui.add_space(-4.0);
-                                    let z = ui.label(RichText::new(zone(&t)).size(10.0).color(p.muted_fg));
-                                    parity::mark(ui, "message.time", r.rect.union(z.rect));
-                                    // the whole day and time (dayline.rs): "quarta, 9 de dezembro de 2026, 04:30"
-                                    let full = dayline::full_moment(&t, i18n::english());
-                                    r.ds_tooltip(full.clone());
-                                    z.ds_tooltip(full);
+                                    // the whole date and time (dayline.rs): "17/12/2026, 14:01:00"
+                                    r.ds_tooltip(dayline::date_time(&t, i18n::english()));
                                 }
                                 // "14:21 · via Decochat for iOS": where its author sent it from, when they showed it; an
                                 // agent named by its @name adds its model ("via Decochat CLI · Claude Opus 5.5")
@@ -7177,29 +8157,23 @@ impl App {
                         if !m.files.is_empty() {
                             under = Under::Media;
                             ui.add_space(ds::sp(2.0) - 4.0); // mt-2 (the body's 4 px spacing is in it)
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing = Vec2::splat(ds::sp(2.0)); // gap-2
-                                for f in &m.files {
-                                    self.message_file(ui, room, f, p);
-                                }
-                            });
+                            rows::files(ui, &m.files, |ui, f| self.message_file(ui, room, f, p));
                         }
-                        if self.view == View::Main && !origin {
-                            for e in room.epics.iter().filter(|e| e.from_message_id == Some(m.id)) {
-                                let card = thread_card(ui, room, e, p);
-                                self.hits.entry("thread_card".into()).or_insert(card.rect);
-                                if card.clicked() {
-                                    self.go(View::Epic(e.id.clone()));
-                                }
-                                under = Under::ThreadCard;
-                            }
+                        if !origin && self.thread_cards(ui, room, m.id, p) {
+                            under = Under::ThreadCard;
                         }
                         self.reaction_row(ui, m, foot, origin, under, body_w, p);
                     });
                 });
             });
         let r = row.response;
+        let lit_rect = egui::Rect::from_min_max(pos2(r.rect.left(), lit_top), r.rect.max);
+        if let Some(c) = lit {
+            self.hits.insert("message_lit".into(), lit_rect);
+            ui.painter().set(lit_bg, rows::lit_shape(lit_rect, c));
+        }
         self.hits.insert("message".into(), r.rect);
+        self.hits.insert("message_row".into(), lit_rect);
         parity::mark(ui, "message.row", r.rect); // web article[data-chat-message], the newest drawn
         if let Some(rect) = photo {
             self.hits.insert("author_photo".into(), rect);
@@ -7221,40 +8195,46 @@ impl App {
         let flash = self.flash.filter(|f| f.id == m.id && !origin).and_then(|f| f.level(Instant::now(), still));
         if let Some(a) = flash {
             let list = ui.clip_rect();
-            let row = egui::Rect::from_x_y_ranges(list.x_range(), r.rect.y_range());
-            ui.painter().set(hover_bg, flash_shape(row, a, ui.ctx()));
+            let row = egui::Rect::from_x_y_ranges(list.x_range(), lit_rect.y_range());
+            let tint = lit.map_or(egui::Shape::Noop, |c| rows::lit_shape(lit_rect, c));
+            ui.painter().set(lit_bg, egui::Shape::Vec(vec![tint, flash_shape(row, a, ui.ctx())]));
             if still { ui.ctx().request_repaint_after(jump::FLASH_HOLD) } else { ui.ctx().request_repaint() }
             self.hits.insert("flash".into(), row);
-        } else if let Some(mark) = attention {
-            let color = match mark { Attention::Wait => p.warning, Attention::Mention => p.purple_text };
-            ui.painter().set(hover_bg, egui::epaint::RectShape::filled(r.rect, 10.0, theme::mix(p.background, color, 0.12)));
         }
         // while its text is a box, the row looks hovered (the web's bg-accent/55), the mouse anywhere
         if self.editing(m.id) && !origin {
-            ui.painter().set(hover_bg, egui::epaint::RectShape::filled(r.rect, 10.0, theme::mix(p.background, p.accent, 0.55)));
+            ui.painter().set(lit_bg, egui::epaint::RectShape::filled(lit_rect, 10.0, theme::mix(p.background, p.accent, 0.55)));
         }
         // a popover, menu or card over the row (web: their own layer) takes the hover: no grey, no bar under it
         let under_float = pointer.and_then(|q| ui.ctx().layer_id_at(q)).is_some_and(|l| l.order >= egui::Order::Foreground);
-        let hovered = ui.rect_contains_pointer(r.rect) && !under_float;
+        let hovered = ui.rect_contains_pointer(lit_rect) && !under_float;
         // no toolbar before the room has the message (an unsent row's id is negative), as the web's
         // the bar only while the message's top is in the list's view: a tall message scrolled past its top shows none
         // (Rafael, Dec 2026: the bar went over the room's top bar, Doc / People). It keeps its place against the
-        // text: 34 px above a follow-up's line, 16 above a name.
-        let bar_at = actions::toolbar_place(r.rect, ui.clip_rect(), pos2(r.rect.left() + row_w - 12.0, r.rect.top() + pad + if cont { -34.0 } else { -16.0 }));
+        // text: 34 px above a follow-up's line, 12 above a group's row (16 above its name, or over its quote).
+        let bar_at = actions::toolbar_place(lit_rect, ui.clip_rect(), pos2(r.rect.left() + row_w - 12.0, lit_rect.top() + if cont { -34.0 } else { -12.0 }));
         if bar_at.is_none() {
             self.drop_toolbar_popups(m.id);
         }
-        if (hovered || in_bar || self.toolbar_held(m.id)) && !origin && !self.editing(m.id) && m.id > 0 {
+        if (hovered || in_bar || self.toolbar_held(m.id)) && !origin && !self.editing(m.id) && m.id > 0 && self.forward.selection.is_none() {
             // the jump's highlight wins over the hover's grey while it shows
             if flash.is_none_or(|a| a < 0.05) {
-                ui.painter().set(hover_bg, egui::epaint::RectShape::filled(r.rect, 10.0, theme::mix(p.background, p.accent, 0.55)));
+                let grey = theme::mix(p.background, p.accent, 0.55);
+                // the hover's grey takes the tint's place, under the quote too; the bar stays
+                ui.painter().set(lit_bg, match lit {
+                    Some((_, bar)) => rows::lit_shape(lit_rect, (grey, bar)),
+                    None => egui::Shape::rect_filled(lit_rect, 10.0, grey),
+                });
             }
             if cont {
                 let col = egui::Rect::from_min_size(r.rect.left_top() + vec2(0.0, pad), vec2(64.0, 24.0));
                 let at = ui.painter().text(col.center(), egui::Align2::CENTER_CENTER, &hhmm, FontId::proportional(12.0), p.muted_fg);
                 // a follow-up's time, shown on hover, has the whole date too (a hover-only sense: the row keeps its hover)
                 if let Some(t) = time {
-                    ui.interact(at.expand(2.0), egui::Id::new(("msg_time", m.id)), Sense::hover()).ds_tooltip(dayline::full_moment(&t, i18n::english()));
+                    ui.interact(at.expand(2.0), egui::Id::new(("msg_time", m.id)), Sense::hover()).ds_tooltip(match api::sent_via_text(m.sent_via.as_deref(), m.agent_model.as_deref()) {
+                        Some(app) => format!("{} · via {app}", dayline::date_time(&t, i18n::english())),
+                        None => dayline::date_time(&t, i18n::english()),
+                    });
                 }
             }
             if let Some(anchor) = bar_at {
@@ -7306,11 +8286,30 @@ impl App {
         }
     }
 
+    /// The cards of the threads started from message `id` (web ThreadCards.svelte), under it, in any thread. Whether there
+    /// was one.
+    fn thread_cards(&mut self, ui: &mut egui::Ui, room: &Room, id: i64, p: &Palette) -> bool {
+        let mut any = false;
+        for e in room.epics.iter().filter(|e| e.from_message_id == Some(id)) {
+            ui.add_space(ds::sp(2.0)); // mt-2
+            let card = thread_card(ui, room, e, p);
+            if ui.clip_rect().contains_rect(card.rect) {
+                self.hits.entry("thread_card".into()).or_insert(card.rect); // the first whole one on screen
+            }
+            if card.clicked() {
+                self.go(View::Epic(e.id.clone()));
+            }
+            any = true;
+        }
+        any
+    }
+
     /// A thread's first block (web Chat.svelte `data-chat-origin`): the message it came from in a card,
-    /// then "N respostas" and "ver na sala principal ↩".
-    fn thread_origin(&mut self, ui: &mut egui::Ui, room: &Room, m: &Message, replies: usize, row_w: f32, p: &Palette) {
+    /// then "N respostas" and "ver na sala principal ↩", or "ver em “thread” ↩" when it came from another thread.
+    fn thread_origin(&mut self, ui: &mut egui::Ui, room: &Room, m: &Message, lit: rows::Lit, replies: usize, row_w: f32, p: &Palette) {
         let mut back = false;
         let mut undo = false;
+        let (from, link) = rows::origin_link(room, m);
         let thread = match &self.view {
             View::Epic(e) => e.clone(),
             View::Main => String::new(),
@@ -7332,8 +8331,7 @@ impl App {
                     rect = b.rect;
                 });
             } else {
-                let n = if replies == 1 { i18n::tr("1 resposta").to_string() } else { i18n::trf("{n} respostas", &[("n", &replies.to_string())]) };
-                ui.label(RichText::new(&n).size(12.0).color(p.muted_fg));
+                ui.label(RichText::new(rows::replies(replies as u64)).size(12.0).color(p.muted_fg));
             }
         };
         Frame::new()
@@ -7343,7 +8341,7 @@ impl App {
             .outer_margin(Margin { left: 12, right: 12, top: 0, bottom: 0 })
             .show(ui, |ui| {
                 ui.set_width(row_w - 26.0);
-                self.message_row(ui, room, m, Lead::Group, Foot::None, row_w - 26.0, true, None, p);
+                self.message_row(ui, room, m, Lead::Group, Foot::None, lit, row_w - 26.0, true, p);
                 let (line, _) = ui.allocate_exact_size(vec2(row_w - 26.0, 1.0), Sense::hover());
                 ui.painter().rect_filled(line, 0.0, p.border);
                 Frame::new().inner_margin(Margin { left: 12, right: 12, top: 8, bottom: 8 }).show(ui, |ui| {
@@ -7353,24 +8351,25 @@ impl App {
                         status(ui, &mut undo);
                     }
                     ui.horizontal(|ui| {
-                        ui.set_min_height(32.0);
+                        ui.set_min_height(28.0);
                         if !wraps {
                             status(ui, &mut undo);
                         }
                         let layout = if wraps { Layout::left_to_right(Align::Center) } else { Layout::right_to_left(Align::Center) };
                         ui.with_layout(layout, |ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
-                            // a ghost Button sm, "ver na sala principal ↩" (Chat.svelte)
-                            let b = ui.add(ds::button::Button::new(format!("{} ↩", i18n::tr("ver na sala principal"))).variant(ds::button::Variant::Ghost).size(ds::button::Size::Sm));
+                            // a ghost Button sm, in the footer's muted colour (Chat.svelte)
+                            let b = ui.add(ds::button::Button::new(link).variant(ds::button::Variant::Ghost).size(ds::button::Size::Sm).color(p.muted_fg).hover(p.accent, p.foreground));
+                            parity::mark(ui, "origin.link", b.rect);
                             back = b.clicked();
                         });
                     });
                 });
             });
-        ui.add_space(4.0);
+        ui.add_space(16.0); // mb-4
         if back {
-            // to the message in the main room, highlighted (Chat.svelte: actions.navigate(origin.id, origin.thread))
-            self.go(View::Main);
+            // to the message where it is, highlighted (Chat.svelte: actions.navigate(origin.id, origin.thread))
+            self.go(view_of(from));
             self.jump_to(m.id, None);
         }
         if rect.is_positive() {
@@ -7716,84 +8715,42 @@ fn tasks_block(ui: &mut egui::Ui, e: &Epic, new_task: &mut String, acts: &mut ac
     act
 }
 
-/// The line over a reply (web Message.svelte `data-quote`): a spine from the avatar curling up, the quoted author's
-/// face, "@name" and the start of their text, in one 22 px line.
+/// The space above a small centred line (web `data-system-row`): mt-3, none right under another one. Under a day divider
+/// its my-3 collapses into the mt-3.
+fn small_above(new_day: bool, after_small: bool) -> f32 {
+    if after_small && !new_day { 0.0 } else { ds::sp(3.0) }
+}
+
+/// A row that starts waiting on you pulses for a moment (Message.svelte `attention`), when it comes and when its
+/// conversation opens. Always true: what it lights stays.
+fn attention(ui: &mut egui::Ui, room: &Room, id: i64, lit: rows::Lit) -> bool {
+    if lit == rows::Lit::Waiting && !ds::motion::reduce_motion() {
+        let key = egui::Id::new(("attention", &room.room_id, id));
+        let (now, pass) = (ui.input(|i| i.time), ui.ctx().cumulative_pass_nr());
+        // (since, the last pass it was drawn in): a pass without it is another conversation
+        let since = ui.data(|d| d.get_temp::<(f64, u64)>(key)).filter(|(_, last)| last + 1 >= pass).map_or(now, |s| s.0);
+        ui.data_mut(|d| d.insert_temp(key, (since, pass)));
+        let t = (now - since) as f32;
+        ui.multiply_opacity(rows::pulse(t));
+        if t < rows::ATTENTION {
+            ui.ctx().request_repaint();
+        }
+    }
+    true
+}
+
 /// The jump highlight at opacity `a` over the row `row` (the list's full width): the accent's tint, and its bar on the
 /// left edge, both at `a` (Discord's look). Light: the purple at 10 %, the bar #6a58d6; dark: 16 %, the bar #a595ff.
-/// A presence line's colour: the muted text at 80 %, a step paler than the chat's other muted lines.
-fn presence_fg(p: &Palette) -> Color32 {
-    p.muted_fg.gamma_multiply(0.8)
-}
-
-/// One centred presence line: `text` and then `end` (its time) 4 px after it, at the message body's 14 px, px-3 py-1.
-/// With an `id` its text is a button (`hover_fg` under the pointer); the response covers the text.
-fn presence_line(ui: &mut egui::Ui, text: &str, end: &str, id: Option<egui::Id>, row_w: f32, fg: Color32, hover_fg: Color32) -> egui::Response {
-    Frame::new()
-        .inner_margin(Margin::symmetric(12, 4))
-        .show(ui, |ui| {
-            ui.set_width(row_w - 24.0);
-            let mut job = egui::text::LayoutJob::default();
-            let style = egui::TextFormat { font_id: FontId::proportional(14.0), color: fg, line_height: Some(20.0), ..Default::default() };
-            job.append(text, 0.0, style.clone());
-            if !end.is_empty() {
-                job.append(end, 4.0, style);
-            }
-            job.wrap.max_width = ui.available_width();
-            job.halign = egui::Align::Center;
-            let g = ui.fonts_mut(|f| f.layout_job(job));
-            let (line, row) = ui.allocate_exact_size(vec2(ui.available_width(), g.size().y), Sense::hover());
-            let at = pos2(line.center().x, line.top());
-            // the text's own box (a centred galley's rect starts at -width/2)
-            let text_r = g.rect.translate(at.to_vec2());
-            let resp = match id {
-                Some(id) => ui.interact(text_r, id, Sense::click()),
-                None => row.with_new_rect(text_r),
-            };
-            let color = if id.is_some() && resp.hovered() { hover_fg } else { fg };
-            ui.painter().galley_with_override_text_color(at, g, color);
-            resp
-        })
-        .inner
-}
-
-/// What a row of the chat is: a call's line, a presence line, a notice (folded), or a message.
+/// What a row of the chat is: a call's line, a row of system lines, where a message moved to (a presence line with a
+/// reply), a notice (folded), how a question of your Claude ended, or a message.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RowKind {
     Call,
+    System,
     Presence,
     Notice,
+    Ask,
     Message,
-}
-
-#[derive(Debug, PartialEq, Eq, Clone, Copy)]
-enum Attention { Wait, Mention }
-
-/// The open thread's rows only, oldest first. An in-flight reply counts, a failed one does not.
-/// A person's own reaction is stored under the email, their agent's under a different key.
-fn unanswered_rows(msgs: &[&Message], me: &str, waits: &[api::Wait], book: &str, sending: bool) -> HashMap<i64, Attention> {
-    let mut marks = HashMap::new();
-    if sending || me.is_empty() { return marks; }
-    let pending: HashSet<i64> = waits.iter().filter(|w| w.book_id == book)
-        .filter_map(|w| w.r#ref.strip_prefix('m')?.parse().ok()).collect();
-    for m in msgs.iter().rev() {
-        if m.deleted || m.id <= 0 { continue; }
-        let (name, email) = split_from(&m.from);
-        let author = if email.is_empty() { name } else { email };
-        if author == me {
-            if !m.by_agent && m.bot.is_none() { break; }
-            continue;
-        }
-        if m.reactions.as_ref().is_some_and(|rx| rx.values().any(|v|
-            v.as_array().is_some_and(|people| people.iter().any(|who| who.as_str() == Some(me))))) {
-            continue;
-        }
-        if pending.contains(&m.id) {
-            marks.insert(m.id, Attention::Wait);
-        } else if md::mentions_reader(&m.text) {
-            marks.insert(m.id, Attention::Mention);
-        }
-    }
-    marks
 }
 
 fn flash_shape(row: egui::Rect, a: f32, ctx: &egui::Context) -> egui::Shape {
@@ -7807,18 +8764,21 @@ fn flash_shape(row: egui::Rect, a: f32, ctx: &egui::Context) -> egui::Shape {
     ])
 }
 
-/// `quiet`: inside a thread's origin card, where it goes nowhere (no hand, no hover).
-fn quote_line(ui: &mut egui::Ui, q: &serde_json::Value, row_w: f32, quiet: bool, p: &Palette) -> egui::Response {
+/// The line over a reply (web Message.svelte `data-quote`): a spine from the avatar curling up, the quoted author's
+/// face, their "@name" (an agent's "@claude de Ana" in its colour) and the start of what they said, in one 22 px line.
+/// `q`: None, a message the room did not bring. `bar`: a lit row's (rows.rs). `quiet`: inside a thread's origin card,
+/// where it goes nowhere (no hand, no hover).
+#[allow(clippy::too_many_arguments)]
+fn quote_line(ui: &mut egui::Ui, room: &Room, q: Option<&serde_json::Value>, bar: f32, row_w: f32, quiet: bool, p: &Palette) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(row_w, 22.0), if quiet { Sense::hover() } else { Sense::click() });
     let resp = if quiet { resp } else { resp.on_hover_cursor(egui::CursorIcon::PointingHand) };
     // group-hover/quote: the text goes from muted to the foreground
     let snippet_fg = if resp.hovered() && !quiet { p.foreground } else { p.muted_fg };
     ui.add_space(4.0);
-    let from = q["from"].as_str().unwrap_or("");
-    let (name, email) = person(from);
     let painter = ui.painter();
     let spine = Stroke::new(2.0, p.muted_fg.gamma_multiply(0.35));
-    let (x0, y0) = (rect.left() + 12.0 + 19.0, rect.center().y);
+    let left = rect.left() + 12.0 + bar;
+    let (x0, y0) = (left + 19.0, rect.center().y);
     painter.line_segment([pos2(x0, y0 + 6.0), pos2(x0, rect.bottom() + 4.0)], spine);
     painter.line_segment([pos2(x0 + 6.0, y0), pos2(x0 + 29.0, y0)], spine);
     let corner: Vec<egui::Pos2> = (0..=6).map(|i| {
@@ -7826,19 +8786,41 @@ fn quote_line(ui: &mut egui::Ui, q: &serde_json::Value, row_w: f32, quiet: bool,
         pos2(x0 + 6.0 + 6.0 * a.cos(), y0 + 6.0 + 6.0 * a.sin())
     }).collect();
     painter.add(egui::Shape::line(corner, spine));
-    let mut x = rect.left() + 12.0 + 56.0;
-    avatar::paint(ui.ctx(), painter, egui::Rect::from_min_size(pos2(x, y0 - 8.0), Vec2::splat(16.0)), &email);
+    let mut x = left + 56.0;
+    let cut = |text: String, font: FontId, color: Color32, x: f32| {
+        let mut job = egui::text::LayoutJob::simple_singleline(text, font, color);
+        job.wrap = egui::text::TextWrapping::truncate_at_width((rect.right() - x - 12.0).max(10.0));
+        ui.fonts_mut(|f| f.layout_job(job))
+    };
+    let Some(q) = q.map(rows::Quote::read) else {
+        let g = cut(i18n::tr("mensagem anterior").into(), ds::italic(14.0), p.muted_fg, x);
+        painter.galley(pos2(x, y0 - g.size().y / 2.0), g, p.muted_fg);
+        return resp;
+    };
+    let tile = egui::Rect::from_min_size(pos2(x, y0 - 8.0), Vec2::splat(16.0));
+    match q.face() {
+        rows::Face::Call => {
+            painter.circle_filled(tile.center(), 8.0, p.muted);
+            icons::paint(painter, tile, Icon::Phone, 10.0, p.muted_fg);
+        }
+        rows::Face::Vibe => {
+            painter.rect_filled(tile, 4.0, theme::agent_glyph("gemini", p).1);
+            painter.text(tile.center(), egui::Align2::CENTER_CENTER, "✦", FontId::proportional(8.0), Color32::WHITE);
+        }
+        rows::Face::Bot(b) => paint_bot(ui, tile, &room.room_id, &b, p),
+        rows::Face::Person(email) => {
+            avatar::paint(ui.ctx(), painter, tile, &email);
+        }
+    }
     x += 20.0;
-    let n = painter.layout_no_wrap(format!("@{name}"), semibold(14.0), p.foreground.gamma_multiply(0.8));
+    let (name, agent) = q.author();
+    let ink = agent.map_or(p.foreground.gamma_multiply(0.8), |kind| theme::agent_name(&kind, p));
+    let n = painter.layout_no_wrap(name, semibold(14.0), ink);
     let nw = n.size().x;
-    painter.galley(pos2(x, y0 - n.size().y / 2.0), n, p.foreground);
+    painter.galley(pos2(x, y0 - n.size().y / 2.0), n, ink);
     x += nw + 4.0;
-    // mention links as their @name (a bot's too), not their markdown
-    let snippet: String = md::plain_mentions(&display_text(q["text"].as_str().unwrap_or(""))).split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut job = egui::text::LayoutJob::simple_singleline(snippet, FontId::proportional(14.0), snippet_fg);
-    job.wrap = egui::text::TextWrapping::truncate_at_width((rect.right() - x - 12.0).max(10.0));
-    let g = ui.fonts_mut(|f| f.layout_job(job));
-    ui.painter().galley(pos2(x, y0 - g.size().y / 2.0), g, snippet_fg);
+    let g = cut(q.snippet(), FontId::proportional(14.0), snippet_fg, x);
+    painter.galley(pos2(x, y0 - g.size().y / 2.0), g, snippet_fg);
     resp
 }
 
@@ -7865,7 +8847,7 @@ fn receipt_at(ui: &egui::Ui, rect: egui::Rect, email: &str, p: &Palette) -> f32 
     avatar::paint(ui.ctx(), painter, egui::Rect::from_center_size(fc, Vec2::splat(20.0)), email);
     let mc = fc + vec2(-8.0, 8.0);
     painter.circle_filled(mc, 6.5, p.background);
-    painter.circle_filled(mc, 5.0, theme::agent_glyph("claude").1);
+    painter.circle_filled(mc, 5.0, theme::agent_glyph("claude", p).1);
     painter.text(mc, egui::Align2::CENTER_CENTER, "✻", FontId::proportional(6.0), Color32::WHITE);
     painter.circle_filled(check.center(), 9.0, p.background);
     painter.circle_filled(check.center(), 7.0, p.muted);
@@ -7879,11 +8861,10 @@ fn receipt_at(ui: &egui::Ui, rect: egui::Rect, email: &str, p: &Palette) -> f32 
 /// The thread to open when its link was clicked.
 fn working_banner(ui: &mut egui::Ui, w: &[live_ui::Worker], row_w: f32, p: &Palette, hits: &mut probe::Hits) -> Option<String> {
     let first = w.first()?;
-    let (glyph, bg, fg) = theme::agent_glyph(&first.kind);
-    let bg = if glyph == "✻" && ui.visuals().dark_mode { p.claude_name } else { bg }; // --vb-agent-claude, dark
+    let (glyph, bg, fg) = theme::agent_glyph(&first.kind, p);
     let mut marks: Vec<&'static str> = vec![];
     for x in w {
-        let g = theme::agent_glyph(&x.kind).0;
+        let g = theme::agent_mark(&x.kind);
         if !marks.contains(&g) {
             marks.push(g);
         }
@@ -8112,70 +9093,44 @@ fn foot_pad(view_h: f32, content_h: f32) -> f32 {
     if content_h <= 0.0 { 0.0 } else { (view_h - content_h).max(0.0) }
 }
 
-/// Same rule as web/features/chat/model.ts: same author and kind, < 5 min, not a reply.
+/// Same rule as web/features/chat/model.ts: same author, kind and tag, < 5 min, not a reply.
 fn continues(a: &Message, b: &Message) -> bool {
     let close = match (local_time(&a.at), local_time(&b.at)) {
         (Some(x), Some(y)) => (y - x).num_seconds() < 300,
         _ => false,
     };
-    a.from == b.from && a.by_agent == b.by_agent && close && b.reply_to.is_none() && b.card.is_none()
+    a.from == b.from && a.by_agent == b.by_agent && a.tag == b.tag && close && b.reply_to.is_none() && b.card.is_none()
 }
 
+/// The card of a thread under the message it came from (web ThreadCards.svelte: a Button variant="outline", the body's
+/// width, p-3 gap-3 rounded-xl): its owner, its title, what `rows::card_line` says and an arrow.
 fn thread_card(ui: &mut egui::Ui, room: &Room, e: &Epic, p: &Palette) -> egui::Response {
-    let done = e.tasks.iter().filter(|t| t.done).count();
-    let replies = room.messages.iter().filter(|m| m.epic_id.as_deref() == Some(&e.id)).count();
-    let w = ui.available_width().min(560.0);
-    // the card's fill goes under its content once its hover is known (web ThreadCards.svelte: a Button variant="outline")
-    let bg = ui.painter().add(egui::Shape::Noop);
-    let resp = Frame::new()
-        .stroke(Stroke::new(1.0, p.border))
-        .corner_radius(radius::XL)
-        .inner_margin(12)
-        .show(ui, |ui| {
-            ui.set_width(w - 26.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 12.0;
-                face(ui, &person(e.owner.as_deref().unwrap_or("")).1, 32.0);
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    ui.label(RichText::new(&e.title).size(14.0));
-                    let mut line = String::new();
-                    if e.archived {
-                        line.push_str("✓ concluído · ");
-                    }
-                    if !e.tasks.is_empty() {
-                        line.push_str(&i18n::trf("{done}/{n} tarefas · ", &[("done", &done.to_string()), ("n", &e.tasks.len().to_string())]));
-                    }
-                    line.push_str(&if replies == 1 { i18n::tr("1 resposta").to_string() } else { i18n::trf("{n} respostas", &[("n", &replies.to_string())]) });
-                    let last = room.messages.iter().filter(|m| m.epic_id.as_deref() == Some(&e.id)).filter_map(|m| local_time(&m.at)).max();
-                    if let Some(t) = last {
-                        let min = (Local::now() - t).num_minutes();
-                        line.push_str(&match min {
-                            ..1 => " · agora".to_string(),
-                            1..60 => format!(" · última há {min} min"),
-                            60..1440 => format!(" · última há {} h", (min as f32 / 60.0).round()),
-                            _ => format!(" · última há {} d", (min as f32 / 1440.0).round()),
-                        });
-                    }
-                    ui.label(RichText::new(line).size(12.0).color(p.muted_fg));
-                });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    icons::icon(ui, Icon::ArrowRight, 16.0, p.muted_fg);
-                });
-            });
-        })
-        .response
-        .interact(Sense::click())
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-    let fill = thread_card_fill(resp.hovered(), p, ds::colors(ui.ctx()), ds::is_dark(ui.ctx()));
-    ui.painter().set(bg, egui::epaint::RectShape::filled(resp.rect, radius::XL, fill));
+    let w = ui.available_width();
+    let text_w = w - 2.0 * 12.0 - 32.0 - 16.0 - 2.0 * 12.0;
+    let line = |text: String, font: FontId, height: f32, color: Color32| {
+        let mut job = egui::text::LayoutJob::simple(text, font, color, text_w);
+        job.sections[0].format.line_height = Some(height);
+        ui.fonts_mut(|f| f.layout_job(job))
+    };
+    let title = line(e.title.clone(), semibold(14.0), 20.0, p.foreground);
+    let small = line(rows::card_line(room, e), ds::meta(), 16.0, p.muted_fg);
+    let text_h = title.size().y + small.size().y;
+    let (r, resp) = ui.allocate_exact_size(vec2(w, text_h.max(32.0) + 24.0), Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let (c, dark) = (ds::colors(ui.ctx()), ds::is_dark(ui.ctx()));
+    let look = ds::button::look(ds::button::Variant::Outline, resp.hovered(), false, c, dark);
+    // the hover's fill is see-through in the dark: over the room, as a browser paints it
+    ui.painter().extend(ds::elevation::surface(r, radius::XL, look.fill, None, &ds::elevation::edge(dark, c)));
+    let owner = egui::Rect::from_center_size(pos2(r.left() + 12.0 + 16.0, r.center().y), Vec2::splat(32.0));
+    avatar::paint(ui.ctx(), ui.painter(), owner, &person(e.owner.as_deref().unwrap_or("")).1);
+    let (x, y) = (owner.right() + 12.0, r.center().y - text_h / 2.0);
+    let below = y + title.size().y;
+    ui.painter().galley(pos2(x, y + ds::half_leading(&title)), title, p.foreground);
+    ui.painter().galley(pos2(x, below + ds::half_leading(&small)), small, p.muted_fg);
+    let arrow = egui::Rect::from_center_size(pos2(r.right() - 12.0 - 8.0, r.center().y), Vec2::splat(16.0));
+    icons::paint(ui.painter(), arrow, Icon::ArrowRight, 16.0, p.muted_fg);
+    parity::mark(ui, "thread.card", r);
     resp
-}
-
-/// The thread card's whole background: the room's at rest, the outline button's hover
-/// (`--vb-studio-outline-hover-background`: light accent, dark input at 50 %) under the pointer.
-fn thread_card_fill(hovered: bool, p: &Palette, c: &ds::tokens::Colors, dark: bool) -> egui::Color32 {
-    if hovered { ds::button::look(ds::button::Variant::Outline, true, false, c, dark).fill } else { p.background }
 }
 
 /// The side pane as you left it, for the next launch: its dragged width, open or closed, Doc or Pessoas.
@@ -8455,6 +9410,30 @@ fn app_icon() -> egui::IconData {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::{Pane::*, PaneSet::*};
+
+    #[test]
+    fn back_and_forward_keep_the_inbox_room() {
+        let inbox = "si8653be558539a5c86210";
+        let at = |r: &str| Some((r.to_string(), View::Main));
+        let step = |h: &mut history::Stack<Place>, known: Option<&str>| {
+            for r in gone_rooms(h, known, |r| r == "sala") {
+                h.retain(|p| p.as_ref().is_none_or(|(x, _)| *x != r));
+            }
+        };
+        // the room, the Inbox, a room left since; back to the first: forward is the Inbox, the room you left is gone
+        let mut h = history::Stack::default();
+        for p in [at("sala"), at(inbox), at("arquivada")] {
+            h.visit(p);
+        }
+        step(&mut h, Some(inbox));
+        assert_eq!(h.back(at("sala")), Some(at(inbox)));
+        assert_eq!(h.back(at(inbox)), Some(at("sala")));
+        step(&mut h, Some(inbox));
+        // a server with no Inbox for you: that room is a place no more
+        assert_eq!(gone_rooms(&h, None, |r| r == "sala"), [inbox.to_string()]);
+        assert_eq!(h.forward(at("sala")), Some(at(inbox)));
+    }
 
     #[test]
     fn a_new_room_opens_on_the_resting_pane() {
@@ -8498,33 +9477,87 @@ mod tests {
         assert_eq!(room_search_filter(&ana, "", false), none, "closing the field ends the search");
     }
 
-    use super::{ACCOUNT_KEYS, CACHE_KEY, Ev, changed_apps, Lead, OUTBOX_KEY, Under, under_row_gap, PinTarget, PinTile, PinView, TASKS_SLOT, card_key, stale_after_sign_out, switcher, divider_above, foot_pad, is_member, lead_of, lead_space, notice_day_in, pin_view, tasks_slot, thread_card_fill};
-    use crate::ds::tokens;
+    use super::{ACCOUNT_KEYS, CACHE_KEY, Ev, changed_apps, Lead, OUTBOX_KEY, Under, under_row_gap, PinTarget, PinTile, PinView, TASKS_SLOT, card_key, stale_after_sign_out, switcher, divider_above, foot_pad, is_member, lead_of, lead_space, notice_day_in, pin_view, tasks_slot};
     use crate::theme;
     use serde_json::json;
 
-    /// Gui (Dec 2026): the bar's buttons show what fits. Measured widths in: all labelled, else all icons at once,
-    /// else icons from the left and the rest in one trailing ⋯; never a label beside an icon-only button.
+    /// The room side panel (Rafael's mockups, Dec 2026): a card row opens its pane and Equipe as the second chip; +
+    /// adds only its pane; a DM or a group has neither Doc nor Equipe.
     #[test]
-    fn bar_buttons_fit_labels_then_icons_then_more() {
-        use super::{Fit::*, fit_bar};
-        // Doc 3/5, Pessoas, Arquivos, Apps, Lembretes: labelled 440 with the gaps, icons 180
-        let w = [(96.0, 32.0), (100.0, 32.0), (96.0, 32.0), (70.0, 32.0), (58.0, 32.0)];
-        assert_eq!(fit_bar(&w, 440.0, 32.0), [Label; 5]);
-        assert_eq!(fit_bar(&w, 439.0, 32.0), [Icon; 5]);
-        assert_eq!(fit_bar(&w, 300.0, 32.0), [Icon; 5]);
-        assert_eq!(fit_bar(&w, 180.0, 32.0), [Icon; 5]);
-        // beside the ⋯ (36) three icons fit in 179; a fourth would need 180
-        assert_eq!(fit_bar(&w, 179.0, 32.0), [Icon, Icon, Icon, More, More]);
-        assert_eq!(fit_bar(&w, 72.0, 32.0), [Icon, More, More, More, More]);
-        assert_eq!(fit_bar(&w, 20.0, 32.0), [More; 5]);
+    fn the_open_panes_are_chips() {
+        assert_eq!(opened_from_card(Doc, Room), [Doc, People]);
+        assert_eq!(opened_from_card(Files, Room), [Files, People]);
+        assert_eq!(opened_from_card(People, Room), [People]);
+        assert_eq!(opened_from_card(Files, Conversation), [Files]);
+        // the panel's three states (web #1370): ◫ goes closed ↔ launcher with no tab, closed ↔ open with tabs
+        assert_eq!(toggled(PanelState::Closed, false), PanelState::Launcher);
+        assert_eq!(toggled(PanelState::Launcher, false), PanelState::Closed);
+        assert_eq!(toggled(PanelState::Closed, true), PanelState::Open);
+        assert_eq!(toggled(PanelState::Open, true), PanelState::Closed);
+        // crowded tabs: the open one keeps its width, the others shrink evenly to no less than 80
+        assert_eq!(squeeze_chips(&[100.0, 120.0], Some(0), 300.0), [100.0, 120.0]);
+        assert_eq!(squeeze_chips(&[150.0, 150.0, 150.0], Some(1), 150.0 + 8.0 + 200.0), [100.0, 150.0, 100.0]);
+        assert_eq!(squeeze_chips(&[150.0, 60.0, 150.0], Some(0), 150.0 + 8.0 + 60.0 + 80.0), [150.0, 60.0, 80.0]);
+        // the room bar's container query (web #1368, 36rem)
+        assert!(bar_compact(566.0) && !bar_compact(586.0));
+        // two columns of launcher buttons only when two fit
+        assert_eq!(launcher_columns(400.0, 160.0, 8.0), 2);
+        assert_eq!(launcher_columns(300.0, 160.0, 8.0), 1);
+        assert_eq!(Room.heading(), "Abrir nesta sala");
+        assert_eq!(Conversation.heading(), "Abrir nesta conversa");
+        // a launch on an open panel: as if its card row was clicked
+        assert_eq!(pane_chips(&[], Some(Doc), Room), [Doc, People]);
+        assert_eq!(pane_chips(&[], None, Room), []);
+        // kept in order; the pane on screen added at the end when missing (+ adds only that one)
+        assert_eq!(pane_chips(&[Doc, People], Some(Apps), Room), [Doc, People, Apps]);
+        assert_eq!(pane_chips(&[Doc], Some(Doc), Room), [Doc]);
+        // a file, the browser or the search on screen: the chips stay
+        assert_eq!(pane_chips(&[Doc, People], None, Room), [Doc, People]);
+        // a DM: no Doc, no Equipe
+        assert_eq!(pane_chips(&[Doc, People, Files], Some(Files), Conversation), [Files]);
+        assert_eq!(panel_more(&[Doc, People], Room), [Files, Apps, Reminders]);
+        assert_eq!(panel_more(&[Files], Conversation), [Apps, Reminders]);
+        assert!(panel_more(&super::Pane::ALL, Room).is_empty());
+        // chips that don't fit go to ⌄, the one on screen stays
+        let fit = super::fit_chips;
+        assert_eq!(fit(&[50.0, 50.0, 50.0], Some(2), 200.0), (vec![0, 1, 2], vec![]));
+        assert_eq!(fit(&[50.0, 50.0, 50.0], Some(2), 110.0), (vec![0, 2], vec![1]));
+        assert_eq!(fit(&[50.0, 50.0, 50.0], None, 60.0), (vec![0], vec![1, 2]));
+        assert_eq!(fit(&[50.0, 50.0], Some(1), 10.0), (vec![1], vec![0]));
+        // the Inbox (one person): the doc, no Equipe
+        assert_eq!(opened_from_card(Doc, Inbox), [Doc]);
+        assert_eq!(pane_chips(&[], Some(Doc), Inbox), [Doc]);
+        assert_eq!(panel_more(&[Doc], Inbox), [Files, Apps, Reminders]);
     }
 
-    /// Decisões left the bar for the doc bar's ⋯; Fixados lives in the sidebar (Rafael). Doc first, as the web.
+    /// A chip's ×: another chip just goes; the one on screen gives way to its left neighbour (else the first left); the
+    /// last one closes the panel (the card comes back).
     #[test]
-    fn the_top_bar_buttons() {
-        let names: Vec<&str> = super::bar_buttons().iter().map(|(_, _, _, hit)| *hit).collect();
-        assert_eq!(names, ["doc_toggle", "people_button", "files_button", "apps_button", "reminders_button"]);
+    fn closing_a_chip() {
+        let mut c = vec![Doc, People, Apps];
+        assert_eq!(close_chip(&mut c, 1, Some(Doc)), AfterClose::Keep);
+        assert_eq!(c, [Doc, Apps]);
+        let mut c = vec![Doc, People, Apps];
+        assert_eq!(close_chip(&mut c, 2, Some(Apps)), AfterClose::Show(People));
+        let mut c = vec![Doc, People, Apps];
+        assert_eq!(close_chip(&mut c, 0, Some(Doc)), AfterClose::Show(People));
+        assert_eq!(c, [People, Apps]);
+        let mut c = vec![People];
+        assert_eq!(close_chip(&mut c, 0, Some(People)), AfterClose::Launcher);
+        assert!(c.is_empty());
+        let mut c = vec![Doc];
+        assert_eq!(close_chip(&mut c, 3, Some(Doc)), AfterClose::Keep);
+    }
+
+    /// The card lists every pane, in the web's order (Equipe last); each pane has its own hit for the probes.
+    #[test]
+    fn the_side_card_lists_every_pane() {
+        let names: Vec<&str> = Pane::available(super::PaneSet::Room).iter().map(|p| p.hit()).collect();
+        assert_eq!(names, ["doc_button", "files_button", "apps_button", "reminders_button", "people_button"]);
+        assert_eq!(Pane::available(super::PaneSet::Conversation), [Pane::Files, Pane::Apps, Pane::Reminders]);
+        for p in Pane::ALL {
+            assert_eq!(Pane::of(&p.side()), Some(p));
+        }
     }
 
     /// Thales' screenshot: the Conversas ativas block's rounded top (18 pt down the rail) touched the traffic lights
@@ -8544,14 +9577,18 @@ mod tests {
         }
     }
 
-    /// Hovered, the whole thread card takes the web's outline hover fill (light accent, dark input at 50 %), not a
-    /// faint wash over it.
+    /// mt-3 above a system line, none between two, and the day divider's own space over the first of a day.
     #[test]
-    fn thread_card_hover_fills_like_the_web() {
-        assert_eq!(thread_card_fill(false, &theme::LIGHT, &tokens::LIGHT, false), theme::LIGHT.background);
-        assert_eq!(thread_card_fill(true, &theme::LIGHT, &tokens::LIGHT, false), tokens::LIGHT.accent);
-        assert_eq!(thread_card_fill(false, &theme::DARK, &tokens::DARK, true), theme::DARK.background);
-        assert_eq!(thread_card_fill(true, &theme::DARK, &tokens::DARK, true), tokens::DARK.input.gamma_multiply(0.5));
+    fn small_lines_sit_together() {
+        assert_eq!((super::small_above(false, false), super::small_above(false, true), super::small_above(true, true)), (12.0, 0.0, 12.0));
+    }
+
+    /// Only lines of one kind are one person's run (web chat/model.ts continues): a delivery or a system line is not.
+    #[test]
+    fn a_run_is_of_one_kind() {
+        let m = |tag: Option<&str>| Message { at: "2026-12-17T12:00:00Z".into(), from: "@vibe".into(), tag: tag.map(String::from), ..Default::default() };
+        assert!(super::continues(&m(None), &m(None)) && super::continues(&m(Some("presence")), &m(Some("presence"))));
+        assert!(!super::continues(&m(None), &m(Some("presence"))));
     }
 
     /// The doc starts at half of the room right of the sidebar (chat and doc 50/50), never under its minimum.
@@ -8576,6 +9613,7 @@ mod tests {
         assert!(!stale_after_sign_out(&Ev::LoginFailed("x".into()), true, true));
         // what storage keeps of the account goes with it, unsent messages included (never sent as the next one)
         assert!(ACCOUNT_KEYS.contains(&OUTBOX_KEY) && ACCOUNT_KEYS.contains(&CACHE_KEY) && ACCOUNT_KEYS.contains(&switcher::MRU_KEY));
+        assert!(ACCOUNT_KEYS.contains(&crate::recent::KEY), "the recent places keep titles");
     }
 
     #[test]
@@ -8738,28 +9776,57 @@ mod tests {
         assert!(rows[1].done && super::inbox_passes(&rows[1], "done") && !super::inbox_passes(&rows[1], "you"));
     }
 
+    /// Unread without a number (only an agent wrote, or it is not for you): the row says it with a bold title and draws
+    /// no dot (web waits/badge.ts: a red number, bold, or nothing). A thread's row, a DM's and a room's.
     #[test]
-    fn answered_attention_is_scoped_to_the_reader_and_current_thread() {
-        use super::Attention::{Mention, Wait};
-        let me = "ana@x";
-        crate::md::set_mentions(&["ana@x @ana".into(), "bia@x @bia".into()], &Default::default(), me);
-        crate::md::set_ids(&[(me.into(), "00000000000000000000000001".into())].into(), true);
-        let messages: Vec<crate::api::Message> = serde_json::from_value(serde_json::json!([
-            {"id":1,"at":"","from":"bia@x","text":"@ana"},
-            {"id":2,"at":"","from":"ana@x","text":"ok"},
-            {"id":3,"at":"","from":"bia@x","text":"@ana","reactions":{"👍":["ana@x#agent"]}},
-            {"id":4,"at":"","from":"bia@x","text":"@ana","reactions":{"👍":["ana@x"]}},
-            {"id":5,"at":"","from":"bia@x","text":"@ana"},
-            {"id":6,"at":"","from":"ana@x","by_agent":true,"text":"@ana"},
-            {"id":7,"at":"","from":"bia@x","text":"@ana","deleted":true},
-            {"id":8,"at":"","from":"bia@x","text":"[@old](https://chat.decocms.com/u/00000000000000000000000001)"},
-            {"id":9,"at":"","from":"ana@x","text":"ok","deleted":true},
-            {"id":0,"at":"","from":"ana@x","text":"draft"}
-        ])).unwrap();
-        let waits = serde_json::from_str::<Vec<crate::api::Wait>>(r#"[{"book_id":"r","ref":"m5"},{"book_id":"s","ref":"m3"},{"book_id":"r","ref":"m4"}]"#).unwrap();
-        let rows = messages.iter().collect::<Vec<_>>();
-        assert_eq!(super::unanswered_rows(&rows, me, &waits, "r", false), [(3, Mention), (5, Wait), (8, Mention)].into());
-        assert!(super::unanswered_rows(&rows, me, &waits, "r", true).is_empty());
+    fn an_unread_row_without_a_number_is_bold_with_no_dot() {
+        let ctx = egui::Context::default();
+        super::install_fonts(&ctx);
+        let p = &theme::LIGHT;
+        // the red marks and the title's font of what `draw` paints
+        let painted = |draw: &mut dyn FnMut(&mut egui::Ui)| {
+            let mut out = ctx.run_ui(Default::default(), |ui| draw(ui));
+            out.textures_delta.clear();
+            let red = out
+                .shapes
+                .iter()
+                .filter(|c| match &c.shape {
+                    egui::Shape::Circle(c) => c.fill == p.destructive,
+                    egui::Shape::Rect(r) => r.fill == p.destructive,
+                    _ => false,
+                })
+                .count();
+            let title = out.shapes.iter().find_map(|c| match &c.shape {
+                egui::Shape::Text(t) if t.galley.text() == "T" => Some(t.galley.job.sections[0].format.font_id.clone()),
+                _ => None,
+            });
+            (red, title.expect("the row's title"))
+        };
+        let (bold, plain) = (crate::ds::body(crate::ds::weight::BOLD), crate::ds::body(crate::ds::weight::MEDIUM));
+
+        let room: crate::api::Room = serde_json::from_value(json!({"room_id": "r", "title": "R", "epics": [{"id": "a", "title": "T", "status": "doing"}]})).unwrap();
+        let mut e = super::inbox_lines(&room, "ana@x.test", &[], &Default::default(), &Default::default()).remove(0);
+        let mut thread = |unread: bool, needs_you: u32| {
+            (e.unread, e.needs_you) = (unread, needs_you);
+            painted(&mut |ui| {
+                super::inbox_row(ui, &e, false, None, &mut Default::default(), p);
+            })
+        };
+        assert_eq!(thread(false, 0), (0, plain.clone()), "read");
+        assert_eq!(thread(true, 0), (0, bold.clone()), "unread, not for you: bold, no dot");
+        assert_eq!(thread(true, 2), (1, bold.clone()), "unread for you: the red number");
+
+        let place = |unread: Option<&str>| {
+            let r = super::RoomRef { unread: unread.map(Into::into), new_messages: 3, ..Default::default() };
+            let (signal, strong) = super::news_signal(&r);
+            let it = super::Item { title: "T", time: None, strong, muted: false, done: false, preview: None, signal, count: super::Count::None, selected: false, action: false, quiet: false };
+            painted(&mut |ui| {
+                super::inbox_item(ui, &it, |_, _| {}, p);
+            })
+        };
+        assert_eq!(place(None), (0, plain), "read");
+        assert_eq!(place(Some("agent")), (0, bold.clone()), "only agents wrote: bold, no dot");
+        assert_eq!(place(Some("human")), (1, bold), "people wrote: the red number");
     }
 
     #[test]
@@ -8802,6 +9869,21 @@ mod tests {
         let chip = |f: &str| rows.iter().filter(|r| super::inbox_passes(r, f)).map(|r| r.id.as_str()).collect::<Vec<_>>();
         assert_eq!(chip("all"), ["a", "b", "c", "d", "e"]);
         assert_eq!(chip("done"), ["d"]);
+    }
+
+    #[test]
+    fn a_dismissed_thread_leaves_for_you_and_stays_in_todas() {
+        let mut room: crate::api::Room = serde_json::from_value(serde_json::json!({
+            "room_id": "r", "title": "R",
+            "epics": [{"id": "a", "title": "I wrote", "status": "doing"}, {"id": "b", "title": "Waits", "status": "todo"}],
+            "messages": [{"id": 1, "at": "2026-12-01T10:00:00Z", "epic_id": "a", "from": "Ana <ana@x.test>", "text": "oi"}]
+        }))
+        .unwrap();
+        let waiting: std::collections::HashSet<&str> = ["b"].into_iter().collect();
+        let you = |room: &crate::api::Room| super::inbox_lines(room, "ana@x.test", &[], &waiting, &Default::default()).iter().map(|r| (r.for_you, super::inbox_passes(r, "all"))).collect::<Vec<_>>();
+        assert_eq!(you(&room), [(true, true), (true, true)]);
+        room.live = Some(crate::live::Extra { dismissed: ["a".to_string(), "b".to_string()].into(), ..Default::default() });
+        assert_eq!(you(&room), [(false, true), (false, true)]);
     }
 
     #[test]
@@ -9011,5 +10093,180 @@ mod limits_tests {
         assert_eq!(of, "@claude · Claude Code");
         assert_eq!(s.iter().map(|x| x.1).collect::<Vec<_>>(), vec![25, 42, 12]);
         assert!(super::my_limits(&json!({"callable": []}), "a@x", now).is_none());
+    }
+}
+
+/// The room inbox's chips and its empty "Pra você" (Pamela, 2026-12-16; web decocms/chat#1322).
+#[cfg(test)]
+mod for_you_tests {
+    use super::*;
+
+    /// A room of four threads: `a` and `b` open (Bia, then your Claude, then Caio in `a`), `c` open with none of its
+    /// lines loaded (Duda made it), `d` done (Edu wrote there).
+    fn room() -> Room {
+        serde_json::from_value(json!({
+            "room_id": "r", "title": "R",
+            "epics": [
+                {"id": "a", "title": "A", "status": "doing"},
+                {"id": "b", "title": "B", "status": "todo"},
+                {"id": "c", "title": "C", "status": "todo", "owner": "Duda <duda@x.test>", "last": 1764500000000.0},
+                {"id": "d", "title": "D", "status": "done"}
+            ],
+            "messages": [
+                {"id": 1, "at": "2026-12-01T10:00:00Z", "epic_id": "a", "from": "Bia <bia@x.test>", "text": "oi"},
+                {"id": 2, "at": "2026-12-01T11:00:00Z", "epic_id": "b", "from": "Ana <ana@x.test>", "by_agent": true, "from_agent": "claude", "text": "feito"},
+                {"id": 3, "at": "2026-12-01T12:00:00Z", "epic_id": "a", "from": "Caio <caio@x.test>", "text": "vi"},
+                {"id": 4, "at": "2026-12-01T13:00:00Z", "epic_id": "d", "from": "Edu <edu@x.test>", "text": "fechado"},
+                {"id": 5, "at": "2026-12-01T13:30:00Z", "epic_id": "a", "from": "Bia <bia@x.test>", "text": "apagada", "deleted": true}
+            ]
+        }))
+        .unwrap()
+    }
+
+    fn lines(room: &Room) -> Vec<InboxLine> {
+        inbox_lines(room, "zoe@x.test", &["zoe".to_string()], &Default::default(), &Default::default())
+    }
+
+    #[test]
+    fn the_three_chips_always_show_in_order() {
+        // the bar never changes shape: Pra você, Todas and Done whatever the counts (no `n_you > 0` / `n_done > 0`)
+        assert_eq!(INBOX_CHIPS.map(|c| c.0), ["you", "all", "done"]);
+        assert_eq!(INBOX_CHIPS.map(|c| i18n::tr_in(false, c.1)), ["Pra você", "Todas", "Done"]);
+        assert_eq!(INBOX_CHIPS.map(|c| i18n::tr_in(true, c.1)), ["For you", "All", "Done"]);
+        let room = room();
+        assert_eq!(lines(&room).iter().filter(|r| r.for_you).count(), 0, "nothing for you here, and still three chips");
+    }
+
+    #[test]
+    fn a_room_with_nothing_for_you_lands_on_todas_once() {
+        assert_eq!(inbox_landing("you", 0), "all");
+        assert_eq!(inbox_landing("you", 2), "you");
+        assert_eq!(inbox_landing("done", 0), "done", "another pick is kept");
+        let (mut l, mut filter) = (ChipLanding::default(), "you");
+        // the room is loading: its chip waits for its threads (your pick shows meanwhile)
+        l.land("r1", true, 0, &mut filter);
+        assert_eq!(filter, "you");
+        l.land("r1", false, 0, &mut filter);
+        assert_eq!(filter, "all", "nothing for you: Todas");
+        // a room with threads for you opens on Pra você (the pick is still Pra você)
+        l.land("r2", false, 3, &mut filter);
+        assert_eq!(filter, "you");
+        // you close your last thread there: you stay on Pra você and see its empty state
+        l.land("r2", false, 0, &mut filter);
+        assert_eq!(filter, "you", "decided once per room");
+        // a chip you click follows you to the next room
+        l.pick("r2", "done", &mut filter);
+        l.land("r3", false, 0, &mut filter);
+        assert_eq!(filter, "done");
+        // back to a room: decided again when it opens
+        l.pick("r3", "you", &mut filter);
+        l.land("r1", false, 0, &mut filter);
+        assert_eq!(filter, "all");
+    }
+
+    #[test]
+    fn open_threads_count_the_open_ones_and_their_last_authors() {
+        let room = room();
+        let (n, faces) = open_threads(&lines(&room), &room.messages, 3);
+        assert_eq!(n, 3, "a, b and c: d is done");
+        // newest first: Caio (12h), Ana's Claude (11h), Bia (10h; her deleted line does not count); with three faces
+        // taken, Duda (c, nothing loaded) has no room
+        assert_eq!(
+            faces,
+            [
+                OpenFace::Person("caio@x.test".into()),
+                OpenFace::Agent { email: "ana@x.test".into(), name: "claude".into() },
+                OpenFace::Person("bia@x.test".into()),
+            ]
+        );
+        let (_, two) = open_threads(&lines(&room), &room.messages, 4);
+        assert_eq!(two.last(), Some(&OpenFace::Person("duda@x.test".into())), "a thread with nothing loaded gives its creator");
+        // Edu wrote only in the done thread: never a face
+        assert!(!two.contains(&OpenFace::Person("edu@x.test".into())));
+        assert_eq!(open_threads_label(1), i18n::tr("1 thread aberta"));
+        assert_eq!(i18n::trf_in(true, "{n} threads abertas", &[("n", "3")]), "3 open threads");
+        assert_eq!(i18n::tr_in(true, "1 thread aberta"), "1 open thread");
+        assert_eq!((nothing_waiting(false), nothing_waiting(true)), ("Nada esperando você", "Nothing waiting on you"));
+    }
+
+    fn texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<String> {
+        shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// One frame of the empty "Pra você" in a 272 × 600 list: the texts painted, the pill and its click.
+    fn frame(ctx: &egui::Context, count: usize, faces: &[OpenFace], events: Vec<egui::Event>) -> (Vec<String>, Option<egui::Rect>, bool) {
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(272.0, 600.0))), events, ..Default::default() };
+        let mut got = (None, false);
+        let mut out = ctx.run_ui(input, |ui| got = for_you_empty(ui, egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(272.0, 600.0)), "r", count, faces, &theme::LIGHT));
+        out.textures_delta.clear();
+        (texts(&out.shapes), got.0, got.1)
+    }
+
+    fn click(at: egui::Pos2) -> [Vec<egui::Event>; 3] {
+        let b = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        [vec![egui::Event::PointerMoved(at)], vec![b(true)], vec![b(false)]]
+    }
+
+    #[test]
+    fn the_empty_for_you_says_so_and_offers_the_open_threads() {
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        let face = |e: &str| OpenFace::Person(e.into());
+        // N = 0: only the phrase, in the middle
+        let (t, pill, _) = frame(&ctx, 0, &[], vec![]);
+        assert_eq!(t, [nothing_waiting(i18n::english())]);
+        assert!(pill.is_none());
+        // N = 1: the phrase and the pill, singular
+        let (t, pill, _) = frame(&ctx, 1, &[face("bia@x.test")], vec![]);
+        assert_eq!(t, [nothing_waiting(i18n::english()), i18n::tr("1 thread aberta")]);
+        let pill = pill.unwrap();
+        assert!((pill.center().x - 136.0).abs() < 1.0 && pill.height() == 28.0, "centred, h-7: {pill:?}");
+        // N = 3: three faces, plural; the block sits in the middle of the list both ways
+        let three = [face("bia@x.test"), face("caio@x.test"), face("duda@x.test")];
+        let (t, pill3, _) = frame(&ctx, 3, &three, vec![]);
+        assert_eq!(t[1], i18n::trf("{n} threads abertas", &[("n", "3")]));
+        let pill3 = pill3.unwrap();
+        assert!(pill3.width() > pill.width() + 26.0 - 1.0, "two more faces, 13 apart: {pill:?} {pill3:?}");
+        // the phrase (20) + 10 + the pill (28) = 58, centred on 300: the pill from 301 to 329
+        assert!((pill3.top() - 301.0).abs() < 0.5 && (pill3.bottom() - 329.0).abs() < 0.5, "{pill3:?}");
+    }
+
+    #[test]
+    fn the_pill_opens_todas_by_click_and_by_keyboard() {
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        let faces = [OpenFace::Person("bia@x.test".into())];
+        let (_, pill, _) = frame(&ctx, 2, &faces, vec![]);
+        let pill = pill.unwrap();
+        let mut clicked = false;
+        for e in click(pill.center()) {
+            clicked |= frame(&ctx, 2, &faces, e).2;
+        }
+        assert!(clicked, "a click on the pill");
+        let (mut l, mut filter) = (ChipLanding::default(), "you");
+        l.land("r", false, 0, &mut filter);
+        l.pick("r", "you", &mut filter);
+        assert_eq!(filter, "you", "on the empty Pra você");
+        l.pick("r", "all", &mut filter); // what the sidebar does with the click
+        assert_eq!(filter, "all");
+        assert_eq!(l.picked, "all", "Todas is now your pick");
+        // the keyboard: Tab focuses it, Enter opens it
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        frame(&ctx, 2, &faces, vec![]);
+        let key = |key| [true, false].map(|pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE }).to_vec();
+        frame(&ctx, 2, &faces, key(egui::Key::Tab));
+        assert!(ctx.memory(|m| m.focused()).is_some(), "Tab reaches the pill");
+        let mut entered = false;
+        for _ in 0..2 {
+            entered |= frame(&ctx, 2, &faces, key(egui::Key::Enter)).2;
+        }
+        assert!(entered, "Enter on the focused pill");
     }
 }

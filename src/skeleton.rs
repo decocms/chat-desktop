@@ -5,12 +5,18 @@
 use crate::theme::{self, Palette};
 use egui::{Align2, Color32, FontId, Painter, Rect, pos2, vec2};
 
-/// The bars' colour at this instant (opacity 1 → 0.5 → 1 over 2 s); keeps frames coming while drawn.
+/// The bars' opacity at `t` seconds: 1 → 0.5 → 1 over 2 s; `still` (reduced motion, web tailwind.css): whole, no pulse.
+fn pulse(t: f64, still: bool) -> f32 {
+    if still { 1.0 } else { 0.75 + 0.25 * ((t % 2.0) as f32 * std::f32::consts::PI).cos() }
+}
+
+/// The bars' colour at this instant (`pulse`); keeps frames coming while it pulses.
 pub fn ink(ctx: &egui::Context, p: &Palette) -> Color32 {
-    ctx.request_repaint_after(std::time::Duration::from_millis(33));
-    let t = ctx.input(|i| i.time) as f32;
-    let a = 0.75 + 0.25 * (t * std::f32::consts::PI).cos();
-    theme::mix(p.background, p.foreground, 0.09).gamma_multiply(a)
+    let still = crate::ds::motion::reduce_motion();
+    if !still {
+        ctx.request_repaint_after(std::time::Duration::from_millis(33));
+    }
+    theme::mix(p.background, p.foreground, 0.09).gamma_multiply(pulse(ctx.input(|i| i.time), still))
 }
 
 fn bar(painter: &Painter, x: f32, y: f32, w: f32, h: f32, c: Color32) {
@@ -60,5 +66,19 @@ pub fn doc(painter: &Painter, area: Rect, c: Color32) {
     for (f, h) in [(0.4, 16.0), (1.0, 12.0), (5.0 / 6.0, 12.0), (0.6, 12.0)] {
         bar(painter, x, y, w * f, h, c);
         y += h + 12.0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pulse;
+
+    #[test]
+    fn the_pulse_stops_with_reduced_motion() {
+        assert_eq!((pulse(0.0, false), pulse(2.0, false)), (1.0, 1.0));
+        assert!((pulse(1.0, false) - 0.5).abs() < 1e-6, "half way: the faintest");
+        for t in [0.0, 0.5, 1.0, 1.7] {
+            assert_eq!(pulse(t, true), 1.0, "still: whole at any time");
+        }
     }
 }

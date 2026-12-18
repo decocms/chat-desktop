@@ -35,8 +35,9 @@ const NOTICE: Duration = Duration::from_millis(2500);
 #[derive(Default)]
 pub struct RoomMenuUi {
     pub dialog: Option<RoomDialog>,
-    /// "Copiado", or why a change didn't go through, with when it was said.
-    notice: Option<(String, Instant)>,
+    /// "Copiado", or why a change didn't go through, with when it was said, and whether it offers "Desfazer"
+    /// ("Thread deletada", thread_actions.rs: 5 s instead of NOTICE).
+    notice: Option<(String, Instant, bool)>,
     /// "Editar sala…" on a room that wasn't open: its dialog opens once the room is.
     edit_after_open: Option<String>,
     /// DECO_NAV (screenshots): a state held open, `search:<query>`, `menu:<id>`, `edit:<id>`, `archive:<id>`, `leave:<id>`, `delete:<id>`, `copied:<id>`, `guide:`, `company:`.
@@ -112,6 +113,9 @@ pub struct Shown {
     pub leave: bool,
     pub delete: bool,
     pub link: &'static str,
+    /// The star's item and Webhooks: a room or a group conversation, never a DM (the web's `!room.dm`).
+    pub star: bool,
+    pub hooks: bool,
 }
 
 /// RoomMenu's rules: "Marcar como lido" only with news or a wait (also when its level hides them); a room has Editar / Mover / Arquivar and, when
@@ -126,6 +130,8 @@ pub fn shown(r: &RoomRef, dm: bool, own_dm: bool, me: &str) -> Shown {
         leave: !dm && !r.owner.is_empty() && r.owner != me,
         delete: !conversation && !r.owner.is_empty() && r.owner == me,
         link: if dm { "Copiar link da conversa" } else { "Copiar link da sala" },
+        star: !dm,
+        hooks: !dm,
     }
 }
 
@@ -200,8 +206,8 @@ pub fn is_favorite(r: &RoomRef, pending: Option<bool>) -> bool {
 }
 
 /// /api/me came: the stars it now shows as clicked are confirmed, and a room no longer listed drops its star.
-pub fn settle_stars(stars: &mut HashMap<String, bool>, rooms: &[RoomRef]) {
-    stars.retain(|id, on| rooms.iter().find(|r| r.room_id == *id).is_some_and(|r| r.favorite_at.is_some() != *on));
+pub fn settle_stars(stars: &mut HashMap<String, bool>, rooms: &[RoomRef], groups: &[crate::groups::Group]) {
+    stars.retain(|id, on| rooms.iter().chain(groups.iter().map(|g| &g.room)).find(|r| r.room_id == *id).is_some_and(|r| r.favorite_at.is_some() != *on));
 }
 
 /// The star's icon and tooltip (web FavoriteStar): filled with "Tirar dos favoritos" when on.
@@ -231,7 +237,7 @@ pub fn room_link(origin: &str, id: &str) -> String {
 }
 
 /// The web's homeIssue for a write's refusal: what the server said, else a plain line.
-fn issue(e: &str) -> String {
+pub(crate) fn issue(e: &str) -> String {
     if e.contains("403") || e.to_lowercase().contains("forbidden") {
         tr("Você não tem permissão pra isso.").into()
     } else if e.trim().is_empty() {
@@ -263,8 +269,23 @@ impl App {
             }
         }
         m.separator();
+        if s.star {
+            let (icon, label) = star_look(is_favorite(r, self.room_menu.stars.get(&id).copied()));
+            let star = m.item(MenuItem::new(tr(label)).icon(icon));
+            self.hits.insert("room_menu_star".into(), star.rect);
+            if star.clicked() {
+                self.toggle_favorite(&id);
+            }
+        }
         if m.item(MenuItem::new(tr(s.link)).icon(Icon::Link)).clicked() {
             self.copy_link(&id);
+        }
+        if s.hooks {
+            let hooks = m.item(MenuItem::new(tr("Webhooks")).icon(Icon::Zap));
+            self.hits.insert("room_menu_hooks".into(), hooks.rect);
+            if hooks.clicked() {
+                self.open_thread_hooks(&id, "main");
+            }
         }
         // the desktop's own: the room's notification level (mute.rs)
         self.levels_submenu(m, &id);
@@ -355,7 +376,7 @@ impl App {
     /// The star on the room's name (web FavoriteStar): the room joins or leaves your Favoritos, `POST
     /// /api/books/<id>/favorite {favorite}`. The star changes at once (`stars`).
     pub(crate) fn toggle_favorite(&mut self, id: &str) {
-        let Some(r) = self.rooms.iter().find(|r| r.room_id == id) else { return };
+        let Some(r) = self.rooms.iter().chain(self.groups.iter().map(|g| &g.room)).find(|r| r.room_id == id) else { return };
         let on = !is_favorite(r, self.room_menu.stars.get(id).copied());
         self.room_menu.stars.insert(id.to_string(), on);
         let id = id.to_string();
@@ -403,7 +424,12 @@ impl App {
     }
 
     pub(crate) fn say(&mut self, text: impl Into<String>) {
-        self.room_menu.notice = Some((text.into(), Instant::now()));
+        self.room_menu.notice = Some((text.into(), Instant::now(), false));
+    }
+
+    /// A notice with "Desfazer" (thread_menu.rs `thread_undo`), for thread_actions.rs UNDO.
+    pub(crate) fn say_undo(&mut self, text: impl Into<String>) {
+        self.room_menu.notice = Some((text.into(), Instant::now(), true));
     }
 
     /// A room-menu write answered (panels.rs nav_frame).
@@ -514,23 +540,56 @@ impl App {
     }
 
     /// The web's status pill: `bottom-4`, centred, rounded-full, `bg-foreground text-background px-4 py-2 text-sm shadow-lg`.
+    /// With "Desfazer" (a thread just deleted): the button after the text (`gap-3`, `pl-4 pr-1.5 py-1.5`), for 5 s; a
+    /// click on it closes the notice and brings the thread back (thread_menu.rs `thread_undo`).
     fn notice_pill(&mut self, ctx: &egui::Context, p: &Palette) {
-        let Some((text, at)) = self.room_menu.notice.clone() else { return };
-        let left = NOTICE.saturating_sub(at.elapsed());
+        let Some((text, at, undo)) = self.room_menu.notice.clone() else { return };
+        let life = if undo { crate::thread_actions::UNDO } else { NOTICE };
+        let left = life.saturating_sub(at.elapsed());
         if left.is_zero() && self.screenshot.is_none() {
             self.room_menu.notice = None;
             return;
         }
         ctx.request_repaint_after(left.max(Duration::from_millis(16)));
         let screen = ctx.content_rect();
-        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("room_notice")));
-        let galley = painter.layout_no_wrap(text, crate::ds::font(14.0, crate::ds::weight::REGULAR), p.background);
-        let size = galley.size() + vec2(32.0, 16.0);
+        let font = crate::ds::font(14.0, crate::ds::weight::REGULAR);
+        if !undo {
+            let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("room_notice")));
+            let galley = painter.layout_no_wrap(text, font, p.background);
+            let size = galley.size() + vec2(32.0, 16.0);
+            let rect = Rect::from_center_size(pos2(screen.center().x, screen.bottom() - 16.0 - size.y / 2.0), size);
+            painter.extend(crate::ds::elevation::outer(rect, rect.height() / 2.0, &crate::ds::elevation::SHADOW_LG));
+            painter.rect_filled(rect, rect.height() / 2.0, p.foreground);
+            painter.galley(rect.center() - galley.size() / 2.0, galley, p.background);
+            self.hits.insert("room_notice".into(), rect);
+            return;
+        }
+        // laid out first: the area sits on the pill alone (only it takes the pointer)
+        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("room_notice_undo_area")));
+        let galley = painter.layout_no_wrap(text, font, p.background);
+        let label = painter.layout_no_wrap(tr("Desfazer").into(), crate::ds::font(14.0, crate::ds::weight::MEDIUM), p.background);
+        // a small ghost button (h-7, px-2.5) inside the pill
+        let button = vec2(label.size().x + 20.0, 28.0);
+        let size = vec2(16.0 + galley.size().x + 12.0 + button.x + 6.0, button.y + 12.0);
         let rect = Rect::from_center_size(pos2(screen.center().x, screen.bottom() - 16.0 - size.y / 2.0), size);
-        painter.extend(crate::ds::elevation::outer(rect, rect.height() / 2.0, &crate::ds::elevation::SHADOW_LG));
-        painter.rect_filled(rect, rect.height() / 2.0, p.foreground);
-        painter.galley(rect.center() - galley.size() / 2.0, galley, p.background);
+        let b = Rect::from_min_size(pos2(rect.right() - 6.0 - button.x, rect.center().y - button.y / 2.0), button);
         self.hits.insert("room_notice".into(), rect);
+        self.hits.insert("room_notice_undo".into(), b);
+        let clicked = egui::Area::new(egui::Id::new("room_notice_undo_area")).order(egui::Order::Tooltip).fixed_pos(rect.min).show(ctx, |ui| {
+            ui.allocate_exact_size(rect.size(), Sense::hover());
+            let painter = ui.painter();
+            painter.extend(crate::ds::elevation::outer(rect, rect.height() / 2.0, &crate::ds::elevation::SHADOW_LG));
+            painter.rect_filled(rect, rect.height() / 2.0, p.foreground);
+            painter.galley(pos2(rect.left() + 16.0, rect.center().y - galley.size().y / 2.0), galley, p.background);
+            let r = ui.interact(b, egui::Id::new("room_notice_undo"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            ui.painter().rect_filled(b, b.height() / 2.0, p.background.gamma_multiply(if r.hovered() { 0.24 } else { 0.14 }));
+            ui.painter().galley(b.center() - label.size() / 2.0, label, p.background);
+            r.clicked()
+        }).inner;
+        if clicked {
+            self.room_menu.notice = None;
+            self.thread_undo();
+        }
     }
 
     fn room_dialog(&mut self, ctx: &egui::Context, p: &Palette) {
@@ -765,9 +824,9 @@ mod tests {
         // r2 starred, r1 unstarred; /api/me shows only r2's star so far
         let mut stars = HashMap::from([("r1".to_string(), false), ("r2".to_string(), true)]);
         let now = [RoomRef { favorite_at: Some(5.0), ..starred.clone() }, RoomRef { favorite_at: Some(6.0), ..plain.clone() }];
-        settle_stars(&mut stars, &now);
+        settle_stars(&mut stars, &now, &[]);
         assert_eq!(stars, HashMap::from([("r1".to_string(), false)]), "r2 confirmed, r1 still pending");
-        settle_stars(&mut stars, &[plain.clone()]);
+        settle_stars(&mut stars, &[plain.clone()], &[]);
         assert!(stars.is_empty(), "a room gone from /api/me drops its pending star");
     }
 
@@ -778,7 +837,7 @@ mod tests {
     #[test]
     fn a_room_someone_else_made_can_be_left() {
         let s = shown(&room("bia@x.test", Some("human"), 0), false, false, "ana@x.test");
-        assert_eq!(s, Shown { read: true, edit: true, archive: Some("Arquivar"), leave: true, delete: false, link: "Copiar link da sala" });
+        assert_eq!(s, Shown { read: true, edit: true, archive: Some("Arquivar"), leave: true, delete: false, link: "Copiar link da sala", star: true, hooks: true });
     }
 
     #[test]
@@ -793,7 +852,7 @@ mod tests {
     #[test]
     fn a_dm_has_read_link_and_archive_but_not_your_own() {
         let s = shown(&room("", None, 0), true, false, "ana@x.test");
-        assert_eq!(s, Shown { read: false, edit: false, archive: Some("Arquivar conversa"), leave: false, delete: false, link: "Copiar link da conversa" });
+        assert_eq!(s, Shown { read: false, edit: false, archive: Some("Arquivar conversa"), leave: false, delete: false, link: "Copiar link da conversa", star: false, hooks: false });
         assert_eq!(shown(&room("", None, 0), true, true, "ana@x.test").archive, None);
     }
 

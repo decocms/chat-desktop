@@ -178,17 +178,14 @@ impl App {
         bui.add_space(8.0);
         bui.spacing_mut().item_spacing.x = 2.0;
         let tool = |ui: &mut egui::Ui, icon: Icon, tip: &str| ui.add(Button::icon(icon, tip).size(Size::Icon).color(p.muted_fg).hover(p.accent, p.foreground).tooltip_side(TipSide::Bottom, 4.0));
-        let close = tool(&mut bui, Icon::X, tr("Fechar"));
-        self.hits.insert("viewer_close".into(), close.rect);
-        let (rule, _) = bui.allocate_exact_size(vec2(9.0, 20.0), Sense::hover());
-        bui.painter().vline(rule.center().x, rule.y_range(), Stroke::new(1.0, p.border));
-        let (icon, tip) = if self.nav.full { (Icon::Shrink, tr("Sair da tela cheia")) } else { (Icon::Expand, tr("Expandir")) };
-        let expand = tool(&mut bui, icon, tip);
-        self.hits.insert("viewer_full".into(), expand.rect);
+        // × and ⤢ are the side panel column's (its file chip and its expand, main.rs column_header): not twice
         let save = tool(&mut bui, Icon::Download, tr("Baixar"));
         self.hits.insert("viewer_download".into(), save.rect);
         let out = tool(&mut bui, Icon::LinkExternal, tr("Abrir em outra aba"));
         self.hits.insert("viewer_browser".into(), out.rect);
+        if let Some(other) = self.version_picker(&mut bui, f) {
+            self.nav.side = Some(crate::panels::Side::File(other));
+        }
         if kind == ViewerKind::Markdown {
             self.source_toggle(&mut bui, p);
         }
@@ -200,14 +197,6 @@ impl App {
         job.wrap = egui::text::TextWrapping::truncate_at_width((right - left).max(24.0));
         let g = ui.fonts_mut(|fo| fo.layout_job(job));
         ui.painter().galley(pos2(left, bar.center().y - g.size().y / 2.0), g, p.foreground);
-        if close.clicked() {
-            self.nav.side = None;
-            self.nav.full = false;
-            return;
-        }
-        if expand.clicked() {
-            self.nav.full = !self.nav.full;
-        }
         if save.clicked() {
             self.save_file(f);
         }
@@ -399,7 +388,7 @@ impl App {
     }
 
     /// The pin of this version (web togglePin: `pin.add {kind: file, ref}` / `pin.del {id}`).
-    fn file_pin(&self, f: &Value) -> Option<String> {
+    pub(crate) fn file_pin(&self, f: &Value) -> Option<String> {
         let room = self.room.as_ref()?;
         room.pins.iter().find(|pin| pin["kind"] == "file" && pin["ref"] == f["id"]).map(|pin| pin["id"].as_str().unwrap_or("").to_string())
     }
@@ -426,6 +415,7 @@ impl App {
         let pinned = self.file_pin(&f).is_some();
         let own = vec![LayerId::new(Order::Foreground, Id::new(DIALOG_ID)), LayerId::new(Order::Foreground, Id::new(DIALOG_ID).with("scrim"))];
         let mut acts = (false, false);
+        let mut other = None;
         let shown = Dialog::new(DIALOG_ID).fill(8.0).close_label(tr("Fechar arquivo")).show(ctx, |ui| {
             let c = ds::colors(ui.ctx());
             // DialogHeader: the title (22/500) and the tools in one row, clear of the ✕ (pr-8)
@@ -440,6 +430,7 @@ impl App {
             let pin = tool(&mut tui, Icon::Pin, if pinned { tr("Desafixar esta versão") } else { tr("Fixar esta versão") }, pinned);
             self.hits.insert("viewer_pin".into(), pin.rect);
             self.hits.insert("viewer_browser".into(), out.rect);
+            other = self.version_picker(&mut tui, &f);
             if kind == ViewerKind::Markdown {
                 self.source_toggle(&mut tui, p);
             }
@@ -451,6 +442,7 @@ impl App {
             let g = ui.fonts_mut(|fo| fo.layout_job(job));
             ui.painter().galley(pos2(row.left(), row.center().y - g.size().y / 2.0), g, c.foreground);
             ui.add_space(16.0); // gap-4
+            self.version_history(ui);
             let body = ui.available_rect_before_wrap();
             let mut b = ui.new_child(egui::UiBuilder::new().id_salt(("file_big", f["id"].as_str())).max_rect(body));
             b.set_clip_rect(body);
@@ -465,6 +457,8 @@ impl App {
         }
         if shown.close {
             self.nav.viewer.big = None;
+        } else if other.is_some() {
+            self.nav.viewer.big = other;
         }
     }
 
@@ -584,6 +578,7 @@ impl App {
             let pin = tool(&mut bui, Icon::Pin, if pinned { tr("Desafixar esta versão") } else { tr("Fixar esta versão") }, pinned, true);
             acts = (pin.clicked(), out.clicked(), save.clicked());
             close |= x.clicked();
+            go = self.version_picker(&mut bui, f);
             if let Some(z) = zoom.as_mut() {
                 rule(&mut bui);
                 let fitted = z.is_fitted();

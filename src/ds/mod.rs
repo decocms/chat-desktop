@@ -105,10 +105,11 @@ mod tests {
     /// without regenerating, or tokens.rs was edited by hand, fails here. Fix: `bun scripts/gen-tokens.ts`.
     #[test]
     fn tokens_match_their_sources() {
-        let inputs: [(&str, &[u8]); 3] = [
+        let inputs: [(&str, &[u8]); 4] = [
             ("assets/ds/studio-tokens.json", include_bytes!("../../assets/ds/studio-tokens.json")),
             ("assets/ds/tailwind.css", include_bytes!("../../assets/ds/tailwind.css")),
             ("scripts/gen-tokens.ts", include_bytes!("../../scripts/gen-tokens.ts")),
+            ("scripts/ds-css.ts", include_bytes!("../../scripts/ds-css.ts")),
         ];
         for ((path, bytes), (gen_path, gen_hash)) in inputs.iter().zip(tokens::SOURCES.iter()) {
             assert_eq!(path, gen_path);
@@ -120,6 +121,39 @@ mod tests {
         assert_eq!(hex(format!("{body}\n").as_bytes()), want, "tokens.rs was edited by hand: run `bun scripts/gen-tokens.ts`");
         let css = std::str::from_utf8(inputs[1].1).unwrap();
         assert!(css.contains(&format!("Studio source digest: {}", tokens::STUDIO_SHA256)));
+    }
+
+    /// assets/ds/source.json names the decocms/chat commit the vendored files are from: refreshing one without
+    /// recording where it came from fails here. Fix: `bun scripts/web-tokens.ts pull`, which does both.
+    #[test]
+    fn the_sources_say_which_web_commit_they_are() {
+        let source: serde_json::Value = serde_json::from_str(include_str!("../../assets/ds/source.json")).unwrap();
+        assert_eq!(source["repo"], "decocms/chat");
+        let commit = source["commit"].as_str().unwrap();
+        assert!(commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit()), "a full commit: {commit}");
+        for (name, bytes) in [
+            ("studio-tokens.json", &include_bytes!("../../assets/ds/studio-tokens.json")[..]),
+            ("tailwind.css", &include_bytes!("../../assets/ds/tailwind.css")[..]),
+        ] {
+            assert_eq!(source["files"][name]["sha256"], hex(bytes), "{name} is not the one of {commit}: run `bun scripts/web-tokens.ts pull`");
+        }
+    }
+
+    /// Code is drawn in the web's font-mono, and the marks CommitMono has never depend on the system's fonts.
+    #[test]
+    fn code_is_commit_mono() {
+        let ctx = egui::Context::default();
+        crate::install_fonts(&ctx);
+        ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
+        let families = ctx.fonts(|f| f.definitions().families.clone());
+        assert_eq!(families[&FontFamily::Monospace][0], "commit-mono");
+        assert!(families[&FontFamily::Monospace].iter().any(|f| f == "Hack"), "a fallback for what the subset lacks");
+        for f in [FontFamily::Proportional, family(500), family(600)] {
+            assert!(families[&f].iter().any(|f| f == "commit-mono"), "{f:?}");
+        }
+        // an advance of 0.6 em (Hack's is 0.602)
+        let w = ctx.fonts_mut(|f| f.glyph_width(&FontId::monospace(1000.0), 'm'));
+        assert!((w - 600.0).abs() < 0.5, "{w}");
     }
 
     /// The web's redefinitions this module exists for (web/styles/tailwind.css @theme inline).

@@ -571,20 +571,13 @@ fn badge(ui: &Ui, b: Rect, r: &Rank) {
 
 /// The kind an agent's card names (AgentCard kindLabel from agentProvider).
 pub fn kind_label(via: &str) -> &'static str {
-    let v = via.to_lowercase();
-    let word = |w: &str| v.split(|c: char| !c.is_ascii_alphanumeric()).any(|t| t == w);
-    if v.contains("codex") || v.contains("gpt") || v.contains("openai") || (1..=9).any(|n| word(&format!("o{n}"))) {
-        "Codex"
-    } else if v.contains("gemini") || v.contains("antigravity") || v == "agy" {
-        "Gemini"
-    } else if v.contains("cursor") {
-        "Cursor"
-    } else if v.contains("copilot") {
-        "Copilot"
-    } else if v.contains("opencode") {
-        "Opencode"
-    } else {
-        "Claude"
+    match theme::agent(via) {
+        theme::Agent::Codex => "Codex",
+        theme::Agent::Gemini => "Gemini",
+        theme::Agent::Cursor => "Cursor",
+        theme::Agent::Copilot => "Copilot",
+        theme::Agent::OpenCode => "Opencode",
+        theme::Agent::Claude => "Claude",
     }
 }
 
@@ -631,7 +624,7 @@ fn agent_card(ui: &mut Ui, rect: Rect, owner: &str, name: &str) {
     };
     // AgentMark xl tinted: size-16 rounded-[1.125rem], its glyph text-3xl
     let tile = Rect::from_center_size(pos2(inner.center().x, inner.top() + 8.0 + 32.0), Vec2::splat(64.0));
-    let (glyph, bg, fg) = theme::agent_glyph(name);
+    let (glyph, bg, fg) = theme::agent_glyph(name, theme::of(ui.ctx()));
     painter.rect_filled(tile, 18.0, bg);
     painter.text(tile.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(30.0), fg);
     let full = crate::composer::fold(&format!("{handle}-{name}"));

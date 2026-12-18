@@ -1,0 +1,14 @@
+{
+  "repo": "decocms/chat",
+  "commit": "748bafef0bee777156bb9a3c68edecec326439ee",
+  "files": {
+    "tailwind.css": {
+      "from": "web/styles/tailwind.css",
+      "sha256": "e6017b8d80a39ab7dacc137ab2efa90b680d4287174f0be3e944efd36401db11"
+    },
+    "studio-tokens.json": {
+      "from": "scripts/data/studio-tokens.json",
+      "sha256": "2d783ceafd75bd532deaabac16d91e25bc10d9da71473ec7eda09a10d9a0d926"
+    }
+  }
+}
