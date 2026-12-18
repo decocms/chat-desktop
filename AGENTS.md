@@ -510,8 +510,8 @@ In this repo:
   shortcut answers nothing. x / Esc is `ask.dismiss` (closed, not denied). Several: tabs, answers kept, Revisar,
   "Enviar tudo". "Outra coisa…" gives the composer back (`ask_pill` over it); what is typed to a permission goes as
   "Negar: …", because the server reads a reply starting with "ok" or "sim" as a yes. "Aprovar sempre para <host>" is
-  `approveRule.add` and only then the Aprovar (`Plan::Always`: no rule, no approval); your rules are in Equipe
-  (`approve_rules`, `approveRule.del`). A plan is one job (`Job::Ask(scope)`), a retry repeats its client_id. The foot's
+  `approveRule.add` and only then the Aprovar (`Plan::Always`: no rule, no approval); your rules are in Equipe's
+  "Seus agents" (a click on your row; `approve_rules`, `approveRule.del`). A plan is one job (`Job::Ask(scope)`), a retry repeats its client_id. The foot's
   "2 precisam de você · Abrir Inbox" counts `a` waits in every room and answers nothing. `bench/asks.sh` runs the app
   against the mock (`session-mock.py asks`) and compares every command it sends; never try this on a real account.
 - `src/doc_edit.rs`: the doc pane's bar as the web's (title, "Ao vivo ⌄" / "v3 ⌄" versions, whose menu says each one whole, ✎ edit (⤢ is the side panel column header's), ⋯ room/thread
@@ -781,7 +781,7 @@ In this repo:
   app's own bars have no ⤢ and the file viewer no ×. The header stays over a file or an app in full screen (its ⤢ and
   Esc come back). Equipe at a wide column, a question for the team: `DECO_TEAM_WIDE=a` snaps the column to 360 while
   Equipe is on screen (the doc's width comes back with Doc), `b` keeps the width and draws people as cards in a grid
-  (`people.rs` `people_cards`, `grid_columns`: two or more columns of 200+) with your agents under them; unset, the
+  (`people.rs` `people_cards`, `grid_columns`: two or more columns of 200+), your card opening "Seus agents" as your row does; unset, the
   column is at most 330 while Equipe is on screen. Tests: `the_open_panes_are_chips`, `closing_a_chip`, `the_side_card_lists_every_pane`.
 - Sidebar foot (main.rs `sidebar_foot`, web UserCenter): your agent (AgentFoot: mark + status dot, "Seu agent" over
   não conectado / desligado nesta sala / computador offline / trabalhando / ouvindo · N%, ⌃⌄ lists your agents from

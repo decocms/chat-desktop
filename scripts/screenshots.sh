@@ -24,7 +24,7 @@
 # a URL: "Aprovar sempre para <host>" and the input as fields), ask-many and ask-review (three at once: the tabs, Revisar),
 # ask-other ("Outra coisa…": the composer, its pill and that the text counts as Negar), ask-refused (the rule refused:
 # nothing approved), ask-card (a ⏸ message's own buttons, and someone else's), ask-done (how answered ones read),
-# ask-rules (your "Aprovar sempre" rules in Equipe), ask-inbox (the same request, opened from the home's Inbox),
+# ask-rules (your "Aprovar sempre" rules in Equipe's "Seus agents"), ask-inbox (the same request, opened from the home's Inbox),
 # palette-recents (⌘K with nothing typed: Recentes, then Salas), palette-link and palette-link-other-room (a link pasted
 # there: a thread of a room of Ana's, a message of a room she isn't in) and digits-hover (a room's row under the pointer:
 # ⌘5 on its face and in its tooltip),
@@ -210,7 +210,7 @@ for state in ${ONLY//,/ }; do
       ask-inbox) shot ask-inbox "$theme" asks DECO_HOME=1 DECO_PROBE=steps DECO_PROBE_STEPS=wait:120,tap:home_card_0,wait:120 ;;
       ask-card) shot ask-card "$theme" asks DECO_ROOM=r-ask-card DECO_PROBE=steps DECO_PROBE_STEPS=wait:120 ;;
       ask-done) shot ask-done "$theme" asks DECO_ROOM=r-ask-done DECO_PROBE=steps DECO_PROBE_STEPS=wait:120 ;;
-      ask-rules) shot ask-rules "$theme" asks DECO_ROOM=r-ask-rules DECO_PROBE=steps DECO_PROBE_STEPS=wait:120,tap:people_button,wait:90 ;;
+      ask-rules) shot ask-rules "$theme" asks DECO_ROOM=r-ask-rules DECO_PROBE=steps DECO_PROBE_STEPS=wait:120,tap:people_button,wait:90,tap:team_you,wait:30 ;;
       # ⌘K with nothing typed after three places (a room, its thread, another room), and with a link pasted: to a thread
       # of a room of Ana's, to a message of a room she isn't in
       palette-recents) shot palette-recents "$theme" busca DECO_ROOM=aurora000001 DECO_PROBE=steps \

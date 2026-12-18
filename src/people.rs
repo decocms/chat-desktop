@@ -537,7 +537,7 @@ impl App {
             ("invited", tr("Convidados"), invited.clone()),
         ];
         let agents = self.nav.agents.as_ref().filter(|(r, _)| *r == id).map(|(_, v)| v.clone());
-        // option B (DECO_TEAM_WIDE=b) on a wide column: cards in a grid, your agents under them at full width
+        // option B (DECO_TEAM_WIDE=b) on a wide column: cards in a grid; your card opens "Seus agents" as your row does
         let grid = team_wide() == Some(TeamWide::Grid) && grid_columns(w) >= 2;
         let working = crate::agents::working(room, crate::live_ui::now_ms());
         let mut first = true;
@@ -552,7 +552,9 @@ impl App {
             let (h, _) = ui.allocate_exact_size(vec2(w, 20.0), Sense::hover());
             ui.painter().text(pos2(h.left() + 8.0, h.center().y - 1.0), Align2::LEFT_CENTER, format!("{title} — {}", list.len()), ds::body(ds::weight::SEMIBOLD), p.muted_fg);
             if grid {
-                self.people_cards(ui, key, &list, agents.as_ref(), &name_of, p);
+                if let Some(r) = self.people_cards(ui, key, &list, agents.as_ref(), &name_of, p) {
+                    you_row = Some(r);
+                }
                 continue;
             }
             for email in &list {
@@ -737,6 +739,8 @@ impl App {
                         ui.painter().text(pos2(head.left() + 10.0, head.top() + 14.0), Align2::LEFT_CENTER, title, ds::font(14.0, ds::weight::SEMIBOLD), p.foreground);
                         ui.painter().text(pos2(head.left() + 10.0, head.top() + 32.0), Align2::LEFT_CENTER, sub, FontId::proportional(12.0), p.muted_fg);
                         self.picker_body(ui, v, id, me, true, p);
+                        // your "Aprovar sempre" rules in this room, under your agents (askbar.rs, web AgentsPane)
+                        self.approve_rules(ui, p);
                     });
             });
         let rect = area.response.rect;
@@ -748,8 +752,11 @@ impl App {
     }
 
     /// Option B's cards (DECO_TEAM_WIDE=b): one per person, in as many columns as fit: the face with its dot, the name
-    /// and a line (Online / Offline / aguardando, and their agents). A click opens your DM with them.
-    fn people_cards(&mut self, ui: &mut egui::Ui, key: &str, list: &[String], agents: Option<&Value>, name_of: &dyn Fn(&str) -> String, p: &Palette) {
+    /// and a line (Online / Offline / aguardando, and their agents). A click opens your DM with them; a click on your
+    /// own card opens "Seus agents" beside it, as your row does in the list (its rect is returned).
+    #[allow(clippy::too_many_arguments)]
+    fn people_cards(&mut self, ui: &mut egui::Ui, key: &str, list: &[String], agents: Option<&Value>, name_of: &dyn Fn(&str) -> String, p: &Palette) -> Option<Rect> {
+        let mut yours = None;
         let w = ui.available_width();
         let cols = grid_columns(w);
         let cw = (w - 8.0 * (cols - 1) as f32) / cols as f32;
@@ -793,12 +800,22 @@ impl App {
                 self.hits.entry("member".into()).or_insert(card);
                 let opens = key != "invited" && *email != me && self.live && !self.nav.busy;
                 let resp = resp.ds_tip(Tip::new(email.as_str()).side(Side::Top, 4.0).max_width(320.0));
-                if opens && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                    self.open_dm(email);
+                let you = key != "invited" && *email == me && self.live;
+                if you {
+                    self.hits.insert("team_you".into(), card);
+                    yours = Some(card);
+                }
+                if (opens || you) && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    if you {
+                        self.picker.team = !self.picker.team;
+                    } else {
+                        self.open_dm(email);
+                    }
                 }
             }
             ui.add_space(4.0);
         }
+        yours
     }
 
     /// "+ Conectar agent" under your row (a dashed 20 box at the name's left, the label muted, foreground on hover);
