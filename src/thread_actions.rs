@@ -148,6 +148,8 @@ pub struct ThreadActs {
     /// The notice's Desfazer: the killed thread (room, id) and when.
     undo: Option<(String, String, Instant)>,
     pub editing: Option<Editing>,
+    /// Statuses set here (⌘⇧E, the row's ✓, the status pill): (room, thread, status, when).
+    statuses: Vec<(String, String, String, Instant)>,
 }
 
 impl ThreadActs {
@@ -163,6 +165,17 @@ impl ThreadActs {
             self.editing = None;
         }
         Some(Command { method: "epic.kill", params: json!({"id": id, "via": via.as_str()}) })
+    }
+
+    /// A thread's status set here, at once in `room`. A copy of the room that comes before the server has it keeps it
+    /// (`apply`): the thread switch after ⌘⇧E re-sends live's copy at once, and the thread came back open under the
+    /// next press.
+    pub fn set_status(&mut self, room: &mut Room, id: &str, status: &str, now: Instant) {
+        if let Some(e) = room.epics.iter_mut().find(|e| e.id == id) {
+            e.status = status.into();
+        }
+        self.statuses.retain(|(r, i, ..)| !(*r == room.room_id && i == id));
+        self.statuses.push((room.room_id.clone(), id.to_string(), status.to_string(), now));
     }
 
     /// The notice's Desfazer is still there (UNDO after the kill).
@@ -268,6 +281,14 @@ impl ThreadActs {
         self.kills.retain(|k| k.room != id || (room.epics.iter().any(|e| e.id == k.epic.id) && !late(k.settled)));
         self.renames.retain(|r| r.room != id || (room.epics.iter().any(|e| e.id == r.id && e.title != r.title) && !late(r.settled)));
         room.epics.retain(|e| !self.kills.iter().any(|k| k.room == id && k.epic.id == e.id));
+        // a status set here: until a copy shows it, or CONFIRM after it was set (the server refused it, or another
+        // person changed it again)
+        self.statuses.retain(|(r, i, st, at)| *r != id || (room.epics.iter().any(|e| e.id == *i && e.status != *st) && now.saturating_duration_since(*at) < CONFIRM));
+        for (_, i, st, _) in self.statuses.iter().filter(|s| s.0 == id) {
+            if let Some(e) = room.epics.iter_mut().find(|e| e.id == *i) {
+                e.status = st.clone();
+            }
+        }
         for r in self.renames.iter().filter(|r| r.room == id) {
             if let Some(e) = room.epics.iter_mut().find(|e| e.id == r.id) {
                 e.title = r.title.clone();
@@ -484,5 +505,29 @@ mod tests {
         assert!(refused(&rpc("only who made this thread can kill it")));
         assert!(!refused(&rpc("timeout")), "may have landed");
         assert!(!refused(&anyhow::anyhow!("error sending request")), "the network: may have landed");
+    }
+    #[test]
+    fn a_status_set_here_survives_a_copy_from_before_it() {
+        let (mut acts, t0) = (ThreadActs::default(), Instant::now());
+        let mut r = room();
+        acts.set_status(&mut r, "e2", "done", t0);
+        assert_eq!(r.epics[1].status, "done", "at once");
+        // live's copy re-sent on the thread switch, before the server had it: still done
+        let mut copy = room();
+        acts.apply(&mut copy, t0 + Duration::from_millis(50));
+        assert_eq!(copy.epics[1].status, "done");
+        // the server's copy shows it: forgotten, so a later change (someone reopens it) shows
+        let mut shown = room();
+        shown.epics[1].status = "done".into();
+        acts.apply(&mut shown, t0 + Duration::from_secs(1));
+        let mut reopened = room();
+        reopened.epics[1].status = "doing".into();
+        acts.apply(&mut reopened, t0 + Duration::from_secs(2));
+        assert_eq!(reopened.epics[1].status, "doing");
+        // never shown (refused): it gives way after CONFIRM
+        acts.set_status(&mut r, "e3", "done", t0);
+        let mut late = room();
+        acts.apply(&mut late, t0 + CONFIRM);
+        assert_eq!(late.epics[2].status, "");
     }
 }

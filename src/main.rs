@@ -777,6 +777,9 @@ struct App {
     later: Vec<Box<dyn FnOnce(&mut App)>>,
     /// The sidebar inbox's search field is open (closed again on a room switch).
     inbox_search: bool,
+    /// The room's thread rows as the sidebar last drew them, in its order (its chip, its search): (room, ids). Where
+    /// the open thread goes once it is marked done (`thread_after_done`).
+    shown_threads: (String, Vec<String>),
     /// Your contacts online now (`/realtime` presence): the DM rows' dots.
     online: std::collections::HashSet<String>,
     /// Your folders on the rail (/api/me `folders`).
@@ -1176,6 +1179,7 @@ impl App {
             elsewhere: false,
             later: vec![],
             inbox_search: false,
+            shown_threads: Default::default(),
             online: Default::default(),
             folders: cache.folders,
             room_menu: room_menu::RoomMenuUi::new(),
@@ -2543,15 +2547,42 @@ impl App {
     /// A sidebar row's ✓ / reopen: the thread's status at once on screen (the row leaves Pra você for Done, or back),
     /// then `epic.status` on the server, as the status pill sends it; the web's notice after it (no Desfazer: the web's
     /// thread menu has none, and Done's reopen undoes it).
+    /// The open thread marked done this way (⌘⇧E, its menu, its row's ✓) moves on to the next open one
+    /// (`thread_after_done`), so the same key again and again clears the list in place.
     fn row_status(&mut self, epic: &str, action: RowAction) {
+        let next = (action == RowAction::Done).then(|| self.after_done(epic)).flatten();
         self.task_write(epic, TaskAct::Status(action.status()));
         self.say(i18n::tr(action.notice()));
+        if let Some(view) = next {
+            if let Some(p) = self.probe.as_mut() {
+                p.trail.push(match &view {
+                    View::Epic(id) => id.clone(),
+                    View::Main => "main".into(),
+                });
+            }
+            self.go(view);
+        }
     }
 
-    /// Applies a tasks-block action: at once on screen, then on the server (src/actions.rs).
+    /// Where the view goes when `epic` is marked done: None unless `epic` is the open thread and still open. Asked
+    /// before the write, so the order is the sidebar's as it was before the archive.
+    fn after_done(&self, epic: &str) -> Option<View> {
+        let e = self.current_epic().filter(|e| e.id == epic && epic_action(e) == Some(RowAction::Done))?;
+        let room = self.room.as_ref()?;
+        let (shown_room, shown) = &self.shown_threads;
+        let shown = if self.sidebar_open && *shown_room == room.room_id { shown.as_slice() } else { &[] };
+        Some(thread_after_done(room, shown, &e.id))
+    }
+
+    /// Applies a tasks-block action: at once on screen, then on the server (src/actions.rs). "Feito" in the status
+    /// pill moves on to the next open thread, as ⌘⇧E.
     fn task_act(&mut self, act: TaskAct) {
         let View::Epic(epic) = self.view.clone() else { return };
+        let next = matches!(act, TaskAct::Status("done")).then(|| self.after_done(&epic)).flatten();
         self.task_write(&epic, act);
+        if let Some(view) = next {
+            self.go(view);
+        }
     }
 }
 
@@ -3201,6 +3232,47 @@ fn inbox_passes(r: &InboxLine, filter: &str) -> bool {
         "done" => r.done,
         _ => true,
     }
+}
+
+/// The sidebar's thread rows (web InboxList): the chip's rows, or the search's hits (`query`: the folded words, while
+/// the field is open). inboxOrder (#961): open threads first, then done; the latest interaction first in each; nothing
+/// pins a row (what waits on you shows in its badge). The search's hits go by time alone, as the web's threadHits.
+fn sidebar_rows<'a>(lines: &'a [InboxLine], filter: &str, query: Option<&str>) -> Vec<&'a InboxLine> {
+    let query = query.filter(|q| !q.is_empty());
+    let mut rows: Vec<&InboxLine> = lines
+        .iter()
+        .filter(|r| match query {
+            Some(q) => inbox::fold(&r.title).contains(q),
+            None => inbox_passes(r, filter),
+        })
+        .collect();
+    if query.is_some() {
+        rows.sort_by_key(|r| std::cmp::Reverse(r.at));
+    } else {
+        rows.sort_by(|a, b| inbox_order(a, b));
+    }
+    rows
+}
+
+/// Where the open thread `current` goes once it is marked done (Gui, 2026-12-17: ⌘⇧E again and again clears the list
+/// in place, as an email inbox's archive): the next open thread under it in the sidebar's order as it was before the
+/// archive (`shown`), else the nearest open one above it, else the room's main conversation. `shown` without the
+/// thread (its chip or search hides it, the sidebar closed): the order of Todas. Open = still in the room and not done
+/// (archived, done, dismissed), from the room as it is now.
+fn thread_after_done(room: &Room, shown: &[String], current: &str) -> View {
+    let todas;
+    let order: &[String] = if shown.iter().any(|id| id == current) {
+        shown
+    } else {
+        let lines = inbox_lines(room, "", &[], &Default::default(), &Default::default());
+        todas = sidebar_rows(&lines, "all", None).iter().map(|r| r.id.clone()).collect::<Vec<_>>();
+        &todas
+    };
+    let open = |id: &str| id != current && room.epics.iter().any(|e| e.id == id && !(e.archived || matches!(e.status.as_str(), "done" | "dismissed")));
+    let at = order.iter().position(|id| id == current).unwrap_or(order.len());
+    let below = order.get(at + 1..).unwrap_or_default().iter().find(|id| open(id));
+    let above = || order[..at.min(order.len())].iter().rev().find(|id| open(id));
+    below.or_else(above).map_or(View::Main, |id| View::Epic(id.clone()))
 }
 
 /// The room inbox's chips (web inbox.ts `inboxChips`, Pamela 2026-12-16): "Pra você", "Todas" and "Done", always, in
@@ -4951,6 +5023,11 @@ impl App {
                 let here = self.room_id == p.want && !self.nav.home;
                 (main && here, format!("view: {}, room kept: {here}", if main { "main" } else { "thread" }))
             }
+            // four presses: four moves, the last to the room's main conversation, each thread marked done on screen
+            "thread_done_next" => {
+                let all_done = p.trail.iter().filter(|t| *t != "main").chain(std::env::var("DECO_EPIC").ok().as_ref()).all(|id| self.room.as_ref().is_some_and(|r| r.epics.iter().any(|e| &e.id == id && e.status == "done")));
+                (p.trail.len() == 4 && main && all_done, format!("trail: {} (each done: {all_done})", p.trail.join(" > ")))
+            }
             "messages_scroll" | "messages_scroll_left" | "messages_scroll_right" => ((self.msg_scroll - p.before).abs() > 1.0, format!("offset {} → {}", p.before, self.msg_scroll)),
             "composer_enter_sends" => (p.sent.as_deref() == Some("enviado pelo bench"), format!("sent: {:?}, draft: {:?}", p.sent, self.draft)),
             "composer_shift_enter_newline" => (self.draft == "a\nb" && p.sent.is_none(), format!("draft: {:?}, sent: {:?}", self.draft, p.sent)),
@@ -5804,23 +5881,8 @@ impl App {
                     View::Epic(id) => Some(id.clone()),
                     _ => None,
                 };
-                let mut rows: Vec<&InboxLine> = lines
-                    .iter()
-                    .filter(|r| {
-                        if searching && !query.is_empty() {
-                            return inbox::fold(&r.title).contains(&query);
-                        }
-                        inbox_passes(r, filter)
-                    })
-                    .collect();
-                // inboxOrder (#961): open threads first, then done; the latest interaction first in each; nothing pins
-                // a row (what waits on you shows in its badge). The search's hits go by time alone, as the web's
-                // threadHits.
-                if searching && !query.is_empty() {
-                    rows.sort_by(|a, b| b.at.cmp(&a.at));
-                } else {
-                    rows.sort_by(|a, b| inbox_order(a, b));
-                }
+                let rows = sidebar_rows(&lines, filter, searching.then_some(query.as_str()));
+                self.shown_threads = (room.room_id.clone(), rows.iter().map(|r| r.id.clone()).collect());
                 // "Pra você" with nothing in it: the room's open threads and who posted in them last (open_threads)
                 let open_now = (rows.is_empty() && filter == "you" && !(searching && !query.is_empty())).then(|| open_threads(&lines, &room.messages, 3));
                 let mut to_all = false;
@@ -10101,5 +10163,89 @@ mod for_you_tests {
             entered |= frame(&ctx, 2, &faces, key(egui::Key::Enter)).2;
         }
         assert!(entered, "Enter on the focused pill");
+    }
+}
+
+/// ⌘⇧E on the open thread moves on to the next open one (Gui, 2026-12-17: the same key again and again clears the list
+/// in place).
+#[cfg(test)]
+mod done_next_tests {
+    use super::*;
+
+    /// Four open threads, newest first in the sidebar: a (13:00), b (12:00), c (11:00), d (10:00); and e, done.
+    fn room(ids: &[&str]) -> Room {
+        let hours = ["13", "12", "11", "10"];
+        let epics: Vec<_> = ids.iter().map(|id| json!({"id": id, "title": id.to_uppercase(), "status": "doing"})).chain([json!({"id": "e", "title": "E", "status": "done"})]).collect();
+        let messages: Vec<_> = ids.iter().zip(hours).enumerate().map(|(i, (id, h))| json!({"id": i + 1, "at": format!("2026-12-01T{h}:00:00Z"), "epic_id": id, "from": "Bia <bia@x.test>", "text": "oi"})).collect();
+        serde_json::from_value(json!({"room_id": "r", "title": "R", "epics": epics, "messages": messages})).unwrap()
+    }
+
+    /// The sidebar's rows on Todas, as it draws them.
+    fn shown(room: &Room) -> Vec<String> {
+        let lines = inbox_lines(room, "zoe@x.test", &[], &Default::default(), &Default::default());
+        sidebar_rows(&lines, "all", None).iter().map(|r| r.id.clone()).collect()
+    }
+
+    /// ⌘⇧E as row_status does it: where to go (from the rows before the write), then the thread done.
+    fn press(room: &mut Room, open: &str) -> View {
+        let next = thread_after_done(room, &shown(room), open);
+        room.epics.iter_mut().find(|e| e.id == open).unwrap().status = "done".into();
+        next
+    }
+
+    #[test]
+    fn the_sidebar_shows_open_threads_newest_first_then_done() {
+        assert_eq!(shown(&room(&["a", "b", "c", "d"])), ["a", "b", "c", "d", "e"]);
+    }
+
+    #[test]
+    fn done_on_a_middle_thread_lands_on_the_next_one() {
+        let mut r = room(&["a", "b", "c", "d"]);
+        assert_eq!(press(&mut r, "b"), View::Epic("c".into()));
+    }
+
+    #[test]
+    fn done_on_the_last_open_thread_lands_on_the_one_above() {
+        // d is the last open one (e under it is done)
+        let mut r = room(&["a", "b", "c", "d"]);
+        assert_eq!(press(&mut r, "d"), View::Epic("c".into()));
+    }
+
+    #[test]
+    fn done_on_the_only_open_thread_lands_on_main() {
+        let mut r = room(&["a"]);
+        assert_eq!(press(&mut r, "a"), View::Main);
+    }
+
+    #[test]
+    fn the_same_key_again_and_again_clears_the_list_in_place() {
+        let mut r = room(&["a", "b", "c", "d"]);
+        let mut at = "b".to_string();
+        let mut path = vec![];
+        for _ in 0..4 {
+            let next = press(&mut r, &at);
+            path.push(next.clone());
+            if let View::Epic(id) = next {
+                at = id;
+            }
+        }
+        let e = |id: &str| View::Epic(id.into());
+        assert_eq!(path, [e("c"), e("d"), e("a"), View::Main], "b → c → d → (the last: up to) a → main");
+        assert!(r.epics.iter().all(|e| e.status == "done"));
+    }
+
+    #[test]
+    fn the_order_is_the_sidebars_before_the_archive_chip_and_search_included() {
+        let r = room(&["a", "b", "c", "d"]);
+        // a search shows d and b only: the next is the next hit, not the next row of Todas
+        let hits = ["d".to_string(), "b".to_string()];
+        assert_eq!(thread_after_done(&r, &hits, "d"), View::Epic("b".into()));
+        // the thread is not in the rows (Pra você without it, the sidebar closed): Todas' order
+        assert_eq!(thread_after_done(&r, &[], "b"), View::Epic("c".into()));
+        assert_eq!(thread_after_done(&r, &["a".to_string()], "c"), View::Epic("d".into()));
+        // a row that left the room meanwhile is skipped
+        let mut gone = room(&["a", "b", "c", "d"]);
+        gone.epics.retain(|e| e.id != "c");
+        assert_eq!(thread_after_done(&gone, &shown(&r), "b"), View::Epic("d".into()));
     }
 }
