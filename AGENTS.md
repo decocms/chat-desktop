@@ -41,7 +41,7 @@ standalone "deco.chat Desktop.app" (`v0.x` releases, `release.sh`, its self-upda
   `@decocms/chat` with the newest release's `release.json` `cli`. Newer: it builds the next patch (1.11.0 → 1.11.1)
   with that CLI, commits `chore(release): <version> with deco-chat CLI <cli> (automatic)` (Cargo.toml + Cargo.lock) to
   `main` as github-actions (GITHUB_TOKEN: that push starts no workflow) and publishes `v<version>` at that commit.
-  Guards (tested in `scripts/plan.test.ts`): nothing when the CLIs match (so no loop) or before the first release with
+  Guards (`scripts/plan.ts`): nothing when the CLIs match (so no loop) or before the first release with
   a `release.json`; a `Cargo.toml` version raised by hand and not released yet wins (its release takes npm's CLI
   anyway; when that version is the bot's own commit whose release failed, a `cli-patch` run by hand releases it as it
   is); a patch number already tagged is skipped; a blip (npm, the site) skips without failing; an automatic run that
@@ -58,7 +58,7 @@ standalone "deco.chat Desktop.app" (`v0.x` releases, `release.sh`, its self-upda
 - By hand: Actions → Release → Run workflow. `dry_run` (default on) only builds: the files are in the run's artifacts
   (`app-<system>`); `calls` on with it builds with `--features calls` (a private build to try calls, never a
   release). Off, on `main`, it publishes the version if it is new. A pull request that changes the release
-  files (release.yml, `scripts/bins.ts`, `scripts/plan.ts` and their tests, bundle.sh, package.sh, the .wxs) or
+  files (release.yml, `scripts/bins.ts`, `scripts/plan.ts`, bundle.sh, package.sh, the .wxs) or
   `Cargo.toml` (a version bump) runs it as a dry run; its plan also prints what the schedule would do now.
 - How people get it: decocms/chat's `/api/tray/latest` (5-minute edge cache) answers the newest of this repo's
   releases (those with `SHA256SUMS.txt`) and decocms/chat's old `tray-v*` ones, with each file's link. The core's
@@ -1003,8 +1003,8 @@ In this repo:
   `source.json` = the web commit they are from; `bun scripts/web-tokens.ts pull` refreshes them, `check` names the tokens
   the web changed since, and `.github/workflows/design-tokens.yml` runs it daily and keeps one issue with the list):
   77 colour tokens light/dark, the web's own scales (radius `xl` 14, `control` 10, `surface` 16, `button` pill; text
-  2xs 11/16 … base 15/23; `font-semibold` = 500, `font-bold` = 600) and the 4 px spacing unit. `cargo test` fails when
-  it drifts from its sources. `ds::font(size, weight)` picks Inter 400/500/600 (`md::semibold` = 500, `md::bold` = 600
+  2xs 11/16 … base 15/23; `font-semibold` = 500, `font-bold` = 600) and the 4 px spacing unit. `bun scripts/gen-tokens.ts --check`
+  fails when it drifts from its sources. `ds::font(size, weight)` picks Inter 400/500/600 (`md::semibold` = 500, `md::bold` = 600
   only where the web says `font-bold`), `ds::italic` the real italic; radii come from `ds::radius`.
   Text laid out at a `line_height` is placed with `ds::text_pos` (or `ds::half_leading`): egui puts the baseline at the
   font's ascent and all of the leading below it, a browser splits it in half; without it a 14/20 label sat 1.5 px high.
@@ -1215,7 +1215,7 @@ In this repo:
   automation); the protocol, the clicks' path (`DECO_TRAY_CLICK`) and the window's states are. A local
   `scripts/bundle.sh` without `APP_CLI` (and `cargo run`) has no CLI inside, so no menu bar icon: only the deco.chat app has one. The
   release (`.github/workflows/release.yml`) is checked by its dry run on pull requests (four builds, nothing published);
-  its first publish, an update from 1.10.59 to it and an automatic CLI patch (schedule → bot commit → release) were not run before the merge (the patch rules are unit tests: `scripts/plan.test.ts`).
+  its first publish, an update from 1.10.59 to it and an automatic CLI patch (schedule → bot commit → release) were not run before the merge
   An app opened by an update (setup.sh's `open`, "Reabrir") shows its window, as a first install does.
 - Browser do agent: view-only (no clicks or typing into the tab), one tab (the newest call's), no agent name (the hub
   knows only the agent id), and a headed Chrome renders no frames for a tab behind another or a minimized window (the
@@ -1307,10 +1307,8 @@ cargo run --release --features calls --example call_loopback -- --secs 15 --apm 
 DECO_CALL_DEMO=in DECO_THEME=dark HOME=$(mktemp -d) VIBEBOOK_HOME=$(mktemp -d) DECO_ORIGIN=http://127.0.0.1:9 \
   DECO_ROOM=x DECO_SKELETON=1 DECO_SCREENSHOT=/tmp/call.png cargo run     # the call panel with no call (joining|in|muted|mic…)
 LK_CUSTOM_WEBRTC=$(scripts/webrtc.sh aarch64-apple-darwin) cargo run --features calls   # with the call engine
-cargo test --features calls                           # + the engine's own tests (two PeerConnections, a file's voice)
-cargo test
 ```
-Keep `cargo build` warning-free and `cargo test` green.
+Keep `cargo build --all-targets` warning-free (`RUSTFLAGS=-D warnings`, as CI builds it). There are no unit tests.
 
 ## Herdr layout (`herdr/`)
 A deco.chat look for the Herdr desktop app: `layouts/deco.json`, `themes/deco-{light,dark}.json`, `mods/deco/` (the rail:

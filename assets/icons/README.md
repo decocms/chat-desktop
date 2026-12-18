@@ -24,6 +24,5 @@ The app tints them: `currentColor` becomes the colour the caller passes, and a f
    `npm pack @untitledui/icons@0.0.23` → `package/dist/<PascalName>.mjs`, its `d` attributes). Never draw a path by hand.
 2. Save it here as `<untitled-ui-name>.svg` in the one-line form above (`<path d="…"/>` per path).
 3. Add the variant to `icons! { … }` in `src/icons.rs` and its line in `Icon::source` (`svg!("<name>")`, or
-   `filled!("<name>")` for a filled one). `cargo test icons::` checks it parses, has ink, has the web's attributes and
-   that no file here is unused.
+   `filled!("<name>")` for a filled one). `cargo build` checks the file exists (it is embedded).
 4. `DECO_DS_GALLERY=icons DECO_SCREENSHOT=/tmp/icons.png cargo run` shows every icon at 12 to 24 pt.

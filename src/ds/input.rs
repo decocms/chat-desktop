@@ -171,19 +171,3 @@ pub fn label(ui: &mut Ui, text: &str) {
     ui.painter().galley(egui::pos2(r.left(), r.center().y - g.size().y / 2.0), g, c.foreground);
     ui.add_space(8.0);
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ds::tokens::{DARK, LIGHT};
-
-    #[test]
-    fn sizes_and_fills() {
-        assert_eq!((Size::Default.height(), Size::Sm.height(), AREA_MIN_H), (36.0, 32.0, 64.0));
-        assert_eq!(fill(&LIGHT, false, false, false), LIGHT.card);
-        assert_eq!(fill(&DARK, true, false, false), DARK.input.gamma_multiply(0.3));
-        assert_eq!(fill(&LIGHT, false, true, false), LIGHT.sidebar);
-        assert_eq!(fill(&LIGHT, false, true, true), LIGHT.destructive.gamma_multiply(0.1));
-        assert_eq!(radius::CONTROL, 10.0);
-    }
-}

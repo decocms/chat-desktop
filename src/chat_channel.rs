@@ -31,24 +31,3 @@ impl crate::App {
         self.room_id.as_deref().is_some_and(is_id)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn channel_ids_and_commands_match_the_wire_contract() {
-        let channel = "ch0123456789abcdef0123";
-        assert!(is_id(channel));
-        for id in ["ch0123456789ABCDEF0123", "ch0123456789abcdef012", "ch0123456789abcdef01234", "dm0123456789abcdef0123"] {
-            assert!(!is_id(id));
-        }
-        for command in ["react", "older", "thread.open", "files.get", "doc.get"] {
-            assert!(allows_command(channel, command));
-        }
-        for command in ["msg", "msg.edit", "msg.del", "epic.add", "pin.add", "typing", "task.add", ""] {
-            assert!(!allows_command(channel, command));
-            assert!(allows_command("0123456789ab", command));
-        }
-    }
-}

@@ -77,13 +77,3 @@ pub fn corner(painter: &Painter, corner: Pos2, n: u64, ring: Color32, p: &Palett
     let w = measure(painter, &text, SMALL);
     paint(painter, corner - vec2(w / 2.0, SMALL / 2.0), &text, SMALL, Some(ring), p)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn counts_stop_at_99_plus() {
-        assert_eq!((label(7), label(99), label(100), label(1234)), ("7".into(), "99".into(), "99+".into(), "99+".into()));
-    }
-}

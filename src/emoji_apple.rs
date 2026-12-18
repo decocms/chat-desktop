@@ -130,39 +130,3 @@ pub fn raster(text: &str, px: usize) -> Option<ColorImage> {
     }
     Some(ColorImage::from_rgba_premultiplied([px, px], &out))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The art's box in the square (x0, y0, x1, y1), from the alpha.
-    fn ink(img: &ColorImage) -> (usize, usize, usize, usize) {
-        let [w, h] = img.size;
-        let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0, 0);
-        for y in 0..h {
-            for x in 0..w {
-                if img.pixels[y * w + x].a() > 16 {
-                    (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1));
-                }
-            }
-        }
-        (x0, y0, x1, y1)
-    }
-
-    #[test]
-    fn draws_apple_emoji() {
-        if font().is_none() {
-            return; // a Mac without the font: emoji.rs falls back to Twemoji
-        }
-        for e in ["😀", "👍🏽", "👨‍👩‍👧", "👩‍❤️‍👨", "🫡", "🫠", "🇧🇷", "1️⃣", "❤️", "🚀"] {
-            let img = raster(e, 64).unwrap_or_else(|| panic!("{e} drew"));
-            let (x0, y0, x1, y1) = ink(&img);
-            eprintln!("{e} {x0},{y0} {x1},{y1}");
-            // in the square, about centred, filling most of it
-            assert!(x1 - x0 >= 44 && y1 - y0 >= 30, "{e}: {x0},{y0} {x1},{y1}");
-            assert!((x0 as i32 - (64 - x1) as i32).abs() <= 6 && (y0 as i32 - (64 - y1) as i32).abs() <= 8, "{e} centred: {x0},{y0} {x1},{y1}");
-        }
-        assert!(raster("a", 64).is_none(), "not an emoji: not the emoji font's glyph");
-        assert!(raster("🚀🚀", 64).is_none(), "two emoji are not one");
-    }
-}

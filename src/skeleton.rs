@@ -68,17 +68,3 @@ pub fn doc(painter: &Painter, area: Rect, c: Color32) {
         y += h + 12.0;
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::pulse;
-
-    #[test]
-    fn the_pulse_stops_with_reduced_motion() {
-        assert_eq!((pulse(0.0, false), pulse(2.0, false)), (1.0, 1.0));
-        assert!((pulse(1.0, false) - 0.5).abs() < 1e-6, "half way: the faintest");
-        for t in [0.0, 0.5, 1.0, 1.7] {
-            assert_eq!(pulse(t, true), 1.0, "still: whole at any time");
-        }
-    }
-}

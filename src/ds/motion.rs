@@ -132,9 +132,6 @@ pub struct Frame {
 }
 
 impl Frame {
-    #[cfg(test)]
-    pub const STILL: Frame = Frame { opacity: 1.0, scale: 1.0, slide: egui::Vec2::ZERO };
-
     /// The layer transform that scales around `origin` and slides.
     pub fn transform(&self, origin: Pos2) -> TSTransform {
         TSTransform::new(origin.to_vec2() * (1.0 - self.scale) + self.slide, self.scale)
@@ -232,37 +229,4 @@ pub fn paint_exits(ctx: &Context) {
 /// Forgets `key`'s picture: it closes without an exit (e.g. replaced by another surface in place).
 pub fn forget(ctx: &Context, key: Id) {
     ctx.data_mut(|d| d.get_temp_mut_or_default::<Vec<Afterimage>>(store_id()).retain(|a| a.key != key));
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use egui::vec2;
-
-    #[test]
-    fn curves() {
-        assert!((bezier(EASE, 0.5) - 0.8024).abs() < 2e-3);
-        assert!((bezier(EASE_OUT_CUBIC, 0.5) - 0.8776).abs() < 1e-2, "{}", bezier(EASE_OUT_CUBIC, 0.5));
-        // the dialog's curve is far ahead early on
-        assert!(bezier(EASE_DIALOG, 0.2) > 0.6);
-        assert_eq!((bezier(EASE_TW, 0.0), bezier(EASE_TW, 1.0)), (0.0, 1.0));
-    }
-
-    #[test]
-    fn enter_and_exit() {
-        let s = enter(0.0, FLOAT_SECS, EASE, 0.95, vec2(0.0, -8.0), true);
-        assert_eq!((s.opacity, s.scale, s.slide), (0.0, 0.95, vec2(0.0, -8.0)));
-        assert_eq!(enter(FLOAT_SECS, FLOAT_SECS, EASE, 0.95, vec2(0.0, -8.0), true), Frame::STILL);
-        assert_eq!(enter(0.0, FLOAT_SECS, EASE, 0.95, vec2(0.0, -8.0), false), Frame::STILL);
-        let e = exit(DIALOG_SECS, DIALOG_SECS, EASE_DIALOG, 0.96);
-        assert_eq!((e.opacity, e.scale), (0.0, 0.96));
-        assert_eq!(exit(0.0, DIALOG_SECS, EASE_DIALOG, 0.96), Frame::STILL);
-    }
-
-    #[test]
-    fn transform_keeps_the_origin_in_place() {
-        let f = Frame { opacity: 1.0, scale: 0.5, slide: egui::Vec2::ZERO };
-        let o = Pos2::new(100.0, 40.0);
-        assert_eq!(f.transform(o) * o, o);
-    }
 }

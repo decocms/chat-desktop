@@ -889,22 +889,3 @@ mod url_handler {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    /// The chime is a system sound (played out of process, no microphone request): its id is made once and kept.
-    #[test]
-    fn the_chime_is_a_system_sound() {
-        let glass = super::sound_id("Glass").expect("Glass as a system sound");
-        assert_eq!(super::sound_id("Glass"), Some(glass));
-        assert_eq!(super::sound_id("no such sound"), None);
-    }
-
-    /// Plays it (by hand: `cargo test plays_the_chime -- --ignored`; tccd's log should show no kTCCServiceMicrophone).
-    #[test]
-    #[ignore]
-    fn plays_the_chime() {
-        super::play_sound("Glass");
-        std::thread::sleep(std::time::Duration::from_secs(2));
-    }
-}

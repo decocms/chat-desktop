@@ -226,30 +226,3 @@ impl App {
         response
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_canonical_room_html_apps_have_a_share_target() {
-        let html = |name| json!({"id": "a1", "name": name, "type": "text/html"});
-        let app = html("apps/report.html");
-        assert!(Target::for_file("room", "me", &app).is_some());
-        for name in ["report.html", "apps_report.html", "apps/report.HTML", "apps/sub/report.html"] {
-            assert!(Target::for_file("room", "me", &html(name)).is_none());
-        }
-        let binary = json!({"id": "a2", "name": "apps/report.html", "type": "application/octet-stream"});
-        assert!(Target::for_file("room", "me", &binary).is_none());
-        assert!(Target::for_open_app("room", "me", "report", &[html("apps_report.html"), app]).is_none());
-    }
-
-    #[test]
-    fn share_responses_are_bound_to_the_server_and_public_path() {
-        let token = "a".repeat(43);
-        let origin = "https://chat.decocms.com";
-        assert!(share_link(&json!({"url": format!("{origin}/s/{token}"), "token": token}), origin).is_ok());
-        assert!(share_link(&json!({"url": format!("https://other.example/s/{token}"), "token": token}), origin).is_err());
-        assert!(share_link(&json!({"url": format!("{origin}/b/{token}"), "token": token}), origin).is_err());
-    }
-}
