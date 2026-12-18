@@ -194,7 +194,7 @@ impl App {
         }
         let mut hot = None;
         let mut go = None;
-        let still = std::env::var_os("DECO_SCREENSHOT").is_some() || std::env::var_os("DECO_PROBE").is_some();
+        let still = ds::motion::reduce_motion();
         let star = if still { 0.0 } else { (ui.input(|i| i.time) % 1.0) as f32 };
         for (i, r) in tiles.iter().enumerate() {
             let tile = Rect::from_center_size(center(i), Vec2::splat(36.0));
@@ -291,7 +291,7 @@ impl App {
         let screen = ctx.content_rect();
         let tall = rows_height(rows.len().max(1)).min(list_height(screen, at.y, pad));
         let dark = ds::is_dark(ctx);
-        let still = std::env::var_os("DECO_SCREENSHOT").is_some() || std::env::var_os("DECO_PROBE").is_some();
+        let still = ds::motion::reduce_motion();
         let star = if still { 0.0 } else { (t % 1.0) as f32 };
         let mut turning = false;
         let area = egui::Area::new(egui::Id::new("convos_panel")).order(egui::Order::Foreground).fixed_pos(at).fade_in(false).show(ctx, |ui| {

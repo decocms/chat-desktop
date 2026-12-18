@@ -8,7 +8,7 @@
 //! 0 → 1, scale .96 → 1 from the center; reduced motion: neither. Title 22 / 27.5 at 500, tracking −.02em; description
 //! 14/20 `muted-foreground` (the app's body size; the web's is 12/16), 4 under the title. ✕ (Dialog only): a 28 px round ghost button 20 from the top and right,
 //! icon 16 `muted-foreground` → `foreground`, hover `accent`. Footer: a row at the right, 8 apart, the main action
-//! last. Esc, ✕ and a click on the overlay close a Dialog; an AlertDialog closes only by its buttons and Esc (not
+//! last (a ConfirmDialog, an AlertDialog); the simple dialogs' `actions` start at the left, Cancelar first. Esc, ✕ and a click on the overlay close a Dialog; an AlertDialog closes only by its buttons and Esc (not
 //! while busy). Focus stays inside (the layers under the overlay take no input).
 //!
 //! Use: `let d = Dialog::new("id").title(..).description(..).show(ctx, |ui| { …; dialog::footer(ui, |ui| { … }) });`
@@ -257,6 +257,17 @@ pub fn footer<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     .inner
 }
 
+/// The buttons of the web's simple dialogs (Nova sala, Configurações da pasta: `flex flex-wrap gap-2` in a `space-y-3`
+/// form): a row from the left, 8 apart, 12 under the fields. Cancelar first, then the action.
+pub fn actions<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.add_space(12.0);
+    ui.allocate_ui_with_layout(vec2(ui.available_width(), 32.0), Layout::left_to_right(Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        add(ui)
+    })
+    .inner
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -274,5 +285,27 @@ mod tests {
     fn opaque_glass() {
         let g = elevation::glass(false);
         assert_eq!(elevation::over(g, egui::Color32::BLACK), egui::Color32::from_rgb(0xdb, 0xdb, 0xdb));
+    }
+
+    /// The x of two buttons 60 and 80 wide, in the order added, in a row of `actions` or `footer`.
+    fn lefts(left: bool) -> [f32; 2] {
+        let ctx = Context::default();
+        crate::install_fonts(&ctx);
+        let mut at = [0.0; 2];
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            ui.set_width(464.0);
+            let x0 = ui.max_rect().left();
+            let mut add = |ui: &mut Ui| at = [60.0, 80.0].map(|w| ui.allocate_exact_size(vec2(w, 32.0), Sense::click()).0.left() - x0);
+            if left { actions(ui, &mut add) } else { footer(ui, &mut add) }
+        });
+        out.textures_delta.clear();
+        at
+    }
+
+    #[test]
+    fn simple_dialogs_have_their_buttons_on_the_left() {
+        assert_eq!(lefts(true), [0.0, 68.0], "Cancelar first at the left edge, the action 8 after it");
+        let [main, cancel] = lefts(false);
+        assert!(main > cancel && main > 200.0, "a confirm's are at the right, the action last: {main} {cancel}");
     }
 }

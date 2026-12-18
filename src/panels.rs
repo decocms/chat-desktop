@@ -2366,11 +2366,13 @@ impl App {
                         r.request_focus();
                     }
                     let mut create = enter;
-                    dialog::footer(ui, |ui| {
-                        create |= button(ui, if self.nav.busy { tr("Criando…") } else { tr("Criar") }, true, p).clicked();
-                        if button(ui, tr("Cancelar"), false, p).clicked() {
-                            close = true;
-                        }
+                    dialog::actions(ui, |ui| {
+                        let cancel = button(ui, tr("Cancelar"), false, p);
+                        self.hits.insert("new_room_cancel".into(), cancel.rect);
+                        close |= cancel.clicked();
+                        let b = button(ui, if self.nav.busy { tr("Criando…") } else { tr("Criar") }, true, p);
+                        self.hits.insert("new_room_create".into(), b.rect);
+                        create |= b.clicked();
                     });
                     if create && !text.trim().is_empty() && !self.nav.busy {
                         let t = text.trim().to_string();

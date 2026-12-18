@@ -113,6 +113,9 @@ pub struct Shown {
     pub leave: bool,
     pub delete: bool,
     pub link: &'static str,
+    /// The star's item and Webhooks: a room or a group conversation, never a DM (the web's `!room.dm`).
+    pub star: bool,
+    pub hooks: bool,
 }
 
 /// RoomMenu's rules: "Marcar como lido" only with news or a wait (also when its level hides them); a room has Editar / Mover / Arquivar and, when
@@ -127,6 +130,8 @@ pub fn shown(r: &RoomRef, dm: bool, own_dm: bool, me: &str) -> Shown {
         leave: !dm && !r.owner.is_empty() && r.owner != me,
         delete: !conversation && !r.owner.is_empty() && r.owner == me,
         link: if dm { "Copiar link da conversa" } else { "Copiar link da sala" },
+        star: !dm,
+        hooks: !dm,
     }
 }
 
@@ -201,8 +206,8 @@ pub fn is_favorite(r: &RoomRef, pending: Option<bool>) -> bool {
 }
 
 /// /api/me came: the stars it now shows as clicked are confirmed, and a room no longer listed drops its star.
-pub fn settle_stars(stars: &mut HashMap<String, bool>, rooms: &[RoomRef]) {
-    stars.retain(|id, on| rooms.iter().find(|r| r.room_id == *id).is_some_and(|r| r.favorite_at.is_some() != *on));
+pub fn settle_stars(stars: &mut HashMap<String, bool>, rooms: &[RoomRef], groups: &[crate::groups::Group]) {
+    stars.retain(|id, on| rooms.iter().chain(groups.iter().map(|g| &g.room)).find(|r| r.room_id == *id).is_some_and(|r| r.favorite_at.is_some() != *on));
 }
 
 /// The star's icon and tooltip (web FavoriteStar): filled with "Tirar dos favoritos" when on.
@@ -264,8 +269,23 @@ impl App {
             }
         }
         m.separator();
+        if s.star {
+            let (icon, label) = star_look(is_favorite(r, self.room_menu.stars.get(&id).copied()));
+            let star = m.item(MenuItem::new(tr(label)).icon(icon));
+            self.hits.insert("room_menu_star".into(), star.rect);
+            if star.clicked() {
+                self.toggle_favorite(&id);
+            }
+        }
         if m.item(MenuItem::new(tr(s.link)).icon(Icon::Link)).clicked() {
             self.copy_link(&id);
+        }
+        if s.hooks {
+            let hooks = m.item(MenuItem::new(tr("Webhooks")).icon(Icon::Zap));
+            self.hits.insert("room_menu_hooks".into(), hooks.rect);
+            if hooks.clicked() {
+                self.open_thread_hooks(&id, "main");
+            }
         }
         // the desktop's own: the room's notification level (mute.rs)
         self.levels_submenu(m, &id);
@@ -356,7 +376,7 @@ impl App {
     /// The star on the room's name (web FavoriteStar): the room joins or leaves your Favoritos, `POST
     /// /api/books/<id>/favorite {favorite}`. The star changes at once (`stars`).
     pub(crate) fn toggle_favorite(&mut self, id: &str) {
-        let Some(r) = self.rooms.iter().find(|r| r.room_id == id) else { return };
+        let Some(r) = self.rooms.iter().chain(self.groups.iter().map(|g| &g.room)).find(|r| r.room_id == id) else { return };
         let on = !is_favorite(r, self.room_menu.stars.get(id).copied());
         self.room_menu.stars.insert(id.to_string(), on);
         let id = id.to_string();
@@ -804,9 +824,9 @@ mod tests {
         // r2 starred, r1 unstarred; /api/me shows only r2's star so far
         let mut stars = HashMap::from([("r1".to_string(), false), ("r2".to_string(), true)]);
         let now = [RoomRef { favorite_at: Some(5.0), ..starred.clone() }, RoomRef { favorite_at: Some(6.0), ..plain.clone() }];
-        settle_stars(&mut stars, &now);
+        settle_stars(&mut stars, &now, &[]);
         assert_eq!(stars, HashMap::from([("r1".to_string(), false)]), "r2 confirmed, r1 still pending");
-        settle_stars(&mut stars, &[plain.clone()]);
+        settle_stars(&mut stars, &[plain.clone()], &[]);
         assert!(stars.is_empty(), "a room gone from /api/me drops its pending star");
     }
 
@@ -817,7 +837,7 @@ mod tests {
     #[test]
     fn a_room_someone_else_made_can_be_left() {
         let s = shown(&room("bia@x.test", Some("human"), 0), false, false, "ana@x.test");
-        assert_eq!(s, Shown { read: true, edit: true, archive: Some("Arquivar"), leave: true, delete: false, link: "Copiar link da sala" });
+        assert_eq!(s, Shown { read: true, edit: true, archive: Some("Arquivar"), leave: true, delete: false, link: "Copiar link da sala", star: true, hooks: true });
     }
 
     #[test]
@@ -832,7 +852,7 @@ mod tests {
     #[test]
     fn a_dm_has_read_link_and_archive_but_not_your_own() {
         let s = shown(&room("", None, 0), true, false, "ana@x.test");
-        assert_eq!(s, Shown { read: false, edit: false, archive: Some("Arquivar conversa"), leave: false, delete: false, link: "Copiar link da conversa" });
+        assert_eq!(s, Shown { read: false, edit: false, archive: Some("Arquivar conversa"), leave: false, delete: false, link: "Copiar link da conversa", star: false, hooks: false });
         assert_eq!(shown(&room("", None, 0), true, true, "ana@x.test").archive, None);
     }
 

@@ -175,14 +175,35 @@ impl App {
             _ => None,
         });
         let outline = |ui: &egui::Ui, r: Rect, radius: f32| ui.painter().rect_stroke(r.expand(2.0), radius + 2.0, Stroke::new(2.0, p.foreground), egui::StrokeKind::Outside);
+        // the items drawn, and the block of colour each room of the root sits on (rail.rs `runs`)
+        let drawn: Vec<&Item> = shape
+            .iter()
+            .filter(|i| match i {
+                Item::Room(id) => by_id.contains_key(id.as_str()),
+                Item::Folder { rooms, .. } => rooms.iter().any(|r| by_id.contains_key(r.as_str())),
+            })
+            .collect();
+        let tints: Vec<Option<&str>> = drawn.iter().map(|i| if let Item::Room(id) = i { by_id.get(id.as_str()).and_then(|r| r.tint.as_deref()) } else { None }).collect();
+        let runs = rail::runs(&tints);
         let mut hits = vec![];
         let mut moving = false;
         let (mut first_loose, mut first_folder) = (None, None);
-        for item in &shape {
+        for (i, item) in drawn.into_iter().enumerate() {
             match item {
                 Item::Room(id) => {
                     let Some(r) = by_id.get(id.as_str()) else { continue };
-                    let (row, _) = ui.allocate_exact_size(vec2(self.rail_ui.width, 36.0), Sense::hover());
+                    let (over, under) = runs[i].map_or((0.0, 0.0), |r| (if r.joins_before { 0.0 } else { rail::RUN_PAD }, if r.joins_after { 0.0 } else { rail::RUN_PAD }));
+                    let (full, _) = ui.allocate_exact_size(vec2(self.rail_ui.width, 36.0 + over + under), Sense::hover());
+                    let row = Rect::from_min_size(pos2(full.left(), full.top() + over), vec2(full.width(), 36.0));
+                    if let (Some(run), Some(c)) = (runs[i], rail::tint_color(r.tint.as_deref())) {
+                        // 48 around the icon column, or the named row (as an open folder's block); over the gap to the next
+                        let (l, right) = if self.rail_ui.named() { (full.left() + 8.0, full.right() - 8.0) } else { (column(full).x - 24.0, column(full).x + 24.0) };
+                        let bottom = full.bottom() + if run.joins_after { ui.spacing().item_spacing.y } else { 0.0 };
+                        let (t, b) = (if run.joins_before { 0 } else { 18 }, if run.joins_after { 0 } else { 18 });
+                        let block = Rect::from_min_max(pos2(l, full.top()), pos2(right, bottom));
+                        ui.painter().rect_filled(block, egui::CornerRadius { nw: t, ne: t, sw: b, se: b }, c.gamma_multiply(0.22));
+                        self.hits.insert(format!("rail_tint_{}", r.title), block);
+                    }
                     if dragging.as_deref() == Some(id) {
                         continue; // its place, left empty while it follows the pointer
                     }
@@ -327,7 +348,7 @@ impl App {
                 next = Some(rail::move_to_folder(&shape, room, &f.id));
             }
         }
-        if m.item(MenuItem::new(tr("Nova pasta")).icon(Icon::Folder)).clicked() {
+        if m.item(MenuItem::new(tr("Nova pasta")).icon(Icon::FolderPlus)).clicked() {
             let id = rail::new_folder_id(&crate::random_bytes(11));
             self.set_open(&id, true);
             next = Some(rail::new_folder(&shape, room, &id));
@@ -404,14 +425,14 @@ impl App {
         if resp.clicked() {
             self.set_open(id, !open);
         }
-        ContextMenu::new(&resp).kind(Kind::Dropdown).show(|m| self.folder_menu(m, id, folder, rooms, &sig));
+        ContextMenu::new(&resp).kind(Kind::Dropdown).width(crate::room_menu::WIDTH).show(|m| self.folder_menu(m, id, folder, rooms, &sig));
         false
     }
 
     /// The folder's menu (FolderMenu): mark all its rooms read, its settings, move it, close every folder.
     fn folder_menu(&mut self, m: &mut MenuUi, id: &str, folder: Option<&rail::Folder>, rooms: &[&RoomRef], sig: &RoomRef) {
         let news = sig.unread.is_some() || sig.waits > 0 || rooms.iter().any(|r| r.hidden.as_ref().is_some_and(|h| h.any()));
-        if m.item(MenuItem::new(tr("Marcar pasta como lida")).enabled(news)).clicked() {
+        if m.item(MenuItem::new(tr("Marcar pasta como lida")).icon(Icon::CircleCheck).enabled(news)).clicked() {
             let ids: Vec<String> = rooms.iter().map(|r| r.room_id.clone()).collect();
             self.person_write("rail_read", ids.join(","), move |pe| {
                 for r in &ids {
@@ -421,7 +442,9 @@ impl App {
             });
         }
         m.separator();
-        if m.item(MenuItem::new(tr("Configurações da pasta…"))).clicked() {
+        let settings = m.item(MenuItem::new(tr("Configurações da pasta…")).icon(Icon::Settings));
+        self.hits.insert("folder_menu_settings".into(), settings.rect);
+        if settings.clicked() {
             self.rail_ui.settings = Some(Settings {
                 id: id.into(),
                 name: folder.and_then(|f| f.name.clone()).unwrap_or_default(),
@@ -437,15 +460,15 @@ impl App {
             self.apply_levels();
         }
         let shape = self.rail_shape();
-        m.submenu(MenuItem::new(tr("Mover")), |m| {
-            for (label, d) in [("Para cima", -1), ("Para baixo", 1)] {
-                if m.item(MenuItem::new(tr(label)).enabled(rail::can_step(&shape, id, d))).clicked() {
+        m.submenu(MenuItem::new(tr("Mover")).icon(Icon::SwitchVertical), |m| {
+            for (label, icon, d) in [("Para cima", Icon::ArrowUp, -1), ("Para baixo", Icon::ArrowDown, 1)] {
+                if m.item(MenuItem::new(tr(label)).icon(icon).enabled(rail::can_step(&shape, id, d))).clicked() {
                     self.save_rail(rail::step(&shape, id, d));
                 }
             }
         });
         m.separator();
-        if m.item(MenuItem::new(tr("Fechar todas as pastas")).enabled(!self.rail_ui.open.is_empty())).clicked() {
+        if m.item(MenuItem::new(tr("Fechar todas as pastas")).icon(Icon::Shrink).enabled(!self.rail_ui.open.is_empty())).clicked() {
             self.rail_ui.open.clear();
         }
     }
@@ -560,7 +583,7 @@ impl App {
             let r = crate::panels::field(ui, &mut s.name, tr("Pasta"), "folder_name", 1);
             let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             self.hits.insert("folder_name".into(), r.rect);
-            ui.add_space(20.0);
+            ui.add_space(12.0);
             input::label(ui, tr("Cor"));
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
@@ -587,16 +610,16 @@ impl App {
                 }
             });
             let mut save = enter;
-            dialog::footer(ui, |ui| {
+            dialog::actions(ui, |ui| {
+                let cancel = crate::panels::button(ui, tr("Cancelar"), false, p);
+                self.hits.insert("folder_cancel".into(), cancel.rect);
+                close |= cancel.clicked();
                 let b = crate::panels::button(ui, tr("Salvar"), true, p);
                 self.hits.insert("folder_save".into(), b.rect);
                 save |= b.clicked();
-                if crate::panels::button(ui, tr("Cancelar"), false, p).clicked() {
-                    close = true;
-                }
             });
             if let Some(e) = &s.error {
-                ui.add_space(8.0);
+                ui.add_space(12.0);
                 ui.label(egui::RichText::new(e).font(ds::body(ds::weight::REGULAR)).color(p.destructive));
             }
             if save && !s.busy {
