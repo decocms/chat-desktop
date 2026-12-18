@@ -203,6 +203,10 @@ impl Who {
                 know(m.clone(), s(&b["peer_name"]));
             }
             let id = s(&b["id"]);
+            // the Inbox's row comes as a DM with chat (decocms/chat#1460), but its threads are threads, not a DM's
+            if crate::smart_inbox::is_id(&id) {
+                continue;
+            }
             if let Some(other) = members.iter().find(|m| **m != email).filter(|_| id != dm) {
                 dms.insert(id, other.clone());
             }
@@ -225,7 +229,7 @@ impl Who {
 
     /// A room's name in a list across rooms: a DM is named after the other person, yours is "Você" (web roomLabel).
     pub fn room_label(&self, book: &str, title: &str) -> String {
-        if crate::chat_channel::is_id(book) {
+        if crate::inbox_chat::is_owner_only(book) {
             return crate::chat_channel::NAME.into();
         }
         if !self.dm.is_empty() && book == self.dm {

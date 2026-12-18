@@ -1731,7 +1731,7 @@ impl App {
     /// `id` is a DM (yours, one you talked in, or any DM id: web AppNavigation `dmIds(me).has(id) || isDmId(id)`), so
     /// it opens as one even before its first message puts it in /api/me's books.
     pub(crate) fn is_dm(&self, id: &str) -> bool {
-        !id.is_empty() && !chat_channel::is_id(id) && (id == self.own_dm || live::is_dm_id(id) || self.dms.iter().any(|(r, _)| r.room_id == id))
+        !id.is_empty() && !inbox_chat::is_owner_only(id) && (id == self.own_dm || live::is_dm_id(id) || self.dms.iter().any(|(r, _)| r.room_id == id))
     }
 
     /// Where the window is now (None: the home, or no room yet).
@@ -5666,8 +5666,8 @@ impl App {
                         if named {
                             live_ui::rail_name(ui.painter(), row, tile, &r.title, true, false, resp.hovered(), p);
                         }
-                        if chat_channel::is_id(&r.room_id) {
-                            chat_channel::paint(ui.ctx(), ui.painter(), tile);
+                        if inbox_chat::is_owner_only(&r.room_id) {
+                            inbox_chat::face(ui.ctx(), ui.painter(), tile, &r.room_id);
                         } else {
                             avatar::paint(ui.ctx(), ui.painter(), tile, email);
                         }
@@ -6239,7 +6239,7 @@ impl App {
                     // the open one is being read
                     r.filter(|_| !here).map_or((Signal::None, false), news_signal)
                 };
-                let who = r.filter(|r| !r.last_text.is_empty() && !chat_channel::is_id(id)).map(|r| {
+                let who = r.filter(|r| !r.last_text.is_empty() && !inbox_chat::is_owner_only(id)).map(|r| {
                     if r.last_agent {
                         Some(LastWho::Name(if r.last_agent_name.is_empty() { "agent".into() } else { r.last_agent_name.clone() }))
                     } else if r.last_by == "ai" {
@@ -6272,8 +6272,8 @@ impl App {
                     let names = g.names();
                     return if names.is_empty() || names == title { resp } else { resp.ds_tip(Tip::new(title).meta(names).side(Side::Right, 6.0).max_width(256.0).delay(400)) };
                 }
-                if chat_channel::is_id(id) {
-                    return inbox_item(ui, &it, |painter, rect| chat_channel::paint(painter.ctx(), painter, rect), p);
+                if inbox_chat::is_owner_only(id) {
+                    return inbox_item(ui, &it, |painter, rect| inbox_chat::face(painter.ctx(), painter, rect, id), p);
                 }
                 let resp = inbox_item(ui, &it, |painter, rect| {
                     avatar::paint(painter.ctx(), painter, rect, email);
@@ -6298,7 +6298,8 @@ impl App {
                 }
             }
             // "Conversas": the DMs you talked in and your group conversations, newest first (groups.rs)
-            let talked = if flat { smart_inbox::dm_tab(&dms, &own, own_ref.as_ref(), &me) } else { dms.clone() };
+            // the Inbox is "chat" from its own button, not a DM row (web home/model.ts isOwnerOnlyId)
+            let talked = if flat { smart_inbox::dm_tab(&dms, &own, own_ref.as_ref(), &me) } else { dms.iter().filter(|(r, _)| !inbox_chat::is_owner_only(&r.room_id)).cloned().collect() };
             let mut convos = groups::conversations(&talked, &groups);
             if flat {
                 // the DMs tab keeps the open row in its place (smart_inbox.rs `hold_dm`)
