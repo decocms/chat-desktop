@@ -500,17 +500,19 @@ In this repo:
   count phrases are also keys of #232's foot line). `DECO_BRIEF=triage|triage-done|end|remind|done` opens it in that
   state; screenshots `brief*` (session-mock.py `smart`, whose room ends with the summary).
 - The Inbox is one conversation, "chat" (`src/inbox_chat.rs`; Pamela, Dec 2026; decocms/chat#1379, mock chat-inbox-v3).
-  The server copies the chat channel's notices (`ch` + 20 hex) into the Inbox as `ai` lines with `client_id`
-  `chat-notice-<id>`. Here: the top bar is chat's picture (assets/chat-avatar.png, the same file as #228), "chat" and
+  chat's notices are written in the Inbox itself (decocms/chat#1460, one Inbox; the legacy channels `ch` + 20 hex stay
+  read-only and out of /api/me), as `ai` lines with `client_id` `chat-notice-<key or id>`. Here: the top bar is chat's
+  picture (assets/chat-avatar.png, the same file as #228), "chat" and
   "Seu Inbox · avisos, novidades e resumo · (lock) resumo só seu"; "chat" is pinned on top of both tabs (`chat_pinned`:
-  the pin, the channel's /api/me row's last line and a bold title while it is unread, no dot (#243); a click is the cube's) and the channel
-  is not a row of Pra você or DMs (`conversas`, `dm_tab`); the Inbox open marks the channel read (`chat_read_tick`,
-  `POST /api/books/<ch…>/read`); chat's lines in the Inbox carry "Aviso oficial" (a copied notice) or "só você vê"
+  the pin, the Inbox's own /api/me row's last line (`inbox_row`: a DM with chat once it has a line) and a bold title
+  while it is unread, no dot (#243); a click is the cube's) and the Inbox is not a DM row anywhere (`is_owner_only`:
+  `conversas`, `dm_tab`, the home's DMs; inbox.rs `Who` keeps it out of the DMs, so its threads stay threads); chat's
+  lines in the Inbox carry "Aviso oficial" (a notice) or "só você vê"
   (the rest: the summary) beside the time, and a notice and a summary never share a header (main.rs `continues`); the
   composer (`composer_mode`, from the room's agents read: your `callable` rows with `on`) is a bar "Ligue seu agent para
   conversar aqui · Ligar" (opens the add-agent dialog) with no agent on, else the box with "Fale com @nome…"; until the
   agents are read, the plain composer. Its words are in its own `COPY`. Screenshots `chat`, `chat-dms`
-  (session-mock.py `smart` has the channel and a copied notice). Not here: the author is still @vibe until #228 lands
+  (session-mock.py `smart` has the Inbox's row and a notice). Not here: the author is still @vibe until #228 lands
   ("chat" with the mark), and the rail still shows the channel as a room until #230 lists it with the DMs.
 - The list's filter (Bia, Dec 2026; the web has none: its Inbox v2 dropped the tabs, and Gimenes took "Concluídas" out
   of its list in chat#1167, so here done threads show only when picked): one button beside the title with the current
