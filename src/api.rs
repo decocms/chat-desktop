@@ -395,8 +395,8 @@ pub fn channel_bot_id(email: &str) -> Option<&str> {
 /// value this app doesn't know: none.
 pub fn sent_via_label(v: &str) -> Option<&'static str> {
     Some(match v {
-        "web" => "Decochat for Web",
-        "pwa" => "Decochat Web App",
+        "web" => "Decochat Web",
+        "pwa" => "Decochat Web",
         "ios" => "Decochat for iOS",
         "android" => "Decochat for Android",
         "android-auto" => "Decochat for Android Auto",
