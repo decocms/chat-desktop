@@ -313,6 +313,11 @@ fn login_command() -> Option<Command> {
     Some(no_window(cmd))
 }
 
+/// The bundled CLI for `doctor` (doctor.rs adds its arguments), with no window on Windows.
+pub(crate) fn doctor_command() -> Option<Command> {
+    cli_command().map(no_window)
+}
+
 /// The bundled CLI (or DECO_CHAT_TRAY_CORE's words), no arguments yet.
 fn cli_command() -> Option<Command> {
     Some(match cli()? {

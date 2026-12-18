@@ -171,35 +171,155 @@ pub fn machine_name() -> String {
     .clone()
 }
 
-/// The check, kept between frames: `refresh` starts one on a thread, `get` reads the newest answer.
+/// The doctor's state (doctor.rs): its newest report, whether the bundled CLI has `doctor`, a `--fix` running.
+#[derive(Clone, Debug, Default)]
+pub struct Doctor {
+    pub report: Option<crate::doctor::Report>,
+    /// None: not asked yet; Some(false): the bundled CLI has no `doctor` (before decocms/chat#1420), or no CLI at all.
+    pub supported: Option<bool>,
+    pub at: Option<std::time::Instant>,
+    pub running: bool,
+    /// `--fix` is running.
+    pub fixing: bool,
+    /// The last `--fix` ended and something it was asked for is still missing.
+    pub fix_failed: bool,
+}
+
+fn d_supported_unknown(d: &Arc<Mutex<Doctor>>) -> bool {
+    d.lock().unwrap().supported.is_none()
+}
+
+/// How long a doctor's report holds before a refresh asks it again (it spawns the agents; the file checks run each time).
+pub const DOCTOR_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The check, kept between frames: `refresh` starts one on a thread, `get` reads the newest answer. Each refresh does
+/// the file checks; the doctor (`deco-chat doctor --json`) runs when its report is older than `DOCTOR_EVERY`, or at
+/// once with `recheck`, and its answer wins where it has one.
 #[derive(Clone, Default)]
 pub struct Check {
     found: Arc<Mutex<Option<Vec<Local>>>>,
     running: Arc<Mutex<bool>>,
+    doctor: Arc<Mutex<Doctor>>,
 }
 
 impl Check {
     /// Starts a check (one at a time); the frame after it ends shows it.
     pub fn refresh(&self, ctx: &egui::Context) {
+        self.start(ctx, false);
+    }
+
+    /// "Verificar de novo": the file checks and the doctor, now.
+    pub fn recheck(&self, ctx: &egui::Context) {
+        self.start(ctx, true);
+    }
+
+    fn start(&self, ctx: &egui::Context, force: bool) {
         {
             let mut r = self.running.lock().unwrap();
-            if *r {
-                return;
+            if !*r {
+                *r = true;
+                let (found, running, ctx) = (self.found.clone(), self.running.clone(), ctx.clone());
+                std::thread::spawn(move || {
+                    let now = detect();
+                    *found.lock().unwrap() = Some(now);
+                    *running.lock().unwrap() = false;
+                    ctx.request_repaint();
+                });
             }
-            *r = true;
         }
-        let (found, running, ctx) = (self.found.clone(), self.running.clone(), ctx.clone());
+        let mut d = self.doctor.lock().unwrap();
+        let stale = d.at.is_none_or(|t| t.elapsed() >= DOCTOR_EVERY);
+        if d.running || d.fixing || d.supported == Some(false) || !(stale || force) {
+            return;
+        }
+        d.running = true;
+        drop(d);
+        let (doctor, ctx) = (self.doctor.clone(), ctx.clone());
+        let ask = d_supported_unknown(&self.doctor);
         std::thread::spawn(move || {
-            let now = detect();
-            *found.lock().unwrap() = Some(now);
-            *running.lock().unwrap() = false;
+            // feature detection first, once: a CLI before decocms/chat#1420 never runs `doctor`
+            if ask {
+                let yes = crate::doctor::supported(crate::tray::doctor_command());
+                eprintln!("doctor: the bundled CLI {}", match yes { Some(true) => "has doctor", Some(false) => "has no doctor (file checks only)", None => "gave no answer" });
+                if yes != Some(true) {
+                    let mut d = doctor.lock().unwrap();
+                    (d.running, d.at) = (false, Some(std::time::Instant::now()));
+                    // no answer: asked again later; an answer without doctor: never again in this process
+                    if yes == Some(false) || crate::tray::doctor_command().is_none() {
+                        d.supported = Some(false);
+                    }
+                    ctx.request_repaint();
+                    return;
+                }
+                doctor.lock().unwrap().supported = Some(true);
+            }
+            let answer = crate::doctor::run(crate::tray::doctor_command(), false, crate::doctor::READ_WAIT);
+            let mut d = doctor.lock().unwrap();
+            d.running = false;
+            d.at = Some(std::time::Instant::now());
+            match answer {
+                crate::doctor::Answer::Report(r) => (d.report, d.supported) = (Some(r), Some(true)),
+                crate::doctor::Answer::Unsupported => d.supported = Some(false),
+                // no CLI, or it did not answer: the file checks only, and ask again later
+                crate::doctor::Answer::Failed => {
+                    if d.supported.is_none() && crate::tray::doctor_command().is_none() {
+                        d.supported = Some(false);
+                    }
+                }
+            }
             ctx.request_repaint();
         });
     }
 
-    /// The newest answer, None before the first one.
+    /// `deco-chat doctor --fix`: installs what needs no sudo (Claude Code, its plugin, Node.js), then the report again.
+    /// Only when the doctor said it can (`Report::fixable_for`); never twice at once.
+    pub fn fix(&self, ctx: &egui::Context, kind: &'static str) {
+        let mut d = self.doctor.lock().unwrap();
+        if d.fixing || d.report.as_ref().is_none_or(|r| r.fixable_for(kind).is_empty()) {
+            return;
+        }
+        (d.fixing, d.fix_failed) = (true, false);
+        drop(d);
+        let (doctor, found, ctx) = (self.doctor.clone(), self.found.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            eprintln!("doctor: --fix for {kind}");
+            let answer = crate::doctor::run(crate::tray::doctor_command(), true, crate::doctor::FIX_WAIT);
+            *found.lock().unwrap() = Some(detect());
+            let mut d = doctor.lock().unwrap();
+            d.fixing = false;
+            d.at = Some(std::time::Instant::now());
+            match answer {
+                crate::doctor::Answer::Report(r) => {
+                    d.fix_failed = !r.fixable_for(kind).is_empty();
+                    d.report = Some(r);
+                }
+                _ => d.fix_failed = true,
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    /// The doctor's state now.
+    pub fn doctor(&self) -> Doctor {
+        self.doctor.lock().unwrap().clone()
+    }
+
+    /// The newest answer, None before the first one: the file checks, with the doctor's word where it has one.
     pub fn get(&self) -> Option<Vec<Local>> {
-        self.found.lock().unwrap().clone()
+        let files = self.found.lock().unwrap().clone();
+        let d = self.doctor.lock().unwrap();
+        let Some(report) = d.report.as_ref() else { return files };
+        let mut out = files.unwrap_or_else(|| KINDS.iter().map(|&kind| Local { kind, installed: false, logged_in: false }).collect());
+        for l in &mut out {
+            if let Some(a) = report.agent(l.kind) {
+                // the app's own PATH may miss a folder the doctor finds, or the other way round: installed if either says so
+                l.installed |= a.installed;
+                if let Some(yes) = a.logged_in.filter(|_| a.installed) {
+                    l.logged_in = yes;
+                }
+            }
+        }
+        Some(out)
     }
 
     /// One kind's answer.

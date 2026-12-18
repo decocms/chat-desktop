@@ -30,9 +30,46 @@ if [ "${1:-}" = help ]; then
   else
     echo "  deco-chat watch [--verbose] [--json] [--menu]"
   fi
+  [ -n "${FAKE_DOCTOR:-}" ] && echo "  deco-chat doctor [--json] [--fix]"
   exit 0
 fi
 [ $# -gt 0 ] && [ "$1" != login ] && echo "args: $*" >> "$LOG"
+# `doctor --json [--fix]` (decocms/chat#1420, the app's doctor.rs): FAKE_DOCTOR unset answers as a CLI before it
+# (no such command, exit 1); else the report of a computer where Claude Code is `missing` (not installed, --fix can),
+# `loggedout` (installed, `claude auth login`), `plugin` (logged in, the plugin missing) or `ok`. --fix sleeps
+# FAKE_DOCTOR_FIX_SECS (default 2) and answers FAKE_DOCTOR_FIXED's report (default `loggedout`: Claude Code installed,
+# its login is the person's; later reports keep it).
+if [ "${1:-}" = doctor ]; then
+  echo "doctor $*" >> "$LOG"
+  if [ -z "${FAKE_DOCTOR:-}" ]; then echo "deco-chat: unknown command doctor" >&2; exit 1; fi
+  # what --fix did stays fixed (a file in the fake CLI's home), as on a real computer
+  kept=${VIBEBOOK_HOME:-/tmp}/fake-doctor-fixed
+  state=$FAKE_DOCTOR
+  [ -f "$kept" ] && state=$(cat "$kept")
+  case " $* " in *" --fix "*) sleep "${FAKE_DOCTOR_FIX_SECS:-2}"; state=${FAKE_DOCTOR_FIXED:-loggedout}; echo "$state" > "$kept" ;; esac
+  line() { printf '    {"id":"%s","status":"%s","title":"%s","detail":"%s"%s,"fixable":%s},\n' "$@"; }
+  {
+    echo '{"ok":false,"version":"1.10.170","checks":['
+    line cli ok "deco-chat CLI" "1.10.170 (app)" "" false
+    line node ok "Node.js" "24.24.0" "" false
+    line login ok "deco.chat login" "ana@example.test" "" false
+    case $state in
+      missing) line claude fail "Claude Code" "not installed, and Codex is not either" ',"fix":"deco-chat doctor --fix (or: curl -fsSL https://claude.ai/install.sh | bash)"' true ;;
+      *) line claude ok "Claude Code" "2.1.352 at ~/.local/bin/claude" "" false
+         case $state in
+           loggedout) line claude-login fail "Claude Code login" "not logged in" ',"fix":"claude auth login"' false ;;
+           *) line claude-login ok "Claude Code login" "logged in" "" false ;;
+         esac
+         case $state in
+           plugin) line claude-plugin fail "deco-chat plugin (Claude Code)" "not installed" ',"fix":"deco-chat doctor --fix"' true ;;
+           *) line claude-plugin ok "deco-chat plugin (Claude Code)" "1.10.170" "" false ;;
+         esac ;;
+    esac
+    echo '    {"id":"codex","status":"skip","title":"Codex","detail":"not installed (optional)","fixable":false}'
+    echo ']}'
+  }
+  exit 1
+fi
 if [ "${1:-} ${2:-}" = "watch --app" ]; then
   echo "started --app" >> "$LOG"
   while IFS= read -r line; do

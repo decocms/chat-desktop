@@ -687,7 +687,7 @@ impl App {
     /// read again. The CLI keeps what is installed for an hour (decocms/chat cli `kindsMemo`): when this computer's card
     /// says none and the check now finds one, its core starts again, so the CLI reads them anew.
     pub(crate) fn recheck_agents(&mut self, ctx: &egui::Context, cards: &[Card]) {
-        self.local.refresh(ctx);
+        self.local.recheck(ctx);
         self.nav.agents_for = None;
         let here = crate::local_agents::machine_name();
         let empty_here = cards.iter().any(|c| (c.name == here || cards.len() == 1) && c.state == "empty");
@@ -777,7 +777,7 @@ fn setup_command(origin: &str) -> String {
 const MSI: &str = "https://github.com/decocms/chat-desktop/releases/latest/download/deco.chat-windows-x86_64.msi";
 
 /// The web's connectPrompt: what "Numa sessão aberta" copies.
-fn connect_prompt(origin: &str, room: &str) -> String {
+pub(crate) fn connect_prompt(origin: &str, room: &str) -> String {
     format!("Read {origin}/llms.txt and set up deco.chat for this project. Room: {origin}/b/{room}")
 }
 
