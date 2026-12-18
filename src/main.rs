@@ -3581,6 +3581,10 @@ pub(crate) fn filter_chip(ui: &mut egui::Ui, at: egui::Pos2, h: f32, label: &str
 /// time (12), the last line (14, muted, "Name:" and "✓✓ Você:" at 500 in the same muted ink, as WhatsApp), the signal at its end
 /// and an optional 2 px bar. 14 px where the web has 13/12 (Rafael, desktop's call: the web's read small here). The highlight sits inset 4 × 2, rounded-lg (selected `sidebar-accent`, hover at 70%).
 fn inbox_item(ui: &mut egui::Ui, it: &Item, face: impl FnOnce(&egui::Painter, egui::Rect), p: &Palette) -> egui::Response {
+    inbox_item_at(ui, it, "", None, face, p)
+}
+
+fn inbox_item_at(ui: &mut egui::Ui, it: &Item, place: &str, priority: Option<(&str, egui::Color32)>, face: impl FnOnce(&egui::Painter, egui::Rect), p: &Palette) -> egui::Response {
     let w = ui.available_width();
     // 14 px text (Rafael: the web's 13/12 read small here): two 20 pt lines 2 apart, py 10; the bar 6 under
     let h = 62.0;
@@ -3611,6 +3615,16 @@ fn inbox_item(ui: &mut egui::Ui, it: &Item, face: impl FnOnce(&egui::Painter, eg
         let at = pos2(x1 - t.size().x, top + 10.0 - t.size().y / 2.0);
         parity::mark(ui, "sidebar.row.time", egui::Rect::from_min_size(at, t.size()));
         ui.painter().galley(at, t, p.foreground);
+    }
+    if let Some((label, color)) = priority {
+        let text = ui.painter().layout_no_wrap(label.into(), ds::meta(), color);
+        let width = text.size().x + 10.0;
+        if tend - tx > width + 24.0 {
+            let badge = egui::Rect::from_min_size(pos2(tend - width, top + 1.0), vec2(width, 18.0));
+            ui.painter().rect_filled(badge, 9.0, color.gamma_multiply(0.12));
+            ui.painter().galley(badge.center() - text.size() / 2.0, text, color);
+            tend = badge.left() - 6.0;
+        }
     }
     let ink = if it.muted { p.muted_fg } else { p.foreground };
     let font = ds::body(if it.strong { ds::weight::BOLD } else { ds::weight::MEDIUM });
@@ -3666,18 +3680,30 @@ fn inbox_item(ui: &mut egui::Ui, it: &Item, face: impl FnOnce(&egui::Painter, eg
         let small = ds::body(ds::weight::REGULAR);
         let fmt = |f: FontId, c: Color32| egui::TextFormat::simple(f, c);
         let mut px = tx;
+        if !place.is_empty() {
+            // Keep the room visible before a speaker, draft pencil or receipt.
+            // An empty thread has no speaker or message competing for space.
+            let share = if who.is_none() && text.is_empty() { 1.0 } else { 0.55 };
+            let limit = ((pend - tx) * share).max(0.0);
+            let mut prefix = egui::text::LayoutJob::default();
+            prefix.append(&format!("{place} · "), 0.0, fmt(ds::body(ds::weight::MEDIUM), p.muted_fg));
+            prefix.wrap = egui::text::TextWrapping::truncate_at_width(limit);
+            let label = ui.painter().layout_job(prefix);
+            px += label.size().x;
+            ui.painter().galley(pos2(tx, cy - label.size().y / 2.0), label, p.muted_fg);
+        }
         match who {
             Some(LastWho::You) => {
                 // ✓✓ as WhatsApp draws it (Rafael): the two ticks almost on top of each other, then "Você:"
-                icons::paint(ui.painter(), egui::Rect::from_min_size(pos2(tx, cy - 8.0), Vec2::splat(16.0)), Icon::CheckCheck, 16.0, p.muted_fg);
-                px = tx + 20.0;
+                icons::paint(ui.painter(), egui::Rect::from_min_size(pos2(px, cy - 8.0), Vec2::splat(16.0)), Icon::CheckCheck, 16.0, p.muted_fg);
+                px += 20.0;
                 job.append(&format!("{}: ", i18n::tr("Você")), 0.0, fmt(ds::body(ds::weight::MEDIUM), p.muted_fg));
             }
             // the author as WhatsApp's (Rafael, 2026-12-09): the preview's muted ink, a step heavier, never the title's
             Some(LastWho::Name(n)) => job.append(&format!("{n}: "), 0.0, fmt(ds::body(ds::weight::MEDIUM), p.muted_fg)),
             Some(LastWho::Draft) => {
-                icons::paint(ui.painter(), egui::Rect::from_min_size(pos2(tx, cy - 6.0), Vec2::splat(12.0)), Icon::Pencil, 12.0, p.warning);
-                px = tx + 16.0;
+                icons::paint(ui.painter(), egui::Rect::from_min_size(pos2(px, cy - 6.0), Vec2::splat(12.0)), Icon::Pencil, 12.0, p.warning);
+                px += 16.0;
                 job.append(&format!("{}: ", i18n::tr("Rascunho")), 0.0, fmt(ds::body(ds::weight::MEDIUM), p.warning));
             }
             None => {}
@@ -4353,6 +4379,7 @@ impl App {
     /// What the last account showed: its rail, DMs, rooms (open, cached in memory, their cards and apps), waits and home
     /// Inbox, as when another account signs in (Ev::Me). The next account's /api/me fills them again.
     fn forget_account(&mut self) {
+        self.smart = Default::default();
         self.rooms.clear();
         (self.own_dm, self.own_dm_ref, self.dms, self.groups, self.archived_dms) = Default::default();
         self.room = None;
@@ -5475,7 +5502,8 @@ impl App {
                 // A DM or a group conversation: the sidebar is the home's (web Sidebar with a DM and appNavigation →
                 // DmNav; a group too, decocms/chat#1098: no thread list, no room bar), you at its foot.
                 let dm = self.room_id.clone().filter(|id| self.is_conversation(id));
-                // the Inbox room, and a DM once the Inbox is known: Pra você | DMs (smart_inbox.rs, web SmartSidebar)
+                // the Inbox room, a DM once the Inbox is known and a thread opened from Pra você: Pra você | DMs (smart_inbox.rs,
+                // web SmartSidebar)
                 let smart = self.smart_sidebar_here();
                 if smart || dm.is_some() {
                     let id = dm.unwrap_or_default();
@@ -5976,7 +6004,8 @@ impl App {
     pub(crate) fn dm_nav_in(&mut self, ui: &mut egui::Ui, list: egui::Rect, current: Option<&str>, inbox_row: bool, p: &Palette) {
         let ptr = egui::CursorIcon::PointingHand;
         let mut lui = ui.new_child(egui::UiBuilder::new().id_salt("dm_nav").max_rect(list));
-        lui.set_clip_rect(list);
+        // inside the sidebar's clip: the Inbox's tab switch slides the list in (smart_nav)
+        lui.set_clip_rect(list.intersect(ui.clip_rect()));
         lui.spacing_mut().scroll.fade = SIDEBAR_FADE;
         let me = self.me.clone();
         let now = live_ui::now_ms();
@@ -6090,13 +6119,17 @@ impl App {
             }
             // "Conversas": the DMs you talked in and your group conversations, newest first (groups.rs)
             let talked = if flat { smart_inbox::dm_tab(&dms, &own, own_ref.as_ref(), &me) } else { dms.clone() };
-            let convos = groups::conversations(&talked, &groups);
+            let mut convos = groups::conversations(&talked, &groups);
+            if flat {
+                // the DMs tab keeps the open row in its place (smart_inbox.rs `hold_dm`)
+                smart_inbox::hold_dm(&mut convos, |c| c.room().room_id.clone(), current, &mut self.smart.dm_hold);
+            }
             if !convos.is_empty() && !flat {
                 // SectionHeader (mt-3, h-7, pl-2 inside the list's inset): "Conversas"
                 let (h, _) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
                 ui.painter().text(pos2(h.left() + 16.0, h.bottom() - 14.0), egui::Align2::LEFT_CENTER, i18n::tr("Conversas"), ds::body(ds::weight::MEDIUM), p.muted_fg);
             }
-            for c in convos {
+            for (index, c) in convos.into_iter().enumerate() {
                 let own_dm = matches!(c, groups::Convo::Dm(r, _) if r.room_id == own);
                 // "Você" with no room yet (never written in): a row to open it, no room behind it for a menu
                 let unborn = own_dm && own_ref.is_none();
@@ -6109,6 +6142,9 @@ impl App {
                     }
                 };
                 if resp.clicked() {
+                    if !inbox_row {
+                        self.smart.dm_hold = Some((r.room_id.clone(), index));
+                    }
                     open = Some(r.room_id.clone());
                 }
                 // a group's menu is a room's (web RoomMenu: it is not a DM), without Mover (it is not on the rail)

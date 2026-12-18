@@ -6,7 +6,7 @@
 #   Linux without a display: xvfb-run -a -s "-screen 0 1600x1000x24" scripts/screenshots.sh
 # States: room (a room: rail with badges, chat, doc), agents (a room where an agent of each kind posts, with a code block), cards (agent cards, links, buttons and choices), inbox (the home's
 # Inbox, on Pendentes), inbox-filter (its filter open), inbox-done (on Concluídas), pins (the star under the cube, its folder open with the starred rooms, the first one's hover list open), pins-closed (the folder closed: only the star), group (a group conversation), notifications (a room's Notificações menu), panel (the menu bar panel),
-# settings (Configurações, your row's page), smart (the new Inbox the cube opens: Conversas, the doc Hoje), smart-dms (its
+# settings (Configurações, your row's page), smart (the new Inbox the cube opens: Pra você, the doc Hoje), smart-dms (its
 # DMs tab), brief, brief-proofs, brief-remind, brief-triage and brief-end (chat's summary of the day in the Inbox, with no
 # agent of yours on: its groups, the proofs open, Lembrar's confirm, the triage with two receipts and Desfazer, its end), smart-agents and smart-usage ("Seus agents" on Agents / Uso e ritmo), search-empty (a room's search that
 # finds nothing: "Nada encontrado para “boleto”"), search-empty-person (the same words and a person), search-empty-only-person

@@ -27,7 +27,21 @@ pub const PROTOCOL: &str = "2026-01-26";
 pub const INIT_JS: &str = r#"(()=>{const ipc=window.ipc;if(!ipc)return;const own=window.postMessage.bind(window);
 const fix=(k,v)=>Object.defineProperty(window,k,{value:v,writable:false,configurable:false});
 fix("postMessage",function(m,...a){if(m&&typeof m==="object"&&(m.jsonrpc==="2.0"||m.vbEmbed===1)){try{ipc.postMessage(JSON.stringify(m))}catch(e){}}else own(m,...a)});
-fix("__decoHost",(m)=>dispatchEvent(new MessageEvent("message",{data:m,origin:"null",source:window})));})();"#;
+function unpack(m){
+  const r=m&&m.result;
+  if(r&&typeof r._decoAudioBase64==='string'&&r.structuredContent){
+    const s=r._decoAudioBase64, parts=[];
+    delete r._decoAudioBase64;
+    for(let i=0;i<s.length;i+=131072){
+      const raw=atob(s.slice(i,i+131072)), bytes=new Uint8Array(raw.length);
+      for(let j=0;j<raw.length;j++)bytes[j]=raw.charCodeAt(j);
+      parts.push(bytes);
+    }
+    r.structuredContent.blob=new Blob(parts,{type:r.structuredContent.type});
+  }
+  return m;
+}
+fix("__decoHost",(m)=>dispatchEvent(new MessageEvent("message",{data:unpack(m),origin:"null",source:window})));})();"#;
 
 /// Requests the web accepts without an id (old apps): they get `legacy-<n>`.
 const LEGACY: [&str; 7] = ["tools/list", "tools/call", "ui/open-link", "ui/message", "ui/update-model-context", "ui/request-display-mode", "ping"];
@@ -40,6 +54,7 @@ pub enum Work {
     Cmd { cmd: Value, ok: &'static str },
     /// GET a JSON route of the API (the report metrics): its body is the tool's output.
     Get(String),
+    Audio(String),
     /// The room's connections this person can use, with their tools.
     Connections,
     /// A connection's tool; `check` = list the connections first (deco_chat_call_connection after its question).
@@ -140,11 +155,16 @@ pub fn tool_error(text: &str) -> Value {
     json!({"isError": true, "content": [{"type": "text", "text": text}]})
 }
 
+fn valid_audio_id(id: &str) -> bool {
+    id.len() == 16 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 /// The web's room tools (tools.ts `roomTools`), what `tools/list` gives a room app.
 fn room_tools() -> Value {
     let days = json!({"type": "object", "properties": {"days": {"type": "number", "enum": [7, 14, 30]}}});
     let read = json!({"readOnlyHint": true});
     json!([
+        {"name":"deco_chat_file","description":"Audio of this room up to 25 MB, returned as structuredContent.blob.","inputSchema":{"type":"object","properties":{"file_id":{"type":"string","pattern":"^[a-f0-9]{16}$"}},"required":["file_id"]},"annotations":read},
         {"name": "deco_chat_read", "description": "The room: title, doc, epics with tasks, members and the newest messages of a thread (default main).", "inputSchema": {"type": "object", "properties": {"thread": {"type": "string"}, "limit": {"type": "number"}}}, "annotations": read},
         {"name": "deco_chat_post", "description": "Post a message as the person looking at the app (they confirm first).", "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}, "thread": {"type": "string"}}, "required": ["text"]}},
         {"name": "deco_chat_add_task", "description": "Add a task to an epic (epic_id) or to the room (main); the person confirms.", "inputSchema": {"type": "object", "properties": {"title": {"type": "string"}, "epic_id": {"type": "string"}}, "required": ["title"]}},
@@ -360,6 +380,10 @@ impl Bridge {
             vec![Do::Ask(Ask { what, detail, then: Then::Run(Job { id: id.clone(), work, shape: Shape::Tool }), cancel: rpc_ok(id.clone(), tool_error(cancel)) })]
         };
         match name.as_str() {
+            "deco_chat_file" => match args["file_id"].as_str() {
+                Some(id) if valid_audio_id(id) => run(Work::Audio(id.to_owned())),
+                _ => answer(tool_error("invalid file_id")),
+            },
             "deco_chat_read" => answer(tool_output(room_read(h.room, args, h.me, h.my_name))),
             "deco_chat_ai_spend" => run(Work::Get(format!("/api/metrics/ai-spend?room={room}"))),
             "deco_chat_router_stats" => run(Work::Get(if args["room"] == true { format!("/api/router/stats?room={room}") } else { "/api/router/stats".into() })),
@@ -417,6 +441,16 @@ pub fn run(work: Work, origin: &str, room: &str) -> Value {
     let conns = |p: &mut crate::person::Person| p.get(&format!("/api/books/{room}/connections"));
     let r = crate::person::with(origin, |p| match work {
         Work::Cmd { cmd, ok } => p.command(room, cmd).map(|_| tool_output(json!(ok))),
+        Work::Audio(id) => {
+            use base64::Engine;
+            // Avoid buffering several songs at once on a playlist preload.
+            static AUDIO: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            let _guard = AUDIO.lock().unwrap_or_else(|err| err.into_inner());
+            let (mime, bytes) = p.app_audio(room, &id)?;
+            let mut result = tool_output(json!({"file_id":id, "size":bytes.len(), "type":mime}));
+            result["_decoAudioBase64"] = base64::engine::general_purpose::STANDARD.encode(bytes).into();
+            Ok(result)
+        }
         Work::Get(path) => p.get(&path).map(tool_output),
         Work::Connections => conns(p).map(|v| {
             let list: Vec<Value> = v["connections"].as_array().into_iter().flatten().map(|c| json!({"id": c["id"], "title": c["title"], "scope": c["scope"], "tools": c["tools"]})).collect();
@@ -606,6 +640,15 @@ mod tests {
 
     fn one(b: &mut Bridge, r: &Room, msg: Value) -> Vec<Do> {
         b.handle(&msg.to_string(), &host(r))
+    }
+
+    #[test]
+    fn audio_file_is_room_scoped() {
+        assert!(valid_audio_id("0123456789abcdef"));
+        for bad in ["", "0123456789ABCDEF", "../0123456789abc", "0123456789abcdef0"] {
+            assert!(!valid_audio_id(bad));
+        }
+        assert!(room_tools().as_array().unwrap().iter().any(|t| t["name"] == "deco_chat_file"));
     }
 
     #[test]

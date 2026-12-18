@@ -923,6 +923,11 @@ mod tests {
         let g = s.generation;
         let (asked, f) = s.due_now(t0 + DEBOUNCE).expect("asked");
         assert_eq!((asked, f.text.as_str()), (g, "deploy"));
+        // Outer spaces while the first page is in flight keep its generation and response.
+        s.set("dm1", filter(" deploy ", ""), t0 + DEBOUNCE);
+        assert_eq!(s.generation, g);
+        assert!(s.loading && s.due.is_none());
+        assert_eq!(s.filter.text, " deploy ");
         // a trailing space is the same question: nothing dropped, nothing asked again
         s.answered(g, false, Ok(json!({"messages": [{"id": 3, "author": "a", "snippet": "deploy"}], "more": true})));
         s.set("dm1", filter("deploy ", ""), t0);
