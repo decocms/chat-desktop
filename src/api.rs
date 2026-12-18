@@ -350,6 +350,10 @@ pub struct Message {
     /// a system, its own name (`via`), its picture and the BOT tag, never "de <pessoa>".
     #[serde(default)]
     pub bot: Option<Bot>,
+    /// Live only: the emails of the people it mentions, as the server read them (`refs.people`). None: a message
+    /// without `refs` (its mention links say it).
+    #[serde(default)]
+    pub mentions: Option<Vec<String>>,
 }
 
 /// A bot's line (web shared/avatar.ts botAvatarUrl): where its picture is under `/api/books/<room>/`

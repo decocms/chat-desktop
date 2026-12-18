@@ -317,8 +317,9 @@ impl Probe {
             // the room inbox's states, for screenshots (DECO_PROBE + DECO_SCREENSHOT): Fixados open, the search open,
             // a thread's status menu (with DECO_EPIC)
             "pins_open" => Some([tap("pins_toggle"), wait(2)].concat()),
-            // the chat's notice rows (notices.rs), the deploy's and the issues' opened by a click
-            "notices_open" => Some([tap("notice_deploy"), wait(3), tap("notice_issue"), wait(3)].concat()),
+            // the chat's small lines (notices.rs, system_line.rs): the issues open by a click, the system row's popover
+            "notices_open" => Some([tap("notice_issue"), wait(3)].concat()),
+            "system_open" => Some([tap("system_line"), wait(30)].concat()),
             "inbox_search_open" => Some([tap("room_search"), wait(2)].concat()),
             "status_menu" => Some([tap("status_pill"), wait(2)].concat()),
             // the DS dialog with its description (ds/dialog.rs), left open for the picture

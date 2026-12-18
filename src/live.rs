@@ -112,6 +112,8 @@ pub struct Extra {
     pub dismissed: HashSet<String>,
     /// Each thread's message count (state `counts`), loaded or not.
     pub counts: HashMap<String, u64>,
+    /// The newest message `counts` knows (state `countsAt`). None: the room sent no counts.
+    pub counts_at: Option<i64>,
     /// Why each open thread is for you from all its messages (state `forYou`: "wrote", "mentioned", "agent").
     pub for_you: HashMap<String, Vec<String>>,
     /// The thread the socket was told you look at (`thread.open`).
@@ -281,6 +283,8 @@ struct Wire {
     /// Each thread's message count (state `counts`): an inbox row with none loaded says "N respostas".
     #[serde(default)]
     counts: HashMap<String, f64>,
+    #[serde(default, rename = "countsAt")]
+    counts_at: Option<f64>,
     #[serde(default)]
     unread: Vec<String>,
     #[serde(default, rename = "dismissedThreads")]
@@ -332,6 +336,9 @@ struct WMsg {
     files: Option<Vec<Value>>,
     #[serde(default)]
     reactions: Option<Map<String, Value>>,
+    /// Who the server read in its text ({people: [{email}], …}).
+    #[serde(default)]
+    refs: Option<Value>,
     #[serde(default)]
     agent_name: Option<String>,
     #[serde(default)]
@@ -443,7 +450,7 @@ impl Wire {
             from_agent: m.agent_kind.clone().or_else(|| m.via.clone()),
             text: m.text.clone(),
             reply_to: m.reply_to,
-            reply_quote: m.reply_to.and_then(|r| by_id.get(&r)).map(|q| json!({"id": q.id, "from": self.quote_from(q), "text": q.text})),
+            reply_quote: m.reply_to.and_then(|r| by_id.get(&r)).map(|q| self.quote(q)),
             choices: parse(&m.choices),
             files: m.files.clone().unwrap_or_default(),
             card: parse(&m.card),
@@ -462,7 +469,14 @@ impl Wire {
                 .then(|| m.via.clone())
                 .flatten(),
             bot: crate::api::Bot::of(m.agent_kind.as_deref(), m.agent_id.as_deref(), &m.author),
+            mentions: m.refs.as_ref().and_then(|r| r["people"].as_array()).map(|l| l.iter().filter_map(|p| p["email"].as_str().map(String::from)).collect()),
         }
+    }
+
+    /// What a reply to `q` quotes (rows::Quote).
+    fn quote(&self, q: &WMsg) -> Value {
+        let plain = WMsg { card: None, choices: None, reply_to: None, ..q.clone() };
+        crate::rows::quote_of(&self.message(&plain, &HashMap::new()), &self.quote_from(q))
     }
 
     fn room(&self, id: &str, complete: &HashSet<String>, connected: bool, thread: &str) -> Room {
@@ -529,6 +543,7 @@ impl Wire {
                 dismissed: self.dismissed.iter().cloned().collect(),
                 thread: thread.to_string(),
                 counts: self.counts.iter().map(|(k, v)| (k.clone(), *v as u64)).collect(),
+                counts_at: self.counts_at.map(|n| n as i64).or((!self.counts.is_empty()).then_some(0)),
                 for_you: self.for_you.clone(),
                 origins: self.origins.iter().filter(|o| !self.messages.iter().any(|m| m.id == o.id)).map(|m| self.message(m, &by_id)).collect(),
                 connected,
@@ -2227,6 +2242,22 @@ mod tests {
         assert!(w.for_you.get("e2").is_some_and(Vec::is_empty));
         let w: Wire = serde_json::from_value(json!({"me": "ana@x.test", "forYou": null})).unwrap();
         assert!(w.for_you.is_empty(), "null: the room still loads");
+    }
+
+    /// What a row reads (rows.rs): whom the server says a message mentions, the quoted message's author and kind, and the
+    /// newest message the room's counts know.
+    #[test]
+    fn a_message_brings_its_mentions_and_its_quote() {
+        let w: Wire = serde_json::from_value(json!({"me": "ana@x.test", "names": {"ana@x.test": "Ana Teste"}, "counts": {"main": 2}, "countsAt": 2, "messages": [
+            {"id": 1, "thread": "main", "author": "ana@x.test", "ts": 1.0, "text": "feito", "kind": "agent", "agent_name": "claude", "agent_kind": "claude"},
+            {"id": 2, "thread": "main", "author": "bia@x.test", "ts": 2.0, "text": "oi", "reply_to": 1, "refs": {"people": [{"email": "ana@x.test", "start": 0, "end": 2}], "agents": [], "unresolved": []}}]}))
+        .unwrap();
+        let room = w.room("r1", &HashSet::new(), true, "main");
+        assert_eq!(room.messages[0].mentions, None, "no refs: its text says it");
+        assert_eq!(room.messages[1].mentions, Some(vec!["ana@x.test".to_string()]));
+        let (_, agent) = crate::rows::Quote::read(room.messages[1].reply_quote.as_ref().unwrap()).author();
+        assert_eq!(agent.as_deref(), Some("claude"));
+        assert_eq!(room.live.unwrap().counts_at, Some(2));
     }
 
     fn wire() -> Wire {

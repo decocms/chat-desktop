@@ -44,7 +44,7 @@ pub fn thread_of(m: &Message) -> &str {
 /// text or files. Not a notice, an issue, a reminder, a deploy, a line about the room or a call, a deleted message, or a
 /// question of your own Claude you already answered.
 pub fn pickable(room: &Room, m: &Message, me: &str) -> bool {
-    let line = notices::is_notice(m) || notices::is_presence(m) || m.tag.as_deref() == Some("call");
+    let line = notices::is_notice(m) || notices::is_presence(m) || notices::is_system(m) || m.tag.as_deref() == Some("call");
     let said = !display_text(&m.text).trim().is_empty() || !m.files.is_empty();
     m.id > 0 && !m.deleted && !line && notices::kind(m) == notices::Kind::Regular && said && !ask_done(room, m, me)
 }

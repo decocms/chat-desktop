@@ -3,7 +3,7 @@
 //! - the day divider between days (web Chat.svelte `data-day-divider`, model.ts `dayLabel`), now in English too;
 //! - a floating day pill at the top of the list while you scroll, with the day of the topmost message in view, gone
 //!   5 s after the scroll stops (WhatsApp's). The web has none;
-//! - the time's tooltip: the whole date and time ("terça, 9 de dezembro de 2026, 04:30").
+//! - the time's tooltip: the whole date and time, as the web's ("09/12/2026, 04:30:00").
 //!
 //! The words are here, with an `en` switch (i18n::english()), as `notice_day_in`: the i18n table maps whole strings.
 
@@ -78,20 +78,13 @@ pub fn pill_label(d: NaiveDate, today: NaiveDate, en: bool) -> String {
     }
 }
 
-/// A message's time in full, for its time's tooltip: "terça, 9 de dezembro de 2026, 04:30" ("Tuesday, December 9,
-/// 2026, 04:30"), in `t`'s own zone (the device's, as the row's time).
-pub fn full_moment<Tz: TimeZone>(t: &DateTime<Tz>, en: bool) -> String
+/// A message's whole date and time, for its time's tooltip (web chatDateTime, `Intl` with every number): "17/12/2026,
+/// 14:01:00"; English "12/17/2026, 2:01:00 PM". In `t`'s own zone (the device's, as the row's time).
+pub fn date_time<Tz: TimeZone>(t: &DateTime<Tz>, en: bool) -> String
 where
     Tz::Offset: std::fmt::Display,
 {
-    let d = t.date_naive();
-    let (w, m) = (weekday(d, en), d.month0() as usize);
-    let hhmm = t.format("%H:%M");
-    if en {
-        format!("{w}, {} {}, {}, {hhmm}", MONTH_EN_LONG[m], d.day(), d.year())
-    } else {
-        format!("{w}, {} de {} de {}, {hhmm}", d.day(), MONTH_PT_LONG[m], d.year())
-    }
+    t.format(if en { "%-m/%-d/%Y, %-I:%M:%S %p" } else { "%d/%m/%Y, %H:%M:%S" }).to_string()
 }
 
 /// The calendar day of a message's `at` (RFC 3339) in `tz` (the device's: `Local`).
@@ -246,14 +239,14 @@ mod tests {
         assert_eq!(divider_label(d(2025, 1, 6), today, true), "Monday, Jan 6, 2025");
     }
 
+    /// The web's chatDateTime in both languages (checked against `Intl` in America/Sao_Paulo).
     #[test]
-    fn full_moments() {
-        let brt = FixedOffset::west_opt(3 * 3600).unwrap();
-        let t = brt.with_ymd_and_hms(2026, 12, 9, 4, 30, 0).unwrap();
-        assert_eq!(full_moment(&t, false), "quarta, 9 de dezembro de 2026, 04:30");
-        assert_eq!(full_moment(&t, true), "Wednesday, December 9, 2026, 04:30");
-        let t = brt.with_ymd_and_hms(2021, 12, 29, 23, 5, 0).unwrap();
-        assert_eq!(full_moment(&t, false), "quarta, 29 de dezembro de 2021, 23:05");
+    fn a_times_tooltip_is_the_webs() {
+        let at = |h, m, s, day, month| FixedOffset::west_opt(3 * 3600).unwrap().with_ymd_and_hms(2026, month, day, h, m, s).unwrap();
+        let t = at(14, 1, 0, 17, 12);
+        assert_eq!((date_time(&t, false), date_time(&t, true)), ("17/12/2026, 14:01:00".into(), "12/17/2026, 2:01:00 PM".into()));
+        let t = at(0, 5, 3, 5, 3);
+        assert_eq!((date_time(&t, false), date_time(&t, true)), ("05/03/2026, 00:05:03".into(), "3/5/2026, 12:05:03 AM".into()));
     }
 
     #[test]

@@ -892,7 +892,7 @@ impl App {
         }
     }
 
-    /// An answered or closed question's line in the thread (web AskLine: mt-2 text-xs, under the message text), or a
+    /// An answered or closed question's line in the thread (web AskLine: mt-2, under the message text; 14 px, the app's size, its time at 12), or a
     /// run of approvals as one (AskRun).
     pub(crate) fn ask_line(&mut self, ui: &mut egui::Ui, id: i64, run: &[&asks::Done], above: f32, row_w: f32, p: &Palette) {
         let hhmm = |d: Option<&&asks::Done>| d.and_then(|d| crate::local_time(&d.at)).map(|t| t.format("%H:%M").to_string()).unwrap_or_default();
@@ -910,14 +910,14 @@ impl App {
         let (from, to) = (hhmm(run.first()), hhmm(run.last()));
         let time = if from == to { to } else { format!("{from}–{to}") };
         ui.add_space(above);
-        let (r, _) = ui.allocate_exact_size(vec2(row_w, 16.0), Sense::hover());
+        let (r, _) = ui.allocate_exact_size(vec2(row_w, 20.0), Sense::hover());
         let x = r.left() + 68.0; // pl-17, the text's column
         icons::paint(ui.painter(), Rect::from_center_size(pos2(x + 7.0, r.center().y), Vec2::splat(14.0)), icon, 14.0, p.muted_fg);
         let tail = ui.fonts_mut(|f| f.layout_no_wrap(format!(" · {time}"), ds::meta(), p.muted_fg));
         let room = r.right() - 12.0 - (x + 20.0) - tail.size().x;
         let mut job = LayoutJob::default();
-        job.append(&head, 0.0, TextFormat::simple(medium(12.0), p.foreground));
-        job.append(&format!(" · {rest}"), 0.0, TextFormat::simple(ds::meta(), p.muted_fg));
+        job.append(&head, 0.0, TextFormat::simple(ds::body(ds::weight::MEDIUM), p.foreground));
+        job.append(&format!(" · {rest}"), 0.0, TextFormat::simple(ds::body(ds::weight::REGULAR), p.muted_fg));
         job.wrap = TextWrapping::truncate_at_width(room.max(8.0));
         let g = ui.fonts_mut(|f| f.layout_job(job));
         let w = g.size().x;
