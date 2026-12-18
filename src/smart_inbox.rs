@@ -578,25 +578,35 @@ impl App {
     /// number), the + of a new DM on both tabs; then the list picked, sliding in from the side of the tab you went to.
     pub(crate) fn smart_nav(&mut self, ui: &mut egui::Ui, area: Rect, p: &Palette) {
         let head = Rect::from_min_max(area.min, pos2(area.right(), area.top() + 52.0));
-        let plus = Rect::from_center_size(pos2(area.right() - 24.0, head.center().y), Vec2::splat(32.0));
+        // + then 🔍, 30 pt as the chips, 12 in from the edge: search is always the bar's last button (decocms/chat#1402,
+        // #1414, #1429). Its scope: the open DM or group, else the Inbox (a thread the Inbox opened too).
+        let search_r = Rect::from_center_size(pos2(area.right() - 12.0 - 15.0, head.center().y), Vec2::splat(30.0));
+        let plus = search_r.translate(vec2(-32.0, 0.0));
         let current = self.room_id.clone();
-        // 12 in from the sidebar's edge and 30 high, as a room's chips (main.rs `sidebar`)
-        let (tab, seg) = smart_tabs(ui, pos2(area.left() + 12.0, head.center().y - 15.0), 30.0, self.smart.dms, p);
-        self.hits.insert("smart_tabs".into(), seg);
-        if let Some(dms) = tab {
-            self.smart.dms = dms;
-            let now = ui.input(|i| i.time);
-            self.smart.switched = (!crate::ds::motion::reduce_motion()).then_some((now, self.smart.dms));
-        }
-        self.hits.insert("new_dm".into(), plus);
-        let pr = ui.interact(plus, egui::Id::new("smart_new_dm"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-        self.hits.insert("smart_new_dm".into(), plus);
-        if pr.hovered() {
-            ui.painter().rect_filled(plus, 12.0, p.accent);
-        }
-        icons::paint(ui.painter(), plus, Icon::Plus, 16.0, p.foreground);
-        if crate::ds::tooltip::DsTooltip::ds_tooltip(pr, tr("Nova mensagem")).clicked() {
-            self.nav.dialog = Some(crate::panels::Dialog::NewDm { query: String::new(), to: None, text: String::new(), picked: Default::default() });
+        let convo = current.as_deref().is_some_and(|id| self.is_conversation(id));
+        let ptr = egui::CursorIcon::PointingHand;
+        if self.inbox_search {
+            self.sidebar_search_open(ui, area, head, p);
+        } else {
+            // 12 in from the sidebar's edge and 30 high, as a room's chips (main.rs `sidebar`)
+            let (tab, seg) = smart_tabs(ui, pos2(area.left() + 12.0, head.center().y - 15.0), 30.0, self.smart.dms, p);
+            self.hits.insert("smart_tabs".into(), seg);
+            if let Some(dms) = tab {
+                self.smart.dms = dms;
+                let now = ui.input(|i| i.time);
+                self.smart.switched = (!crate::ds::motion::reduce_motion()).then_some((now, self.smart.dms));
+            }
+            self.hits.insert("new_dm".into(), plus);
+            let pr = ui.interact(plus, egui::Id::new("smart_new_dm"), Sense::click()).on_hover_cursor(ptr);
+            self.hits.insert("smart_new_dm".into(), plus);
+            if pr.hovered() {
+                ui.painter().rect_filled(plus, radius::LG, p.sidebar_accent);
+            }
+            icons::paint(ui.painter(), Rect::from_center_size(plus.center(), Vec2::splat(16.0)), Icon::Plus, 16.0, p.foreground);
+            if crate::ds::tooltip::DsTooltip::ds_tooltip(pr, tr("Nova mensagem")).clicked() {
+                self.nav.dialog = Some(crate::panels::Dialog::NewDm { query: String::new(), to: None, text: String::new(), picked: Default::default() });
+            }
+            self.sidebar_search_button(ui, search_r, convo, p);
         }
         ui.painter().hline(area.x_range(), head.bottom() - 0.5, Stroke::new(1.0, p.border));
         let mut list = Rect::from_min_max(pos2(area.left(), head.bottom() + 8.0), area.max);
@@ -614,10 +624,62 @@ impl App {
                 ui.ctx().request_repaint();
             }
         }
+        // searching the Inbox: its results in place of the list (web InboxList `searching`)
+        if self.inbox_search
+            && let Some(inbox) = self.inbox_search_room()
+        {
+            return self.inbox_search_results(&mut lui, list, &inbox, p);
+        }
         if self.smart.dms {
             return self.dm_nav_in(&mut lui, list, current.as_deref(), false, p);
         }
         self.conversas_list(&mut lui, list, p);
+    }
+
+
+    /// The sidebar bar's 🔍 (last button), with its scope's tooltip; a click or "/" opens the field over the bar.
+    pub(crate) fn sidebar_search_button(&mut self, ui: &mut egui::Ui, search_r: Rect, convo: bool, p: &Palette) {
+        let ptr = egui::CursorIcon::PointingHand;
+        let tip = if convo { tr("Buscar na conversa (/)") } else { tr("Buscar no Inbox (/)") };
+        let sr = ui.interact(search_r, egui::Id::new("smart_search_btn"), Sense::click()).on_hover_cursor(ptr);
+        if sr.hovered() {
+            ui.painter().rect_filled(search_r, radius::LG, p.sidebar_accent);
+        }
+        icons::paint(ui.painter(), Rect::from_center_size(search_r.center(), Vec2::splat(16.0)), Icon::Search, 16.0, if sr.hovered() { p.foreground } else { p.muted_fg });
+        self.hits.insert("smart_search".into(), search_r);
+        // "/" opens it too, as a room's (not while typing somewhere or under a dialog)
+        let slash = !self.keys_elsewhere(ui.ctx()) && ui.input_mut(|i| {
+            let at = i.events.iter().position(|e| matches!(e, egui::Event::Text(t) if t == "/"));
+            at.map(|n| i.events.remove(n)).is_some()
+        });
+        if crate::ds::tooltip::DsTooltip::ds_tooltip(sr, tip).clicked() || slash {
+            self.inbox_search = true;
+            ui.memory_mut(|m| m.request_focus(egui::Id::from("search")));
+        }
+    }
+
+    /// The open field over the sidebar's bar (`head`): its words search the open DM or group in the Search pane beside
+    /// the chat, as a room's (convo_search.rs); anywhere else (the Inbox, a thread it opened) they search the Inbox
+    /// room, with the results in the sidebar (`inbox_search_results`, web #1429). Closing it gives the column back.
+    pub(crate) fn sidebar_search_open(&mut self, ui: &mut egui::Ui, area: Rect, head: Rect, p: &Palette) {
+        let field = Rect::from_min_max(pos2(area.left() + 12.0, head.center().y - 18.0), pos2(area.right() - 12.0, head.center().y + 18.0));
+        self.inbox_search = self.sidebar_search_field(ui, field, p);
+        let inbox = self.inbox_search_room();
+        let pane = inbox.is_none();
+        let room = inbox.or_else(|| self.room_id.clone()).unwrap_or_default();
+        let f = self.csearch.of(&room);
+        let next = if self.inbox_search { crate::convo_search::Filter { text: self.inbox_query.clone(), person: f.person.clone() } } else { Default::default() };
+        if next != f && !room.is_empty() {
+            self.convo_search_set_in(&room, next, pane);
+        }
+        self.convo_search_frame(ui.ctx());
+    }
+
+    /// The room the sidebar's 🔍 searches when it is the Inbox's (web AppShell `smartSearchRoom`): the Inbox room,
+    /// even beside a thread of another room it opened; None in a DM or group (that conversation is searched).
+    pub(crate) fn inbox_search_room(&self) -> Option<String> {
+        let convo = self.room_id.as_deref().is_some_and(|id| self.is_conversation(id));
+        if convo { None } else { self.smart.id.clone().or_else(|| self.room_id.clone().filter(|id| is_id(id))) }
     }
 
     fn conversas_list(&mut self, ui: &mut egui::Ui, list: Rect, p: &Palette) {

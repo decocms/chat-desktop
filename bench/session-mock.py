@@ -446,6 +446,8 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, asks_me())
         if mode == "smart" and self.path.startswith("/api/inbox/threads"):
             return self.send(200, {"threads": SMART_THREADS, "next": None})
+        if mode == "smart" and self.path.startswith(f"/api/books/{SMART_ID}/search"):
+            return self.send(200, smart_search(self.path))
         if mode == "smart" and self.path.startswith("/api/me"):
             return self.send(200, SMART_ME)
         if mode == "smart" and self.path.startswith("/api/books/") and self.path.endswith("/agents"):
@@ -1234,6 +1236,19 @@ def smart_room():
            "- **Infra**: deploy de ontem estável, nada a fazer.\n\n## O que eu li\n\n- 14 mensagens em 5 salas desde ontem.\n")
     return {"t": "state", "me": ana, "book": {"title": "Inbox inteligente", "owner": ana}, "messages": msgs, "epics": [],
             "members": [ana], "names": {ana: "Ana Teste"}, "online": [ana], "doc": doc}
+
+
+def smart_search(path):
+    """GET /api/books/<Inbox>/search?q= for mode smart (scripts/screenshots.sh `smart-search`): the Inbox room's lines
+    (smart_room) whose words all match, newest first, one page."""
+    from urllib.parse import urlsplit
+    q = parse_qs(urlsplit(path).query).get("q", [""])[0].lower()
+    msgs = smart_room()["messages"]
+    hits = [m for m in msgs if all(w in m["text"].lower() for w in q.split() if len(w) > 1)]
+    log(f"SEARCH {SMART_ID} q={q} -> {len(hits)}")
+    return {"messages": [{"id": m["id"], "thread": m["thread"], "topic": None, "author": m["author"], "by_agent": m.get("kind") == "agent",
+                          "agent_name": m.get("agent_name"), "via": None, "ts": m["ts"], "files": [], "snippet": m["text"][:160]}
+                         for m in sorted(hits, key=lambda m: -m["id"])], "more": False}
 
 
 def brief_text():
