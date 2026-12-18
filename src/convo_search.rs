@@ -402,9 +402,18 @@ impl App {
     /// The search changed: kept for this conversation, and the Search pane opened or given back (pane_step).
     pub(crate) fn convo_search_set(&mut self, next: Filter) {
         let room = self.room_id.clone().unwrap_or_default();
-        self.csearch.set(&room, next, Instant::now());
+        self.convo_search_set_in(&room, next, true);
+    }
+
+    /// The search of `room` changed. `pane`: its results go to the Search pane beside the chat (a room's, a DM's);
+    /// the Inbox's draw in the sidebar instead (`inbox_search_results`, web InboxSearchResults) and leave the pane be.
+    pub(crate) fn convo_search_set_in(&mut self, room: &str, next: Filter, pane: bool) {
+        self.csearch.set(room, next, Instant::now());
         if !self.live {
             self.csearch.offline();
+        }
+        if !pane {
+            return;
         }
         let on = active(&self.csearch.filter);
         match pane_step(on, self.show_doc, &self.nav.side, &Some(Side::Search), None, self.csearch.before.as_ref()) {
@@ -725,6 +734,155 @@ impl App {
         }
         if let Some((id, thread)) = go {
             self.jump_to(id, Some(thread).filter(|t| t != "main"));
+        }
+    }
+
+    /// The Inbox's search results in the sidebar, in place of its list (web InboxSearchResults, decocms/chat#1429).
+    /// `inbox` is the Inbox room: it is the one searched, even beside a thread the Inbox opened. The threads of the
+    /// list whose title matches (newest first; none with a person picked), then the message hits (the loaded ones
+    /// merged with the server's pages), "Mostrar mais", or the empty line. A thread opens beside the list as from the
+    /// list; a message jumps into the Inbox room. No Search pane.
+    pub(crate) fn inbox_search_results(&mut self, ui: &mut egui::Ui, list: Rect, inbox: &str, p: &Palette) {
+        let f = self.csearch.of(inbox);
+        let mut lui = ui.new_child(egui::UiBuilder::new().id_salt("inbox_search_results").max_rect(list));
+        lui.set_clip_rect(list.intersect(ui.clip_rect()));
+        let w = list.width();
+        let muted = |ui: &mut egui::Ui, text: String, hit: &str, hits: &mut std::collections::HashMap<String, Rect>| {
+            // px-3 py-6 text-center, 13 px muted
+            ui.add_space(24.0);
+            let job = empty_job(&text, (w - 24.0).max(40.0), p.muted_fg);
+            let g = ui.fonts_mut(|fo| fo.layout_job(job));
+            let (r, _) = ui.allocate_exact_size(vec2(w, g.size().y), Sense::hover());
+            hits.insert(hit.into(), r);
+            ui.painter().galley(pos2(r.center().x, r.top()), g, p.muted_fg);
+        };
+        if !active(&f) {
+            muted(&mut lui, tr("Busque por título de thread ou texto de mensagem.").into(), "inbox_search_hint", &mut self.hits);
+            return;
+        }
+        let text = f.text.trim().to_string();
+        let mut threads: Vec<crate::inbox::InboxThread> = if !text.is_empty() && f.person.is_empty() {
+            let all = self.inbox.data.as_ref().and_then(|d| d.for_you.clone()).unwrap_or_default();
+            all.into_iter().filter(|t| matches_query(&t.title, &text)).collect()
+        } else {
+            Vec::new()
+        };
+        threads.sort_by(|a, b| b.ts.total_cmp(&a.ts));
+        let room = self.room.as_ref().filter(|r| r.room_id == inbox);
+        let local: Vec<Hit> = room.map(|r| r.messages.iter().map(Hit::of).filter(|h| matches(h, &f)).collect()).unwrap_or_default();
+        let titles: Vec<(String, String)> = room.map(|r| r.epics.iter().map(|e| (e.id.clone(), e.title.clone())).collect()).unwrap_or_default();
+        let hits = merge(&local, &self.csearch.remote, self.csearch.more);
+        let (loading, more, paging) = (self.csearch.loading, self.csearch.more, self.csearch.paging);
+        let current = match (&self.room_id, &self.view) {
+            (Some(r), crate::View::Epic(t)) => Some((r.clone(), t.clone())),
+            _ => None,
+        };
+        let mut open: Option<(String, String)> = None;
+        let mut go: Option<(i64, String)> = None;
+        let mut page = false;
+        egui::ScrollArea::vertical().id_salt("inbox_search_scroll").auto_shrink([false, false]).show(&mut lui, |ui| {
+            if threads.is_empty() && hits.is_empty() {
+                if loading {
+                    ui.add_space(24.0);
+                    ui.vertical_centered(|ui| ui.add(egui::Spinner::new().size(16.0).color(p.muted_fg)));
+                } else {
+                    let line = if text.is_empty() { tr("Nenhum resultado").to_string() } else { trf("Nada para “{q}”", &[("q", &text)]) };
+                    muted(ui, line, "inbox_search_empty", &mut self.hits);
+                }
+                return;
+            }
+            // a section's head (px-3 pt-2 pb-0.5, 11/500 uppercase muted, its count at the end)
+            let head = |ui: &mut egui::Ui, label: &str, n: usize, spin: bool| {
+                let (r, _) = ui.allocate_exact_size(vec2(w, 26.0), Sense::hover());
+                let y = r.bottom() - 2.0 - 8.0;
+                let font = ds::font(11.0, ds::weight::MEDIUM);
+                ui.painter().text(pos2(r.left() + 12.0, y), Align2::LEFT_CENTER, label, font, p.muted_fg);
+                ui.painter().text(pos2(r.right() - 12.0, y), Align2::RIGHT_CENTER, n.to_string(), ds::font(11.0, ds::weight::REGULAR), p.muted_fg);
+                if spin {
+                    let sr = Rect::from_center_size(pos2(r.right() - 12.0 - 24.0, y), Vec2::splat(10.0));
+                    ui.put(sr, egui::Spinner::new().size(10.0).color(p.muted_fg));
+                }
+            };
+            if !threads.is_empty() {
+                head(ui, tr("THREADS"), threads.len(), false);
+                let mark_bg = theme::mix(p.background, p.brand, 0.3);
+                for (k, t) in threads.iter().enumerate() {
+                    // px-3 py-2, 13/500 title with the words marked, its time (11, muted) at the end
+                    let (rect, resp) = ui.allocate_exact_size(vec2(w, 36.0), Sense::click());
+                    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if k == 0 {
+                        self.hits.insert("inbox_search_thread".into(), rect);
+                    }
+                    let bg = rect.shrink2(vec2(4.0, 2.0));
+                    let here = current.as_ref().is_some_and(|(r, th)| *r == t.book_id && *th == t.thread);
+                    if here {
+                        ui.painter().rect_filled(bg, radius::LG, p.sidebar_accent);
+                    } else if resp.hovered() {
+                        ui.painter().rect_filled(bg, radius::LG, p.sidebar_accent.gamma_multiply(0.7));
+                    }
+                    let time = if t.ts > 0.0 { crate::live_ui::ago(t.ts as i64) } else { String::new() };
+                    let tg = ui.painter().layout_no_wrap(time, ds::font(11.0, ds::weight::REGULAR), p.muted_fg);
+                    let mut job = egui::text::LayoutJob::default();
+                    for (piece, on) in marks(&t.title, &text) {
+                        let mut fmt = egui::TextFormat::simple(ds::font(13.0, ds::weight::MEDIUM), p.foreground);
+                        if on {
+                            fmt.background = mark_bg;
+                        }
+                        job.append(&piece, 0.0, fmt);
+                    }
+                    job.wrap = egui::text::TextWrapping::truncate_at_width((w - 24.0 - tg.size().x - 10.0).max(40.0));
+                    let g = ui.fonts_mut(|fo| fo.layout_job(job));
+                    ui.painter().galley(pos2(rect.left() + 12.0, rect.center().y - g.size().y / 2.0), g, p.foreground);
+                    ui.painter().galley(pos2(rect.right() - 12.0 - tg.size().x, rect.center().y - tg.size().y / 2.0), tg, p.muted_fg);
+                    if resp.clicked() {
+                        open = Some((t.book_id.clone(), t.thread.clone()));
+                    }
+                }
+            }
+            if !hits.is_empty() {
+                head(ui, tr("MENSAGENS"), hits.len(), loading);
+                let inner = ui.available_width();
+                ui.horizontal(|ui| {
+                    ui.add_space(4.0);
+                    ui.vertical(|ui| {
+                        ui.set_width(inner - 8.0);
+                        for (k, h) in hits.iter().enumerate() {
+                            if let Some(to) = self.search_row(ui, h, &f.text, &titles, k == 0, p) {
+                                go = Some(to);
+                            }
+                        }
+                    });
+                });
+            }
+            if more && !loading {
+                ui.add_space(8.0);
+                let r = ui
+                    .vertical_centered(|ui| {
+                        ui.add_enabled(!paging, ds::button::Button::new(tr("Mostrar mais")).variant(ds::button::Variant::Ghost).size(ds::button::Size::Sm))
+                    })
+                    .inner;
+                self.hits.insert("inbox_search_more".into(), r.rect);
+                page = r.clicked();
+                ui.add_space(8.0);
+            }
+        });
+        if page && let Some((generation, f, before)) = self.csearch.next_page() {
+            self.convo_search_ask(generation, f, Some(before));
+        }
+        if let Some((room, thread)) = open {
+            // as a click in the list: it opens beside the list, the sidebar stays the Inbox's (and its search)
+            self.smart.beside = (thread != "main").then(|| room.clone());
+            self.open_room_at(&room, &thread);
+        }
+        if let Some((id, thread)) = go {
+            let thread = Some(thread).filter(|t| t != "main");
+            if self.room_id.as_deref() == Some(inbox) {
+                self.jump_to(id, thread);
+            } else {
+                // beside a thread: into the Inbox room, then to the message once its list is there
+                self.open_room_at(inbox, thread.as_deref().unwrap_or("main"));
+                self.jump = Some(crate::jump::Jump::new(id, thread).in_room(Some(inbox.to_string())));
+            }
         }
     }
 
