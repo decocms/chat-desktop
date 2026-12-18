@@ -168,7 +168,7 @@ pub fn answer_of<'a>(room: &'a Room, m: &Message) -> Option<&'a Message> {
 
 /// Emoji in a tooltip line: without the presentation selector (the font draws the bare glyph).
 fn glyph(e: &str) -> String {
-    e.replace('\u{fe0f}', "")
+    crate::emoji::label(e).replace('\u{fe0f}', "")
 }
 
 /// The web's toolbarReactions: the three quick ones, then any other you gave.
@@ -273,7 +273,8 @@ impl App {
         let reacted = |e: &str| m.reactions.as_ref().and_then(|r| r.get(e)).and_then(|w| w.as_array()).is_some_and(|w| w.iter().any(|x| x == &me));
         if can_react {
             for e in toolbar_reactions(m, &me) {
-                let tip = if reacted(&e) { trf("Tirar sua reação {emoji}", &[("emoji", &e)]) } else { trf("Reagir com {emoji}", &[("emoji", &e)]) };
+                let l = crate::emoji::label(&e);
+                let tip = if reacted(&e) { trf("Tirar sua reação {emoji}", &[("emoji", &l)]) } else { trf("Reagir com {emoji}", &[("emoji", &l)]) };
                 items.push((Bar::React(e), tip));
             }
             items.push((Bar::Picker, tr("Mais reações").into()));
@@ -1245,6 +1246,13 @@ mod tests {
         let id = hex_id(8);
         assert!(id.len() == 8 && id.chars().all(|c| c.is_ascii_hexdigit()));
         assert_eq!(glyph("❤️"), "❤");
+        // a company's custom emoji (decocms/chat shared/customEmoji.ts): its tip says :name:
+        assert_eq!(glyph(":deco.cx/hugo:"), ":hugo:");
+        assert_eq!(crate::emoji::custom(":deco.cx/party_parrot+1:"), Some(("deco.cx", "party_parrot+1")));
+        for bad in [":hugo:", ":deco/hugo:", ":Deco.cx/hugo:", ":deco.cx/Hugo:", ":deco..cx/hugo:", ":deco.cx/:", "deco.cx/hugo", "🔥"] {
+            assert_eq!(crate::emoji::custom(bad), None, "{bad}");
+        }
+        assert_eq!(crate::emoji::custom(&format!(":deco.cx/{}:", "a".repeat(33))), None);
         assert!(probe_script("write_delete").len() > 3);
     }
 

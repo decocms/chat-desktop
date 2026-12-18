@@ -257,6 +257,16 @@ pub fn paint_picture(ctx: &Context, painter: &Painter, rect: Rect, path: &str, r
     true
 }
 
+/// A company's custom emoji (`/api/emoji/<domain>/<name>`, web ReactionEmoji.svelte) in `rect`, whole (object-fit:
+/// contain), once fetched. False while it loads or when it is gone (a 404: retried a minute later).
+pub fn paint_emoji(ctx: &Context, painter: &Painter, rect: Rect, path: &str) -> bool {
+    let Some(tex) = texture(ctx, path, 0) else { return false };
+    let [w, h] = tex.size().map(|n| n as f32);
+    let s = (rect.width() / w).min(rect.height() / h);
+    painter.image(tex.id(), Rect::from_center_size(rect.center(), vec2(w * s, h * s)), Rect::from_min_max(Pos2::ZERO, egui::pos2(1.0, 1.0)), Color32::WHITE);
+    true
+}
+
 /// An archived room's image (web ArchivedPanel: `h-24 w-full grayscale-60`): its marble as wide as `rect`, cut to the
 /// middle band (`preserveAspectRatio="xMidYMid slice"`), 60 % towards grey. Blurred shapes: 160 px wide is enough.
 pub fn paint_band(ctx: &Context, painter: &Painter, rect: Rect, title: &str, radius: f32) {
