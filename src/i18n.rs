@@ -430,6 +430,8 @@ const TABLE: &[(&str, &str)] = &[
     ("Nenhum resultado", "No results"),
     ("THREADS", "THREADS"),
     ("MENSAGENS", "MESSAGES"),
+    ("mensagem em", "message in"),
+    ("Não foi possível buscar no histórico.", "Could not search message history."),
     ("Doc", "Doc"),
     ("A fazer", "To do"),
     ("Fazendo", "Doing"),

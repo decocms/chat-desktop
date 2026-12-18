@@ -29,6 +29,8 @@ pub struct Probe {
     /// onto it again, wherever it is now (the list moves when the room is read once more after it loads, and a
     /// message posted just before the app opened comes in a beat later: the pointer was left where the row had been).
     hovered: Option<&'static str>,
+    /// A number sampled on each frame of the script (the chat column's width, `doc_toggle_resizes_once`).
+    pub seen: Vec<f32>,
 }
 
 /// A file the probe drops on the window, as winit would.
@@ -151,7 +153,7 @@ impl Probe {
 
     pub fn from_env() -> Option<Self> {
         let name = std::env::var("DECO_PROBE").ok()?;
-        Some(Self { name, frames: None, drop: None, waited: 0, left: 20, before: f32::NAN, sent: None, missing: None, want: None, pointer: Pos2::ZERO, hovered: None })
+        Some(Self { name, frames: None, drop: None, waited: 0, left: 20, before: f32::NAN, sent: None, missing: None, want: None, pointer: Pos2::ZERO, hovered: None, seen: Vec::new() })
     }
 
     pub fn started(&self) -> bool {
@@ -220,6 +222,9 @@ impl Probe {
             }
             // the list settles first: a tap on the first frames lands where the card was before the list went to its end
             "thread_card_opens" => Some([wait(60), tap("thread_card"), wait(3)].concat()),
+            // ✕ shuts the panel (`doc_toggle` while open), ⌥⌘B opens it again (web #1442: no ◫ where the card shows), each
+            // given time to settle: the chat's width is sampled on every frame
+            "doc_toggle_resizes_once" => Some([wait(10), tap("doc_toggle"), wait(60), steps(key(Key::B, command_mods() | Modifiers::ALT)), wait(60)].concat()),
             "composer_emoji_picker" => Some([tap("emoji_button"), wait(3), tap("emoji_first"), wait(3)].concat()),
             // composer states for DECO_SCREENSHOT side by side with the web (no verdict: the picture is the check)
             "shot_composer_focus" => Some([wait(30), tap("composer"), wait(3)].concat()),
