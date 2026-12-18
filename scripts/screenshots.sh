@@ -33,7 +33,8 @@
 # room), forward-error (a file that could not be copied), forward-composer (the package and its files waiting in the
 # destination's composer), forward-copied ("Copiado" after Copiar) and forward-over-ask (picking while your Claude asks),
 # thread-dismissed ("Notificações
-# dispensadas" after the row's menu; the mock takes it), room-menu (a right click on a hovered room of the rail: its menu
+# dispensadas" after the row's menu; the mock takes it), for-you-dismiss and for-you-dismissed (the room on Pra você with
+# Ana's thread e1 and its menu on "Dispensar notificações"; then after the click: e1 has left Pra você, as on the web), room-menu (a right click on a hovered room of the rail: its menu
 # and no tooltip over it; rooms with a colour on their blocks), folder-menu (a folder's), new-room and folder-settings
 # (the simple dialogs, their buttons at the left), settings-account (Configurações at its end: Conta), archived (the
 # Archive: two rooms and a DM) and archived-restored (one restored: it leaves with the list that no longer has it).
@@ -60,7 +61,7 @@ set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 APP=${DECO_APP:-$ROOT/target/debug/deco-chat-desktop}
 OUT=$(mkdir -p "${1:-$ROOT/bench/out/screenshots}" && cd "${1:-$ROOT/bench/out/screenshots}" && pwd)
-ONLY=${2:-room,agents,cards,inbox,inbox-dismissed,inbox-filter,inbox-done,pins,pins-closed,group,notifications,panel,settings,smart,smart-dms,brief,brief-proofs,brief-remind,brief-triage,brief-end,smart-agents,smart-usage,search-empty,search-empty-person,search-empty-only-person,search-empty-long,for-you-landing,for-you-3,for-you-1,for-you-0,for-you-hover,team,team-hover,team-you-hover,team-mine,team-wizard,thread-menu,thread-title-hover,thread-rename,thread-deleted,invite,invite-chips,invite-sent,ask-permission,ask-always,ask-many,ask-review,ask-other,ask-refused,ask-card,ask-done,ask-rules,ask-inbox,palette-recents,palette-link,palette-link-other-room,digits-hover,forward-hover,forward-one,forward-range,forward-picker,forward-search,forward-error,forward-composer,forward-copied,forward-over-ask,thread-dismissed,room-menu,folder-menu,new-room,folder-settings,settings-account,archived,archived-restored,rows,rows-system,thread-files,composer-lines,composer-mention,composer-rooms,composer-emoji,composer-emoji-recent,composer-attach,files,files-folder,files-versions,files-empty,reminders,reminders-form,reminders-refused,reminders-delete,reminders-empty,decisions,decisions-empty,doc-versions,doc-version,doc-edit,app-share-private,app-share-public,chat-channel,chat-channel-reactions}
+ONLY=${2:-room,agents,cards,inbox,inbox-dismissed,for-you-dismiss,for-you-dismissed,inbox-filter,inbox-done,pins,pins-closed,group,notifications,panel,settings,smart,smart-dms,brief,brief-proofs,brief-remind,brief-triage,brief-end,smart-agents,smart-usage,search-empty,search-empty-person,search-empty-only-person,search-empty-long,for-you-landing,for-you-3,for-you-1,for-you-0,for-you-hover,team,team-hover,team-you-hover,team-mine,team-wizard,thread-menu,thread-title-hover,thread-rename,thread-deleted,invite,invite-chips,invite-sent,ask-permission,ask-always,ask-many,ask-review,ask-other,ask-refused,ask-card,ask-done,ask-rules,ask-inbox,palette-recents,palette-link,palette-link-other-room,digits-hover,forward-hover,forward-one,forward-range,forward-picker,forward-search,forward-error,forward-composer,forward-copied,forward-over-ask,thread-dismissed,room-menu,folder-menu,new-room,folder-settings,settings-account,archived,archived-restored,rows,rows-system,thread-files,composer-lines,composer-mention,composer-rooms,composer-emoji,composer-emoji-recent,composer-attach,files,files-folder,files-versions,files-empty,reminders,reminders-form,reminders-refused,reminders-delete,reminders-empty,decisions,decisions-empty,doc-versions,doc-version,doc-edit,app-share-private,app-share-public,chat-channel,chat-channel-reactions}
 SIZE=${DECO_SIZE:-1360x860}
 THEMES=${THEMES:-light dark}
 BUDGET=${SHOTS_BUDGET:-$([ "${GITHUB_ACTIONS:-}" = true ] && echo 780 || echo 0)}
@@ -261,6 +262,10 @@ for theme in $THEMES; do
         shot "$state" "$theme" "$mock" DECO_ROOM=r-produto DECO_PROBE=steps DECO_PROBE_MSG=32 DECO_PROBE_STEPS="$steps" ;;
       thread-dismissed) shot thread-dismissed "$theme" threads DECO_ROOM=r-produto DECO_EPIC=e1 DECO_PROBE=write_steps \
         DECO_PROBE_STEPS=wait:90,tap:filter_all,wait:10,rclick:epic_row_e4,wait:20,tap:thread_menu_dismiss,wait:40 ;;
+      for-you-dismiss) shot for-you-dismiss "$theme" threads DECO_ROOM=r-produto DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:filter_you,wait:10,rclick:epic_row_e1,wait:20,hover:thread_menu_dismiss,wait:10 ;;
+      for-you-dismissed) shot for-you-dismissed "$theme" threads DECO_ROOM=r-produto DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:filter_you,wait:10,rclick:epic_row_e1,wait:20,tap:thread_menu_dismiss,wait:40 ;;
       room-menu) shot room-menu "$theme" menus DECO_ROOM=room-expiry DECO_PROBE=steps \
         DECO_PROBE_STEPS=wait:90,hover:rail_room_Suporte,wait:10,rclick:rail_room_Suporte,wait:30 ;;
       folder-menu) shot folder-menu "$theme" menus DECO_ROOM=room-expiry DECO_PROBE=steps \
