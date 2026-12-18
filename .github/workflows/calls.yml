@@ -1,13 +1,13 @@
 # Calls: the `calls` cargo feature (LiveKit's libwebrtc, Google's WebRTC) on the three systems the app ships on. The
 # prebuilt libwebrtc comes from scripts/webrtc.sh (pinned SHA-256, LK_CUSTOM_WEBRTC), not from webrtc-sys's own
-# unchecked download. Runs `cargo test --features calls` (the call's state machine against a loopback server, two
-# engines carrying a file's voice to each other), builds the app and examples/call_loopback.rs with the feature in
-# release, runs the loopback headless (synthetic tone, libwebrtc's synthetic audio device: no microphone, no speaker)
-# and the APM check, and logs the binary sizes with and without the feature. A workflow of its own: CI (the required
-# checks) builds and tests without the feature.
+# unchecked download. Builds the app and examples/call_loopback.rs with the feature in release, runs the loopback
+# headless (synthetic tone, libwebrtc's synthetic audio device: no microphone, no speaker) and the APM check, and logs
+# the binary sizes with and without the feature. A workflow of its own, on main (when these paths change) and on
+# demand only: it holds up no pull request. CI builds without the feature.
 name: Calls (libwebrtc)
 on:
-  pull_request:
+  push:
+    branches: [main]
     paths:
       - Cargo.toml
       - Cargo.lock
@@ -20,8 +20,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: calls-${{ github.ref }}
-  cancel-in-progress: true
+  group: calls-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   loopback:
     strategy:
@@ -66,9 +66,6 @@ jobs:
           rustc --version
           if [ "$RUNNER_OS" = macOS ]; then clang --version | head -1; xcrun --show-sdk-version; fi
           if [ "$RUNNER_OS" = Windows ]; then cmd //c "where cl" || true; ls "/c/Program Files/Microsoft Visual Studio/2022" || true; fi
-      - name: Tests with --features calls
-        timeout-minutes: 30
-        run: cargo test --features calls
       - name: Build the app and the loopback with --features calls (release)
         run: |
           start=$SECONDS

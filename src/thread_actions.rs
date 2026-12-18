@@ -1,0 +1,343 @@
+//! "Deletar thread" and "Renomear thread", as the web's (room-sidebar/threadActions.ts, room-sidebar/session.ts
+//! RoomMutations, shared/threadKill.ts): who may do them, the command each sends, what is drawn at once and what a
+//! refusal puts back. Pure state, no egui: thread_menu.rs (the menu's item, the notice's Desfazer) and main.rs
+//! (`top_bar`: the title that becomes a field) draw it and send the commands it hands back.
+//!
+//! Deletar: no confirmation. The thread leaves the list at once (drawn as gone until the room's copy drops it), the
+//! room gets `epic.kill {id, via}`, and the room's notice says "Thread deletada" with "Desfazer" for `UNDO`; Desfazer
+//! sends `epic.restore {id}` (the thread comes back with the room's copy, it is not opened again). A refused kill puts
+//! the row back where it was and says why. Renomear: the new title, trimmed, is drawn at once in the bar and the list,
+//! the room gets `epic.rename {id, title}`; a refusal puts the old title back and says why.
+
+use crate::api::{Epic, Room, split_from};
+use serde_json::{Value, json};
+use std::time::{Duration, Instant};
+
+/// How long "Thread deletada · Desfazer" stays (web THREAD_KILL_UNDO_MS).
+pub const UNDO: Duration = Duration::from_millis(5000);
+/// The title field's limit (web `maxlength={200}`; the server cuts at 200 after its trim, Book.renameEpic).
+pub const TITLE_MAX: usize = 200;
+/// How long a change answered (or whose answer was lost) stays drawn without the room's copy showing it (web
+/// CONFIRM_MS, shared/sendMetrics.ts).
+const CONFIRM: Duration = Duration::from_secs(10);
+/// The call's chat (web CALL_THREAD): no title to rename.
+const CALL_THREAD: &str = "call";
+
+/// The commands these send: their answers come back as `Ev::Epic` (live.rs `Out::Epic`), not as a banner.
+pub const METHODS: [&str; 4] = ["epic.kill", "epic.restore", "epic.rename", DISMISS];
+/// "Dispensar notificações" (web threadActions.ts dismissThreadNotification).
+const DISMISS: &str = "thread.dismiss";
+
+/// Why one of METHODS didn't go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Failure {
+    /// Surely not done: the room refused it, or it never left.
+    Refused,
+    /// The room refused a `thread.dismiss`: the thread has messages newer than the ones seen here ("thread changed").
+    Changed,
+    /// No answer (a timeout, a dropped connection, a server error): it may have landed.
+    Lost,
+}
+
+/// Where "Deletar thread" was chosen: the `via` of `epic.kill` (shared/commands.ts; the card's "card" has no menu
+/// here).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Via {
+    /// The thread's row in the sidebar.
+    Menu,
+    /// The open thread's title in the top bar (its right click opens the same menu).
+    Header,
+}
+
+impl Via {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Via::Menu => "menu",
+            Via::Header => "header",
+        }
+    }
+}
+
+/// A room command to send (`{"t": method, …params}`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Command {
+    pub method: &'static str,
+    pub params: Value,
+}
+
+impl Command {
+    /// The command as the room reads it.
+    pub fn value(&self) -> Value {
+        let mut v = self.params.clone();
+        v["t"] = json!(self.method);
+        v
+    }
+}
+
+/// shared/threadKill.ts `person`: an email (it has an @), lower case; anything else is nobody.
+fn person(email: &str) -> Option<String> {
+    let email = email.trim();
+    email.contains('@').then(|| email.to_lowercase())
+}
+
+/// The thread's owner's email: the app keeps it as "Name <email>" (live.rs `who`) or the bare email.
+fn owner_email(owner: &str) -> &str {
+    match split_from(owner) {
+        (bare, "") => bare,
+        (_, email) => email,
+    }
+}
+
+/// shared/threadKill.ts `canKillThread`: with `can_kill` on the thread, your email (lower case) is in it; without it,
+/// only the thread's owner (lower case); with no email of yours, nobody. The server checks the same list.
+pub fn can_kill_thread(epic: &Epic, me: &str) -> bool {
+    let email = me.to_lowercase();
+    if email.is_empty() {
+        return false;
+    }
+    match &epic.can_kill {
+        Some(list) => list.iter().any(|k| *k == email),
+        None => epic.owner.as_deref().and_then(|o| person(owner_email(o))).is_some_and(|own| own == email),
+    }
+}
+
+/// web threadActions.ts `canRenameThread`: a thread that is not the main one nor the call's chat, a member of the room
+/// (`members` rows are "email @handle"), and the thread is one of the room's.
+pub fn can_rename_thread(room: &Room, thread: &str, me: &str) -> bool {
+    thread != "main"
+        && thread != CALL_THREAD
+        && !me.is_empty()
+        && room.members.iter().any(|m| m.split_whitespace().next() == Some(me))
+        && room.epics.iter().any(|e| e.id == thread)
+}
+
+/// web Sidebar.svelte `ondismiss`: an open thread of a room you are a member of, its notifications not dismissed yet.
+pub fn can_dismiss(room: &Room, thread: &str, me: &str) -> bool {
+    !me.is_empty()
+        && room.members.iter().any(|m| m.split_whitespace().next() == Some(me))
+        && room.epics.iter().any(|e| e.id == thread && !e.archived && e.status != "done" && e.status != "dismissed")
+        && !room.dismissed(thread)
+}
+
+/// The newest message of `thread` this app has (0: none): what "Dispensar notificações" says you saw.
+pub fn last_seen(room: &Room, thread: &str) -> i64 {
+    room.messages.iter().filter(|m| m.epic_id.as_deref() == Some(thread)).map(|m| m.id).max().unwrap_or(0)
+}
+
+/// "Dispensar notificações": nothing is drawn at once (the room's `threadFollow` takes the thread out of "Pra você").
+pub fn dismiss(id: &str, seen: i64) -> Command {
+    Command { method: DISMISS, params: json!({"id": id, "client_id": crate::actions::client_id(), "seen_id": seen}) }
+}
+
+/// web threadActions.ts `renamedTitle`: the title to send, or None when there is nothing to save (empty, only spaces,
+/// or the title shown now, both trimmed).
+pub fn renamed_title(draft: &str, shown: &str) -> Option<String> {
+    let title = draft.trim();
+    (!title.is_empty() && title != shown.trim()).then(|| title.to_string())
+}
+
+/// The title drawn at once for a rename (web session.ts `patchOf`): trimmed, at most TITLE_MAX characters.
+fn drawn_title(title: &str) -> String {
+    title.trim().chars().take(TITLE_MAX).collect()
+}
+
+/// A thread killed here: hidden until the room's copy drops it, a refusal, Desfazer, or CONFIRM after its answer.
+struct Kill {
+    room: String,
+    /// The thread as it was, and its place in the list: a refusal puts it back there.
+    epic: Epic,
+    at: usize,
+    /// When the room answered it (ok, or lost on the way).
+    settled: Option<Instant>,
+}
+
+/// A rename drawn over the room's copy until the copy shows it, a refusal, or CONFIRM after its answer.
+struct Rename {
+    room: String,
+    id: String,
+    title: String,
+    /// The title before it: a refusal puts it back.
+    was: String,
+    settled: Option<Instant>,
+}
+
+/// The open thread's title being edited in the top bar (web RoomBarTitle `editing`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Editing {
+    pub room: String,
+    pub id: String,
+    pub draft: String,
+    /// The field takes the focus, its text all selected, on its first frame.
+    pub focus: bool,
+}
+
+/// What a room's thread kills and renames keep between frames.
+#[derive(Default)]
+pub struct ThreadActs {
+    kills: Vec<Kill>,
+    renames: Vec<Rename>,
+    /// The notice's Desfazer: the killed thread (room, id) and when.
+    undo: Option<(String, String, Instant)>,
+    pub editing: Option<Editing>,
+    /// The thread menu open now: its room and thread, the last pass it was drawn and the newest message when it opened.
+    menu: Option<(String, String, u64, i64)>,
+}
+
+impl ThreadActs {
+    /// The newest message of the thread when its menu opened (web Sidebar `menu.seenId`), `last` being the newest now:
+    /// a message that comes with the menu open is not one you saw.
+    pub fn seen_at_open(&mut self, room: &str, id: &str, pass: u64, last: i64) -> i64 {
+        let seen = match &self.menu {
+            Some((r, i, p, seen)) if r == room && i == id && p + 1 >= pass => *seen,
+            _ => last,
+        };
+        self.menu = Some((room.into(), id.into(), pass, seen));
+        seen
+    }
+
+    /// "Deletar thread": the thread leaves `room` at once, Desfazer opens for UNDO, and the command to send. None when
+    /// the room has no such thread.
+    pub fn kill(&mut self, room: &mut Room, id: &str, via: Via, now: Instant) -> Option<Command> {
+        let at = room.epics.iter().position(|e| e.id == id)?;
+        let epic = room.epics.remove(at);
+        self.kills.retain(|k| !(k.room == room.room_id && k.epic.id == id));
+        self.kills.push(Kill { room: room.room_id.clone(), epic, at, settled: None });
+        self.undo = Some((room.room_id.clone(), id.to_string(), now));
+        if self.editing.as_ref().is_some_and(|e| e.room == room.room_id && e.id == id) {
+            self.editing = None;
+        }
+        Some(Command { method: "epic.kill", params: json!({"id": id, "via": via.as_str()}) })
+    }
+
+    /// The notice's Desfazer is still there (UNDO after the kill).
+    pub fn can_undo(&self, now: Instant) -> bool {
+        self.undo.as_ref().is_some_and(|(_, _, at)| now.saturating_duration_since(*at) < UNDO)
+    }
+
+    /// "Desfazer": within UNDO, `epic.restore` for the killed thread, to its room. It is drawn again when the room's
+    /// copy brings it back (web session.ts `restore`); nothing reopens it on screen. After UNDO, nothing.
+    pub fn undo(&mut self, now: Instant) -> Option<(String, Command)> {
+        if !self.can_undo(now) {
+            self.undo = None;
+            return None;
+        }
+        let (room, id, _) = self.undo.take()?;
+        self.kills.retain(|k| !(k.room == room && k.epic.id == id));
+        Some((room, Command { method: "epic.restore", params: json!({"id": id}) }))
+    }
+
+    /// "Renomear thread": the title to send (renamed_title) drawn at once in `room`, and its command. None when there
+    /// is nothing to save or no such thread.
+    pub fn rename(&mut self, room: &mut Room, id: &str, draft: &str) -> Option<Command> {
+        let epic = room.epics.iter_mut().find(|e| e.id == id)?;
+        let title = renamed_title(draft, &epic.title)?;
+        let was = std::mem::replace(&mut epic.title, drawn_title(&title));
+        self.renames.retain(|r| !(r.room == room.room_id && r.id == id));
+        self.renames.push(Rename { room: room.room_id.clone(), id: id.to_string(), title: drawn_title(&title), was, settled: None });
+        Some(Command { method: "epic.rename", params: json!({"id": id, "title": title}) })
+    }
+
+    /// A click on the title: the field opens with it, all selected.
+    pub fn start_edit(&mut self, room: &str, id: &str, shown: &str) {
+        self.editing = Some(Editing { room: room.into(), id: id.into(), draft: shown.chars().take(TITLE_MAX).collect(), focus: true });
+    }
+
+    /// Enter or a click away (`save`), or Esc: the field closes; saved, the rename's command (None when there is
+    /// nothing to save).
+    pub fn stop_edit(&mut self, save: bool, room: &mut Room) -> Option<Command> {
+        let e = self.editing.take()?;
+        if !save || e.room != room.room_id {
+            return None;
+        }
+        self.rename(room, &e.id, &e.draft)
+    }
+
+    /// The field closes without saving when the open thread is another one, or it can't be renamed any more.
+    pub fn keep_edit(&mut self, room: Option<&str>, open: Option<&str>, renamable: bool) {
+        if self.editing.as_ref().is_some_and(|e| !renamable || Some(e.room.as_str()) != room || Some(e.id.as_str()) != open) {
+            self.editing = None;
+        }
+    }
+
+    /// The room's answer to one of METHODS for thread `id` (`failed`: why not, None when it went). What the notice
+    /// says, if anything; a refusal puts `open` (the open room, when it is that one) back as it was.
+    pub fn answered(&mut self, room: &str, method: &str, id: &str, failed: Option<Failure>, open: Option<&mut Room>, now: Instant) -> Option<&'static str> {
+        let open = open.filter(|r| r.room_id == room);
+        let refused = failed.is_some_and(|f| f != Failure::Lost);
+        match method {
+            // nothing was drawn at once: a lost answer says it too, as the web's
+            DISMISS => Some(match failed {
+                None => "Notificações dispensadas",
+                Some(Failure::Changed) => "A thread tem mensagens novas. Abra a thread e tente de novo.",
+                Some(_) => "Não deu pra dispensar as notificações. Tente de novo.",
+            }),
+            "epic.kill" => {
+                let k = self.kills.iter().position(|k| k.room == room && k.epic.id == id);
+                if !refused {
+                    if let Some(k) = k {
+                        self.kills[k].settled = Some(now);
+                    }
+                    return None;
+                }
+                if self.undo.as_ref().is_some_and(|(r, i, _)| r == room && i == id) {
+                    self.undo = None;
+                }
+                if let (Some(k), Some(r)) = (k.map(|k| self.kills.remove(k)), open)
+                    && !r.epics.iter().any(|e| e.id == id)
+                {
+                    let at = k.at.min(r.epics.len());
+                    r.epics.insert(at, k.epic);
+                }
+                Some("Não deu pra deletar a thread. Tente de novo.")
+            }
+            "epic.restore" => Some(if refused { "Não deu pra desfazer. Tente de novo." } else { "Thread de volta" }),
+            "epic.rename" => {
+                let k = self.renames.iter().position(|r| r.room == room && r.id == id);
+                if !refused {
+                    if let Some(k) = k {
+                        self.renames[k].settled = Some(now);
+                    }
+                    return None;
+                }
+                if let Some(k) = k.map(|k| self.renames.remove(k))
+                    && let Some(e) = open.and_then(|r| r.epics.iter_mut().find(|e| e.id == id))
+                    && e.title == k.title
+                {
+                    e.title = k.was;
+                }
+                Some("Não deu pra renomear a thread. Tente de novo.")
+            }
+            _ => None,
+        }
+    }
+
+    /// A room's copy as it comes (live or read): the threads killed here stay gone and the titles renamed here stay
+    /// new until the copy shows them (then they are forgotten), or CONFIRM after their answer.
+    pub fn apply(&mut self, room: &mut Room, now: Instant) {
+        let id = room.room_id.clone();
+        let late = |s: Option<Instant>| s.is_some_and(|s| now.saturating_duration_since(s) >= CONFIRM);
+        self.kills.retain(|k| k.room != id || (room.epics.iter().any(|e| e.id == k.epic.id) && !late(k.settled)));
+        self.renames.retain(|r| r.room != id || (room.epics.iter().any(|e| e.id == r.id && e.title != r.title) && !late(r.settled)));
+        room.epics.retain(|e| !self.kills.iter().any(|k| k.room == id && k.epic.id == e.id));
+        for r in self.renames.iter().filter(|r| r.room == id) {
+            if let Some(e) = room.epics.iter_mut().find(|e| e.id == r.id) {
+                e.title = r.title.clone();
+            }
+        }
+    }
+}
+
+/// An answer's error as the web's optimistic/index.ts `classify`: the room's refusal (or a command that never left: the
+/// session over) is `refused`; a timeout, a dropped connection or a server error is `lost`, which may have landed and
+/// keeps what is drawn.
+pub fn failure(e: &anyhow::Error) -> Failure {
+    const LOST: [&str; 6] = ["timeout", "disconnected", "server error", "unconfirmed", "network", "failed"];
+    if crate::person::is_expired(e) {
+        return Failure::Refused;
+    }
+    match crate::person::rpc_error(e).map(|r| r.message.as_str()) {
+        Some("thread changed") => Failure::Changed,
+        Some(m) if !LOST.contains(&m) => Failure::Refused,
+        _ => Failure::Lost,
+    }
+}

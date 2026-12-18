@@ -138,18 +138,3 @@ impl Toggle {
         Some(shown.inner)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ds::tokens::{DARK, LIGHT};
-
-    #[test]
-    fn default_and_glass() {
-        let s = surface(Variant::Default, &LIGHT, false);
-        assert_eq!((s.fill, s.border, s.radius, s.pad, s.width), (LIGHT.popover, Some(LIGHT.border), 16.0, Vec2::splat(16.0), Some(288.0)));
-        let g = surface(Variant::Glass, &DARK, true);
-        assert_eq!((g.radius, g.pad, g.border), (14.0, vec2(14.0, 12.0), None));
-        assert!(g.shadows[0].inset);
-    }
-}

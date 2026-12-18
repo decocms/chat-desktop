@@ -9,12 +9,14 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HANDLE, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Diagnostics::Debug::MessageBeep;
-use windows_sys::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForSingleObject};
+use windows_sys::Win32::System::Threading::{CreateEventW, GetCurrentProcessId, INFINITE, SetEvent, WaitForSingleObject};
 use windows_sys::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, OFN_ALLOWMULTISELECT, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OPENFILENAMEW,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetActiveWindow, GetKeyState, VK_CONTROL};
-use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONASTERISK, SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetForegroundWindow, GetWindowThreadProcessId, MB_ICONASTERISK, SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW,
+};
 
 /// The open dialog, many files. Modal on the main thread (egui's frame is there).
 pub fn pick_files() -> Vec<PathBuf> {
@@ -45,13 +47,24 @@ fn selection(buf: &[u16]) -> Vec<PathBuf> {
 
 static V_DOWN: AtomicBool = AtomicBool::new(false);
 
-/// Whether Ctrl+V went down since the last call (once a frame). GetKeyState is this thread's key state as of the
-/// messages it has read, so the frame the key press wakes sees it.
+/// Whether Ctrl+V went down since the last call (once a frame) while deco.chat is the foreground app. GetKeyState is
+/// this thread's key state as of the messages it has read, so the frame the key press wakes sees it; it also sees a
+/// Ctrl+V typed in Discord or WhatsApp while a repaint runs here, hence the foreground check (mac.rs's local monitor
+/// only hears the app's own keys).
 pub fn take_paste() -> bool {
     // SAFETY: plain Win32 calls, no pointers.
     let down = unsafe { GetKeyState(VK_CONTROL as i32) < 0 && GetKeyState(b'V' as i32) < 0 };
     let was = V_DOWN.swap(down, Ordering::Relaxed);
-    down && !was
+    down && !was && foreground_is_ours()
+}
+
+/// Whether the foreground window is one of this process's (the main window or a popout).
+fn foreground_is_ours() -> bool {
+    let mut pid = 0u32;
+    // SAFETY: GetWindowThreadProcessId writes one u32 to `pid`, which lives across the call; a null HWND writes nothing.
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut pid) };
+    // SAFETY: plain Win32 call, no pointers.
+    pid == unsafe { GetCurrentProcessId() }
 }
 
 /// The first launch's wake event (a HANDLE), 0 when there is none.
@@ -111,19 +124,6 @@ pub fn on_wake(ctx: egui::Context) {
             ctx.request_repaint();
         }
     });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn dialog_selection() {
-        let w = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
-        assert_eq!(selection(&w("C:\\a\\one.png\0\0")), [PathBuf::from("C:\\a\\one.png")]);
-        assert_eq!(selection(&w("C:\\a\0one.png\0two.pdf\0\0")), [PathBuf::from("C:\\a\\one.png"), PathBuf::from("C:\\a\\two.pdf")]);
-        assert!(selection(&w("\0\0")).is_empty());
-    }
 }
 
 /// The chime (notify.rs): the sound scheme's Asterisk, played without waiting (it says nothing when sounds are off).

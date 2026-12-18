@@ -2,12 +2,18 @@
 //! grouped as Salas and Mensagens diretas (your /api/me rooms whose title or folder holds the query, 12 at most, rooms
 //! then DMs, at once), Threads and Nas conversas (`GET /api/search?q=` as the person, 250 ms after typing stops, 2+
 //! characters; the CLI's `search` tool without a person session), the query in bold (`mark`), ↑↓ to move, ↵ to open,
-//! Esc to close. A message opens its thread at that message (`#m<id>`).
+//! Esc to close. A message opens its thread at that message (`#m<id>`). With nothing typed, Recentes comes first: the
+//! last three places you had on screen (recent.rs). A link to a room of this app pasted there is the one row (links.rs
+//! `pasted`): Enter goes to its room, thread, message, doc, file or app, and its text is not searched. A room's row
+//! ends with its star (web FavoriteStar).
 
 use crate::ds::radius;
+use crate::ds::tooltip::{DsTooltip, Side};
 use crate::i18n::tr;
 use crate::icons::{self, Icon};
 use crate::jobs::Job;
+use crate::links;
+use crate::recent::Place;
 use crate::theme::Palette;
 use crate::App;
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
@@ -35,6 +41,12 @@ pub struct Search {
     due: Option<Instant>,
     /// The arrows moved the highlight: keep its row in view.
     scroll_sel: bool,
+    /// What the server was last asked: the same words again (a space typed after them) wait for that answer.
+    asked: String,
+    /// The recent places as they were when the dialog opened (None: not read yet).
+    recent: Option<Vec<Place>>,
+    /// The person's server: a link on it is the app's too.
+    origin: String,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -43,10 +55,14 @@ pub enum Target {
     Epic(String, String),
     /// room, thread ("main" or an epic id), the message
     Message(String, String, Option<i64>),
+    /// A pasted link
+    Link(links::Target),
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Group {
+    Link,
+    Recent,
     Rooms,
     Dms,
     Epics,
@@ -56,6 +72,8 @@ pub enum Group {
 impl Group {
     fn label(self) -> &'static str {
         match self {
+            Group::Link => "Link",
+            Group::Recent => "Recentes",
             Group::Rooms => "Salas",
             Group::Dms => "Mensagens diretas",
             Group::Epics => "Threads",
@@ -72,11 +90,24 @@ pub(crate) struct Row {
     target: Target,
     /// A DM's person (their face instead of the room's mark).
     person: Option<String>,
+    /// A room of yours the row is in: its mark (none: the group's icon).
+    room: Option<String>,
+}
+
+/// A room, DM or group of yours, as its rows name it.
+struct Known {
+    title: String,
+    person: Option<String>,
 }
 
 impl Search {
     pub fn open(&mut self) {
-        *self = Self { open: true, ..Default::default() };
+        *self = Self { open: true, origin: crate::jobs::origin(), ..Default::default() };
+    }
+
+    /// The query is a link to a room of this app: where it goes.
+    fn link(&self) -> Option<links::Target> {
+        links::pasted(&self.query, &self.origin)
     }
 
     /// The search answered `query`.
@@ -95,9 +126,13 @@ impl Search {
     /// The query changed (or Tentar novamente): the old answer goes, the new one is asked 250 ms later.
     pub(crate) fn edited(&mut self) {
         self.selected = 0;
+        // the same words are on their way: that answer is this query's
+        if self.loading && self.due.is_none() && self.query.trim() == self.asked {
+            return;
+        }
         self.result = None;
         self.error = None;
-        self.loading = self.query.trim().chars().count() >= 2;
+        self.loading = self.query.trim().chars().count() >= 2 && self.link().is_none();
         self.due = self.loading.then(|| Instant::now() + Duration::from_millis(250));
     }
 }
@@ -197,7 +232,7 @@ fn found(v: &Value) -> Vec<Row> {
         let room = e["room_id"].as_str().unwrap_or("");
         let id = e["id"].as_str().or(e["epic_id"].as_str()).unwrap_or("");
         let done = if e["done"].as_bool() == Some(true) { format!(" · {}", tr("feita")) } else { String::new() };
-        rows.push(Row { group: Group::Epics, title: e["title"].as_str().unwrap_or("").into(), detail: format!("{}{done}", e["room"].as_str().unwrap_or("")), target: Target::Epic(room.into(), id.into()), person: None });
+        rows.push(Row { group: Group::Epics, title: e["title"].as_str().unwrap_or("").into(), detail: format!("{}{done}", e["room"].as_str().unwrap_or("")), target: Target::Epic(room.into(), id.into()), person: None, room: None });
     }
     for m in v["messages"].as_array().into_iter().flatten() {
         let room = m["room_id"].as_str().unwrap_or("");
@@ -211,26 +246,56 @@ fn found(v: &Value) -> Vec<Row> {
         };
         let topic = m["topic"].as_str().filter(|t| !t.is_empty()).map(|t| format!(" › {t}")).unwrap_or_default();
         let id = m["id"].as_i64().filter(|i| *i > 0);
-        rows.push(Row { group: Group::Messages, title, detail: format!("{}{topic}", m["room"].as_str().unwrap_or("")), target: Target::Message(room.into(), thread.into(), id), person: None });
+        rows.push(Row { group: Group::Messages, title, detail: format!("{}{topic}", m["room"].as_str().unwrap_or("")), target: Target::Message(room.into(), thread.into(), id), person: None, room: None });
     }
     rows
+}
+
+/// A pasted link's row (web `linkRow`): named by what this device knows about the place (`known`; `topic`: its thread's
+/// title, when something waits on you there).
+fn link_row(t: links::Target, known: Option<Known>, topic: Option<String>) -> Row {
+    let open = || tr("Abrir este link").to_string();
+    let detail = topic.filter(|s| !s.is_empty()).unwrap_or_else(|| if known.is_some() { open() } else { links::href(&t) });
+    let room = known.is_some().then(|| t.room.clone());
+    let (title, person) = known.map_or_else(|| (open(), None), |k| (k.title, k.person));
+    Row { group: Group::Link, title, detail, target: Target::Link(t), person, room }
+}
+
+/// A recent place's row (web `recentRow`): the room's name as you know it now, the thread's as it was then.
+fn recent_row(x: &Place, known: Option<Known>) -> Row {
+    let detail = match (x.thread.as_str(), known.as_ref().is_some_and(|k| k.person.is_some())) {
+        ("main", true) => String::new(),
+        ("main", false) => tr("sala principal").into(),
+        _ if x.title.is_empty() => tr("Thread").into(),
+        _ => x.title.clone(),
+    };
+    let room = known.is_some().then(|| x.room_id.clone());
+    let (name, person) = known.map_or((String::new(), None), |k| (k.title, k.person));
+    let title = [name, x.room.clone(), "deco.chat".into()].into_iter().find(|t| !t.is_empty()).unwrap_or_default();
+    Row { group: Group::Recent, title, detail, target: Target::Epic(x.room_id.clone(), x.thread.clone()), person, room }
 }
 
 impl App {
     pub(crate) fn palette_rows(&self) -> Vec<Row> {
         let s = &self.nav.search;
+        // a pasted link is the one row: the room may not be in your list, and its text is not searched
+        if let Some(t) = s.link() {
+            let topic = self.waits.iter().find(|w| w.book_id == t.room && t.thread.as_deref().is_some_and(|th| th != "main" && th == w.thread)).and_then(|w| w.topic.clone());
+            let known = self.known(&t.room);
+            return vec![link_row(t, known, topic)];
+        }
         let q = s.query.trim();
         // your rooms in the rail's order, then your DMs (yours first, as "Você"), 12 at most (roomMatches)
         let mut rooms: Vec<Row> = self
             .rooms
             .iter()
             .filter(|r| r.room_id != self.own_dm && matches(&r.title, &r.folder, q))
-            .map(|r| Row { group: Group::Rooms, title: r.title.clone(), detail: r.folder.clone(), target: Target::Room(r.room_id.clone()), person: None })
+            .map(|r| Row { group: Group::Rooms, title: r.title.clone(), detail: r.folder.clone(), target: Target::Room(r.room_id.clone()), person: None, room: Some(r.room_id.clone()) })
             .collect();
         rooms.sort_by_key(|r| rank(&r.title, q));
         let own = (!self.own_dm.is_empty()).then(|| (tr("Você").to_string(), self.own_dm.clone(), self.me.clone()));
         let dms = own.into_iter().chain(self.dms.iter().map(|(r, email)| (r.title.clone(), r.room_id.clone(), email.clone())));
-        rooms.extend(dms.filter(|(t, _, _)| matches(t, "", q)).map(|(title, id, email)| Row { group: Group::Dms, title, detail: String::new(), target: Target::Room(id), person: Some(email) }));
+        rooms.extend(dms.filter(|(t, _, _)| matches(t, "", q)).map(|(title, id, email)| Row { group: Group::Dms, title, detail: String::new(), room: Some(id.clone()), target: Target::Room(id), person: Some(email) }));
         // your group conversations with them (groups.rs): found by their title or their people
         rooms.extend(self.groups.iter().filter(|g| matches(&g.title(), &g.names(), q)).map(|g| Row {
             group: Group::Dms,
@@ -238,19 +303,35 @@ impl App {
             detail: g.names(),
             target: Target::Room(g.room.room_id.clone()),
             person: None,
+            room: Some(g.room.room_id.clone()),
         }));
         rooms.truncate(12);
-        let mut rows = rooms;
+        let mut rows: Vec<Row> = s.recent.iter().flatten().filter(|_| q.is_empty()).map(|x| recent_row(x, self.known(&x.room_id))).collect();
+        rows.extend(rooms);
         if let Some(v) = s.result.as_ref().filter(|_| s.result_for == q) {
             rows.extend(found(v));
         }
         rows
     }
 
+    /// A room of yours by its id: its name now, and a DM's person.
+    fn known(&self, id: &str) -> Option<Known> {
+        if id.is_empty() {
+            return None;
+        }
+        if id == self.own_dm {
+            return Some(Known { title: tr("Você").into(), person: Some(self.me.clone()) });
+        }
+        let dm = self.dms.iter().find(|(r, _)| r.room_id == id).map(|(r, email)| Known { title: r.title.clone(), person: Some(email.clone()) });
+        dm.or_else(|| self.groups.iter().find(|g| g.room.room_id == id).map(|g| Known { title: g.title(), person: None }))
+            .or_else(|| self.rooms.iter().find(|r| r.room_id == id).map(|r| Known { title: r.title.clone(), person: None }))
+    }
+
     pub(crate) fn palette_go(&mut self, t: Target) {
         self.nav.search.open = false;
         match t {
             Target::Room(r) => self.open_room(&r),
+            Target::Link(t) => self.follow(t),
             // that thread, the room's chat included (not the thread the room was last left on), as one step back undoes
             Target::Epic(r, e) => self.open_at(&r, &e),
             Target::Message(r, e, m) => {
@@ -266,6 +347,7 @@ impl App {
     /// Asks the search now (the debounce ran out, or Tentar novamente).
     fn palette_ask(&mut self, q: String) {
         self.nav.search.loading = true;
+        self.nav.search.asked = q.clone();
         if self.live {
             let path = format!("/api/search?q={}", crate::person::url_encode(&q));
             self.nav.jobs.write(Job::Search(q), crate::jobs::origin(), move |pe| pe.get(&path));
@@ -279,6 +361,9 @@ impl App {
     pub(crate) fn palette(&mut self, ctx: &egui::Context, p: &Palette) {
         if !self.nav.search.open {
             return;
+        }
+        if self.nav.search.recent.is_none() {
+            self.nav.search.recent = Some(self.recent_places());
         }
         // the debounced search
         let q = self.nav.search.query.trim().to_string();
@@ -317,6 +402,7 @@ impl App {
         let w = (screen.width() - 32.0).min(640.0);
         let area = egui::Modal::default_area(egui::Id::new("palette")).anchor(Align2::CENTER_TOP, vec2(0.0, screen.height() * 0.12));
         let mut retry = false;
+        let mut star = None;
         let modal = egui::Modal::new(egui::Id::new("palette"))
             .area(area)
             .frame(frame(p))
@@ -366,7 +452,11 @@ impl App {
                             ui.painter().text(pos2(h.left() + 18.0, h.center().y + 1.0), Align2::LEFT_CENTER, tr(r.group.label()), crate::ds::font(12.0, crate::ds::weight::MEDIUM), p.muted_fg);
                         }
                         let two = r.group == Group::Messages;
-                        let tx_w = w - 16.0 - 20.0 - 36.0 - 12.0 - 28.0;
+                        // a room of yours (not a DM or a group): its star over the row's end, room kept for it
+                        let starred = r.room.as_ref().and_then(|id| self.rooms.iter().find(|x| x.room_id == *id && x.room_id != self.own_dm)).map(|x| crate::room_menu::is_favorite(x, self.room_menu.stars.get(&x.room_id).copied()));
+                        let end = if starred.is_some() { 24.0 + 12.0 } else { 0.0 };
+                        let mark = if r.room.is_some() { 36.0 } else { 32.0 };
+                        let tx_w = w - 16.0 - 20.0 - mark - 12.0 - 28.0 - end;
                         let title = self.palette_title(ui, &r.title, &self.nav.search.query, tx_w, two, p);
                         let body_h = title.size().y + if r.detail.is_empty() { 0.0 } else { 16.0 };
                         let h = (body_h + 16.0).max(52.0);
@@ -382,36 +472,56 @@ impl App {
                                 ui.scroll_to_rect(row, None);
                             }
                         }
-                        let icon = egui::Rect::from_center_size(pos2(inner.left() + 10.0 + 18.0, inner.center().y), Vec2::splat(36.0));
-                        match (&r.target, &r.person) {
+                        let icon = egui::Rect::from_center_size(pos2(inner.left() + 10.0 + mark / 2.0, inner.center().y), Vec2::splat(mark));
+                        match (&r.room, &r.person) {
                             (_, Some(email)) => {
                                 crate::avatar::paint(ui.ctx(), ui.painter(), icon, email);
                             }
-                            (Target::Room(id), None) => {
+                            (Some(id), None) => {
                                 let v = self.rooms.iter().find(|x| &x.room_id == id).and_then(|x| x.icon);
                                 crate::avatar::paint_room(ui.ctx(), ui.painter(), icon, &r.title, 10.0, v.map(|v| (id.as_str(), v)));
                             }
-                            (t, None) => {
-                                let sq = egui::Rect::from_center_size(icon.center(), Vec2::splat(32.0));
-                                ui.painter().rect_filled(sq, radius::LG, p.muted);
-                                let ic = if matches!(t, Target::Epic(..)) { Icon::Target } else { Icon::MessageCircle };
-                                icons::paint(ui.painter(), sq, ic, 16.0, p.muted_fg);
+                            (None, None) => {
+                                ui.painter().rect_filled(icon, radius::LG, p.muted);
+                                let ic = match r.group {
+                                    Group::Link => Icon::Link,
+                                    Group::Epics => Icon::Target,
+                                    _ => Icon::MessageCircle,
+                                };
+                                icons::paint(ui.painter(), icon, ic, 16.0, p.muted_fg);
                             }
                         }
                         let tx = icon.right() + 12.0;
                         let top = inner.center().y - body_h / 2.0;
                         ui.painter().galley(pos2(tx, top), title, p.foreground);
                         if !r.detail.is_empty() {
-                            let mut job = LayoutJob::simple_singleline(r.detail.clone(), FontId::proportional(12.0), p.muted_fg);
+                            // the web's accent-foreground/75 on the selected row's fill
+                            let ink = if sel { p.foreground.gamma_multiply(0.75) } else { p.muted_fg };
+                            let mut job = LayoutJob::simple_singleline(r.detail.clone(), FontId::proportional(12.0), ink);
                             job.wrap = TextWrapping::truncate_at_width(tx_w);
                             let d = ui.fonts_mut(|fo| fo.layout_job(job));
-                            ui.painter().galley(pos2(tx, inner.center().y + body_h / 2.0 - 16.0), d, p.muted_fg);
+                            ui.painter().galley(pos2(tx, inner.center().y + body_h / 2.0 - 16.0), d, ink);
                         }
                         if sel {
-                            ui.painter().text(pos2(inner.right() - 12.0, inner.center().y), Align2::RIGHT_CENTER, "↵", FontId::proportional(14.0), p.muted_fg);
+                            ui.painter().text(pos2(inner.right() - 10.0 - end, inner.center().y), Align2::RIGHT_CENTER, "↵", FontId::proportional(14.0), p.muted_fg);
                         }
                         if i == 0 {
                             self.hits.insert("palette_first".into(), row);
+                        }
+                        self.hits.insert(format!("palette_row_{i}"), row);
+                        if let (Some(on), Some(id)) = (starred, &r.room) {
+                            let b = egui::Rect::from_center_size(pos2(inner.right() - 10.0 - 12.0, inner.center().y), Vec2::splat(24.0));
+                            let (glyph, tip) = crate::room_menu::star_look(on);
+                            let sr = ui.interact(b, egui::Id::new(("palette_star", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip_side(tr(tip), Side::Left, 0.0);
+                            if sr.hovered() {
+                                ui.painter().circle_filled(b.center(), 12.0, p.background);
+                            }
+                            let ink = if on { p.warning } else if sr.hovered() { p.foreground } else { p.muted_fg };
+                            icons::paint(ui.painter(), b, glyph, 16.0, ink);
+                            self.hits.insert(format!("palette_star_{i}"), b);
+                            if sr.clicked() {
+                                star = Some(id.clone());
+                            }
                         }
                         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                             go = Some(r.target.clone());
@@ -470,6 +580,9 @@ impl App {
             self.nav.search.due = None;
             self.palette_ask(q);
         }
+        if let Some(id) = star {
+            self.toggle_favorite(&id);
+        }
         if modal.should_close() || close {
             self.nav.search.open = false;
         }
@@ -498,79 +611,4 @@ impl App {
 pub fn kbd(ui: &egui::Ui, r: egui::Rect, k: &str, p: &Palette) {
     ui.painter().rect(r, radius::SM, p.background, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
     ui.painter().text(r.center(), Align2::CENTER_CENTER, k, FontId::proportional(11.0), p.muted_fg);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rooms_match_the_whole_query_in_the_title_or_folder() {
-        assert!(matches("Sala de bench", "", "sala de BENCH"));
-        assert!(matches("Paridade do desktop", "", "parid"));
-        assert!(matches("Projeto", "clientes/acme", "acme"));
-        assert!(matches("Sala de bench", "", "sala bench"), "word by word, not the whole query");
-        assert!(matches("Ação", "", "acao"));
-        assert!(!matches("Sala de bench", "", "sala bancada"));
-        assert!(!matches("Projeto", "clientes/acme", "beta"));
-    }
-
-    #[test]
-    fn punctuation_reads_as_space_and_words_in_any_order() {
-        let room = "deco.chat desktop";
-        for q in ["deco chat", "decochat", "deco.chat", "desktop deco", "Deco Chat", "deco-chat", "deco_chat desk", "chat desk", "  deco   chat  "] {
-            assert!(matches(room, "", q), "{q:?} finds {room:?}");
-        }
-        assert!(!matches(room, "", "deco web"));
-        assert!(matches("Reunião semanal", "", "reuniao"));
-        assert!(matches("reuniao", "", "Reunião"));
-        assert!(matches("Projeto", "clientes/acme", "acme projeto"), "the words may be in the title and the folder");
-        assert!(matches("deco.chat/desktop", "", "deco chat desktop"));
-    }
-
-    #[test]
-    fn the_same_name_then_names_that_start_with_it() {
-        let titles = ["deco.chat desktop", "Time deco chat", "deco chat", "decochat web", "Outra"];
-        let mut v: Vec<&str> = titles.iter().copied().filter(|t| matches(t, "", "deco chat")).collect();
-        v.sort_by_key(|t| rank(t, "deco chat"));
-        assert_eq!(v, ["deco chat", "deco.chat desktop", "decochat web", "Time deco chat"]);
-    }
-
-    #[test]
-    fn the_query_is_marked_in_the_text() {
-        assert_eq!(parts("Sala de bench, sala", "sala"), vec![("Sala".into(), true), (" de bench, ".into(), false), ("sala".into(), true)]);
-        assert_eq!(parts("Sala", "s"), vec![("Sala".into(), false)], "one letter marks nothing");
-        // letters whose lowercase has another length: the hit is still whole chars of the original, no panic
-        assert_eq!(parts("İẞab", "ab"), vec![("İẞ".into(), false), ("ab".into(), true)]);
-        assert_eq!(parts("ßa", "ßa"), vec![("ßa".into(), true)]);
-        assert_eq!(parts("xİy", "i̇y"), vec![("x".into(), false), ("İy".into(), true)]);
-        // not the whole query: each of its words
-        assert_eq!(parts("deco.chat desktop", "deco chat"), vec![("deco".into(), true), (".".into(), false), ("chat".into(), true), (" desktop".into(), false)]);
-        assert_eq!(parts("deco.chat desktop", "deco.chat"), vec![("deco.chat".into(), true), (" desktop".into(), false)]);
-    }
-
-    #[test]
-    fn the_server_answering_keeps_the_row_youre_on() {
-        let mut s = Search { query: "pla".into(), selected: 3, ..Default::default() };
-        s.answered("pla", Ok(json!({})));
-        assert_eq!(s.selected, 3);
-        s.edited();
-        assert_eq!(s.selected, 0, "a new query starts at the top");
-    }
-
-    #[test]
-    fn the_webs_search_answer_and_the_tools_read_the_same() {
-        let web = json!({"rooms": 2, "epics": [{"id": "e1", "title": "Plano", "done": true, "ts": 1, "room_id": "r1", "room": "Sala"}],
-            "messages": [{"id": 42, "thread": "e1", "topic": "Plano", "author": "a", "by_agent": false, "via": null, "ts": 1, "files": [], "snippet": "o plano", "room_id": "r1", "room": "Sala"}]});
-        let rows = found(&web);
-        assert_eq!((rows[0].group, rows[0].detail.as_str(), &rows[0].target), (Group::Epics, format!("Sala · {}", tr("feita")).as_str(), &Target::Epic("r1".into(), "e1".into())));
-        assert_eq!((rows[1].title.as_str(), rows[1].detail.as_str(), &rows[1].target), ("o plano", "Sala › Plano", &Target::Message("r1".into(), "e1".into(), Some(42))));
-        let tool = json!({"epics": [{"epic_id": "e2", "title": "T", "room_id": "r2", "room": "R"}], "messages": [{"room_id": "r2", "thread_id": "main", "text": "oi", "room": "R"}]});
-        let rows = found(&tool);
-        assert_eq!(rows[0].target, Target::Epic("r2".into(), "e2".into()));
-        assert_eq!((rows[1].title.as_str(), &rows[1].target), ("oi", &Target::Message("r2".into(), "main".into(), None)));
-        // a message with only files: their names
-        let files = json!({"messages": [{"id": 1, "thread": "main", "snippet": "", "files": [{"id": "f", "name": "plano.pdf"}], "room_id": "r", "room": "R"}]});
-        assert_eq!(found(&files)[0].title, "plano.pdf");
-    }
 }

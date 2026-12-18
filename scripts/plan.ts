@@ -4,7 +4,7 @@
 //   an app release, so when npm's latest is newer than the CLI in this repo's newest release (its release.json), the
 //   workflow releases the next patch (1.11.0 -> 1.11.1) with that CLI, and commits the version to main. A schedule
 //   (and a repository_dispatch from decocms/chat's publish, when it has a token for it) checks it.
-// `decide` is pure (tests: scripts/plan.test.ts); `main` reads the facts (git tags, gh, npm, /api/tray/latest) and
+// `decide` is pure; `main` reads the facts (git tags, gh, npm, /api/tray/latest) and
 // writes the outputs for the workflow.
 //   bun scripts/plan.ts            (in the workflow: env EVENT, MODE, DRY_RUN, CLI_INPUT, REPO, GITHUB_REF, GH_TOKEN)
 

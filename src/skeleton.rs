@@ -5,12 +5,18 @@
 use crate::theme::{self, Palette};
 use egui::{Align2, Color32, FontId, Painter, Rect, pos2, vec2};
 
-/// The bars' colour at this instant (opacity 1 → 0.5 → 1 over 2 s); keeps frames coming while drawn.
+/// The bars' opacity at `t` seconds: 1 → 0.5 → 1 over 2 s; `still` (reduced motion, web tailwind.css): whole, no pulse.
+fn pulse(t: f64, still: bool) -> f32 {
+    if still { 1.0 } else { 0.75 + 0.25 * ((t % 2.0) as f32 * std::f32::consts::PI).cos() }
+}
+
+/// The bars' colour at this instant (`pulse`); keeps frames coming while it pulses.
 pub fn ink(ctx: &egui::Context, p: &Palette) -> Color32 {
-    ctx.request_repaint_after(std::time::Duration::from_millis(33));
-    let t = ctx.input(|i| i.time) as f32;
-    let a = 0.75 + 0.25 * (t * std::f32::consts::PI).cos();
-    theme::mix(p.background, p.foreground, 0.09).gamma_multiply(a)
+    let still = crate::ds::motion::reduce_motion();
+    if !still {
+        ctx.request_repaint_after(std::time::Duration::from_millis(33));
+    }
+    theme::mix(p.background, p.foreground, 0.09).gamma_multiply(pulse(ctx.input(|i| i.time), still))
 }
 
 fn bar(painter: &Painter, x: f32, y: f32, w: f32, h: f32, c: Color32) {

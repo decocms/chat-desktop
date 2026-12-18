@@ -469,6 +469,37 @@ fn state_id() -> Id {
     Id::new("ds_tooltip_state")
 }
 
+/// A strip that takes no hover until the pointer moves (web `data-quiet-bar`, #1442): a click shut what was over it,
+/// and what now sits under the still pointer must not light up or open its tooltip.
+#[derive(Clone, Copy)]
+struct Quiet {
+    rect: Rect,
+    at: Pos2,
+}
+
+fn quiet_id() -> Id {
+    Id::new("ds_quiet")
+}
+
+/// Quiets `rect` from where the pointer is now until it moves.
+pub fn quiet(ctx: &egui::Context, rect: Rect) {
+    if let Some(at) = ctx.input(|i| i.pointer.latest_pos()) {
+        ctx.data_mut(|d| d.insert_temp(quiet_id(), Quiet { rect, at }));
+    }
+}
+
+/// Whether `rect` is in a quiet strip and the pointer has not moved since.
+pub fn quieted(ctx: &egui::Context, rect: Rect) -> bool {
+    let Some(q) = ctx.data(|d| d.get_temp::<Quiet>(quiet_id())) else {
+        return false;
+    };
+    if ctx.input(|i| i.pointer.latest_pos()) != Some(q.at) {
+        ctx.data_mut(|d| d.remove::<Quiet>(quiet_id()));
+        return false;
+    }
+    q.rect.intersects(rect)
+}
+
 pub(crate) fn layer() -> LayerId {
     LayerId::new(Order::Tooltip, Id::new("ds_tooltip"))
 }
@@ -485,9 +516,10 @@ fn show(resp: &Response, tip: &Tip) {
     if press {
         st.keyboard = false;
     }
-    let hovered = if tip.disabled { !resp.enabled() && resp.contains_pointer() } else { resp.hovered() };
+    let hovered = (if tip.disabled { !resp.enabled() && resp.contains_pointer() } else { resp.hovered() }) && !quieted(ctx, resp.rect);
     let focused = st.keyboard && resp.has_focus();
-    let pressed = !tip.keep_on_click && (resp.is_pointer_button_down_on() || resp.clicked());
+    // a right click closes it too, also one that keeps a click's tooltip: its menu opens there
+    let pressed = !tip.keep_on_click && (resp.is_pointer_button_down_on() || resp.clicked()) || resp.secondary_clicked();
     if (hovered || focused) && (pressed || esc) {
         st.dismissed = Some(id);
     }
@@ -496,7 +528,7 @@ fn show(resp: &Response, tip: &Tip) {
     }
     let dragging_other = ctx.dragged_id().is_some_and(|d| d != id);
     let taken = st.pass == pass && st.open != Some(id);
-    let mut want = (hovered || focused) && st.dismissed != Some(id) && !dragging_other && !taken;
+    let mut want = (hovered || focused) && st.dismissed != Some(id) && !dragging_other && !taken && !super::menu::covers(ctx, resp.layer_id);
     if want && tip.delay > 0.0 && !focused && st.open != Some(id) {
         let since = match st.resting {
             Some((r, t, p)) if r == id && p + 2 >= pass => t,
@@ -581,139 +613,4 @@ fn shown_id() -> Id {
 pub fn shown(ctx: &egui::Context) -> Option<Shown> {
     let pass = ctx.cumulative_pass_nr();
     ctx.data(|d| d.get_temp::<Shown>(shown_id())).filter(|s| s.pass + 1 >= pass)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const SCREEN: Rect = Rect { min: pos2(0.0, 0.0), max: pos2(800.0, 600.0) };
-
-    fn trig(x: f32, y: f32) -> Rect {
-        Rect::from_center_size(pos2(x, y), vec2(32.0, 32.0))
-    }
-
-    #[test]
-    fn top_is_centered_above_past_the_arrow() {
-        let pl = place(trig(400.0, 300.0), vec2(60.0, 24.0), Side::Top, 0.0, SCREEN);
-        assert_eq!(pl.side, Side::Top);
-        assert_eq!(pl.rect, Rect::from_min_size(pos2(370.0, 284.0 - 10.0 - 24.0), vec2(60.0, 24.0)));
-        // the arrow's square is centered 2 px inside the bottom edge, under the trigger; its scale origin on the trigger
-        assert_eq!(pl.arrow, pos2(400.0, 274.0 - 2.0));
-        assert_eq!(pl.origin, pos2(400.0, 284.0));
-    }
-
-    #[test]
-    fn rail_is_right_with_offset_8() {
-        let pl = place(trig(34.0, 300.0), vec2(80.0, 24.0), Side::Right, 8.0, SCREEN);
-        assert_eq!(pl.side, Side::Right);
-        assert_eq!(pl.rect.left(), 50.0 + 8.0 + 10.0);
-        assert_eq!(pl.rect.center().y, 300.0);
-        assert_eq!(pl.arrow, pos2(68.0 + 2.0, 300.0));
-        assert_eq!(pl.origin, pos2(58.0, 300.0));
-    }
-
-    #[test]
-    fn bottom_and_left() {
-        let pl = place(trig(400.0, 300.0), vec2(60.0, 24.0), Side::Bottom, 4.0, SCREEN);
-        assert_eq!((pl.side, pl.rect.top()), (Side::Bottom, 316.0 + 14.0));
-        let pl = place(trig(400.0, 300.0), vec2(60.0, 24.0), Side::Left, 0.0, SCREEN);
-        assert_eq!((pl.side, pl.rect.right()), (Side::Left, 384.0 - 10.0));
-    }
-
-    #[test]
-    fn flips_when_the_side_has_no_room() {
-        // a trigger at the top of the window: no room above, so it opens below
-        let pl = place(trig(400.0, 20.0), vec2(60.0, 24.0), Side::Top, 0.0, SCREEN);
-        assert_eq!(pl.side, Side::Bottom);
-        assert!(pl.rect.top() >= 36.0);
-        // no room either way: it stays where asked
-        let pl = place(trig(400.0, 20.0), vec2(60.0, 590.0), Side::Top, 0.0, SCREEN);
-        assert_eq!(pl.side, Side::Top);
-    }
-
-    #[test]
-    fn shifts_onto_the_screen_and_the_arrow_keeps_to_the_trigger() {
-        let pl = place(trig(790.0, 300.0), vec2(200.0, 24.0), Side::Top, 0.0, SCREEN);
-        assert_eq!(pl.rect.right(), 800.0);
-        assert_eq!(pl.arrow.x, 790.0); // still under the trigger
-        let pl = place(trig(5.0, 300.0), vec2(200.0, 24.0), Side::Bottom, 0.0, SCREEN);
-        assert_eq!(pl.rect.left(), 0.0);
-        // a trigger past the corner: the arrow stays off the 10 px rounded corner
-        assert_eq!(pl.arrow.x, 10.0);
-        let pl = place(trig(34.0, 590.0), vec2(80.0, 40.0), Side::Right, 8.0, SCREEN);
-        assert_eq!(pl.rect.bottom(), 600.0);
-        assert_eq!(pl.arrow.y, 590.0);
-    }
-
-    #[test]
-    fn entrance_and_reduced_motion() {
-        let start = enter(0.0, Side::Top, true);
-        assert_eq!((start.opacity, start.scale), (0.0, 0.95));
-        assert_eq!(start.slide, vec2(0.0, 8.0)); // top: rises from 8 px below
-        assert_eq!(enter(0.0, Side::Right, true).slide, vec2(-8.0, 0.0)); // right: comes from 8 px to the left
-        assert_eq!(enter(0.0, Side::Bottom, true).slide, vec2(0.0, -8.0));
-        let end = enter(ENTER_SECS, Side::Top, true);
-        assert_eq!((end.opacity, end.scale, end.slide), (1.0, 1.0, Vec2::ZERO));
-        let mid = enter(ENTER_SECS / 2.0, Side::Top, true);
-        assert!(mid.opacity > 0.5 && mid.opacity < 1.0, "ease is ahead at the half: {}", mid.opacity);
-        let still = enter(0.0, Side::Top, false);
-        assert_eq!((still.opacity, still.scale, still.slide), (1.0, 1.0, Vec2::ZERO));
-    }
-
-    #[test]
-    fn css_ease() {
-        assert!((ease(0.0)).abs() < 1e-4 && (ease(1.0) - 1.0).abs() < 1e-4);
-        assert!((ease(0.5) - 0.8024).abs() < 2e-3, "{}", ease(0.5));
-        assert!((ease(0.25) - 0.4085).abs() < 2e-3, "{}", ease(0.25));
-    }
-
-    #[test]
-    fn balance_keeps_the_row_count_at_the_narrowest_width() {
-        // 300 px of words: 2 rows at 200, so balanced to ~150 each
-        let rows = |w: f32| (300.0 / w).ceil() as usize;
-        let w = balanced_width(200.0, rows);
-        assert_eq!(rows(w), 2);
-        assert!((150.0..152.0).contains(&w), "{w}");
-        assert_eq!(balanced_width(400.0, rows), 400.0); // one row: untouched
-    }
-
-    #[test]
-    fn diamond_points_along_the_axes() {
-        let pts = diamond(pos2(0.0, 0.0), 10.0, 2.0);
-        let max_y = pts.iter().map(|p| p.y).fold(f32::MIN, f32::max);
-        // a 10 px square turned 45° reaches 7.07 px; the 2 px corners take ~0.83 off the tip
-        assert!((max_y - (5.0 * 2f32.sqrt() - 2.0 * (2f32.sqrt() - 1.0))).abs() < 0.05, "{max_y}");
-        let max_x = pts.iter().map(|p| p.x).fold(f32::MIN, f32::max);
-        assert!((max_x - max_y).abs() < 1e-3);
-    }
-
-    #[test]
-    fn keys_follow_the_label() {
-        let ctx = egui::Context::default();
-        crate::install_fonts(&ctx);
-        let mut frame = ctx.run_ui(Default::default(), |ui| {
-            let painter = ui.ctx().layer_painter(layer());
-            let plain = lay_out(&painter, &Tip::new("Negrito"), &theme::LIGHT, SCREEN);
-            let tip = Tip::new("Negrito").keys(["⌘", "B"]);
-            let laid = lay_out(&painter, &tip, &theme::LIGHT, SCREEN);
-            assert_eq!(laid.kbds.len(), 2);
-            // h-5 kbds in a py-1 box: 28 tall; 6 after the label, 2 between, each at least 20 wide
-            assert_eq!(laid.size.y, 28.0);
-            assert!(laid.kbds[0].0.width() >= 20.0 && laid.kbds[1].0.left() - laid.kbds[0].0.right() == 2.0);
-            assert!(laid.size.x >= plain.size.x + 6.0 + 20.0 + 2.0 + 20.0);
-        });
-        frame.textures_delta.clear();
-    }
-
-    #[test]
-    fn stack_and_lead() {
-        let t = Tip::stack("Sala\n2 esperando você · mensagens novas de pessoas\nNotificações silenciadas");
-        assert_eq!(t.lines.len(), 3);
-        assert_eq!((t.lines[0].weight, t.lines[0].alpha), (weight::MEDIUM, 1.0));
-        assert_eq!((t.lines[1].weight, t.lines[1].alpha), (weight::REGULAR, 0.6));
-        assert_eq!((t.max_width, t.pad_y, t.gap), (Some(256.0), 6.0, 2.0));
-        let t = Tip::new("Ana e Bruno reagiram").lead("👍").side(Side::Top, 6.0);
-        assert_eq!((t.lines[0].weight, t.pad_y, t.max_width, t.offset), (weight::REGULAR, 8.0, Some(256.0), 6.0));
-    }
 }

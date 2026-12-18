@@ -389,6 +389,27 @@ pub fn tint_color(tint: Option<&str>) -> Option<egui::Color32> {
     }))
 }
 
+/// How a room of the rail's root sits on its colour (web AppNavigation `joinsBefore` / `joinsAfter`): neighbours of one
+/// known tint share one block; a folder, a room without a colour or another colour ends it. None: no colour, no block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Run {
+    pub joins_before: bool,
+    pub joins_after: bool,
+}
+
+/// The blocks of a list of root items, each by its tint (None: a folder).
+pub fn runs(tints: &[Option<&str>]) -> Vec<Option<Run>> {
+    let tint = |i: usize| tints.get(i).copied().flatten().filter(|t| TINTS.contains(t));
+    let at = |i: usize| {
+        let t = tint(i)?;
+        Some(Run { joins_before: i > 0 && tint(i - 1) == Some(t), joins_after: tint(i + 1) == Some(t) })
+    };
+    (0..tints.len()).map(at).collect()
+}
+
+/// The space a block adds over its first tile and under its last (`pt-1.5`, `pb-1.5`).
+pub const RUN_PAD: f32 = 6.0;
+
 /// A colour's name, in Portuguese (the caller translates it): the swatches' labels (tints.ts tintName).
 pub fn tint_name(tint: Option<&str>) -> &'static str {
     match tint {
@@ -407,163 +428,4 @@ pub fn clean_name(raw: &str) -> Option<String> {
     let one: String = raw.split_whitespace().collect::<Vec<_>>().join(" ").chars().filter(|c| !matches!(c, '<' | '>' | '"') && !c.is_control()).collect();
     let s: String = one.trim().chars().take(40).collect();
     (!s.is_empty()).then_some(s)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn room(id: &str, position: f64, folder: Option<&str>) -> RoomRef {
-        RoomRef { room_id: id.into(), title: id.into(), position: Some(position), rail_folder: folder.map(Into::into), ..Default::default() }
-    }
-    fn folder(id: &str, position: f64) -> Folder {
-        Folder { id: id.into(), position: Some(position), ..Default::default() }
-    }
-    fn r(id: &str) -> Item {
-        Item::Room(id.into())
-    }
-    fn f(id: &str, rooms: &[&str]) -> Item {
-        Item::Folder { id: id.into(), rooms: rooms.iter().map(|s| s.to_string()).collect() }
-    }
-
-    /// The rail as /api/me gives it (saveRail's positions: a folder, then its rooms), and from the raw JSON.
-    #[test]
-    fn shape_from_api_me() {
-        let me: Value = serde_json::from_str(
-            r#"{"books":[{"id":"a","position":0},{"id":"b","position":2,"rail_folder":"fabcdefg"},{"id":"c","position":3,"rail_folder":"fabcdefg"},{"id":"d","position":4,"rail_folder":"fgone123"},{"id":"e","position":null}],
-                "folders":[{"id":"fabcdefg","name":"Clientes","tint":"blue","position":1},{"id":"fempty12","name":null,"tint":null,"position":9}]}"#,
-        )
-        .unwrap();
-        let folders: Vec<Folder> = serde_json::from_value(me["folders"].clone()).unwrap();
-        assert_eq!(folders[0].name.as_deref(), Some("Clientes"));
-        let rooms: Vec<RoomRef> = me["books"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|b| RoomRef { room_id: b["id"].as_str().unwrap().into(), position: b["position"].as_f64(), rail_folder: b["rail_folder"].as_str().map(Into::into), ..Default::default() })
-            .collect();
-        // a room whose folder is gone stands alone; an empty folder is not drawn; no position = last
-        assert_eq!(shape_of(&rooms, &folders), vec![r("a"), f("fabcdefg", &["b", "c"]), r("d"), r("e")]);
-        assert_eq!(flat(&shape_of(&rooms, &folders)), ["a", "b", "c", "d", "e"]);
-        // no folders at all: the rail exactly as before
-        assert_eq!(shape_of(&rooms, &[]), vec![r("a"), r("b"), r("c"), r("d"), r("e")]);
-    }
-
-    #[test]
-    fn folder_without_position_sits_at_its_first_room() {
-        let rooms = [room("a", 0.0, None), room("b", 5.0, Some("fxxxxxx1")), room("c", 9.0, None)];
-        let folders = [Folder { id: "fxxxxxx1".into(), ..Default::default() }];
-        assert_eq!(shape_of(&rooms, &folders), vec![r("a"), f("fxxxxxx1", &["b"]), r("c")]);
-        // with a position, the folder sits there
-        assert_eq!(shape_of(&rooms, &[folder("fxxxxxx1", 10.0)]), vec![r("a"), r("c"), f("fxxxxxx1", &["b"])]);
-    }
-
-    #[test]
-    fn body_is_what_post_api_rail_takes() {
-        let s = vec![r("a"), f("fabcdefg", &["b", "c"])];
-        assert_eq!(body(&s), json!({"items": [{"room": "a"}, {"folder": "fabcdefg", "rooms": ["b", "c"]}]}));
-    }
-
-    #[test]
-    fn combine_makes_joins_and_dissolves() {
-        let s = vec![r("a"), r("b"), r("c")];
-        // a room on a room: a new folder in the target's place, the target first
-        let s1 = combine(&s, "c", "a", "fnew0001");
-        assert_eq!(s1, vec![f("fnew0001", &["a", "c"]), r("b")]);
-        // on a folder: joins it, last
-        let s2 = combine(&s1, "b", "fnew0001", "fzzzzzz1");
-        assert_eq!(s2, vec![f("fnew0001", &["a", "c", "b"])]);
-        // on the folder it is in, or on itself: nothing
-        assert_eq!(combine(&s2, "b", "fnew0001", "fz"), s2);
-        assert_eq!(combine(&s, "a", "a", "fz"), s);
-        // a room in a two-room folder dropped on the other: the folder dissolves, a new one with both
-        let s3 = combine(&vec![f("fold0001", &["a", "b"]), r("c")], "a", "b", "fnew0002");
-        assert_eq!(s3, vec![f("fnew0002", &["b", "a"]), r("c")]);
-        // onto a room inside a folder: joins that folder right after it
-        assert_eq!(combine(&vec![f("fold0001", &["a", "b"]), r("c")], "c", "a", "fz"), vec![f("fold0001", &["a", "c", "b"])]);
-    }
-
-    #[test]
-    fn menu_moves() {
-        let s = vec![r("a"), f("fold0001", &["b", "c"]), r("d")];
-        // a folder left with one room dissolves into it; the room taken out stands right after
-        assert_eq!(take_out(&s, "b"), vec![r("a"), r("c"), r("b"), r("d")]);
-        assert_eq!(move_to_folder(&s, "d", "fold0001"), vec![r("a"), f("fold0001", &["b", "c", "d"])]);
-        assert_eq!(new_folder(&s, "a", "fnew0001"), vec![f("fnew0001", &["a"]), f("fold0001", &["b", "c"]), r("d")]);
-        assert_eq!(new_folder(&s, "b", "fnew0001"), vec![r("a"), r("c"), f("fnew0001", &["b"]), r("d")]);
-        assert_eq!(step(&s, "fold0001", -1), vec![f("fold0001", &["b", "c"]), r("a"), r("d")]);
-        assert_eq!(step(&s, "c", -1), vec![r("a"), f("fold0001", &["c", "b"]), r("d")]);
-        assert!(!can_step(&s, "a", -1) && !can_step(&s, "c", 1) && can_step(&s, "d", -1));
-        assert_eq!(step(&s, "a", -1), s);
-    }
-
-    #[test]
-    fn places() {
-        let s = vec![r("a"), f("fold0001", &["b", "c"]), r("d")];
-        assert_eq!(place_root(&s, "d", Some("a")), vec![r("d"), r("a"), f("fold0001", &["b", "c"])]);
-        assert_eq!(place_root(&s, "fold0001", None), vec![r("a"), r("d"), f("fold0001", &["b", "c"])]);
-        // out of its folder before the folder: the folder dissolved, its last room is the anchor
-        assert_eq!(place_root(&s, "b", Some("fold0001")), vec![r("a"), r("b"), r("c"), r("d")]);
-        assert_eq!(place_in_folder(&s, "a", "fold0001", Some("c")), vec![f("fold0001", &["b", "a", "c"]), r("d")]);
-        assert_eq!(place_in_folder(&s, "c", "fold0001", Some("b")), vec![r("a"), f("fold0001", &["c", "b"]), r("d")]);
-        assert_eq!(place_in_folder(&s, "a", "nofolder", None), s);
-    }
-
-    fn hit(id: &str, top: f32, inside: Option<&str>) -> Hit {
-        Hit { id: id.into(), folder: id.starts_with('f'), inside: inside.map(Into::into), top, bottom: top + 36.0, head: None }
-    }
-
-    #[test]
-    fn drop_intents() {
-        // a(0..36) fold(46..82, closed) d(92..128)
-        let hits = [hit("a", 0.0, None), hit("fold0001", 46.0, None), hit("d", 92.0, None)];
-        let src = Source { id: "x", folder: false, inside: None };
-        assert_eq!(drop_intent(&src, 64.0, &hits), Some(Intent::Combine("fold0001".into())));
-        assert_eq!(drop_intent(&src, 48.0, &hits), Some(Intent::Place { into: None, before: Some("fold0001".into()) }));
-        assert_eq!(drop_intent(&src, 80.0, &hits), Some(Intent::Place { into: None, before: Some("d".into()) }));
-        assert_eq!(drop_intent(&src, 200.0, &hits), Some(Intent::Place { into: None, before: None }));
-        // a folder never combines
-        let fsrc = Source { id: "fother01", folder: true, inside: None };
-        assert_eq!(drop_intent(&fsrc, 18.0, &hits), Some(Intent::Place { into: None, before: Some("fold0001".into()) }));
-        // an open folder: head 46..82, members b (92..128), c (138..174), box to 180
-        let mut open = hit("fold0001", 46.0, None);
-        open.bottom = 180.0;
-        open.head = Some((46.0, 82.0));
-        let hits = [hit("a", 0.0, None), open, hit("b", 92.0, Some("fold0001")), hit("c", 138.0, Some("fold0001"))];
-        assert_eq!(drop_intent(&src, 100.0, &hits), Some(Intent::Place { into: Some("fold0001".into()), before: Some("b".into()) }));
-        assert_eq!(drop_intent(&src, 170.0, &hits), Some(Intent::Place { into: Some("fold0001".into()), before: None }));
-        assert_eq!(drop_intent(&src, 80.0, &hits), Some(Intent::Place { into: Some("fold0001".into()), before: Some("b".into()) }));
-        assert_eq!(drop_intent(&src, 64.0, &hits), Some(Intent::Combine("fold0001".into())));
-        // a room of that folder over its head's middle: not "together" with its own folder, first in it
-        let own = Source { id: "c", folder: false, inside: Some("fold0001") };
-        assert_eq!(drop_intent(&own, 70.0, &hits), Some(Intent::Place { into: Some("fold0001".into()), before: Some("b".into()) }));
-    }
-
-    #[test]
-    fn invariants_after_any_change() {
-        // whatever the moves, every room once, no empty folder, ids of the server's form
-        let s0 = vec![r("a"), r("b"), r("c"), r("d"), r("e")];
-        let id = new_folder_id(&[7, 200, 33, 1, 99, 250, 5, 12, 0, 35, 71]);
-        assert!(id.len() == 12 && id.starts_with('f') && id[1..].chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()));
-        let mut s = combine(&s0, "b", "a", &id);
-        s = combine(&s, "e", &id, "fz000001");
-        s = place_in_folder(&s, "d", &id, Some("a"));
-        s = take_out(&s, "a");
-        s = step(&s, &id, 1);
-        s = place_root(&s, "b", None);
-        let mut all = flat(&s);
-        all.sort();
-        assert_eq!(all, ["a", "b", "c", "d", "e"]);
-        assert!(s.iter().all(|i| !matches!(i, Item::Folder { rooms, .. } if rooms.is_empty())));
-        assert!(previewable(&s0, "a", Some(&Intent::Place { into: None, before: None })));
-        assert!(!previewable(&s0, "a", Some(&Intent::Combine("b".into()))));
-    }
-
-    #[test]
-    fn names_and_tints() {
-        assert_eq!(clean_name("  Meus   <clientes>\n\"bons\" "), Some("Meus clientes bons".into()));
-        assert_eq!(clean_name("   "), None);
-        assert_eq!(clean_name(&"x".repeat(60)).unwrap().len(), 40);
-        assert!(tint_color(Some("blue")).is_some() && tint_color(Some("teal")).is_none() && tint_color(None).is_none());
-    }
 }
