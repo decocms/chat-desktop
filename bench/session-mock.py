@@ -10,6 +10,9 @@ mode rail   : the person's token (fake-new-access) is already good: /api/me list
 mode inbox  : the person's token is good too: /api/me (three starred rooms), /api/inbox and /api/inbox/threads (open and done) carry the Pra você of 8/12 (your Claude's posts as
               `u` waits beside threads ready to close and tasks in review, an ask, a question); POST /api/waits/resolve
               and resolve-many answer ok, log their items and drop them, for pictures of the home's Inbox and its ✓.
+mode inbox-dismissed: mode inbox where Ana dismissed the thread e4's notifications: its waits stay in /api/me with
+              `thread_dismissed: 1` and /api/inbox/threads leaves it out (decocms/chat src/rooms.ts, src/forYou.ts), for
+              scripts/screenshots.sh `inbox-dismissed` (the thread is not in Pra você).
 mode groups : the person's token is good: /api/me has rooms, DMs and two private group conversations (decocms/chat#1094:
               `group: 1`, `dm: 0`) mixed by their newest line, and `archived_dms`; room.get answers each with its own
               members; POST /api/groups logs its emails and answers {id, invited} (400 under two people), and the new
@@ -96,6 +99,10 @@ port_file, log_file, mode = sys.argv[1], sys.argv[2], sys.argv[3]
 FORWARD_FAIL = "f-plano" if mode == "forward-fail" else os.environ.get("FORWARD_FAIL")
 if mode == "forward-fail":
     mode = "forward"
+# mode inbox-dismissed: mode inbox where Ana dismissed the thread e4 ("Dispensar notificações", decocms/chat #1363)
+DISMISSED = "e4" if mode == "inbox-dismissed" else None
+if DISMISSED:
+    mode = "inbox"
 AGENTS_OFF = mode == "smart-off"
 if AGENTS_OFF:
     mode = "smart"
@@ -833,6 +840,9 @@ def inbox_data():
     ]
     books = [{"id": rid, "title": title, "position": i, "created_at": i, "updated_at": now, "last_human_id": 1,
               "last_agent_id": 0, "read_id": 1, "owner": me} for i, (rid, title) in enumerate(rooms.items())]
+    for x in waits:
+        if x["thread"] == DISMISSED:
+            x["thread_dismissed"] = 1
     # three starred rooms, pinned under the cube (convos.rs), Studio starred first
     for b, at in ((desk, 2), (studio, 1), (carrier, 3)):
         next(x for x in books if x["id"] == b)["favorite_at"] = at
@@ -854,7 +864,7 @@ def inbox_threads():
                 "ts": now - int(ago_min * 60000), "done": done, "status": "done" if done else "doing", "tasks": {"done": 0, "total": 0}}
     seen, rows = set(), []
     for w in INBOX["waits"]:
-        if w["thread"] != "main" and w["thread"] not in seen:
+        if w["thread"] != "main" and w["thread"] not in seen and not w.get("thread_dismissed"):
             seen.add(w["thread"])
             rows.append(t(w["book_id"], w["room"], w["thread"], w["topic"], w["author"] or me, w["text"] if w["author"] else "Tudo marcado", (now - w["ts"]) / 60000))
     rows += [t("r-studio", "Studio", "q1", "Ícones novos do menu", gui, "Mandei no Figma", 90), t("r-carrier", "Carrier", "q2", "Fotos da equipe", marcos, "Semana que vem eu fecho", 26 * 60)]
