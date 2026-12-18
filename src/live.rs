@@ -1174,9 +1174,13 @@ enum Job {
     Command { room: String, cmd: Value, report: bool },
 }
 
-/// The thread a command's answer goes back to, for one of thread_actions.rs METHODS.
+/// What a command's answer goes back to, for one of thread_actions.rs METHODS (its thread) or actions.rs WAITED (its
+/// message's id).
 pub fn epic_answer(cmd: &Value) -> Option<String> {
     let method = cmd["t"].as_str()?;
+    if crate::actions::WAITED.contains(&method) {
+        return cmd["id"].as_i64().map(|id| id.to_string());
+    }
     crate::thread_actions::METHODS.contains(&method).then(|| cmd["id"].as_str().map(String::from)).flatten()
 }
 
