@@ -9,7 +9,7 @@
 //! - cloud agents, in the browser (`/settings?room=<id>#cloud`), as the agent picker's "Nuvem" already does: their
 //!   panel has a terminal of its own;
 //! - this device: notifications (notify.rs), theme and language;
-//! - the account's switches (`POST /api/me/read-receipts|auto-approve|message-via {on}`), archived rooms, "Sair da
+//! - the account's switches (`POST /api/me/auto-approve|vibe-stale-alerts {on}`), archived rooms, "Sair da
 //!   conta" and "Sair de todos os aparelhos" (`POST /auth/logout-all`, then this app's own sign-out).
 //!
 //! The web's "Exigir Face ID ao abrir" (a browser WebAuthn lock) has no counterpart here and is left out.
@@ -47,12 +47,11 @@ const SECTIONS: [(Section, &str, Icon); 4] =
 /// The page's column: the web's `max-w-2xl` (672) with its `px-8` inside.
 const COLUMN: f32 = 608.0;
 
-/// The Conta card's switches (web ReadReceiptsSetting, AutoApproveSetting, MessageViaSetting, VibeStaleAlertsSetting):
+/// The Conta card's switches (web AutoApproveSetting, VibeStaleAlertsSetting). Read receipts and message sources are
+/// always on (decocms/chat#1373): they have no switch.
 /// the job, the /api/me field (`switch_on`), the route that saves it (`{on}` → `{on}`), the label and the line under it.
-const SWITCHES: [(&str, &str, &str, &str, &str); 4] = [
-    ("settings_receipts", "read_receipts", "/api/me/read-receipts", "Confirmação de leitura", "Nas DMs, desligada, você não vê quem leu e ninguém vê que você leu. Nas salas aparece sempre."),
+const SWITCHES: [(&str, &str, &str, &str, &str); 2] = [
     ("settings_approve", "auto_approve", "/api/me/auto-approve", "Aprovar tudo", "Os pedidos de permissão dos seus agents são aprovados sozinhos, sem perguntar."),
-    ("settings_via", "show_message_via", "/api/me/message-via", "Mostrar de onde envio minhas mensagens", "Suas mensagens novas mostram o app, como “via Decochat for iOS”."),
     ("settings_stale", STALE, "/api/me/vibe-stale-alerts", "Avisos de threads paradas", "O chat avisa na Caixa de entrada quando uma thread sua fica parada por 3 dias."),
 ];
 
@@ -1114,18 +1113,20 @@ mod tests {
         assert!(s.current == Section::Profile);
     }
 
-    /// Web AccountPanel: `!== false` for the first three, `=== true` for the stale threads' alerts.
+    /// Web AccountPanel: `!== false` for Aprovar tudo, `=== true` for the stale threads' alerts.
     #[test]
     fn a_switch_nobody_set_shows_the_servers_default() {
         let on = |me: &Value| SWITCHES.map(|(_, field, ..)| switch_on(field, me));
-        assert_eq!(on(&json!({})), [true, true, true, false]);
-        assert_eq!(on(&json!({"read_receipts": false, "auto_approve": false, "show_message_via": false, "vibe_stale_alerts": true})), [false, false, false, true]);
-        assert_eq!(SWITCHES[3].2, "/api/me/vibe-stale-alerts");
+        assert_eq!(on(&json!({})), [true, false]);
+        assert_eq!(on(&json!({"auto_approve": false, "vibe_stale_alerts": true})), [false, true]);
+        assert_eq!(SWITCHES[1].2, "/api/me/vibe-stale-alerts");
+        // read receipts and message sources are always on (decocms/chat#1373): no switch writes them
+        assert!(SWITCHES.iter().all(|(_, _, path, ..)| !path.ends_with("read-receipts") && !path.ends_with("message-via")));
     }
 
     #[test]
     fn only_its_jobs() {
-        assert!(answers("settings_me") && answers("settings_receipts"));
+        assert!(answers("settings_me") && answers("settings_approve"));
         assert!(!answers("rail") && !answers("onb_profile"));
         assert!(SWITCHES.iter().all(|(k, ..)| answers(k)));
     }
