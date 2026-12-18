@@ -28,6 +28,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 /// The Pilot's bundle ids: the deco one it is moving to, and the one it ships with today.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // only macOS looks for it
 pub const BUNDLE_IDS: [&str; 2] = ["com.decocms.pilot", "local.ventura.voo4"];
 /// The bundle's name on disk.
 pub const APP_NAME: &str = "Deco Pilot.app";
