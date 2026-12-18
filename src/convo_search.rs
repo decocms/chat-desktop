@@ -69,7 +69,7 @@ pub struct Hit {
     pub id: i64,
     /// "main" or the thread's id.
     pub thread: String,
-    /// The author's email ("ai" for @vibe).
+    /// The author's email ("ai" for @chat).
     pub author: String,
     /// Written by the person's agent, in their name (kind "agent").
     pub by_agent: bool,
@@ -85,7 +85,7 @@ pub struct Hit {
 impl Hit {
     /// A loaded message.
     pub fn of(m: &Message) -> Hit {
-        let author = if m.from == "@vibe" { "ai".to_string() } else { crate::person(&m.from).1 };
+        let author = if m.from == "chat" { "ai".to_string() } else { crate::person(&m.from).1 };
         Hit {
             id: m.id,
             thread: m.epic_id.clone().filter(|t| !t.is_empty()).unwrap_or_else(|| "main".into()),
@@ -774,7 +774,7 @@ impl App {
         // the name (14/600), the time (12, muted), "› thread"
         let x0 = face.right() + 12.0;
         let name = if h.author == "ai" {
-            "@vibe".to_string()
+            "chat".to_string()
         } else if h.by_agent {
             crate::mention::agent_of_person(h.agent.as_deref().unwrap_or("agent"), &h.author, &self.name_of_full(&h.author))
         } else if h.author == self.me_email() {

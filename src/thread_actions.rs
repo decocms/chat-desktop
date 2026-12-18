@@ -331,7 +331,7 @@ mod tests {
         assert!(can_kill_thread(&epic("e", "t", Some("ANA@example.test"), None), me), "the owner in lower case");
         assert!(!can_kill_thread(&epic("e", "t", Some("bia@example.test"), None), me), "another owner");
         assert!(!can_kill_thread(&epic("e", "t", None, None), me), "no owner");
-        assert!(!can_kill_thread(&epic("e", "t", Some("@vibe"), None), me), "an owner that is no email");
+        assert!(!can_kill_thread(&epic("e", "t", Some("chat"), None), me), "an owner that is no email");
         // no email of yours: nobody
         assert!(!can_kill_thread(&epic("e", "t", Some("ana@example.test"), None), ""));
         assert!(!can_kill_thread(&epic("e", "t", None, Some(&["ana@example.test"])), ""));

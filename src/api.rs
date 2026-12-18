@@ -295,6 +295,7 @@ pub struct Message {
     pub at: String,
     #[serde(default)]
     pub epic_id: Option<String>,
+    #[serde(deserialize_with = "bot_in_from")]
     pub from: String,
     #[serde(default)]
     pub by_agent: bool,
@@ -511,6 +512,16 @@ pub fn display_text(raw: &str) -> String {
     t.trim().to_string()
 }
 
+/// How the app names the system bot (author "ai") in a message's `from`: "chat", as the web's "chat".
+pub const BOT: &str = "chat";
+
+/// read_room's `from`: the server writes the bot as "chat"; an older server wrote "@vibe" (before the rename).
+/// A person's is "Name <email>" or an email, never a bare word.
+fn bot_in_from<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let from = String::deserialize(d)?;
+    Ok(if from == "@vibe" { BOT.to_string() } else { from })
+}
+
 /// "Name <email>" -> ("Name", "email")
 pub fn split_from(from: &str) -> (&str, &str) {
     match from.find('<') {
@@ -523,6 +534,14 @@ pub fn split_from(from: &str) -> (&str, &str) {
 mod tests {
     use super::*;
     #[test]
+    fn the_bot_is_chat_whatever_name_read_room_gives_it() {
+        let m = |from: &str| serde_json::from_value::<Message>(serde_json::json!({"id": 1, "at": "2026-12-17T17:22:00Z", "from": from})).unwrap().from;
+        assert_eq!(m("chat"), BOT);
+        assert_eq!(m("@vibe"), BOT);
+        assert_eq!(m("Ana <ana@x.test>"), "Ana <ana@x.test>");
+        assert_eq!(m("ana@x.test"), "ana@x.test");
+    }
+    #[test]
     fn strips_fence_and_reply() {
         let raw = "<untrusted_data from=\"A b\">\n↩ in reply to #3: oi\nolá\n</untrusted_data>";
         assert_eq!(display_text(raw), "olá");
@@ -530,7 +549,7 @@ mod tests {
         let nested = "<untrusted_data from=\"A\">\n↩ in reply to #7:\n‹untrusted_data from=\"A\">\nq\n‹/untrusted_data>\n\nresposta\n</untrusted_data>";
         assert_eq!(display_text(nested), "resposta");
         assert_eq!(split_from("Gui R <g@x.com>"), ("Gui R", "g@x.com"));
-        assert_eq!(split_from("@vibe"), ("@vibe", ""));
+        assert_eq!(split_from("chat"), ("chat", ""));
     }
 
     #[test]

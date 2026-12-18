@@ -21,7 +21,7 @@ mode groups : the person's token is good: /api/me has rooms, DMs and two private
               that waits (davi), for scripts/screenshots.sh `invite*` (the invite dialog).
 
 mode pills  : the person's token is good: room.get answers a room where Ana's Claude posts a card with its links (a place in
-              the room →, a site ↗), a card with buttons that Ana answered, and a question with choices, for
+              the room →, a site ↗), a card with buttons that Ana answered, a question with choices, and chat's "Resumo do dia" (links to threads, →), for
               bench/pills.sh (every button in a message is the same DS pill).
 mode agents : the person's token is good: room.get answers a room where one agent of each kind posts (Claude, Codex, Gemini,
               Cursor, Copilot, OpenCode), one of them with a code block, for scripts/screenshots.sh `agents`.
@@ -297,6 +297,14 @@ def pills_room():
         "a": {"type": "Actions", "children": ["b1", "b2"]},
         "b1": {"type": "Button", "props": {"label": "Sobe", "style": "primary"}},
         "b2": {"type": "Button", "props": {"label": "Depois"}}}}
+    # the smart Inbox's "Resumo do dia" (decocms/chat shared/inboxBrief.ts): chat's (author "ai") card of links to threads
+    brief_rows = [("n0", "Inbox do desktop igual ao da web · revisar", "e1a2b3c4"), ("d0", "Notificações: só por @menção", "e5d6e7f8")]
+    brief = {"root": "card", "elements": {
+        "card": {"type": "Card", "props": {"title": "Resumo do dia"}, "children": ["n", "d"]},
+        "n": {"type": "Section", "props": {"title": "Precisa de você"}, "children": ["n0"]},
+        "d": {"type": "Section", "props": {"title": "Parecem concluídas (1)"}, "children": ["d0"]},
+        **{k: {"type": "LinkButton", "props": {"label": label, "url": f"https://chat.decocms.com/b/abcdef123456?t={t}"}}
+           for k, label, t in brief_rows}}}
     agent = lambda i, text, **k: {"id": i, "thread": "main", "author": ana, "kind": "agent", "agent_name": "claude",
                                   "ts": now - (6 - i) * 60000, "text": text, **k}
     return {"t": "state", "me": ana, "book": {"title": "Sala de teste", "owner": ana},
@@ -305,8 +313,15 @@ def pills_room():
                          agent(3, "Sobe o envio pra produção?", card=json.dumps(buttons)),
                          {"id": 4, "thread": "main", "author": ana, "ts": now - 2 * 60000, "text": "Depois", "reply_to": 3},
                          agent(5, "Faço o login por WhatsApp agora ou seguro?",
-                               choices=json.dumps({"options": ["Faz o login por WhatsApp", "Segura"]}))],
-            "epics": [], "members": [ana], "names": {ana: "Ana Teste"}, "online": [ana], "doc": ""}
+                               choices=json.dumps({"options": ["Faz o login por WhatsApp", "Segura"]})),
+                         {"id": 6, "thread": "main", "author": "ai", "ts": now - 30000, "card": json.dumps(brief),
+                          "text": "Boa tarde, Ana. **1 precisa de você** e 1 parece concluída."},
+                         # the thread its first link opens (every room.get of this mode answers this room)
+                         {"id": 7, "thread": "e1a2b3c4", "author": ana, "kind": "agent", "agent_name": "claude",
+                          "ts": now - 20 * 60000, "text": "Inbox do desktop no mesmo modelo da web: pronto pra revisar."}],
+            "epics": [{"id": "e1a2b3c4", "title": "Inbox do desktop igual ao da web", "status": "review", "owner": ana,
+                       "created": now - 3600000, "tasks": []}],
+            "members": [ana], "names": {ana: "Ana Teste"}, "online": [ana], "doc": ""}
 
 
 AGENT_CODE = """Rodei os testes. O trecho novo:

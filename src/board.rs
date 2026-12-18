@@ -270,7 +270,7 @@ impl App {
         if !list.is_empty() {
             ui.label(
                 RichText::new(tr(
-                    "Quando o lembrete roda, o @vibe publica o texto aqui para seu agent.",
+                    "Quando o lembrete roda, o chat publica o texto aqui para seu agent.",
                 ))
                 .size(13.0)
                 .color(p.muted_fg),
@@ -284,7 +284,7 @@ impl App {
                 ui,
                 tr("Nenhum lembrete ainda"),
                 tr(
-                    "Algo que roda num horário. Na hora, o @vibe posta o texto na sala e seu Claude faz.",
+                    "Algo que roda num horário. Na hora, o chat posta o texto na sala e seu Claude faz.",
                 ),
                 p,
             );

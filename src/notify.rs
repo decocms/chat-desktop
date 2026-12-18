@@ -601,7 +601,7 @@ pub fn badge_label(waiting: u32, rooms: &[RoomRef], open: Option<&str>) -> Optio
 /// anywhere, anyone's in a thread); else whether it names you. `agents`: your agents' ids here.
 pub fn alerts(m: &Message, room: &Room, me: &str, agents: &HashSet<String>) -> Option<bool> {
     let author = crate::person(&m.from).1;
-    let bot = m.by_agent || m.from == "@vibe";
+    let bot = m.by_agent || m.from == "chat";
     if (author == me && !bot) || m.quiet || m.deleted {
         return None;
     }
@@ -665,10 +665,10 @@ fn tags(text: &str) -> Vec<String> {
     out
 }
 
-/// The web's notificationTitle: "Ana · Produto", "Agente · Produto", "@vibe · Produto"; a DM only who wrote.
+/// The web's notificationTitle: "Ana · Produto", "Agente · Produto", "chat · Produto"; a DM only who wrote.
 fn title(m: &Message, room: &Room) -> String {
-    let who = if m.from == "@vibe" {
-        "@vibe".to_string()
+    let who = if m.from == "chat" {
+        "chat".to_string()
     } else if m.by_agent {
         tr("Agente").to_string()
     } else {
@@ -693,7 +693,7 @@ pub(crate) fn wait_line(w: &Wait, dm: bool) -> Option<Line> {
     let kind = w.r#ref.get(..1)?;
     let id = &w.r#ref[1..];
     let name = match (w.author.as_str(), w.author_name.as_deref().filter(|n| !n.is_empty())) {
-        ("ai", _) => "@vibe".to_string(),
+        ("ai", _) => "chat".to_string(),
         (_, Some(n)) => n.to_string(),
         (a, None) => a.split('@').next().unwrap_or(a).to_string(),
     };
@@ -835,7 +835,7 @@ mod tests {
         own.by_agent = false;
         own.text = link("a/a_mine");
         assert_eq!(alerts(&own, &r, ME, &agents), None, "you call your agent");
-        let mut reminder = msg(5, "e1", "@vibe", "lembrete");
+        let mut reminder = msg(5, "e1", "chat", "lembrete");
         reminder.for_who = Some(ME.into());
         assert_eq!(alerts(&reminder, &r, ME, &agents), Some(false), "a reminder for you");
         let mut dm = msg(6, "main", bia, &link("a/a_mine"));

@@ -5976,7 +5976,7 @@ impl App {
                     if r.last_agent {
                         Some(LastWho::Name(if r.last_agent_name.is_empty() { "agent".into() } else { r.last_agent_name.clone() }))
                     } else if r.last_by == "ai" {
-                        Some(LastWho::Name("vibe".into()))
+                        Some(LastWho::Name("chat".into()))
                     } else if r.last_by == me {
                         Some(LastWho::You)
                     } else if group.is_some() {
@@ -7310,7 +7310,7 @@ impl App {
                             older_near = line.clicked() || (armed && !self.to_bottom && ui.clip_rect().expand2(vec2(0.0, 150.0)).intersects(line.rect));
                         }
                         ui.add_space(12.0);
-                        // the rows the chat draws (notices folded, @vibe's routine lines hidden in them): what the origin
+                        // the rows the chat draws (notices folded, @chat's routine lines hidden in them): what the origin
                         // card counts, what a jump lands on, where footers go
                         let day_of = |m: &Message| dayline::day_in(&m.at, &Local);
                         let rows = notices::fold(&msgs, |a, b| day_of(a) == day_of(b));
@@ -7318,7 +7318,7 @@ impl App {
                             let live_origins = room.live.iter().flat_map(|l| l.origins.iter());
                             let origin = e.from_message_id.and_then(|id| room.messages.iter().chain(live_origins).find(|m| m.id == id));
                             if let Some(o) = origin.cloned() {
-                                // its replies, all of them but @vibe's routine lines (hidden in the notices they fold under)
+                                // its replies, all of them but @chat's routine lines (hidden in the notices they fold under)
                                 let replies = rows.iter().map(|r| r.group.len()).sum();
                                 self.thread_origin(ui, &room, &o, replies, row_w, p);
                             }
@@ -7930,7 +7930,7 @@ impl App {
         let cont = lead == Lead::Run;
         let (name, email) = person(&m.from);
         let via = m.from_agent.clone().unwrap_or_default();
-        let is_vibe = m.from == "@vibe";
+        let is_vibe = m.from == "chat";
         let agent = m.by_agent;
         let time = local_time(&m.at);
         let hhmm = time.map(|t| t.format("%H:%M").to_string()).unwrap_or_default();
@@ -7995,7 +7995,7 @@ impl App {
                                 ui.set_min_height(20.0);
                                 ui.spacing_mut().item_spacing.x = 8.0;
                                 let (label, color) = if is_vibe {
-                                    ("@vibe".to_string(), p.foreground)
+                                    ("chat".to_string(), p.foreground)
                                 } else if m.bot.is_some() {
                                     // its own name, not its creator's: a webhook is not a person's agent (messageAuthor)
                                     (m.via.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| i18n::tr("Webhook").to_string()), p.foreground)
@@ -8072,6 +8072,9 @@ impl App {
                             }
                             if let Some(r) = out.set_rect {
                                 self.hits.insert("card_set".into(), r);
+                            }
+                            if let Some(r) = out.link_rect {
+                                self.hits.insert("card_link".into(), r); // the newest card's first link
                             }
                             if let Some(v) = out.answer {
                                 self.card_answer(m, &v);

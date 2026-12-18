@@ -1,4 +1,4 @@
-//! The chat's small lines (web chat/model.ts messageKind, foldMessages; Message.svelte's compact rows): @vibe's routine
+//! The chat's small lines (web chat/model.ts messageKind, foldMessages; Message.svelte's compact rows): @chat's routine
 //! notices are not drawn; reminders, issues and deploy banners are one muted line with an icon that opens on a click,
 //! and a run of the same kind in a row (one reminder, issues, deploys) folds into one line.
 
@@ -13,12 +13,12 @@ pub enum Kind {
     Deploy,
 }
 
-/// @vibe's routine lines (web isNotice: a notice, a delivery, "↩ Reabri…"): gone from the chat (Gui #3317).
+/// @chat's routine lines (web isNotice: a notice, a delivery, "↩ Reabri…"): gone from the chat (Gui #3317).
 pub fn is_notice(m: &Message) -> bool {
-    m.from == "@vibe" && (matches!(m.tag.as_deref(), Some("notice" | "done")) || m.text.starts_with("↩ Reabri") || m.text.starts_with("↩ I reopened"))
+    m.from == "chat" && (matches!(m.tag.as_deref(), Some("notice" | "done")) || m.text.starts_with("↩ Reabri") || m.text.starts_with("↩ I reopened"))
 }
 
-/// A presence line (web Chat.svelte `message.tag === "presence"`, shared/presenceLine.ts): @vibe's quiet line for who
+/// A presence line (web Chat.svelte `message.tag === "presence"`, shared/presenceLine.ts): @chat's quiet line for who
 /// joined the room or whose agent started or stopped listening. One small centred line per event, no avatar or name.
 pub fn is_presence(m: &Message) -> bool {
     m.tag.as_deref() == Some("presence")
@@ -248,10 +248,10 @@ mod tests {
     #[test]
     fn presence_lines_are_their_own_rows_and_sit_together() {
         let list = [
-            msg(1, "@vibe", "Leandro's ＠claude started listening.", Some("presence")),
-            msg(2, "@vibe", "Leandro's ＠claude started listening.", Some("presence")),
-            msg(3, "@vibe", "Leandro's ＠claude stopped listening.", Some("presence")),
-            msg(4, "@vibe", "Leandro's @claude started listening.", None),
+            msg(1, "chat", "Leandro's ＠claude started listening.", Some("presence")),
+            msg(2, "chat", "Leandro's ＠claude started listening.", Some("presence")),
+            msg(3, "chat", "Leandro's ＠claude stopped listening.", Some("presence")),
+            msg(4, "chat", "Leandro's @claude started listening.", None),
         ];
         assert!(list[..3].iter().all(is_presence));
         // the tag decides, not the text
@@ -272,7 +272,7 @@ mod tests {
     }
 
     fn on(id: i64) -> Message {
-        msg(id, "@vibe", "Thales's ＠claude started listening.", Some("presence"))
+        msg(id, "chat", "Thales's ＠claude started listening.", Some("presence"))
     }
 
     #[test]
@@ -290,7 +290,7 @@ mod tests {
         // a message between them breaks the run: 2 + 3
         assert_eq!(runs_of(&[on(1), on(2), talk(3), on(4), on(5), on(6), talk(7)]), vec![(3, 3)]);
         // a hidden notice doesn't (it folds under the row above it)
-        assert_eq!(runs_of(&[on(1), msg(2, "@vibe", "x", Some("notice")), on(3), on(4)]), vec![(0, 3)]);
+        assert_eq!(runs_of(&[on(1), msg(2, "chat", "x", Some("notice")), on(3), on(4)]), vec![(0, 3)]);
         // nor across a day
         let refs: Vec<Message> = (1..=6).map(on).collect();
         let refs: Vec<&Message> = refs.iter().collect();
@@ -303,18 +303,18 @@ mod tests {
         let same: Vec<Message> = (1..=30).map(on).collect();
         let same: Vec<&Message> = same.iter().collect();
         assert_eq!(presence_run_text(&same, false), "Thales's ＠claude started listening 30 times");
-        let pt: Vec<Message> = (1..=3).map(|i| msg(i, "@vibe", "＠claude de Thales começou a ouvir.", Some("presence"))).collect();
+        let pt: Vec<Message> = (1..=3).map(|i| msg(i, "chat", "＠claude de Thales começou a ouvir.", Some("presence"))).collect();
         let pt: Vec<&Message> = pt.iter().collect();
         assert_eq!(presence_run_text(&pt, true), "＠claude de Thales começou a ouvir 3 vezes");
         // mixed: how many, in the lines' language
-        let mixed = [on(1), msg(2, "@vibe", "Thales's ＠claude stopped listening.", Some("presence")), msg(3, "@vibe", "Ana joined the room.", Some("presence"))];
+        let mixed = [on(1), msg(2, "chat", "Thales's ＠claude stopped listening.", Some("presence")), msg(3, "chat", "Ana joined the room.", Some("presence"))];
         let mixed: Vec<&Message> = mixed.iter().collect();
         assert_eq!(presence_run_text(&mixed, false), "3 presence updates");
-        let mixed_pt = [msg(1, "@vibe", "Ana entrou na sala.", Some("presence")), msg(2, "@vibe", "＠claude de Ana parou de ouvir.", Some("presence")), msg(3, "@vibe", "Ana entrou na sala.", Some("presence"))];
+        let mixed_pt = [msg(1, "chat", "Ana entrou na sala.", Some("presence")), msg(2, "chat", "＠claude de Ana parou de ouvir.", Some("presence")), msg(3, "chat", "Ana entrou na sala.", Some("presence"))];
         let mixed_pt: Vec<&Message> = mixed_pt.iter().collect();
         assert_eq!(presence_run_text(&mixed_pt, true), "3 avisos de presença");
         // a text it doesn't know: the app's language
-        let odd = [msg(1, "@vibe", "?", Some("presence")), msg(2, "@vibe", "!", Some("presence")), msg(3, "@vibe", "?", Some("presence"))];
+        let odd = [msg(1, "chat", "?", Some("presence")), msg(2, "chat", "!", Some("presence")), msg(3, "chat", "?", Some("presence"))];
         let odd: Vec<&Message> = odd.iter().collect();
         assert_eq!(presence_run_text(&odd, false), "3 avisos de presença");
         assert_eq!(presence_run_text(&odd, true), "3 presence updates");
@@ -328,11 +328,11 @@ mod tests {
         let mut deploy2 = deploy.clone();
         deploy2.id = 7;
         let list = [
-            msg(1, "@vibe", "Ana entrou", Some("notice")),
-            msg(2, "@vibe", "⏰ **daily** Bom dia\n\nO que tem hoje", Some("reminder")),
-            msg(3, "@vibe", "⏰ **daily** Bom dia\n\nOutro dia", Some("reminder")),
-            msg(4, "@vibe", "⏰ **weekly** Semana", Some("reminder")),
-            msg(5, "@vibe", "↩ Reabri a thread", None),
+            msg(1, "chat", "Ana entrou", Some("notice")),
+            msg(2, "chat", "⏰ **daily** Bom dia\n\nO que tem hoje", Some("reminder")),
+            msg(3, "chat", "⏰ **daily** Bom dia\n\nOutro dia", Some("reminder")),
+            msg(4, "chat", "⏰ **weekly** Semana", Some("reminder")),
+            msg(5, "chat", "↩ Reabri a thread", None),
             deploy,
             deploy2,
             msg(8, "Ana <ana@x.test>", "oi", None),
