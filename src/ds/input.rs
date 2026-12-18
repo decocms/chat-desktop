@@ -165,9 +165,14 @@ impl<'t> Input<'t> {
 
 /// The web's Label (`text-sm leading-none font-medium`) with the field's `gap-2` (8) under it.
 pub fn label(ui: &mut Ui, text: &str) {
+    label_gap(ui, text, 8.0);
+}
+
+/// The same with `gap` under it.
+pub fn label_gap(ui: &mut Ui, text: &str, gap: f32) {
     let c = colors(ui.ctx());
     let g = ui.painter().layout_no_wrap(text.to_owned(), font(text::SM.size, weight::MEDIUM), c.foreground);
     let (r, _) = ui.allocate_exact_size(vec2(g.size().x, text::SM.size), egui::Sense::hover());
     ui.painter().galley(egui::pos2(r.left(), r.center().y - g.size().y / 2.0), g, c.foreground);
-    ui.add_space(8.0);
+    ui.add_space(gap);
 }

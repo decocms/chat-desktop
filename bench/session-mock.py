@@ -94,6 +94,10 @@ mode broadcast: the person's token is good: Ana got two broadcasts ("Comunicados
               thread in her DM with its sender, with one task she owns and no thread owner: Bia's (Feito, due in two
               days) is open, with its `c` wait in /api/me and /api/inbox; Caio's (Ciente, no due day) is done. For
               scripts/screenshots.sh `broadcast*`.
+mode midia  : the person's token is good: room.get of r-texto answers rich text (an agent's and a person's, read by Bia and
+              Caio's Claude), of r-imagens pictures of three shapes and files (GET .../files/<id> serves them), of
+              r-tabela and r-numeros the cards `table` and `area` of bench/cards.stored.json, for scripts/screenshots.sh
+              `rich-text`, `receipts`, `media`, `card-*`.
 
 Usage (bench/session-expiry.sh runs it): python3 -I bench/session-mock.py <port-file> <log-file> <mode>
 """
@@ -333,6 +337,8 @@ class H(BaseHTTPRequestHandler):
                 result = boards_room((call.get("params") or {}).get("room", ""))
             elif method == "room.get" and mode == "files":
                 result = files_room((call.get("params") or {}).get("room", ""))
+            elif method == "room.get" and mode == "midia":
+                result = midia_room((call.get("params") or {}).get("room", ""))
             elif method == "room.get" and mode == "asks":
                 result = asks_room((call.get("params") or {}).get("room", ""))
             elif method == "room.get" and mode in ("app-share", "app-share-public"):
@@ -425,6 +431,17 @@ class H(BaseHTTPRequestHandler):
             return
         if mode == "forward" and self.path.startswith("/api/search"):
             return self.send(200, forward_search(self.path))
+        if mode == "midia" and self.path.startswith("/api/books/") and "/files/" in self.path:
+            size = {"f-larga": (960, 540), "f-alta": (300, 600), "f-pequena": (120, 80)}.get(self.path.rsplit("/", 1)[-1])
+            raw, ctype = (png(*size), "image/png") if size else (b"nota de teste", "text/plain")
+            self.send_response(200)
+            self.send_header("content-type", ctype)
+            self.send_header("content-length", str(len(raw)))
+            self.send_header("connection", "close")
+            self.end_headers()
+            self.wfile.write(raw)
+            self.close_connection = True
+            return
         if mode in ("quote", "linhas", "forward", "files") and self.path.startswith("/api/books/") and "/files/" in self.path:
             fid = self.path.rsplit("/", 1)[-1].split("?")[0]
             if mode == "forward" and fid == FORWARD_FAIL:
@@ -732,6 +749,47 @@ def foryou_room(room):
     msgs.append({"id": 51, "thread": "main", "author": bia, "ts": now - 5 * 60000, "text": "Bom dia, gente!"})
     return {"t": "state", "me": ana, "book": {"title": "Produto", "owner": ana}, "messages": msgs, "epics": epics,
             "members": [ana, bia, caio, duda], "names": NAMES, "online": [ana], "doc": ""}
+
+
+RICH_TEXT = """Rodei `cargo test` e anotei o que falta:
+
+- primeira etapa
+- segunda etapa
+  - um passo dentro dela
+  - outro passo
+- terceira etapa
+
+- [ ] revisar o texto
+- [x] medir as colunas
+
+| Etapa | Dias | Nota |
+|---|---:|---|
+| Desenho | 2 | pronto |
+| Código | 12 | em andamento |"""
+
+
+def midia_room(room):
+    """A room for each group of pictures: rich text and receipts, images and files, a card's form and table, numbers."""
+    now = int(time.time() * 1000)
+    ana, bia, caio = "ana@example.test", "bia@example.test", "caio@example.test"
+    at = lambda i: {"id": i, "thread": "main", "ts": now - (9 - i) * 60000}
+    agent = {"author": ana, "kind": "agent", "agent_name": "claude", "agent_kind": "claude"}
+    receipts = []
+    if room == "r-texto":
+        said = [{**at(1), **agent, "text": RICH_TEXT}, {**at(2), "author": bia, "text": "```\nbun run check\n```\nCom o `--watch` fica igual?"},
+                {**at(3), "author": ana, "text": "Fica. @todos, podem testar."}]
+        receipts = [{"email": bia, "who": "", "person": True, "read": 3, "delivered": 3, "at": now}, {"email": caio, "who": "claude", "read": 3, "delivered": 3, "at": now}]
+    elif room == "r-imagens":
+        f = lambda fid, name, kind="image/png": {"id": fid, "name": name, "type": kind, "size": 48_000}
+        said = [{**at(1), "author": bia, "text": "Uma larga", "files": [f("f-larga", "larga.png")]},
+                {**at(2), "author": ana, "text": "Uma alta e uma pequena", "files": [f("f-alta", "alta.png"), f("f-pequena", "pequena.png")]},
+                {**at(3), "author": bia, "text": "E um arquivo", "files": [f("f-nota", "relatorio-de-teste.pdf", "application/pdf")]}]
+    else:
+        cards = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "cards.stored.json")))
+        card = cards["table" if room == "r-tabela" else "area"]
+        said = [{**at(1), **agent, "text": "O cartão de teste:", "card": json.dumps(card)}]
+    return {"t": "state", "me": ana, "book": {"title": "Sala de teste", "owner": ana}, "messages": said, "epics": [],
+            "members": [ana, bia, caio], "names": NAMES, "online": [ana], "receipts": receipts, "doc": ""}
 
 
 QUOTE_MD = "# Login por WhatsApp\n\nO código chega por WhatsApp e vale 10 minutos.\n\n- envio: pronto\n- leitura: pronta\n- login: falta\n"

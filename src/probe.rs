@@ -129,6 +129,7 @@ fn script_steps(spec: &str) -> Vec<Step> {
                 "rclick" => vec![Step::Hover(name(v)), Step::Secondary],
                 "key" => steps(key(Key::from_name(v).unwrap_or(Key::Escape), Modifiers::NONE)),
                 "cmd" => steps(key(Key::from_name(v).unwrap_or(Key::Escape), command_mods())),
+                "cmd-alt" => steps(key(Key::from_name(v).unwrap_or(Key::Escape), command_mods() | Modifiers::ALT)),
                 "text" => text(v),
                 // what a dead key or an input method hands over (´ then e): the accent shown, then the letter
                 "ime" => vec![
@@ -256,7 +257,7 @@ impl Probe {
             ),
             "search_palette" => Some([cmd(Key::K), wait(3), text("paridade"), wait(150), enter(), wait(4)].concat()),
             "room_search" => Some([tap("room_search"), text("aquecendo"), wait(4)].concat()),
-            // `DECO_PROBE_STEPS=tap:<hit>,shift-tap:<hit>,hover:<hit>,rclick:<hit>,key:<J|K|E|…>,cmd:<K|1|…> (⌘, Ctrl elsewhere),text:<s>,ime:<s>,wait:<frames>`: a state to look
+            // `DECO_PROBE_STEPS=tap:<hit>,shift-tap:<hit>,hover:<hit>,rclick:<hit>,key:<J|K|E|…>,cmd:<K|1|…> (⌘, Ctrl elsewhere),cmd-alt:<B|…> (⌥⌘),text:<s>,ime:<s>,wait:<frames>`: a state to look
             // at (with DECO_SCREENSHOT: its picture), as the web's side of the same screen
             "steps" | "write_steps" => Some(script_steps(&std::env::var("DECO_PROBE_STEPS").unwrap_or_default())),
             // the cube opens the Inbox room (smart_inbox.rs) once the server names it: the steps after it wait for its tabs

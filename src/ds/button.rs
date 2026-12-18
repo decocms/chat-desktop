@@ -407,7 +407,7 @@ impl Button {
             return resp;
         }
         let (c, dark) = (colors(&ctx), is_dark(&ctx));
-        let hovered = enabled && !self.passive && (resp.hovered() || resp.has_focus() && self.variant == Variant::Menu) || matches!(self.pin, Some(Pin::Hover | Pin::Pressed));
+        let hovered = enabled && !self.passive && (resp.hovered() && !super::tooltip::quieted(&ctx, rect) || resp.has_focus() && self.variant == Variant::Menu) || matches!(self.pin, Some(Pin::Hover | Pin::Pressed));
         let reduce = reduce_motion();
         let t = if self.pin.is_some() { if hovered { 1.0 } else { 0.0 } } else {
             ctx.animate_bool_with_time_and_easing(resp.id.with("ds_hover"), hovered, if reduce { 0.0 } else { COLOR_SECS }, ease_out_cubic)

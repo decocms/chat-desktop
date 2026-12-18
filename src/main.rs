@@ -933,6 +933,11 @@ struct App {
     to_bottom: bool,
     /// A room was just opened: the composer takes the keyboard once it is drawn, so you can type right away.
     focus_composer: bool,
+    /// The panel was shut from the keyboard (Enter on its ✕): the focus goes to the top bar's ◫, else to the composer
+    /// (web #1442).
+    focus_after_close: bool,
+    /// The card of panes shows beside the chat while the panel is closed (`card_fits`): the top bar has no ◫ then.
+    card_beside: bool,
     /// The message list ended last frame at its newest line: a line that comes in keeps it there.
     msg_at_bottom: bool,
     /// Horizontal travel of the current trackpad scroll gesture (NaN once it turned vertical).
@@ -1278,6 +1283,8 @@ impl App {
             brief: Default::default(),
             to_bottom: true,
             focus_composer: cache_on(), // as the web: the caret is in the composer of the room it opens on (not in a scripted run)
+            focus_after_close: false,
+            card_beside: false,
             msg_at_bottom: true,
             swipe: Default::default(),
             doc_w: saved_doc_w.unwrap_or(0.0),
@@ -2650,12 +2657,14 @@ pub(crate) fn install_fonts(ctx: &egui::Context) {
     if let Some(bytes) = symbols.iter().find_map(|f| std::fs::read(f).ok()) {
         fonts.font_data.insert("symbols".into(), Arc::new(FontData::from_owned(bytes)));
         fonts.families.get_mut(&FontFamily::Proportional).unwrap().push("symbols".into());
+        // in code too, after CommitMono (as a browser falls back): egui's own ☐ ☑ are nearly twice as wide
+        fonts.families.get_mut(&FontFamily::Monospace).unwrap().insert(0, "symbols".into());
     }
     // Every emoji (egui's NotoEmoji is an old subset: 🦸 was a box): the full Noto Emoji, monochrome, OFL.
     fonts.font_data.insert("noto-emoji".into(), Arc::new(FontData::from_static(include_bytes!("../assets/NotoEmoji.ttf"))));
     fonts.families.get_mut(&FontFamily::Proportional).unwrap().push("noto-emoji".into());
     // Code: CommitMono, the web's font-mono (Latin, Greek, Cyrillic, arrows and box drawing: assets/CommitMono.md);
-    // egui's Hack draws what it lacks. Also the last resort for the marks it has (▣) where the system has no symbols font.
+    // the system's symbols, then egui's Hack, draw what it lacks. Also the last resort for the marks it has (▣) where the system has no symbols font.
     fonts.font_data.insert("commit-mono".into(), Arc::new(FontData::from_static(include_bytes!("../assets/CommitMono-Regular.ttf"))));
     fonts.families.get_mut(&FontFamily::Monospace).unwrap().insert(0, "commit-mono".into());
     fonts.families.get_mut(&FontFamily::Proportional).unwrap().push("commit-mono".into());
@@ -3195,10 +3204,16 @@ const SIDE_CARD_W: f32 = SIDE_CARD + SIDE_CARD_MARGIN;
 const SIDE_CARD: f32 = 240.0;
 const SIDE_CARD_MARGIN: f32 = 24.0;
 
-/// The top bar's one panel button (layout-right, the bar's 32 px ghost IconButton): opens or closes the side panel;
-/// its tooltip names the keys (⌥⌘B, Ctrl+Alt+B).
-fn panel_toggle(ui: &mut egui::Ui, open: bool, p: &Palette) -> egui::Response {
-    let label = i18n::tr(if open { "Fechar painel" } else { "Abrir painel" });
+/// Whether the card of panes fits beside a chat `w` wide (`CHAT_MIN` of chat left). Where it does, the card opens the
+/// panel and the top bar has no ◫ (web #1442: ◫ only in a narrow room, or beside a call, which the desktop has not).
+fn card_fits(w: f32) -> bool {
+    w >= CHAT_MIN + SIDE_CARD_W
+}
+
+/// The top bar's panel button (layout-right, the bar's 32 px ghost IconButton): opens the side panel where the card
+/// can't (a narrow room); its tooltip names the keys (⌥⌘B, Ctrl+Alt+B). The open panel shuts with its header's ✕.
+fn panel_toggle(ui: &mut egui::Ui, p: &Palette) -> egui::Response {
+    let label = i18n::tr("Abrir painel");
     let keys: [&str; 3] = if cfg!(target_os = "macos") { ["⌥", "⌘", "B"] } else { ["Ctrl", "Alt", "B"] };
     ui.add(
         ds::button::Button::icon(Icon::LayoutRight, label)
@@ -4750,6 +4765,7 @@ impl App {
         // The room's top bar ends at the column's left border (Rafael, Dec 2026: the panel is a full-height column)
         let left = egui::Rect::from_min_max(area.min, pos2(area.max.x - col_w, area.max.y));
         let mut rest = left;
+        self.card_beside = !file_full && !app_full && self.room_in_view() && self.room_id.is_some() && card_fits(area.width());
         if !file_full && !app_full && left.width() > 1.0 {
             let mut bar_ui = ui.new_child(egui::UiBuilder::new().id_salt("room_bar").max_rect(left));
             self.top_bar(&mut bar_ui, &p);
@@ -6603,7 +6619,7 @@ impl App {
     /// makes the chips that pane, then Equipe. Returns the chat's rect;
     /// when the chat would get narrower than `CHAT_MIN` the card folds into the top bar's panel button.
     fn side_card(&mut self, ui: &mut egui::Ui, rest: egui::Rect, p: &Palette) -> egui::Rect {
-        if rest.width() < CHAT_MIN + SIDE_CARD_W {
+        if !card_fits(rest.width()) {
             return rest;
         }
         let items = Pane::available(self.pane_set());
@@ -6732,12 +6748,30 @@ impl App {
         self.hits.insert("column_header".into(), head);
         // web: `pr-3 pl-2`, `gap-1` between its parts
         let inner = egui::Rect::from_min_max(pos2(head.left() + 8.0, head.top()), pos2(head.right() - 12.0, head.bottom()));
-        // the right side first: ◫, then ⤢ (only for the doc; a file and an app have their own)
+        // the right side first: ✕, then ⤢ (only for the doc; a file and an app have their own)
         let mut right = ui.new_child(egui::UiBuilder::new().id_salt("column_right").max_rect(inner).layout(Layout::right_to_left(Align::Center)));
         right.spacing_mut().item_spacing.x = 4.0;
-        let toggle = panel_toggle(&mut right, true, p);
-        self.hits.insert("doc_toggle".into(), toggle.rect);
-        if toggle.clicked() {
+        // ✕ "Fechar painel" (web SidePanelHeader `data-side-panel-close`, #1442): the panel shuts and the card comes
+        // back. A mouse click moves no focus, and the bar under the pointer takes no hover until it moves (no tooltip
+        // left open where ✕ was); Enter on it gives the focus to the bar's ◫, else to the composer.
+        let close = right.add(
+            ds::button::Button::icon(Icon::X, i18n::tr("Fechar painel"))
+                .size(ds::button::Size::Icon)
+                .glyph(16.0)
+                .tooltip_side(Side::Bottom, 0.0)
+                .color(p.muted_fg)
+                .hover(p.accent, p.foreground),
+        );
+        self.hits.insert("side_panel_close".into(), close.rect);
+        self.hits.insert("doc_toggle".into(), close.rect);
+        if close.clicked() {
+            if close.has_focus() && ui.input(|i| i.key_pressed(Key::Enter) || i.key_pressed(Key::Space)) {
+                self.focus_after_close = true;
+            } else {
+                close.surrender_focus();
+                let bar = egui::Rect::from_x_y_ranges(ui.ctx().content_rect().x_range(), head.y_range());
+                ds::tooltip::quiet(ui.ctx(), bar);
+            }
             self.toggle_panel();
         }
         // ⤢: the doc's expand, a file's or an app's full screen (the one expand: their own bars have none)
@@ -6943,15 +6977,22 @@ impl App {
                 let after_title = epic.as_ref().map_or(0.0, |e| 4.0 + status_pill_w(ui, e, compact) + 4.0 + 28.0) + if renamable { PENCIL_W } else { 0.0 } + if room_search { 8.0 + self.convo_search_w(ui.ctx()) } else { 0.0 };
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    // The room side panel: while it is closed, ◫ at the bar's end opens it; while it is open, ◫, the
+                    // The room side panel: while it is closed, ◫ at the bar's end opens it; while it is open, ✕, the
                     // chips and + are in the column's own header (column_header), and this bar ends at its border.
                     // the official chat channel has no doc and no panes to open (only a file, an app or search)
-                    if self.panel_state() == PanelState::Closed && !channel {
-                        let toggle = panel_toggle(ui, false, p);
+                    // Where the card shows beside the chat, it opens the panel and the bar has no ◫ (web #1442).
+                    if self.panel_state() == PanelState::Closed && !channel && !self.card_beside {
+                        let toggle = panel_toggle(ui, p);
                         self.hits.insert("doc_toggle".into(), toggle.rect);
+                        if std::mem::take(&mut self.focus_after_close) {
+                            toggle.request_focus();
+                        }
                         if toggle.clicked() {
                             self.toggle_panel();
                         }
+                    }
+                    if std::mem::take(&mut self.focus_after_close) {
+                        self.focus_composer = true;
                     }
                     // the room's call: "Iniciar chamada", the green phone before it (CallControls)
                     let peer_name = peer.as_ref().map(|_| room_title.split_whitespace().next().unwrap_or("").to_string());
@@ -8398,8 +8439,10 @@ impl App {
                             if let Some(r) = out.answer_rect {
                                 self.hits.insert("card_answer".into(), r); // the newest card's first button
                             }
-                            if let Some(r) = out.set_rect {
-                                self.hits.insert("card_set".into(), r);
+                            for (hit, r) in [("card_set", out.set_rect), ("card_select", out.select_rect), ("card_full_table", out.full_rect)] {
+                                if let Some(r) = r {
+                                    self.hits.insert(hit.into(), r);
+                                }
                             }
                             if let Some(v) = out.answer {
                                 self.card_answer(m, &v);
