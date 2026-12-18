@@ -480,7 +480,7 @@ In this repo:
   more than one, else 1 when the conversation is unread for you, its tooltip saying both ("2 itens · Não lida pra
   você"); Bia, Dec 2026: the web still draws two, data-inbox-count by the time and StateBadge on the preview line —
   a deliberate difference until decocms/chat follows), ⋯ Mais ações with "Resolver todos os pedidos (n)", the item open on the right with
-  "Abrir na sala" (open_room + its thread) and ✓ Ciente, the Undo toast; a click opens a card on the right, a double
+  "Abrir na sala" (open_room + its thread, at the card's message) and ✓ Ciente, the Undo toast; a click opens a card on the right, a double
   click or Enter goes to its room; j/k move, e resolves. Without a person session: the rooms with news and "Entrar
   para ver sua Inbox"), Nova sala (`/api/books/start`) and Nova mensagem (`/api/friends`)
   dialogs, the right pane's Equipe / Arquivos and the file viewer (`get_file`), images under messages.
@@ -831,7 +831,7 @@ In this repo:
   the state a room opens with and lines older than 2 min are baselines, not news. Banners: UNUserNotificationCenter
   (`src/mac.rs`; crate objc2-user-notifications, needs the .app's bundle id: `cargo run` chimes instead), permission asked
   on the first banner, a newer banner of the same room+thread replaces the older; a click brings the app forward on that
-  room and thread. Preferences in Configurações → Este aparelho (Banners / Som / Número no Dock) and per room on the rail's
+  room and thread, at the message the newest banner told (jump.rs; a `u` wait's `msg`, the `alert`'s `msg`). Preferences in Configurações → Este aparelho (Banners / Som / Número no Dock) and per room on the rail's
   right click (Silenciar notificações: no banner, no sound; its waits still count), in eframe storage `notify`. Runs in
   `App::logic`, which eframe also calls while the window is minimized or covered (no `ui` pass then). Off in scripted runs.
 - `src/tray.rs`: the menu bar icon; this app IS the deco.chat app (`.github/workflows/release.yml` builds it into

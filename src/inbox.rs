@@ -1111,7 +1111,7 @@ fn thread_card(item: InboxThread, waits: Vec<Wait>, who: &Who) -> Card {
         about: String::new(),
         ts: item.ts,
         choices: claude.as_ref().filter(|w| w.r#ref.starts_with('a')).and_then(|w| choices_of(w.about.as_deref())),
-        message_id: wait.as_ref().and_then(|w| message_id(&w.r#ref)),
+        message_id: wait.as_ref().and_then(|w| message_id(&w.r#ref).or(w.msg)),
         wait,
         mention: None,
         task: None,
@@ -1923,6 +1923,7 @@ pub fn demo(now: f64) -> InboxResult {
         text: text.into(),
         ts: (now - ago * min) as i64,
         about: None,
+        msg: None,
     };
     let me = "ana@example.test";
     let mut claude = w("r1", "Lançamento", "a41", "be7c4b3e", Some("Paridade do desktop"), me, Some("Ana"), "⏸ Seu Claude pede permissão: rodar `cargo test` no repositório?", 12.0);

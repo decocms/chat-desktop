@@ -1639,8 +1639,16 @@ impl App {
 
     /// "Abrir na sala": the item's room, at its thread (the home closes as you leave, web homeInboxLeave).
     pub(crate) fn open_card(&mut self, c: &inbox::Card) {
+        if self.elsewhere {
+            let c = c.clone();
+            return self.later.push(Box::new(move |a| a.open_card(&c)));
+        }
         let (room, thread) = c.target();
         self.open_room_at(&room, &thread);
+        // at its message (an ask, or the mention that made it unread), found, centred and lit (jump.rs)
+        if let Some(m) = c.message_id {
+            self.jump_to(m, Some(thread).filter(|t| t != "main"));
+        }
     }
 
     /// Once a frame, also minimized (App::logic): the live worker reads the Inbox while the home is open; what ✓'s
