@@ -1,6 +1,6 @@
 [package]
 name = "deco-chat-desktop"
-version = "1.11.146"
+version = "1.11.150"
 license = "MIT"
 edition = "2024"
 
@@ -13,6 +13,8 @@ chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 dirs = "7.0.0"
 # Ids and the login's PKCE verifier/state (main.rs random_bytes); already in the tree (reqwest/tungstenite).
 getrandom = "0.4.3"
+# NFD for the @ list's accent folding (composer.rs `loose`), as the web's normalize("NFD"); already in the tree (idna).
+icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
 # unix: dup2 of stderr into the app's log file (main.rs log_to_file); already in the tree.
 eframe = { version = "0.36.2", default-features = false, features = ["glow", "default_fonts", "persistence", "accesskit"] }
 egui = "0.36.2"
