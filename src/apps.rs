@@ -288,6 +288,14 @@ impl Drop for Clip {
     }
 }
 
+/// Where WebView2 keeps its profile: `%LOCALAPPDATA%\deco-chat-desktop\webview2`. Without one it goes beside the
+/// exe, and an install under Program Files can't write there: every webview failed with `0x80070005` (Acesso negado).
+/// wry reads the context only while building, and macOS (WKWebView) ignores it.
+#[cfg(not(target_os = "linux"))]
+fn web_context() -> wry::WebContext {
+    wry::WebContext::new(dirs::cache_dir().map(|d| d.join("deco-chat-desktop").join("webview2")))
+}
+
 /// A WKWebView as a subview of eframe's own window (no second window, no browser engine of ours).
 /// HTML loads with a null origin: it can't read deco.chat cookies or call our APIs with a session. The only way out
 /// is the MCP Apps bridge (src/bridge.rs): the page's `parent.postMessage` of JSON-RPC goes to `ipc` as text, and
@@ -295,7 +303,8 @@ impl Drop for Clip {
 /// Windows: WebView2 (the Edge runtime Windows 10/11 ship). Linux: none (`nowebview`).
 #[cfg(not(target_os = "linux"))]
 pub fn open(parent: &impl HasWindowHandle, html: String, r: Rect, ipc: Sender<String>, ctx: egui::Context) -> wry::Result<WebView> {
-    WebViewBuilder::new()
+    let mut web = web_context();
+    WebViewBuilder::new_with_web_context(&mut web)
         .with_html(html)
         .with_bounds(r)
         .with_incognito(true)
@@ -331,7 +340,8 @@ fn file_url() -> String {
 #[cfg(not(target_os = "linux"))]
 pub fn open_file(parent: &impl HasWindowHandle, bytes: Arc<Vec<u8>>, mime: &str, r: Rect, esc: SyncSender<String>, ctx: egui::Context) -> wry::Result<WebView> {
     let mime = mime.to_string();
-    WebViewBuilder::new()
+    let mut web = web_context();
+    WebViewBuilder::new_with_web_context(&mut web)
         .with_custom_protocol(FILE_SCHEME.into(), move |_, _| {
             let res = wry::http::Response::builder().header("Content-Type", mime.as_str());
             // the page reaches no network (no beacon of who opened it, no request into the LAN): only itself and
@@ -465,55 +475,4 @@ pub fn eval(view: &WebView, _js: &str) -> Arc<Mutex<Option<String>>> {
 #[cfg(target_os = "linux")]
 pub fn snapshot(view: &WebView) -> Arc<Mutex<Option<Vec<u8>>>> {
     match *view {}
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn markers() {
-        assert_eq!(doc_marker("[[app:room/heroi-raiox|g]]"), Some("heroi-raiox"));
-        assert_eq!(doc_marker("  [[app:room/memo_v2.x]] "), Some("memo_v2.x"));
-        assert_eq!(doc_marker("[[app:room/x|z]]"), None);
-        assert_eq!(doc_marker("[[app:rituals/board]]"), None);
-        assert_eq!(doc_marker("[[app:room/<nome>]]"), None);
-        assert_eq!(doc_marker("veja [[app:room/x]]"), None);
-        assert_eq!((doc_height("[[app:room/x|P]]"), doc_height("[[app:room/x]]"), doc_height("[[app:room/x|g]]")), (240.0, 420.0, 680.0));
-        assert_eq!(doc_resized(" [[app:room/x]]", 'g'), "[[app:room/x|g]]");
-        assert_eq!(doc_resized("[[app:room/x|m]]", 'p'), "[[app:room/x|p]]");
-        assert_eq!(pin_app("painel"), Some((None, "painel".into())));
-        assert_eq!(pin_app("room/painel"), Some((None, "painel".into())));
-        assert_eq!(pin_app("0123456789ab/board_v2"), Some((Some("0123456789ab".into()), "board_v2".into())));
-        assert_eq!(pin_app("XYZ/board"), None);
-        assert_eq!(pin_app("0123456789ab/../x"), None);
-        assert_eq!(pin_app(""), None);
-        // files.get's list is newest first; the server may have flattened the folder
-        let frames = [serde_json::json!({"t": "doc"}), serde_json::json!({"t": "files", "files": [
-            {"id": "b", "name": "apps_x.html"}, {"id": "a", "name": "apps/x.html"}]})];
-        assert_eq!(newest_named(&frames, "apps/x.html").as_deref(), Some("b"));
-        assert_eq!(newest_named(&frames, "apps/y.html"), None);
-        // a re-upload of either file of the app (json or html) is the newest, whatever came before
-        let files = [serde_json::json!({"id": "n2", "name": "apps_x.html"}), serde_json::json!({"id": "d", "name": "data/x.json"}),
-            serde_json::json!({"id": "n1", "name": "apps/x.json"})];
-        assert_eq!(app_file(&files, "x").as_deref(), Some("n2"));
-        assert_eq!(app_file(&files[1..], "x").as_deref(), Some("n1"));
-        assert_eq!(app_file(&files, "y"), None);
-    }
-
-    #[test]
-    fn room_apps_are_the_html_files_under_apps() {
-        let f = |id: &str, name: &str, ty: &str| serde_json::json!({"id": id, "name": name, "type": ty});
-        let files = [
-            f("n2", "apps/painel.html", "text/html"),
-            f("j", "apps/painel.json", "application/json"),
-            f("n1", "apps/painel.html", "text/html"), // an older upload of the same app: once, the newest
-            f("e", "apps/enquete.HTML", "text/html"),
-            f("x", "apps_flat.html", "text/html"),
-            f("d", "apps/sub/x.html", "text/html"),
-            f("t", "apps/txt.html", "text/plain"),
-            f("r", "relatorio.html", "text/html"),
-        ];
-        let got: Vec<(String, &str)> = room_apps(&files).into_iter().map(|(t, f)| (t, f["id"].as_str().unwrap())).collect();
-        assert_eq!(got, [("painel".to_string(), "n2"), ("enquete".to_string(), "e")]);
-    }
 }

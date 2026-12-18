@@ -117,7 +117,7 @@ impl App {
 
     /// The open room's call, when this person may use calls and the room has them.
     fn room_call(&self) -> Option<&RoomCall> {
-        let id = self.room_id.as_ref()?;
+        let id = self.room_id.as_ref().filter(|id| !crate::chat_channel::is_id(id))?;
         self.calls.allowed.then(|| self.calls.rooms.get(id)).flatten()
     }
 
@@ -141,6 +141,9 @@ impl App {
 
     /// Join `room`'s call. Built without the engine: the room in the browser.
     fn join_call(&self, room: &str, title: &str, thread: &str) {
+        if crate::chat_channel::is_id(room) {
+            return;
+        }
         let Some(h) = self.calls.hub.clone().filter(|_| call::NATIVE) else {
             if self.calls.demo.is_none() {
                 let _ = crate::open_url(&format!("{}/b/{room}", crate::jobs::origin()));
@@ -172,18 +175,6 @@ impl App {
         if b.clicked() {
             self.call_join();
         }
-    }
-
-    /// How wide call_controls draws (with its divider and gap): the top bar fits its buttons in what is left.
-    pub(crate) fn call_controls_w(&self, ui: &egui::Ui) -> f32 {
-        let v = self.calls.view();
-        let Some(c) = self.room_call() else { return 0.0 };
-        let n = people(c).len();
-        if n == 0 && !self.in_call_here(&v) {
-            return 0.0;
-        }
-        let w = if n == 0 { 18.0 } else { 10.0 + 14.0 + 4.0 + ui.painter().layout_no_wrap(n.to_string(), ds::body(ds::weight::MEDIUM), Color32::WHITE).size().x + 10.0 };
-        w + 4.0 + 9.0 + 4.0
     }
 
     /// CallControls (the view's control, before the pane tabs after a divider): with people in the call, the green

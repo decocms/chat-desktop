@@ -29,6 +29,8 @@ pub struct Probe {
     /// onto it again, wherever it is now (the list moves when the room is read once more after it loads, and a
     /// message posted just before the app opened comes in a beat later: the pointer was left where the row had been).
     hovered: Option<&'static str>,
+    /// A number sampled on each frame of the script (the chat column's width, `doc_toggle_resizes_once`).
+    pub seen: Vec<f32>,
 }
 
 /// A file the probe drops on the window, as winit would.
@@ -124,10 +126,18 @@ fn script_steps(spec: &str) -> Vec<Step> {
             let (k, v) = s.split_once(':').unwrap_or((s, ""));
             match k {
                 "tap" => vec![Step::Click(name(v))],
+                "shift-tap" => vec![Step::Mods(Modifiers::SHIFT), Step::Click(name(v)), Step::Mods(Modifiers::NONE)],
                 "hover" => vec![Step::Hover(name(v)), Step::Frame(vec![]), Step::Frame(vec![])],
                 "rclick" => vec![Step::Hover(name(v)), Step::Secondary],
                 "key" => steps(key(Key::from_name(v).unwrap_or(Key::Escape), Modifiers::NONE)),
+                "cmd" => steps(key(Key::from_name(v).unwrap_or(Key::Escape), command_mods())),
+                "cmd-alt" => steps(key(Key::from_name(v).unwrap_or(Key::Escape), command_mods() | Modifiers::ALT)),
                 "text" => text(v),
+                // what a dead key or an input method hands over (´ then e): the accent shown, then the letter
+                "ime" => vec![
+                    Step::Frame(vec![Event::Ime(egui::ImeEvent::Preedit { text: "´".into(), active_range_chars: None })]),
+                    Step::Frame(vec![Event::Ime(egui::ImeEvent::Commit(v.into()))]),
+                ],
                 "wait" => wait(v.parse().unwrap_or(3)),
                 _ => vec![],
             }
@@ -143,7 +153,7 @@ impl Probe {
 
     pub fn from_env() -> Option<Self> {
         let name = std::env::var("DECO_PROBE").ok()?;
-        Some(Self { name, frames: None, drop: None, waited: 0, left: 20, before: f32::NAN, sent: None, missing: None, want: None, pointer: Pos2::ZERO, hovered: None })
+        Some(Self { name, frames: None, drop: None, waited: 0, left: 20, before: f32::NAN, sent: None, missing: None, want: None, pointer: Pos2::ZERO, hovered: None, seen: Vec::new() })
     }
 
     pub fn started(&self) -> bool {
@@ -193,10 +203,9 @@ impl Probe {
             }),
             "epic_open_from_sidebar" => at("epic_row").map(click),
             "task_toggle" => at("task_check").map(click),
-            "thread_card_opens" => at("thread_card").map(click),
             "message_hover_toolbar" => at("message").map(|m| vec![vec![Event::PointerMoved(m)], vec![], vec![]]),
-            // the app checks wait for their targets in `flow` (None here keeps the probe waiting)
-            "write_app_post" | "app_pin_opens" => None,
+            // the app check waits for its target in `flow` (None here keeps the probe waiting)
+            "write_app_post" => None,
             // folders.rs: the first room alone on the rail dragged onto the middle of the first folder (joins it)
             "write_rail_folder" => at("rail_loose").zip(at("rail_folder")).map(|(a, b)| drag_to(a, b)),
             _ => Some(vec![]),
@@ -208,9 +217,22 @@ impl Probe {
         let flow: Option<Vec<Step>> = match self.name.as_str() {
             "composer_attach" => {
                 // DECO_PROBE_DROP=<path> drops another file (a .docx: the card of a type the app can't preview)
-                self.drop = Some(std::env::var_os("DECO_PROBE_DROP").map_or_else(|| concat!(env!("CARGO_MANIFEST_DIR"), "/assets/emoji/1f44d.png").into(), Into::into));
+                self.drop = Some(std::env::var_os("DECO_PROBE_DROP").map_or_else(|| concat!(env!("CARGO_MANIFEST_DIR"), "/assets/icon.png").into(), Into::into));
                 Some(wait(3))
             }
+            // the list settles first: a tap on the first frames lands where the card was before the list went to its end
+            "thread_card_opens" => Some([wait(60), tap("thread_card"), wait(3)].concat()),
+            // ✕ shuts the panel (`doc_toggle` while open), ⌥⌘B opens it again (web #1442: no ◫ where the card shows), each
+            // given time to settle: the chat's width is sampled on every frame
+            "doc_toggle_resizes_once" => Some([wait(10), tap("doc_toggle"), wait(60), steps(key(Key::B, command_mods() | Modifiers::ALT)), wait(60)].concat()),
+            // web #1455: in a narrow room the bar's ◫ opens the panel on its list (no menu), with no tabs even when it
+            // had some; Enter on ◫ puts the focus on the list's first item, Esc shuts it and gives the focus back to ◫
+            // (the run starts with the focus on ◫, as after a keyboard close); one dock width for the Doc and Equipe
+            "narrow_panel_list" => Some([wait(30), tap("side_panel_close"), wait(30), tap("doc_toggle"), wait(30)].concat()),
+            // web #1433: the Equipe tab's × with the mouse, then Enter on the Doc's (the last tab's) ×
+            "last_tab_keys" => Some([wait(90), tap("people_button_close"), wait(20), steps(key(Key::Enter, Modifiers::NONE)), wait(30)].concat()),
+            "narrow_panel_keys" => Some([wait(30), steps(key(Key::Enter, Modifiers::NONE)), wait(20), steps(key(Key::Escape, Modifiers::NONE)), wait(20)].concat()),
+            "dock_same_width" => Some([wait(30), tap("doc_button"), wait(40), tap("people_button"), wait(40)].concat()),
             "composer_emoji_picker" => Some([tap("emoji_button"), wait(3), tap("emoji_first"), wait(3)].concat()),
             // composer states for DECO_SCREENSHOT side by side with the web (no verdict: the picture is the check)
             "shot_composer_focus" => Some([wait(30), tap("composer"), wait(3)].concat()),
@@ -248,10 +270,11 @@ impl Probe {
             ),
             "search_palette" => Some([cmd(Key::K), wait(3), text("paridade"), wait(150), enter(), wait(4)].concat()),
             "room_search" => Some([tap("room_search"), text("aquecendo"), wait(4)].concat()),
-            // `DECO_PROBE_STEPS=tap:<hit>,hover:<hit>,rclick:<hit>,key:<J|K|E|…>,text:<s>,wait:<frames>`: a state to look
+            // `DECO_PROBE_STEPS=tap:<hit>,shift-tap:<hit>,hover:<hit>,rclick:<hit>,key:<J|K|E|…>,cmd:<K|1|…> (⌘, Ctrl elsewhere),cmd-alt:<B|…> (⌥⌘),text:<s>,ime:<s>,wait:<frames>`: a state to look
             // at (with DECO_SCREENSHOT: its picture), as the web's side of the same screen
             "steps" | "write_steps" => Some(script_steps(&std::env::var("DECO_PROBE_STEPS").unwrap_or_default())),
-            "home_view" => Some([tap("rail_home"), wait(4)].concat()),
+            // the cube opens the Inbox room (smart_inbox.rs) once the server names it: the steps after it wait for its tabs
+            "home_view" => Some([tap("rail_home"), vec![Step::Hover("smart_tabs")], wait(4)].concat()),
             // a message's files (bench: shots/files.ts's room): read beside, full screen, the system's app, Baixar, play
             "file_beside" => Some([tap("beside_card"), wait(4)].concat()),
             // beside, then its Expandir, then Esc: beside again
@@ -272,10 +295,10 @@ impl Probe {
             "audio_play" => Some([wait(60), tap("audio_play"), wait(60)].concat()),
             "app_card" => Some([tap("app_expand"), wait(10)].concat()),
             // the home is a place back and forward go through (history.rs): the room, the home, ⌘[ back to the room, ⌘] home again
-            "home_back" => Some([tap("rail_home"), wait(4), cmd(Key::OpenBracket), wait(4)].concat()),
+            "home_back" => Some([tap("rail_home"), vec![Step::Hover("smart_tabs")], wait(4), cmd(Key::OpenBracket), wait(4)].concat()),
             // the rail's ⊞ (a company email): the popover with the rooms open to your domain (company.rs)
             "company_open" => Some([tap("rail_company"), wait(30)].concat()),
-            "home_forward" => Some([tap("rail_home"), wait(4), cmd(Key::OpenBracket), wait(4), cmd(Key::CloseBracket), wait(4)].concat()),
+            "home_forward" => Some([tap("rail_home"), vec![Step::Hover("smart_tabs")], wait(4), cmd(Key::OpenBracket), wait(4), cmd(Key::CloseBracket), wait(4)].concat()),
             // the home open (DECO_HOME / DECO_INBOX_DEMO): ✓ Ciente on the open item, Desfazer, ✓ again, then the window
             // closes by itself (5 s); the verdict waits for the send
             // nothing opens by itself (the briefing shows): the probe opens the list's second row first (the first is "Você")
@@ -287,13 +310,12 @@ impl Probe {
             // a briefing button lights its row in the list while the pointer is on it
             "home_inbox_briefing" => Some([vec![Step::Hover("briefing_action_1")], wait(4)].concat()),
             "home_inbox_toast" => Some([tap("home_card_1"), wait(3), tap("home_ack"), wait(3)].concat()),
-            "home_inbox_counts" => Some(wait(5)),
             // an expired session (person.rs Expired): "Entrar de novo" over the composer runs the login (DECO_NO_BROWSER:
             // the test answers the loopback callback) and the room goes live again without a relaunch
             "session_relogin" => Some([tap("session_relogin"), wait(3)].concat()),
             "home_inbox_open" => Some([tap("home_card_2"), wait(3), tap("home_open"), wait(3)].concat()),
             "new_room_dialog" => Some([tap("rail_new"), wait(3), text("Sala criada pelo bench"), wait(1), enter(), wait(3)].concat()),
-            "new_dm_dialog" => Some([tap("rail_home"), wait(3), tap("new_dm"), wait(3), text("bia@example.test"), wait(3), tap("dm_person"), wait(3), text("oi"), tap("dm_send"), wait(3)].concat()),
+            "new_dm_dialog" => Some([tap("rail_home"), wait(3), tap("new_dm"), wait(3), text("nova@outra.test"), wait(3), tap("dm_person"), wait(3), text("oi"), tap("dm_send"), wait(3)].concat()),
             "people_panel" => Some([tap("people_button"), wait(4)].concat()),
             "people_copy_invite" => Some([tap("people_button"), wait(3), tap("target_copy"), wait(3)].concat()),
             // the rail's search button hovered: its tooltip (ds/tooltip.rs: right, 8, "Buscar (⌘K)")
@@ -315,8 +337,9 @@ impl Probe {
             // the room inbox's states, for screenshots (DECO_PROBE + DECO_SCREENSHOT): Fixados open, the search open,
             // a thread's status menu (with DECO_EPIC)
             "pins_open" => Some([tap("pins_toggle"), wait(2)].concat()),
-            // the chat's notice rows (notices.rs), the deploy's and the issues' opened by a click
-            "notices_open" => Some([tap("notice_deploy"), wait(3), tap("notice_issue"), wait(3)].concat()),
+            // the chat's small lines (notices.rs, system_line.rs): the issues open by a click, the system row's popover
+            "notices_open" => Some([tap("notice_issue"), wait(3)].concat()),
+            "system_open" => Some([tap("system_line"), wait(30)].concat()),
             "inbox_search_open" => Some([tap("room_search"), wait(2)].concat()),
             "status_menu" => Some([tap("status_pill"), wait(2)].concat()),
             // the DS dialog with its description (ds/dialog.rs), left open for the picture
@@ -334,7 +357,8 @@ impl Probe {
             // MCP Apps bridge (bridge.rs): once the room app shows the room (it pressed its post button), allow the
             // question; a pinned app's row in the sidebar opens it
             "write_app_post" => hits.contains_key("app_ready").then(|| [tap("app_allow"), wait(30)].concat()),
-            "app_pin_opens" => hits.contains_key("pin_app").then(|| [tap("pin_app"), wait(30)].concat()),
+            // Fixados sits behind the sidebar's pin button
+            "app_pin_opens" => Some([tap("pins_toggle"), wait(3), tap("pin_app"), wait(30)].concat()),
             // Apps: the top bar's button, then the room app's row once the list has it
             "apps_panel" => Some([tap("apps_button"), wait(3), tap("room_app"), wait(30)].concat()),
             "write_rail_folder" => script.clone().map(|s| [steps(s), wait(10)].concat()),

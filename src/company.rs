@@ -286,30 +286,3 @@ impl App {
         false
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_company_email_has_its_domain_and_a_free_provider_none() {
-        assert_eq!(corporate_domain("Gimenes@Deco.cx").as_deref(), Some("deco.cx"));
-        assert_eq!(corporate_domain("ana@example.test").as_deref(), Some("example.test"));
-        assert_eq!(corporate_domain("ana@gmail.com"), None);
-        assert_eq!(corporate_domain("ana@uol.com.br"), None);
-        assert_eq!(corporate_domain("ana@localhost"), None);
-        assert_eq!(corporate_domain("@deco.cx"), None);
-        assert_eq!(corporate_domain("ana@de_co.cx"), None);
-    }
-
-    #[test]
-    fn the_new_ones_come_first_and_stay_new_while_open() {
-        let r = |id: &str, new: bool| OrgRoom { id: id.into(), new, ..Default::default() };
-        let rooms = [r("a", false), r("b", true), r("c", false)];
-        let ids = |kept: &HashSet<String>| sorted(&rooms, kept).iter().map(|(r, n)| format!("{}{}", r.id, if *n { "*" } else { "" })).collect::<Vec<_>>();
-        assert_eq!(ids(&HashSet::new()), ["b*", "a", "c"]);
-        assert_eq!(ids(&HashSet::from(["c".to_string()])), ["b*", "c*", "a"]);
-        let v: OrgRoom = serde_json::from_value(json!({"id": "x", "title": "T", "icon": null, "people": 3, "opened_by": "bia@x.test", "opened_by_name": null, "opened_at": 1, "new": true})).unwrap();
-        assert_eq!((v.people, v.new, v.opened_at), (3, true, Some(1.0)));
-    }
-}

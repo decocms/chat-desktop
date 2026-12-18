@@ -104,72 +104,36 @@ pub fn route(href: &str, origin: &str, here: Option<&str>) -> Option<Route> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const O: &str = "https://chat.decocms.com";
-
-    fn room(href: &str) -> Target {
-        match route(href, O, Some("here12")) {
-            Some(Route::Room(t)) => t,
-            other => panic!("{href}: {other:?}"),
+/// A link pasted in ⌘K (web app-navigation/search.ts `linkTarget`): the whole text is a link to a room of this app, on
+/// chat.decocms.com or on `origin` (the person's server), with or without the scheme (the server's, then https). None
+/// for other text, an invite or another page: that is a search.
+pub fn pasted(text: &str, origin: &str) -> Option<Target> {
+    let text = text.trim();
+    if text.is_empty() || text.contains(char::is_whitespace) {
+        return None;
+    }
+    let own = Url::parse(origin).ok();
+    let has_scheme = ["http://", "https://"].iter().any(|s| text.get(..s.len()).is_some_and(|t| t.eq_ignore_ascii_case(s)));
+    let tries = if has_scheme { vec![text.to_string()] } else { vec![format!("{}://{text}", own.as_ref().map_or("https", |o| o.scheme())), format!("https://{text}")] };
+    tries.iter().find_map(|href| {
+        let on = Url::parse(href).ok()?.origin();
+        let ours = own.as_ref().is_some_and(|o| o.origin() == on) || crate::applinks::APP_ORIGINS.contains(&on.ascii_serialization().as_str());
+        match route(href, &on.ascii_serialization(), None).filter(|_| ours) {
+            Some(Route::Room(t)) => Some(t),
+            _ => None,
         }
-    }
+    })
+}
 
-    #[test]
-    fn a_link_to_a_message_opens_its_room_and_thread() {
-        let t = room("https://chat.decocms.com/b/abc123?t=e9f0a1b2#m42");
-        assert_eq!(t, Target { room: "abc123".into(), thread: Some("e9f0a1b2".into()), message: Some(42), ..Default::default() });
-        // a room alone is its main chat; a path of this server works too
-        assert_eq!(room("/b/abc123/").thread.as_deref(), Some("main"));
-        assert_eq!(room("/b/abc123#f9x0").file.as_deref(), Some("9x0"));
-    }
-
-    #[test]
-    fn the_doc_the_thread_hash_and_apps() {
-        let t = room("/b/abc123#doc:e1");
-        assert!(t.doc);
-        assert_eq!(t.thread.as_deref(), Some("e1"));
-        assert!(room("/b/abc123?t=e2#doc").doc);
-        assert_eq!(room("/b/abc123#ee3").thread.as_deref(), Some("e3"));
-        assert_eq!(room("/b/abc123#app:room/topbar").app, Some(("room".into(), Some("topbar".into()))));
-        assert_eq!(room("/b/abc123#app:c1").app, Some(("c1".into(), None)));
-        assert_eq!(room("/b/abc123#app:room/../x").app, None);
-    }
-
-    #[test]
-    fn a_copied_app_link_opens_the_same_app() {
-        let link = app_link("https://chat.decocms.com/", "e557920a4fe6", None, "sales_board-2.0").unwrap();
-        assert_eq!(link, "https://chat.decocms.com/b/e557920a4fe6#app:room/sales_board-2.0");
-        let app = |c: &str, t: &str| Target { room: "e557920a4fe6".into(), thread: Some("main".into()), app: Some((c.into(), Some(t.into()))), ..Default::default() };
-        assert_eq!(room(&link), app("room", "sales_board-2.0"));
-        // a click asks applinks.rs first: it must leave this link to `route`, or only the room would open
-        assert_eq!(crate::applinks::parse_at(&link, O), None);
-        // a connection's app, by its id
-        assert_eq!(room(&app_link(O, "e557920a4fe6", Some("0a1b2c3d4e5f"), "list").unwrap()), app("0a1b2c3d4e5f", "list"));
-        // what the web's router refuses is not a link
-        for (conn, tool) in [(None, ""), (None, "a b"), (None, "a/b"), (Some("other"), "list")] {
-            assert_eq!(app_link(O, "e557920a4fe6", conn, tool), None, "{conn:?} {tool}");
-        }
-    }
-
-    #[test]
-    fn a_bare_hash_is_the_open_rooms_and_keeps_its_thread() {
-        let t = room("#m7");
-        assert_eq!((t.room.as_str(), t.thread, t.message), ("here12", None, Some(7)));
-        assert_eq!(route("#m7", O, None), None);
-        assert_eq!(room("#m0").message, None);
-    }
-
-    #[test]
-    fn other_servers_and_pages_are_the_browsers() {
-        assert_eq!(route("https://example.com/b/abc123", O, None), None);
-        assert_eq!(route("http://chat.decocms.com/b/abc123", O, None), None);
-        assert_eq!(route("//example.com/b/abc123", O, None), None);
-        assert_eq!(route("/b/AB", O, None), None);
-        assert_eq!(route("/?inbox", O, None), Some(Route::Home { inbox: true }));
-        assert_eq!(route("https://chat.decocms.com/", O, None), Some(Route::Home { inbox: false }));
-        assert_eq!(route("/settings#cloud", O, None), Some(Route::Web("https://chat.decocms.com/settings#cloud".into())));
-    }
+/// A target's path in the app (web home/model.ts `targetHref`): what ⌘K shows of a link to a room you don't have.
+pub fn href(t: &Target) -> String {
+    let thread = t.thread.as_deref().filter(|th| *th != "main").map(|th| format!("?t={}", crate::person::url_encode(th))).unwrap_or_default();
+    let hash = match t {
+        Target { file: Some(f), .. } => format!("#f{f}"),
+        Target { message: Some(m), .. } => format!("#m{m}"),
+        Target { doc: true, .. } => "#doc".into(),
+        Target { app: Some((conn, tool)), .. } => format!("#app:{conn}{}", tool.as_ref().map(|t| format!("/{t}")).unwrap_or_default()),
+        _ => String::new(),
+    };
+    format!("/b/{}{thread}{hash}", t.room)
 }

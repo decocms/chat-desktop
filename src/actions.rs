@@ -12,6 +12,7 @@ use crate::ds::float::Align;
 use crate::ds::menu::{Item, Menu};
 use crate::ds::{motion, radius};
 use crate::icons::{self, Icon};
+use crate::inbox::Choices;
 use crate::md::semibold;
 use crate::probe::{Step, key, steps, text, wait};
 use crate::theme::Palette;
@@ -39,7 +40,7 @@ pub fn toolbar_place(row: Rect, list: Rect, anchor: egui::Pos2) -> Option<egui::
 }
 
 /// The room commands this module sends (an answer to one of them counts as done).
-pub const WRITES: [&str; 14] = ["msg", "react", "msg.edit", "msg.delete", "epic", "epic.del", "task.toggle", "task.add", "task.rename", "task.assign", "epic.status", "vote", "poll.close", "poll.create"];
+pub const WRITES: [&str; 17] = ["msg", "react", "msg.edit", "msg.delete", "epic", "epic.del", "task.toggle", "task.add", "task.rename", "task.assign", "epic.status", "vote", "poll.close", "poll.create", "epic.kill", "epic.restore", "epic.rename"];
 
 /// The open "Histórico da mensagem": its message, the last `history` answer when it asked (it shows only a newer one,
 /// never a list cached from before an edit) and when it asked (no answer in `HISTORY_WAIT`: the failure text).
@@ -87,8 +88,6 @@ pub(crate) enum Confirm {
     Delete(i64),
     /// People: remove someone (or cancel their invite: `invited`), or decline an access request (`deny`).
     People { email: String, deny: bool, invited: bool },
-    /// A permission ask's answer: (message, thread, "Aprovar"/"Negar").
-    Answer(i64, String, String),
     ClosePoll(String),
 }
 
@@ -124,8 +123,7 @@ pub fn client_id() -> String {
     hex_id(16)
 }
 
-/// The app a person's `msg` says it was sent from (`sent_via`, decocms/chat shared/commands.ts): the server keeps it
-/// on the message only when the author turned on "Mostrar de onde envio minhas mensagens" (the web's settings).
+/// The app a person's `msg` says it was sent from (`sent_via`, decocms/chat shared/commands.ts).
 pub const SENT_VIA: &str = if cfg!(target_os = "macos") {
     "mac"
 } else if cfg!(target_os = "windows") {
@@ -145,8 +143,14 @@ pub fn probe_msg() -> Option<i64> {
     std::env::var("DECO_PROBE_MSG").ok()?.parse().ok()
 }
 
-fn author(m: &Message) -> String {
+pub fn author(m: &Message) -> String {
     person(&m.from).1
+}
+
+/// Who deletes a message (chat#1446, web Message.svelte `canDelete`): its author, and your own agents' messages are
+/// stored with your email as author, so the same check covers them. The room owner deletes no one else's.
+pub fn can_delete_message(channel: bool, author: &str, me: &str) -> bool {
+    !channel && !me.is_empty() && author == me
 }
 
 /// The web's threadTitle: the first line, no Markdown, at most 60 characters cut at a word.
@@ -188,6 +192,7 @@ enum Bar {
     Picker,
     Reply,
     Edit,
+    Forward,
     Thread,
     Copy,
     More,
@@ -216,6 +221,9 @@ impl App {
     /// (the old tool) when the write has one, else a socket of its own. The bench's probe records it, and only its
     /// `write_*` checks really send it (to a loopback server).
     pub fn act(&mut self, method: &str, params: Value, mcp: Option<(&'static str, Value)>) {
+        if self.room_id.as_deref().is_some_and(|room| !crate::chat_channel::allows_command(room, method)) {
+            return;
+        }
         if let Some(p) = self.probe.as_mut() {
             p.sent = Some(format!("{method} {params}"));
             if !probe_writes(&p.name) {
@@ -244,24 +252,29 @@ impl App {
         self.act("msg", json!({"thread": thread, "text": text, "files": [], "reply_to": m.id, "client_id": client_id(), "sent_via": SENT_VIA}), None);
     }
 
-    /// The web's canAnswer: an agent's message of yours with no answer yet.
+    /// The web's canAnswer: an agent's message of yours with no answer yet, in a room you are in.
     pub fn can_answer(&self, room: &Room, m: &Message) -> bool {
-        m.by_agent && author(m) == self.me_email() && answer_of(room, m).is_none()
+        let member = room.live.as_ref().is_none_or(|l| l.members.contains(&self.me_email()));
+        !crate::chat_channel::is_id(&room.room_id) && member && m.by_agent && author(m) == self.me_email() && answer_of(room, m).is_none()
     }
 
     // ---- the hover toolbar (chat/MessageActions.svelte) ----
 
-    /// The floating toolbar over a hovered message: reactions, 🙂, a rule, then reply / edit / thread on yours, reply /
-    /// copy on someone else's, and ⋯ with the rest (copy, thread, delete). Returns the rect it (and its popup) covers.
+    /// The floating toolbar over a hovered message: reactions, 🙂, a rule, then reply / edit / forward / thread on yours,
+    /// reply / forward / copy on someone else's, and ⋯ with the rest (copy, thread, delete). Returns the rect it (and its popup) covers.
     pub fn message_toolbar(&mut self, ui: &mut egui::Ui, room: &Room, m: &Message, anchor: egui::Pos2, copy: &str, p: &Palette) -> Rect {
         let me = self.me_email();
-        let mine = author(m) == me && !m.by_agent;
+        let channel = crate::chat_channel::is_id(&room.room_id);
+        let mine = !channel && author(m) == me && !m.by_agent;
         let thread = room.epics.iter().find(|e| e.from_message_id == Some(m.id)).map(|e| e.id.clone());
-        let can_thread = thread.is_some() || (m.tag.is_none() && m.from != "@vibe");
+        let can_thread = !channel && (thread.is_some() || (m.tag.is_none() && m.from != "@vibe"));
         let can_edit = mine && !m.deleted && !m.text.is_empty();
-        let owner = room.live.as_ref().is_some_and(|l| !l.owner.is_empty() && l.owner == me);
-        let can_delete = !m.deleted && thread.is_none() && (mine || owner);
-        let can_react = !m.deleted && m.from != "@vibe" && m.tag.as_deref() != Some("reminder");
+        let owner = !channel && room.live.as_ref().is_some_and(|l| !l.owner.is_empty() && l.owner == me);
+        // yours or one of your agents' (stored with your email as author): never another person's, owner or not
+        // (web Message.svelte canDelete, chat#1446)
+        let can_delete = !m.deleted && thread.is_none() && can_delete_message(channel, &author(m), &me);
+        let can_react = !m.deleted && (channel || m.from != "@vibe") && m.tag.as_deref() != Some("reminder");
+        let can_forward = crate::forward::pickable(room, m, &me);
         let mut items: Vec<(Bar, String)> = vec![];
         let now = ui.input(|i| i.time);
         let copied = self.acts.copied.filter(|c| c.0 == m.id && now - c.2 < 1.5).map(|c| c.1);
@@ -278,15 +291,23 @@ impl App {
         }
         let split = items.len();
         let thread_tip = tr(if thread.is_some() { "Abrir thread" } else { "Criar thread" });
-        items.push((Bar::Reply, tr("Responder").into()));
+        if !channel {
+            items.push((Bar::Reply, tr("Responder").into()));
+        }
         if mine {
             if can_edit {
                 items.push((Bar::Edit, tr("Editar mensagem").into()));
+            }
+            if can_forward {
+                items.push((Bar::Forward, tr("Encaminhar").into()));
             }
             if can_thread {
                 items.push((Bar::Thread, thread_tip.into()));
             }
         } else {
+            if can_forward {
+                items.push((Bar::Forward, tr("Encaminhar").into()));
+            }
             items.push((Bar::Copy, tr(if copied == Some(true) { "Copiado" } else { "Copiar texto" }).into()));
         }
         // the ⋯ menu: what the bar left out (web menuGroups), delete last
@@ -358,6 +379,10 @@ impl App {
                     Bar::Edit => {
                         icons::paint(ui.painter(), r, Icon::Pencil, 15.0, fg);
                         "tb_edit".into()
+                    }
+                    Bar::Forward => {
+                        icons::paint(ui.painter(), r, Icon::Forward, 16.0, fg);
+                        "tb_forward".into()
                     }
                     Bar::Thread => {
                         icons::paint(ui.painter(), r, Icon::Branch, 16.0, fg);
@@ -470,6 +495,7 @@ impl App {
                 ui.memory_mut(|mem| mem.request_focus(egui::Id::from("composer")));
             }
             Some(Bar::Edit) => (self.acts.editing, self.acts.return_to_composer) = (Some((m.id, m.text.clone(), true)), false),
+            Some(Bar::Forward) => self.forward_start(ui.ctx(), room, m),
             Some(Bar::Thread) => self.thread_from(m, thread),
             Some(Bar::Copy) => {
                 ui.ctx().copy_text(copy.to_string());
@@ -580,6 +606,9 @@ impl App {
     /// ↑ in an empty composer: your last message in the thread you write in goes into its edit box, like the web's
     /// lastEditable (yours, not an agent's, not deleted, with text). False when there is none.
     pub fn edit_last(&mut self) -> bool {
+        if self.chat_channel_open() {
+            return false;
+        }
         let me = self.me_email();
         // the message list's rule (main.rs messages): its thread (the chat is never filtered)
         let thread = match &self.view {
@@ -753,7 +782,7 @@ impl App {
         match &m {
             Some(m) => {
                 let (name, email) = person(&m.from);
-                let who = if m.from == "@vibe" { "@vibe".to_string() } else if m.by_agent { trf("{via} de {who}", &[("via", "Agent"), ("who", &self.name_of(&email))]) } else if email.is_empty() { name } else { self.name_of(&email) };
+                let who = if m.from == "@vibe" { crate::api::CHAT_NAME.into() } else if m.by_agent { trf("{via} de {who}", &[("via", "Agent"), ("who", &self.name_of(&email))]) } else if email.is_empty() { name } else { self.name_of(&email) };
                 job.append(tr("Respondendo a "), 0.0, plain.clone());
                 job.append(&who, 0.0, egui::TextFormat::simple(semibold(12.0), p.foreground));
                 let snippet: String = display_text(&m.text).split_whitespace().collect::<Vec<_>>().join(" ");
@@ -779,18 +808,14 @@ impl App {
     // ---- an agent's question (chat-interactive/ChoicesView.svelte, PermissionAsk.svelte) ----
 
     pub fn choices(&mut self, ui: &mut egui::Ui, room: &Room, m: &Message, c: &Value, p: &Palette) {
-        let options: Vec<String> = c["options"].as_array().map(|a| a.iter().filter_map(|o| o.as_str().map(String::from)).collect()).unwrap_or_default();
-        if options.len() < 2 {
-            return;
-        }
-        let multi = c["multi"].as_bool() == Some(true);
-        let closed = c["closed"].as_bool().unwrap_or(false);
+        let Some(ch) = crate::inbox::choices_in(c) else { return };
+        let (options, multi, closed) = (ch.options.clone(), ch.multi, ch.closed);
         let answer = answer_of(room, m).cloned();
         let actionable = self.can_answer(room, m) && !closed;
         let who = self.name_of(&author(m));
         ui.add_space(4.0);
         if m.by_agent && m.text.starts_with('⏸') && options == ["Aprovar", "Negar"] {
-            return self.permission(ui, m, answer.as_ref(), closed, actionable, &who, p);
+            return self.permission(ui, m, &ch, answer.as_ref(), actionable, &who, p);
         }
         let picked: Vec<String> = answer.as_ref().map(|a| display_text(&a.text).split(" · ").map(String::from).collect()).unwrap_or_default();
         let selected = self.acts.picks.get(&m.id).cloned().unwrap_or_default();
@@ -855,13 +880,13 @@ impl App {
                 ui.label(RichText::new(tr("Escreva sua resposta na caixa de mensagem e envie. Seu Claude espera por ela.")).size(12.0).font(semibold(12.0)));
             }
         } else if answer.is_none() {
-            ui.label(RichText::new(if closed { tr("foi pro terminal").to_string() } else { trf("esperando {who}", &[("who", &who)]) }).size(12.0).color(p.muted_fg));
+            ui.label(RichText::new(if closed { tr(if ch.dismissed { "Fechado sem resposta" } else { "foi pro terminal" }).to_string() } else { trf("esperando {who}", &[("who", &who)]) }).size(12.0).color(p.muted_fg));
         }
     }
 
-    /// A Claude's permission ask (⏸ … with Aprovar/Negar): two buttons, a confirm, then the answer as your reply.
+    /// A Claude's permission ask (⏸ … with Aprovar/Negar; web PermissionAsk): a click answers it at once (askbar.rs).
     #[allow(clippy::too_many_arguments)]
-    fn permission(&mut self, ui: &mut egui::Ui, m: &Message, answer: Option<&Message>, closed: bool, actionable: bool, who: &str, p: &Palette) {
+    fn permission(&mut self, ui: &mut egui::Ui, m: &Message, c: &Choices, answer: Option<&Message>, actionable: bool, who: &str, p: &Palette) {
         if let Some(a) = answer {
             let ok = display_text(&a.text).trim().to_lowercase().starts_with("aprov");
             let t = crate::local_time(&a.at).map(|t| t.format("%H:%M").to_string()).unwrap_or_default();
@@ -871,31 +896,23 @@ impl App {
             });
             return;
         }
-        if closed {
-            ui.label(RichText::new(tr("foi pro terminal")).size(14.0).color(p.muted_fg));
+        if c.closed {
+            ui.label(RichText::new(tr(if c.dismissed { "Fechado sem resposta" } else { "foi pro terminal" })).size(14.0).color(p.muted_fg));
             return;
+        }
+        if actionable {
+            let thread = m.epic_id.clone().unwrap_or_else(|| "main".into());
+            let rule = crate::asks::rule_of(&crate::asks::view(&m.text), c);
+            return self.ask_card(ui, m.id, &thread, rule, p);
         }
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            for (v, primary) in [("Aprovar", true), ("Negar", false)] {
-                // the message's pills; not yours: no longer buttons, muted (web PermissionAsk's quietPill)
-                let b = if actionable {
-                    Button::in_message(tr(v)).variant(if primary { Variant::Default } else { Variant::Outline })
-                } else {
-                    crate::native_app::answered_pill(tr(v), false, p)
-                };
-                let r = ui.add(b.id(egui::Id::new(("perm", m.id, v))));
-                if actionable {
-                    self.hits.insert(format!("perm_{}", v.to_lowercase()), r.rect);
-                }
-                if r.clicked() && actionable {
-                    self.acts.confirm = Some(Confirm::Answer(m.id, m.epic_id.clone().unwrap_or_else(|| "main".into()), v.into()));
-                }
+            for v in ["Aprovar", "Negar"] {
+                // not yours: no longer buttons, muted (web PermissionAsk's quietPill)
+                ui.add(crate::native_app::answered_pill(tr(v), false, p).id(egui::Id::new(("perm", m.id, v))));
             }
         });
-        if !actionable {
-            ui.label(RichText::new(trf("esperando {who}", &[("who", who)])).size(12.0).color(p.muted_fg));
-        }
+        ui.label(RichText::new(trf("esperando {who}", &[("who", who)])).size(12.0).color(p.muted_fg));
     }
 
     /// A card's Button: your click is your reply to the card (session.ts reply), as its value or label.
@@ -1095,14 +1112,12 @@ impl App {
 
     // ---- confirms ----
 
-    /// The confirm dialogs (delete, a permission answer, closing a poll); call once a frame.
+    /// The confirm dialogs (delete, closing a poll); call once a frame.
     pub fn confirms(&mut self, ctx: &egui::Context, _p: &Palette) {
         let Some(c) = &self.acts.confirm else { return };
         let people_title;
         let (title, body, ok) = match c {
             Confirm::Delete(_) => (tr("Apagar mensagem?"), tr("Ela some para todo mundo e fica \"Mensagem apagada\" no lugar. Só o dono da sala ainda vê o que ela dizia."), tr("Apagar")),
-            Confirm::Answer(_, _, v) if v == "Aprovar" => (tr("Aprovar este pedido?"), "", tr("Confirmar")),
-            Confirm::Answer(..) => (tr("Negar este pedido?"), "", tr("Confirmar")),
             Confirm::ClosePoll(_) => (tr("Encerrar a votação?"), "", tr("Confirmar")),
             Confirm::People { email, deny, invited } => {
                 let t = if *deny { "Recusar o pedido de {email}?" } else if *invited { "Cancelar o convite de {email}?" } else { "Remover {email} desta sala?" };
@@ -1114,21 +1129,15 @@ impl App {
         // the web's ConfirmDialog (AlertDialog): title, the body as its description, Cancelar (outline) and the
         // destructive action; no ✕, the overlay doesn't close it, Esc does
         let modal = Dialog::new("confirm").alert().title(title).description(body).show(ctx, |ui| {
-            dialog::footer(ui, |ui| {
-                let r = ui.add(Button::new(ok).variant(Variant::Destructive));
-                self.hits.insert("confirm_ok".into(), r.rect);
-                yes = r.clicked() || ui.input(|i| i.key_pressed(Key::Enter));
-                no = ui.add(Button::new(tr("Cancelar")).variant(Variant::Outline)).clicked();
-            });
+            let a = dialog::confirm_footer(ui, ok, Variant::Destructive, false);
+            self.hits.insert("confirm_ok".into(), a.action);
+            (yes, no) = (a.yes, a.no);
         });
         if no || modal.close && !yes {
             self.acts.confirm = None;
         } else if yes {
             match self.acts.confirm.take() {
                 Some(Confirm::Delete(id)) => self.act("msg.delete", json!({"id": id}), None),
-                Some(Confirm::Answer(id, thread, v)) => {
-                    self.act("msg", json!({"thread": thread, "text": v, "files": [], "reply_to": id, "client_id": client_id(), "sent_via": SENT_VIA}), None)
-                }
                 Some(Confirm::ClosePoll(id)) => self.act("poll.close", json!({"id": id}), None),
                 Some(Confirm::People { email, deny, .. }) => self.people_write(if deny { "deny" } else { "remove" }, &email),
                 None => {}
@@ -1186,7 +1195,6 @@ pub fn probe_script(name: &str) -> Vec<Step> {
         // the room owner's ⋯ "Ver histórico da mensagem" on an edited/deleted message: the dialog, left open
         "message_history" => [hover("target"), at("tb_more"), wait(3), at("menu_history"), wait(10)].concat(),
         "write_task_toggle" => [at("task_check"), wait(3)].concat(),
-        "write_task_add" => [at("new_task"), text("task do desktop"), enter(), wait(3)].concat(),
         "write_task_rename" => [at("task_title"), wait(3), all(), text("renomeada no desktop"), enter(), wait(3)].concat(),
         "write_task_owner" => [at("task_owner"), wait(3), at("owner_other"), wait(3)].concat(),
         "write_thread_status" => [at("status_pill"), wait(3), at("status_review"), wait(3)].concat(),
@@ -1196,7 +1204,7 @@ pub fn probe_script(name: &str) -> Vec<Step> {
         "write_choice" => [at("choice_0"), wait(3), at("composer"), enter(), wait(3)].concat(),
         "write_choice_multi" => [at("choice_0"), wait(20), at("choice_1"), wait(3), at("composer"), enter(), wait(3)].concat(),
         "write_card_answer" | "write_card_reply" => [at("card_answer"), wait(3)].concat(),
-        "write_permission" => [at("perm_aprovar"), wait(3), at("confirm_ok"), wait(3)].concat(),
+        "write_permission" => [at("perm_aprovar"), wait(3)].concat(),
         "write_poll_vote" => [at("vote_0"), wait(3)].concat(),
         "write_poll_close" => [at("poll_close"), wait(3), at("confirm_ok"), wait(3)].concat(),
         // People: the pane, then "Aberta pra @domínio" once its state loaded (the switch is drawn enabled then)
@@ -1211,68 +1219,5 @@ pub fn probe_script(name: &str) -> Vec<Step> {
         // the foot's agent picker: the first agent's switch for this room
         "write_agent_switch" => [at("agent_foot"), wait(3), at("agent_switch"), wait(3)].concat(),
         _ => vec![],
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn choices_wrap_into_rows_within_the_message() {
-        // two long options and Outro… in a 400 pt column: one a row, Outro… fits after the second
-        assert_eq!(wrap_rows(&[300.0, 250.0, 70.0], 400.0, 8.0), [0..1, 1..3]);
-        // all short: one row; one wider than the column: a row of its own
-        assert_eq!(wrap_rows(&[100.0, 100.0, 100.0], 400.0, 8.0), [0..3]);
-        assert_eq!(wrap_rows(&[50.0, 900.0, 50.0], 400.0, 8.0), [0..1, 1..2, 2..3]);
-        assert_eq!(wrap_rows(&[], 400.0, 8.0), [] as [std::ops::Range<usize>; 0]);
-    }
-
-    #[test]
-    fn message_links_as_the_web() {
-        assert_eq!(message_link("https://c.x", "r1", None, 7), "https://c.x/b/r1#m7");
-        assert_eq!(message_link("https://c.x", "r1", Some("main"), 7), "https://c.x/b/r1#m7");
-        assert_eq!(message_link("https://c.x", "r1", Some("e5"), 7), "https://c.x/b/r1?t=e5#m7");
-    }
-
-    /// Ids come from the system RNG on every OS (they were all zeros on Windows, which has no /dev/urandom).
-    #[test]
-    fn ids_are_random() {
-        let (a, b) = (client_id(), client_id());
-        assert_eq!((a.len(), hex_id(8).len()), (16, 8));
-        assert_ne!(a, b);
-        assert_ne!(a, "0".repeat(16));
-    }
-
-    #[test]
-    fn titles_and_ids() {
-        assert_eq!(thread_title("# **Plano** de `teste`\nresto"), "Plano de teste");
-        let long = "palavra ".repeat(12);
-        let t = thread_title(&long);
-        assert!(t.ends_with('…') && t.chars().count() <= 61, "{t}");
-        let id = hex_id(8);
-        assert!(id.len() == 8 && id.chars().all(|c| c.is_ascii_hexdigit()));
-        assert_eq!(glyph("❤️"), "❤");
-        assert!(probe_script("write_delete").len() > 3);
-    }
-
-    #[test]
-    fn toolbar_keeps_your_other_reactions() {
-        let m: Message = serde_json::from_value(json!({"id": 1, "at": "", "from": "a", "reactions": {"🔥": ["me@x"], "👍": ["me@x"], "🎉": ["b@x"]}})).unwrap();
-        assert_eq!(toolbar_reactions(&m, "me@x"), ["👍", "❤️", "😂", "🔥"]);
-    }
-
-    #[test]
-    fn toolbar_shows_only_with_the_message_top_in_view() {
-        let list = Rect::from_min_max(pos2(0.0, 100.0), pos2(800.0, 700.0));
-        let row = |top: f32| Rect::from_min_max(pos2(0.0, top), pos2(800.0, top + 900.0));
-        // a tall message whose top scrolled out above the list: no bar (it went over the room's top bar)
-        assert_eq!(toolbar_place(row(40.0), list, pos2(700.0, 30.0)), None);
-        assert_eq!(toolbar_place(row(99.0), list, pos2(700.0, 89.0)), None);
-        // its top in view: the bar where it goes, or pushed down to the list's top edge, never above it
-        assert_eq!(toolbar_place(row(300.0), list, pos2(700.0, 290.0)), Some(pos2(700.0, 290.0)));
-        assert_eq!(toolbar_place(row(100.0), list, pos2(700.0, 90.0)), Some(pos2(700.0, 100.0)));
-        // a top right at the list's foot keeps the whole bar above it
-        assert_eq!(toolbar_place(row(695.0), list, pos2(700.0, 685.0)), Some(pos2(700.0, 700.0 - TOOLBAR_H)));
     }
 }

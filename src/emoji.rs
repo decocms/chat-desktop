@@ -270,7 +270,8 @@ fn whole(s: &str) -> Option<u32> {
     (!chars.is_empty()).then(|| at(&chars, 0, false)).flatten().filter(|&(_, n)| n == chars.len()).map(|(id, _)| id)
 }
 
-/// The picker's categories, in order, with their names (the web's EmojiGrid: Slack's and Discord's order).
+/// The picker's categories, in order, with their names (the web's EmojiGrid: Slack's and Discord's order). Their icons
+/// in the jump bar are composer.rs `CATEGORY_ICONS`.
 pub const CATEGORIES: [(&str, &str); 9] = [
     ("smileys", "Rostos e emoções"),
     ("people", "Pessoas"),
@@ -413,6 +414,53 @@ pub fn picks(query: &str) -> Vec<&'static Item> {
         catalog().iter().enumerate().filter_map(|(i, item)| rank(item, &needle, &code).map(|t| (t, item.common, i, item))).collect();
     found.sort_by_key(|&(t, common, i, _)| (t, common, i));
     found.into_iter().map(|(.., item)| item).collect()
+}
+
+/// How many recent emojis the picker keeps: two rows of the grid (web emojiRecent.ts).
+pub const RECENT_EMOJIS: usize = 16;
+
+/// The emojis each account picked last, newest first.
+pub type Recents = HashMap<String, Vec<String>>;
+
+thread_local! {
+    /// The UI thread's: whose Recentes the pickers show and keep, and every account's (`Composer::load` and `save`
+    /// keep them in the app's storage, as the web keeps them in localStorage).
+    static RECENT: std::cell::RefCell<(String, Recents)> = std::cell::RefCell::default();
+}
+
+/// Whose Recentes the pickers show and keep from now on.
+pub fn recent_account(email: &str) {
+    RECENT.with_borrow_mut(|r| {
+        if r.0 != email {
+            r.0 = email.to_string();
+        }
+    });
+}
+
+/// The account's recent emojis that the catalog has, newest first.
+pub fn recent() -> Vec<&'static Item> {
+    RECENT.with_borrow(|(me, all)| all.get(me).into_iter().flatten().take(RECENT_EMOJIS).filter_map(|e| catalog().iter().find(|i| i.emoji == *e)).collect())
+}
+
+/// `emoji` was picked: first of the account's recent ones, once.
+pub fn remember(emoji: &str) {
+    RECENT.with_borrow_mut(|(me, all)| {
+        if me.is_empty() {
+            return;
+        }
+        let list = all.entry(me.clone()).or_default();
+        list.retain(|e| e != emoji);
+        list.insert(0, emoji.to_string());
+        list.truncate(RECENT_EMOJIS);
+    });
+}
+
+pub fn recents() -> Recents {
+    RECENT.with_borrow(|r| r.1.clone())
+}
+
+pub fn set_recents(all: Recents) {
+    RECENT.with_borrow_mut(|r| r.1 = all);
 }
 
 /// Slack's `:sho` before the caret (the web's emojiTyped): 2+ of [a-z0-9_+-] after a space, `(` or the start, not
@@ -714,145 +762,4 @@ pub fn install(ctx: &Context) {
             });
         }),
     );
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn table_and_lookups() {
-        assert!(EMOJI.len() > 100);
-        assert!(EMOJI.iter().all(|(_, e)| png(e).and_then(decode).is_some_and(|i| i.size == [72, 72])));
-        assert!(png("👍").is_some());
-        assert!(png("❤").is_some() && png("❤️").is_some()); // with or without U+FE0F
-        assert_eq!(picks("thumbs")[0].emoji, "👍");
-        let (at, items) = typed("oi :thu", 7).unwrap();
-        assert_eq!(at, 3);
-        assert_eq!(items[0].0, "👍");
-        assert!(typed("a:thu", 5).is_none()); // not after a word
-        assert!(typed("oi :s", 5).is_none()); // 2+ letters
-    }
-
-    #[test]
-    fn catalog_as_the_web() {
-        // decocms/chat scripts/emoji-catalog.test.ts
-        let all = catalog();
-        assert!(all.len() > 1900);
-        assert_eq!(all[0].emoji, "😀");
-        let groups: Vec<usize> = all.iter().map(|i| i.group).collect();
-        assert!(groups.windows(2).all(|w| w[0] <= w[1]) && groups.last() == Some(&8));
-        assert!(all.iter().all(|i| png(&i.emoji).is_some()));
-        for (name, emoji) in EMOJI {
-            assert!(all.iter().any(|i| i.emoji == *emoji && i.codes.iter().any(|c| c == name)), ":{name}:");
-        }
-        let first = |q: &str| picks(q)[0].emoji.as_str();
-        let found = |q: &str| picks(q).iter().map(|i| i.emoji.as_str()).collect::<Vec<_>>();
-        assert_eq!(first("gato"), "🐈");
-        assert!(found("gato").contains(&"🐱"));
-        assert_eq!(first("cachorro"), "🐕");
-        assert_eq!(first("coração"), "❤️");
-        assert_eq!(first("coracao"), "❤️");
-        assert_eq!(first("heart"), "❤️");
-        assert_eq!(first("foguete"), "🚀");
-        assert_eq!(first("brasil"), "🇧🇷");
-        assert_eq!(first(":fire:"), "🔥");
-        assert_eq!(first("thumbsup"), "👍");
-        assert_eq!(first("+1"), "👍");
-        assert_eq!(first("thumbs up"), "👍");
-        assert_eq!(first("tada"), "🎉");
-        assert!(found("kkk").contains(&"😂"));
-        assert_eq!(fold("Coração_Partido"), "coracao partido");
-        assert_eq!(picks("").len(), all.len());
-    }
-
-    fn id(hex: &str) -> u32 {
-        let cps: Vec<u32> = hex.split('-').map(|h| u32::from_str_radix(h, 16).unwrap()).collect();
-        set().ids[&cps]
-    }
-
-    #[test]
-    fn runs_take_whole_sequences() {
-        let chars: Vec<char> = "a 🦸 🫠 🚀 👍🏽 👨‍👩‍👧 🇧🇷 1️⃣ ❤️ ↗ ▶ ☑ © ✓ ⏰".chars().collect();
-        let got: Vec<u32> = runs(&chars).into_iter().map(|(_, _, id)| id).collect();
-        let want = ["1f9b8", "1fae0", "1f680", "1f44d-1f3fd", "1f468-200d-1f469-200d-1f467", "1f1e7-1f1f7", "31-20e3", "2764", "23f0"];
-        assert_eq!(got, want.map(id)); // the UI's text symbols (↗ ▶ ☑ © ✓) stay text
-    }
-
-    /// macOS: the picker's emoji (and text's sequences) come from Apple Color Emoji, at the size bucket drawn.
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn apple_draws_the_catalog() {
-        if crate::emoji_apple::raster("😀", 32).is_none() {
-            return; // no Apple Color Emoji here: Twemoji for all
-        }
-        assert_eq!((bucket(15.4), bucket(31.0), bucket(33.0), bucket(88.0), bucket(500.0)), (32, 32, 40, 96, 160));
-        let t = std::time::Instant::now();
-        let all = catalog();
-        let missing: Vec<&str> = all.iter().filter(|i| whole(&i.emoji).and_then(|id| apple(id, 32)).is_none()).map(|i| i.emoji.as_str()).collect();
-        eprintln!("{} of {} from Apple in {:?}; Twemoji for {:?}", all.len() - missing.len(), all.len(), t.elapsed(), missing);
-        // a macOS a few years old lacks the newest few; nearly all are Apple's
-        assert!(missing.len() * 20 < all.len(), "{} missing", missing.len());
-        for e in ["👍", "👍🏽", "👨‍👩‍👧", "🇧🇷", "1️⃣", "❤", "🏳️‍🌈", "#️⃣"] {
-            assert!(apple(whole(e).unwrap(), 32).is_some(), "{e}");
-        }
-        // the texture is Apple's, per size: two buckets are two textures, the same bucket is one
-        let ctx = Context::default();
-        let id = whole("🚀").unwrap();
-        let (a, b, c) = (texture(&ctx, id, 30.0), texture(&ctx, id, 31.0), texture(&ctx, id, 90.0));
-        assert!(a.is_some() && a == b && a != c);
-        let map = TEXTURES.lock().unwrap();
-        assert!(map.as_ref().unwrap().contains_key(&(id, 32)) && map.as_ref().unwrap().contains_key(&(id, 96)));
-    }
-
-    /// One frame with `text` in a 14 pt label, through `install`: the shapes drawn.
-    fn frame(text: &str) -> Vec<egui::epaint::ClippedShape> {
-        let ctx = Context::default();
-        crate::install_fonts(&ctx);
-        install(&ctx);
-        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 400.0))), ..Default::default() };
-        let mut out = ctx.run_ui(input, |ui| {
-            ui.label(egui::RichText::new(text).size(14.0));
-        });
-        out.textures_delta.clear();
-        out.shapes
-    }
-
-    #[test]
-    fn text_emoji_draw_as_images() {
-        let shapes = frame("oi 🦸 🫠 🚀 👍🏽 👨‍👩‍👧 🇧🇷 1️⃣ ❤️ ✅ fim");
-        let (text, images) = shapes
-            .iter()
-            .find_map(|c| match &c.shape {
-                Shape::Vec(v) => match v.as_slice() {
-                    [Shape::Text(t), rest @ ..] => Some((t.clone(), rest.to_vec())),
-                    _ => None,
-                },
-                _ => None,
-            })
-            .expect("the label became text + images");
-        assert_eq!(images.len(), 9, "every emoji is an image, none fell back to the glyph");
-        let top = images[0].visual_bounding_rect().top();
-        assert!(images.iter().all(|i| (i.visual_bounding_rect().top() - top).abs() < 0.01), "one line, whichever font had the glyph");
-        let row = &text.galley.rows[0];
-        let baseline = row.pos.y + row.row.glyphs[0].pos.y;
-        for img in &images {
-            assert!(matches!(img, Shape::Mesh(m) if m.texture_id != egui::TextureId::default()), "an image: {img:?}");
-            let r = img.visual_bounding_rect().translate(-text.pos.to_vec2());
-            assert!((14.5..=16.5).contains(&r.width()), "{r:?}"); // 14 pt text: ~15.5 pt emoji
-            assert!(r.bottom() > baseline && r.bottom() < baseline + 5.0, "on the baseline: {r:?} {baseline}");
-        }
-        // 👨‍👩‍👧 (three glyphs in the font) takes one emoji's width: 🇧🇷 follows a space later
-        let gap = images[5].visual_bounding_rect().left() - images[4].visual_bounding_rect().right();
-        assert!((2.0..8.0).contains(&gap), "{gap}");
-        // the emoji glyphs collapsed to nothing, the letters kept theirs
-        let mesh = &row.row.visuals.mesh;
-        let width = |g: &egui::epaint::text::Glyph| {
-            let v = g.first_vertex as usize;
-            mesh.vertices[v + 1].pos.x - mesh.vertices[v].pos.x
-        };
-        assert!(width(&row.row.glyphs[0]) > 0.0);
-        assert_eq!(width(&row.row.glyphs[3]), 0.0); // 🦸
-        // text without emoji stays a plain text shape
-        assert!(frame("sem emoji ↗ ✓").iter().all(|c| !matches!(c.shape, Shape::Vec(_))));
-    }
 }

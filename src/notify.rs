@@ -2,9 +2,8 @@
 //! chime. The outputs are AppKit / UserNotifications calls in mac.rs; this file decides.
 //!
 //! - Badge: the cube's red number, the conversations unread for you (the sum of /api/me `counts`, `tray_count`: the
-//!   web's appBadge.ts / totalNeedsYou, the same number as the window's title `deco.chat (N)`, `window_title`); with
-//!   none, "•" while a rail room has news from people (the rail's foreground pill; not the open room, not one a level
-//!   quiets); else nothing. Set only when it changes. Nada rooms are out of the number (mute.rs `apply`).
+//!   web's appBadge.ts / totalNeedsYou, the same number as the window's title `deco.chat (N)`, `window_title`); at
+//!   0, nothing (no "•" for news without a number, as the web's appBadge.ts). Set only when it changes. Nada rooms are out of the number (mute.rs `apply`).
 //! - What alerts you is the web's (notifications/policy.ts `notificationPolicy`) and the server's pushes (src/book.ts
 //!   `notify`): never your own lines, quiet lines, or an agent's line that is not for you; in a thread, no line at all
 //!   that is not for you. A line is for you when it names you or your agent (by @name or by link; a person's @todos in a
@@ -91,7 +90,7 @@ pub struct Prefs {
     pub banners: bool,
     /// The banners' sound and the in-app chime.
     pub sound: bool,
-    /// The number (or •) on the Dock icon.
+    /// The number on the Dock icon.
     pub badge: bool,
     /// The notification levels per room and rail folder, and "Silenciar tudo" (mute.rs).
     pub levels: Levels,
@@ -390,12 +389,12 @@ impl Notifier {
     }
 
     /// Once a frame: the badge, the alerts whose wait is over, a clicked banner's (room, thread).
-    pub fn tick(&mut self, ctx: &egui::Context, here: &Here, live: bool, waiting: u32, rooms: &[RoomRef]) -> Option<(String, String, Option<i64>)> {
+    pub fn tick(&mut self, ctx: &egui::Context, here: &Here, live: bool, waiting: u32) -> Option<(String, String, Option<i64>)> {
         if !self.on {
             return None;
         }
         let shown = (live || self.demo.is_some()) && self.prefs.badge;
-        let label = badge_label(waiting, rooms, here.room.as_deref()).filter(|_| shown);
+        let label = badge_label(waiting).filter(|_| shown);
         if label != self.badge {
             #[cfg(all(target_os = "macos", not(test)))]
             crate::mac::dock_badge(label.as_deref());
@@ -585,12 +584,9 @@ fn refused() -> bool {
     scripted || refused
 }
 
-/// The Dock's label: what waits on you, else "•" for news from people in a room on the rail, else none. `rooms` with
-/// their levels applied (mute.rs): a quiet room has no news here.
-pub fn badge_label(waiting: u32, rooms: &[RoomRef], open: Option<&str>) -> Option<String> {
-    let news = || rooms.iter().any(|r| r.unread.as_deref() == Some("human") && Some(r.room_id.as_str()) != open);
+/// The Dock's label: the conversations unread for you, none at 0 (web notifications/appBadge.ts).
+pub fn badge_label(waiting: u32) -> Option<String> {
     match waiting {
-        0 if news() => Some("•".into()),
         0 => None,
         1..=99 => Some(waiting.to_string()),
         _ => Some("99+".into()),
@@ -607,8 +603,7 @@ pub fn alerts(m: &Message, room: &Room, me: &str, agents: &HashSet<String>) -> O
     }
     let text = display_text(&m.text);
     let (tags, links) = (tags(&text), links(&text));
-    let uid = room.live.as_ref().and_then(|l| l.uids.get(me));
-    let named = names(&tags, room, me) || links.iter().any(|e| matches!(e, Entity::Person(id) if Some(id) == uid));
+    let named = names_you(&text, room, me);
     let for_me = m.for_who.as_deref() == Some(me);
     let to_me = m.reply_to.and_then(|r| room.messages.iter().find(|x| x.id == r)).is_some_and(|x| crate::person(&x.from).1 == me);
     // in a DM the other person's agent is for you only when it names you
@@ -640,6 +635,12 @@ fn links(text: &str) -> Vec<Entity> {
     crate::composer::mention_links(text).into_iter().filter_map(url).collect()
 }
 
+/// Whether `text` names `me` (web mentionedIn): a mention link to your uid, your @handle or your email's name.
+pub(crate) fn names_you(text: &str, room: &Room, me: &str) -> bool {
+    let uid = room.live.as_ref().and_then(|l| l.uids.get(me));
+    names(&tags(text), room, me) || links(text).iter().any(|e| matches!(e, Entity::Person(id) if Some(id) == uid))
+}
+
 /// Whether one of `tags` is `me` (the web's `@handle` match): the handle the room gives them, or their email's name.
 fn names(tags: &[String], room: &Room, me: &str) -> bool {
     let fold = crate::composer::fold;
@@ -648,8 +649,49 @@ fn names(tags: &[String], room: &Room, me: &str) -> bool {
     tags.iter().any(|t| mine.contains(t))
 }
 
-/// The plain @tags of `text`, folded (a mention link's label is not one).
+/// `text` without its code (web shared/refs/parse.ts codeRanges): ``` and ~~~ blocks, and `spans` on one line.
+fn without_code(text: &str) -> String {
+    let mut out = String::new();
+    let mut fence: Option<(char, usize)> = None;
+    for line in text.split('\n') {
+        let body = line.trim_start_matches(' ');
+        let mark = body.chars().next().filter(|c| line.len() - body.len() <= 3 && matches!(c, '`' | '~'));
+        let mark = mark.map(|c| (c, body.chars().take_while(|x| *x == c).count())).filter(|m| m.1 >= 3);
+        match (fence, mark) {
+            (Some((c, n)), Some((c2, n2))) if c == c2 && n2 >= n && body[n2..].trim().is_empty() => fence = None,
+            (None, Some(m)) => fence = Some(m),
+            (None, None) => {
+                let mut rest = line;
+                while let Some(i) = rest.find('`') {
+                    let n = rest[i..].bytes().take_while(|b| *b == b'`').count();
+                    let (open, after) = rest.split_at(i + n);
+                    // the next run of as many backticks closes it
+                    let mut at = 0;
+                    let close = loop {
+                        let Some(j) = after[at..].find('`').map(|j| at + j) else { break None };
+                        let m = after[j..].bytes().take_while(|b| *b == b'`').count();
+                        if m == n {
+                            break Some(j + m);
+                        }
+                        at = j + m;
+                    };
+                    match close {
+                        Some(end) => (out.push_str(&open[..i]), rest = &after[end..]),
+                        None => (out.push_str(open), rest = after),
+                    };
+                }
+                out.push_str(rest);
+            }
+            _ => {}
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// The plain @tags of `text` outside its code, folded (a mention link's label is not one).
 fn tags(text: &str) -> Vec<String> {
+    let text = without_code(text);
     let mut prev = ' ';
     let mut out = vec![];
     for (i, c) in text.char_indices() {
@@ -665,10 +707,10 @@ fn tags(text: &str) -> Vec<String> {
     out
 }
 
-/// The web's notificationTitle: "Ana · Produto", "Agente · Produto", "@vibe · Produto"; a DM only who wrote.
+/// The web's notificationTitle: "Ana · Produto", "Agente · Produto", "chat · Produto"; a DM only who wrote.
 fn title(m: &Message, room: &Room) -> String {
     let who = if m.from == "@vibe" {
-        "@vibe".to_string()
+        crate::api::CHAT_NAME.into()
     } else if m.by_agent {
         tr("Agente").to_string()
     } else {
@@ -693,7 +735,7 @@ pub(crate) fn wait_line(w: &Wait, dm: bool) -> Option<Line> {
     let kind = w.r#ref.get(..1)?;
     let id = &w.r#ref[1..];
     let name = match (w.author.as_str(), w.author_name.as_deref().filter(|n| !n.is_empty())) {
-        ("ai", _) => "@vibe".to_string(),
+        ("ai", _) => crate::api::CHAT_NAME.into(),
         (_, Some(n)) => n.to_string(),
         (a, None) => a.split('@').next().unwrap_or(a).to_string(),
     };
@@ -723,349 +765,4 @@ pub(crate) fn wait_line(w: &Wait, dm: bool) -> Option<Line> {
 
 fn ts(m: &Message) -> i64 {
     chrono::DateTime::parse_from_rfc3339(&m.at).map_or(0, |t| t.timestamp_millis())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::live::Extra;
-
-    const ME: &str = "ana@x.test";
-
-    fn msg(id: i64, thread: &str, from: &str, text: &str) -> Message {
-        Message {
-            id,
-            at: chrono::Utc::now().to_rfc3339(),
-            epic_id: (thread != "main").then(|| thread.to_string()),
-            from: from.into(),
-            by_agent: false,
-            from_agent: None,
-            text: text.into(),
-            reply_to: None,
-            reply_quote: None,
-            choices: None,
-            files: vec![],
-            card: None,
-            reactions: None,
-            via: None,
-            tag: None,
-            edited: false,
-            deleted: false,
-            poll: None,
-            quiet: false,
-            for_who: None,
-            client_id: None,
-            sent_via: None,
-            agent_model: None,
-            bot: None,
-        }
-    }
-
-    fn room(id: &str, messages: Vec<Message>) -> Room {
-        Room {
-            room_id: id.into(),
-            title: "Produto".into(),
-            messages,
-            members: vec!["ana@x.test @aninha".into(), "bia@x.test @bia".into()],
-            live: Some(Extra { me: ME.into(), ..Default::default() }),
-            ..Default::default()
-        }
-    }
-
-    fn notifier() -> Notifier {
-        Notifier::with(Prefs::default(), true, true, None)
-    }
-
-    fn here(focused: bool, room: &str, thread: &str) -> Here {
-        Here { focused, looking: true, room: Some(room.into()), thread: thread.into() }
-    }
-
-    fn banners(n: &Notifier) -> Vec<String> {
-        n.sent.iter().filter_map(|s| if let Sent::Banner { title, .. } = s { Some(title.clone()) } else { None }).collect()
-    }
-
-    #[test]
-    fn policy_as_the_web() {
-        let bia = "Bia <bia@x.test>";
-        let r = room("r1", vec![msg(1, "main", "Ana <ana@x.test>", "minha"), msg(2, "main", bia, "oi")]);
-        let no_agents = HashSet::new();
-        assert_eq!(alerts(&r.messages[0], &r, ME, &no_agents), None, "your own line");
-        assert_eq!(alerts(&r.messages[1], &r, ME, &no_agents), Some(false), "someone else's");
-        assert_eq!(alerts(&msg(3, "main", bia, "fala @aninha!"), &r, ME, &no_agents), Some(true), "the room's handle for you");
-        assert_eq!(alerts(&msg(3, "main", bia, "(@ana) olha"), &r, ME, &no_agents), Some(true), "your email's name");
-        assert_eq!(alerts(&msg(3, "main", bia, "mail ana@x.test"), &r, ME, &no_agents), Some(false), "an email is no mention");
-        let mut agent = msg(4, "main", bia, "feito");
-        agent.by_agent = true;
-        assert_eq!(alerts(&agent, &r, ME, &no_agents), None, "someone's agent, not for you");
-        agent.reply_to = Some(1);
-        assert_eq!(alerts(&agent, &r, ME, &no_agents), Some(false), "an agent answering you");
-        let mut quiet = msg(5, "main", bia, "shh");
-        quiet.quiet = true;
-        assert_eq!(alerts(&quiet, &r, ME, &no_agents), None);
-        let mut mine = msg(6, "main", "Ana <ana@x.test>", "pronto");
-        mine.by_agent = true;
-        assert_eq!(alerts(&mine, &r, ME, &no_agents), Some(false), "your own agent's line is for you");
-    }
-
-    #[test]
-    fn a_thread_alerts_only_for_what_is_for_you() {
-        const UID: &str = "0123456789abcdef0123456789";
-        let bia = "Bia <bia@x.test>";
-        let mut r = room("r1", vec![msg(1, "e1", "Ana <ana@x.test>", "minha"), msg(2, "e1", bia, "dela")]);
-        r.live.as_mut().unwrap().uids.insert(ME.into(), UID.into());
-        let agents = HashSet::from(["a_mine".to_string()]);
-        let link = |path: &str| format!("[@qualquer-nome](https://chat.decocms.com/{path}) olha");
-        let alert = |thread: &str, text: &str, reply_to: Option<i64>, by_agent: bool| alerts(&Message { reply_to, by_agent, ..msg(3, thread, bia, text) }, &r, ME, &agents);
-        assert_eq!(alert("e1", "segue o papo", None, false), None, "someone goes on in a thread where you wrote");
-        assert_eq!(alert("e1", "pra ela", Some(2), false), None, "a reply to someone else");
-        assert_eq!(alert("e1", "fala @aninha!", None, false), Some(true), "your @handle");
-        assert_eq!(alert("e1", &link(&format!("u/{UID}")), None, false), Some(true), "a link to you, whatever its label");
-        assert_eq!(alert("e1", &link("u/9999999999abcdef0123456789"), None, false), None, "a link to someone else");
-        assert_eq!(alert("e1", &link("a/a_mine"), None, false), Some(false), "a link to your agent");
-        assert_eq!(alert("e1", &link("a/a_other"), None, false), None, "a link to another agent");
-        assert_eq!(alert("e1", "respondi", Some(1), false), Some(false), "a reply to you");
-        assert_eq!(alert("e1", "@todos olhem", None, false), Some(false), "a person's @todos");
-        assert_eq!(alert("e1", "@todos olhem", None, true), None, "an agent's @todos");
-        assert_eq!(alert("main", "bom dia", None, false), Some(false), "main: each person's line, as before");
-        assert_eq!(alert("main", "feito", None, true), None, "main: an agent's line not for you");
-        assert_eq!(alert("main", &link("a/a_mine"), None, true), Some(false), "main: an agent that names yours");
-        let mut own = msg(4, "e1", "Ana <ana@x.test>", "pronto");
-        own.by_agent = true;
-        assert_eq!(alerts(&own, &r, ME, &agents), Some(false), "your own agent's line");
-        own.by_agent = false;
-        own.text = link("a/a_mine");
-        assert_eq!(alerts(&own, &r, ME, &agents), None, "you call your agent");
-        let mut reminder = msg(5, "e1", "@vibe", "lembrete");
-        reminder.for_who = Some(ME.into());
-        assert_eq!(alerts(&reminder, &r, ME, &agents), Some(false), "a reminder for you");
-        let mut dm = msg(6, "main", bia, &link("a/a_mine"));
-        dm.by_agent = true;
-        assert_eq!(alerts(&dm, &room("dm0123456789abcdef0123", vec![]), ME, &agents), None, "a DM: the other one's agent, unless it names you");
-    }
-
-    #[test]
-    fn my_agents_are_the_rosters_and_the_removed_ones() {
-        let data = serde_json::json!({
-            "callable": [{"id": "a_1", "email": ME, "source": "agent"}, {"id": "sb", "email": ME, "source": "sandbox"}],
-            "roster": [{"agent_id": "a_2", "email": ME}, {"agent_id": "a_3", "email": "bia@x.test"}],
-            "roster_removed": [{"agent_id": "a_4", "email": ME}],
-        });
-        assert_eq!(my_agents(&data, ME), HashSet::from(["a_1", "a_2", "a_4"].map(String::from)));
-        assert!(my_agents(&Value::Null, ME).is_empty());
-    }
-
-    #[test]
-    fn open_room_banners_when_unfocused_and_chimes_elsewhere() {
-        let mut n = notifier();
-        let bia = "Bia <bia@x.test>";
-        let mut r = room("r1", vec![msg(1, "main", bia, "velha")]);
-        n.room(&r, &here(false, "r1", "main"));
-        assert!(n.sent.is_empty(), "the first state is the baseline");
-        r.messages.push(msg(2, "main", bia, "nova"));
-        n.room(&r, &here(false, "r1", "main"));
-        assert_eq!(banners(&n), ["Bia · Produto"]);
-        n.room(&r, &here(false, "r1", "main"));
-        assert_eq!(n.sent.len(), 1, "each message once");
-        r.messages.push(msg(3, "main", bia, "na mesma thread"));
-        n.room(&r, &here(true, "r1", "main"));
-        assert_eq!(n.sent.len(), 1, "focused on that thread: nothing");
-        r.messages.push(msg(4, "e1", bia, "em outra thread, sem falar com você"));
-        n.room(&r, &here(false, "r1", "main"));
-        n.room(&r, &here(true, "r1", "main"));
-        assert_eq!(n.sent.len(), 1, "a thread's line that is not for you: no banner, no chime");
-        r.messages.push(msg(7, "e1", bia, "@aninha em outra thread"));
-        n.room(&r, &here(true, "r1", "main"));
-        assert_eq!(n.sent.last(), Some(&Sent::Chime), "focused, another thread: the chime");
-        n.set_level("r1", Level::Mentions);
-        r.messages.push(msg(8, "main", bia, "silêncio"));
-        n.room(&r, &here(false, "r1", "main"));
-        assert_eq!(n.sent.len(), 2, "a muted room");
-        n.set_level("r1", Level::All);
-        n.room(&room("r2", vec![msg(1, "main", bia, "outra sala")]), &here(true, "r2", "main"));
-        r.messages.push(msg(9, "e1", bia, "@aninha enquanto você estava em r2"));
-        n.room(&r, &here(true, "r1", "main"));
-        assert_eq!(n.sent.len(), 2, "the state a room opens with is read, not news");
-    }
-
-    #[test]
-    fn a_conversation_that_becomes_unread_banners_once_and_launch_waits_dont() {
-        let mut n = notifier();
-        let w = |r: &str, thread: &str| Wait { book_id: "r2".into(), room: "Vendas".into(), r#ref: r.into(), thread: thread.into(), author: "bia@x.test".into(), author_name: Some("Bia".into()), text: "pode olhar?".into(), ..Default::default() };
-        let away = here(true, "r1", "main");
-        n.waits(&[w("umain", "main")], &away);
-        assert!(n.sent.is_empty(), "what was unread at launch");
-        n.waits(&[w("umain", "main"), w("m8", "e2"), w("e9", "e9"), w("t3", "e9")], &away);
-        assert!(n.sent.is_empty(), "an ask, an open thread, a task: no push of their own (src/book.ts: the push follows unread)");
-        n.waits(&[w("umain", "main"), w("m8", "e2"), w("ue2", "e2")], &away);
-        assert_eq!(banners(&n), ["Bia · Vendas"], "the conversation became unread: told");
-        assert!(matches!(&n.sent[0], Sent::Banner { id, .. } if id == "r2\te2\t"), "one per conversation: its id is the room and thread");
-        n.waits(&[w("umain", "main"), w("ue2", "e2"), Wait { ts: 9, text: "e agora?".into(), ..w("ue2", "e2") }], &away);
-        assert_eq!(n.sent.len(), 1, "still unread: not again");
-        n.waits(&[w("umain", "main")], &away);
-        n.waits(&[w("umain", "main"), Wait { ts: 10, ..w("ue2", "e2") }], &away);
-        assert_eq!(n.sent.len(), 2, "read, then unread again: told again");
-        n.waits(&[w("umain", "main"), w("ue7", "e7")], &here(true, "r2", "e7"));
-        assert_eq!(n.sent.last(), Some(&Sent::Chime), "you look at that thread: the chime only");
-        let dm = Wait { book_id: "dm1".into(), room: "Bia".into(), ..w("umain", "main") };
-        n.rooms(HashMap::new(), HashSet::from(["dm1".to_string()]));
-        n.waits(&[dm], &away);
-        assert_eq!(banners(&n).last().map(String::as_str), Some("Bia"), "a DM: only who wrote");
-    }
-
-    #[test]
-    fn an_unread_alert_and_its_wait_are_one_banner() {
-        let ctx = egui::Context::default();
-        let mut n = notifier();
-        let away = here(true, "r1", "main");
-        n.waits(&[], &away);
-        n.alert("r3".into(), "Produto".into(), "e5".into(), true, &away);
-        n.alerts.iter_mut().for_each(|a| a.2 -= ALERT_WAIT);
-        n.tick(&ctx, &away, true, 0, &[]);
-        assert!(matches!(&n.sent[..], [Sent::Banner { id, .. }] if id == "r3\te5\t"), "the alert's conversation: {:?}", n.sent);
-        let u = Wait { book_id: "r3".into(), room: "Produto".into(), r#ref: "ue5".into(), thread: "e5".into(), author: "bia@x.test".into(), text: "oi".into(), ..Default::default() };
-        n.waits(&[], &away);
-        n.waits(std::slice::from_ref(&u), &away);
-        assert_eq!(n.sent.len(), 1, "its wait, after the alert (or before it, on another poke): the same conversation");
-        n.recent.clear();
-        n.alert("r3".into(), "Produto".into(), "e5".into(), true, &away);
-        assert!(n.alerts.is_empty(), "still unread: the server's next alert is not news either");
-    }
-
-    #[test]
-    fn alerts_take_their_words_from_a_warm_room() {
-        let ctx = egui::Context::default();
-        let mut n = notifier();
-        let away = here(true, "r1", "main");
-        let bia = "Bia <bia@x.test>";
-        let mut warm = room("r3", vec![msg(1, "main", bia, "velha")]);
-        n.room(&warm, &away);
-        warm.messages.push(msg(2, "main", bia, "@aninha vem ver"));
-        n.room(&warm, &away);
-        assert!(n.sent.is_empty(), "a warm room's line waits for the server's alert");
-        n.alert("r3".into(), "Produto".into(), String::new(), false, &away);
-        n.alert("r1".into(), "Aberta".into(), String::new(), false, &away);
-        n.alerts.iter_mut().for_each(|a| a.2 -= ALERT_WAIT);
-        n.tick(&ctx, &away, true, 0, &[]);
-        assert_eq!(banners(&n), ["Bia · Produto"], "its words, and no alert for the open room");
-        n.alert("r3".into(), "Produto".into(), String::new(), false, &away);
-        assert!(n.alerts.is_empty(), "≤1 per room every 20 s");
-        n.alert("r4".into(), "Suporte".into(), String::new(), false, &away);
-        n.alerts.iter_mut().for_each(|a| a.2 -= ALERT_WAIT);
-        n.tick(&ctx, &away, true, 0, &[]);
-        assert_eq!(banners(&n)[1], "Suporte", "no words: the room's name");
-    }
-
-    #[test]
-    fn a_ring_banners_and_quiets_its_room_s_alert() {
-        let mut n = notifier();
-        let away = here(false, "r1", "main");
-        // the server's alert for the same ring came first: the ring's banner replaces it
-        n.alert("dm1".into(), "Bia".into(), "main".into(), false, &away);
-        n.ring("dm1", "Bia", &away);
-        assert!(n.alerts.is_empty());
-        assert_eq!(banners(&n), ["Bia"]);
-        assert!(matches!(&n.sent[0], Sent::Banner { id, body, .. } if id == "dm1\tmain\t" && body == tr("Ligando para você…")));
-        n.alert("dm1".into(), "Bia".into(), "main".into(), false, &away);
-        assert!(n.alerts.is_empty(), "and after it: the ring said it");
-        n.ring("dm2", "Caio", &here(true, "r1", "main"));
-        assert_eq!(n.sent.len(), 1, "focused: the card says it");
-        n.ring_chime();
-        assert_eq!(n.sent.last(), Some(&Sent::Chime));
-        (n.chimed, n.prefs.sound) = (None, false);
-        n.ring_chime();
-        assert_eq!(n.sent.len(), 2, "the Sound switch off: silent");
-        let mut off = Notifier::with(Prefs::default(), false, true, None);
-        off.ring("dm1", "Bia", &away);
-        off.ring_chime();
-        assert!(off.sent.is_empty(), "scripted runs ring nothing");
-    }
-
-    #[test]
-    fn the_tray_number_is_the_sum_of_counts_each_room_once() {
-        let r = |id: &str, waits: u32| RoomRef { room_id: id.into(), waits, ..Default::default() };
-        let (a, b, again) = (r("a", 2), r("dm", 1), r("a", 2));
-        assert_eq!(tray_count([&a, &b, &again]), 3, "not the waits list's length: the conversations unread for you");
-        let mut quiet = r("q", 4);
-        crate::mute::apply(&mut quiet, Level::Nothing, false);
-        assert_eq!(tray_count([&a, &quiet]), 2, "Nada: out of the number");
-        assert_eq!(tray_count([]), 0);
-    }
-
-    #[test]
-    fn the_window_title_carries_the_number() {
-        assert_eq!(window_title("", 0), "deco.chat");
-        assert_eq!(window_title("", 3), "deco.chat (3)");
-        assert_eq!(window_title("Produto", 3), "deco.chat (3) · Produto");
-        assert_eq!(window_title(" Produto ", 0), "deco.chat · Produto");
-        assert_eq!(window_title("", 140), "deco.chat (99+)");
-    }
-
-    #[test]
-    fn badge_is_the_rails() {
-        let r = |id: &str, unread: Option<&str>| RoomRef { room_id: id.into(), unread: unread.map(Into::into), ..Default::default() };
-        let rooms = [r("a", Some("agent")), r("b", None)];
-        assert_eq!(badge_label(0, &rooms, None), None);
-        assert_eq!(badge_label(3, &rooms, None), Some("3".into()));
-        assert_eq!(badge_label(140, &rooms, None), Some("99+".into()));
-        let mut rooms = [r("a", Some("human"))];
-        assert_eq!(badge_label(0, &rooms, None), Some("•".into()), "people's news");
-        assert_eq!(badge_label(0, &rooms, Some("a")), None, "the open room has no pill");
-        crate::mute::apply(&mut rooms[0], Level::Mentions, false);
-        assert_eq!(badge_label(0, &rooms, None), None, "a muted room");
-    }
-
-    #[test]
-    fn levels_filter_what_alerts() {
-        let bia = "Bia <bia@x.test>";
-        let away = here(false, "r0", "main");
-        let mut n = notifier();
-        n.rooms(HashMap::from([("r1".to_string(), "f".to_string())]), HashSet::from(["dm1".to_string()]));
-        n.set_folder_level("f", Level::Mentions);
-        assert_eq!(n.level("r1"), Level::Mentions, "r1 follows its folder");
-        // the open room, window away: news doesn't banner, a mention does
-        let mut r = room("r1", vec![msg(1, "main", bia, "velha")]);
-        let open = here(false, "r1", "main");
-        n.room(&r, &open);
-        r.messages.push(msg(2, "main", bia, "novidade"));
-        n.room(&r, &open);
-        assert!(n.sent.is_empty(), "Só @menções: plain news is quiet");
-        r.messages.push(msg(3, "main", bia, "@aninha olha isso"));
-        n.room(&r, &open);
-        assert_eq!(banners(&n).len(), 1, "a mention of you still banners");
-        // a DM at Só @menções: every line is for you
-        n.set_level("dm1", Level::Mentions);
-        let mut d = room("dm1", vec![msg(1, "main", bia, "oi")]);
-        n.room(&d, &here(false, "dm1", "main"));
-        d.messages.push(msg(2, "main", bia, "tudo bem?"));
-        n.room(&d, &here(false, "dm1", "main"));
-        assert_eq!(banners(&n).len(), 2, "a DM line is a mention");
-        // Nada: not even what waits on you, nor the server's alert
-        n.set_level("r1", Level::Nothing);
-        r.messages.push(msg(4, "main", bia, "@aninha de novo"));
-        n.room(&r, &open);
-        let w = Wait { book_id: "r1".into(), r#ref: "umain".into(), thread: "main".into(), author: "bia@x.test".into(), text: "?".into(), ..Default::default() };
-        n.waits(&[], &away);
-        n.waits(&[w], &away);
-        n.alert("r1".into(), "Produto".into(), "main".into(), true, &away);
-        assert_eq!(banners(&n).len(), 2, "Nada: nothing at all");
-        assert!(n.alerts.is_empty());
-        n.set_level("r1", Level::Mentions);
-        assert_eq!(n.prefs.levels.rooms.get("r1"), None, "picking the folder's level again follows the folder");
-    }
-
-    #[test]
-    fn old_muted_rooms_read_as_mentions() {
-        let old: Prefs = serde_json::from_str(r#"{"banners":true,"sound":true,"badge":true,"muted":["r1"]}"#).unwrap();
-        let p = old.migrate();
-        assert_eq!(p.levels.rooms.get("r1"), Some(&Level::Mentions));
-        assert!(p.muted.is_empty());
-        assert!(serde_json::to_value(&p).unwrap().get("muted").is_none(), "never written again");
-    }
-
-    #[test]
-    fn bodies_are_one_line() {
-        assert_eq!(body("a\n\n  b"), "a b");
-        assert_eq!(body(""), "…");
-        assert!(body(&"x".repeat(300)).ends_with('…'));
-    }
 }

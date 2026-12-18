@@ -1,0 +1,67 @@
+# Are the app's design tokens still the web's? (decocms/chat is public: no secret.)
+#
+# The web's tokens change in another repo, so a red check here would stop pull requests that have nothing to do with it.
+# Instead, once a day, scripts/web-tokens.ts compares assets/ds/ with decocms/chat's main and keeps ONE issue naming
+# every token that differs: opened on the first difference, edited in place while it lasts (an edit notifies nobody),
+# closed when the app catches up. Closing it by hand silences it until the list of tokens changes.
+# A pull request that touches the tokens checks the generated tokens and shows the same list in its summary, as a warning.
+name: Design tokens
+on:
+  schedule:
+    - cron: "41 9 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - assets/ds/**
+      - scripts/ds-css.ts
+      - scripts/gen-tokens.ts
+      - scripts/web-tokens*.ts
+      - src/ds/tokens.rs
+      - .github/workflows/design-tokens.yml
+permissions:
+  contents: read
+concurrency:
+  group: design-tokens-${{ github.ref }}
+jobs:
+  tokens:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.4
+      - run: bun scripts/gen-tokens.ts --check
+      - name: Compare with the web (never fails the pull request)
+        run: |
+          code=0
+          bun scripts/web-tokens.ts check drift.md || code=$?
+          if [ -s drift.md ]; then cat drift.md >> "$GITHUB_STEP_SUMMARY"; fi
+          case $code in
+            0) ;;
+            1) echo "::warning::the web's design tokens differ from assets/ds/ (see the summary)" ;;
+            *) echo "::warning::could not compare with decocms/chat" ;;
+          esac
+
+  drift:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.4
+      - name: Compare with the web and keep the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: scripts/token-issue.sh

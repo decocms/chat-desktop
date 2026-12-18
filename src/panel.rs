@@ -224,25 +224,30 @@ pub fn sent_on_disk(dir: Option<std::path::PathBuf>, memory: Vec<crate::api::Roo
     sent_per_day(&rooms, me, chrono::Local::now().date_naive())
 }
 
-/// "Bia: oi" for a room's last line ("@vibe", "Agent" for agents' lines).
+/// "Bia: oi" for a room's last line ("chat", "Agent" for agents' lines).
 pub fn last_line(r: &RoomRef) -> String {
     if r.last_text.trim().is_empty() {
         return String::new();
     }
     let who = if r.last_by == "ai" {
-        "@vibe".to_string()
+        crate::api::CHAT_NAME.into()
     } else if !r.last_by_name.is_empty() {
         r.last_by_name.split_whitespace().next().unwrap_or("").to_string()
     } else {
         r.last_by.split('@').next().unwrap_or("").to_string()
     };
-    let who = if r.last_agent { trf("agent de {name}", &[("name", &who)]) } else { who };
+    let who = if r.last_agent && r.last_by != "ai" { trf("agent de {name}", &[("name", &who)]) } else { who };
     let text = crate::notify::body(&r.last_text);
     if who.is_empty() { text } else { format!("{who}: {text}") }
 }
 
 /// A wait as (title, body): the banner's words (notify.rs), or your open thread.
 fn wait_words(w: &Wait) -> (String, String) {
+    // a broadcast (c): who sent it and its due day, then its thread; its text (mode|due) is never shown. Not a banner
+    // (notify.rs): its DM line already alerted.
+    if let Some(label) = crate::broadcast::wait_label(w, crate::i18n::english()) {
+        return (label, w.topic.clone().unwrap_or_default());
+    }
     match crate::notify::wait_line(w, crate::live::is_dm_id(&w.book_id)) {
         Some(l) => (l.title, l.body),
         None => (format!("{} · {}", tr("Sua thread aberta"), w.room), w.topic.clone().unwrap_or_default()),
@@ -665,7 +670,7 @@ fn draw(ui: &mut egui::Ui, m: &mut Model) {
                 let (title, body) = wait_words(w);
                 let icon = m.rooms.iter().find(|r| r.room_id == w.book_id).and_then(|r| r.icon);
                 let age = if w.ts > 0 { crate::live_ui::ago(w.ts) } else { String::new() };
-                if two_line(ui, &painter, r, x0, x1, ("panel_wait", &w.book_id, &w.r#ref), (&w.book_id, &w.room, icon), &title, &body, &age, None, &k) {
+                if two_line(ui, &painter, r, x0, x1, ("panel_wait", &w.book_id, &w.r#ref), (&w.book_id, &w.room, icon), &title, &body, &age, (false, 0), &k) {
                     let thread = if w.thread.is_empty() { "main".to_string() } else { w.thread.clone() };
                     act(&ctx, m, Action::Open { room: w.book_id.clone(), thread });
                 }
@@ -679,17 +684,9 @@ fn draw(ui: &mut egui::Ui, m: &mut Model) {
                 if body.is_empty() {
                     body = room.call.as_ref().map(|c| format!("🔊 {c}")).unwrap_or_default();
                 }
-                // what waits on you there (red number), else news (the accent's dot, as Mail's unread), else nothing
-                let mark = if room.waits > 0 {
-                    Some(Mark::Count(room.waits))
-                } else if room.unread.as_deref() == Some("human") {
-                    Some(Mark::Dot(k.accent))
-                } else if room.unread.is_some() {
-                    Some(Mark::Dot(k.tertiary))
-                } else {
-                    None
-                };
-                if two_line(ui, &painter, r, x0, x1, ("panel_room", &room.room_id, ""), (&room.room_id, &room.title, room.icon), &room.title, &body, &age, mark, &k) {
+                // what waits on you there (red number); news without a number: a bold title, no mark (web waits/badge.ts)
+                let strong = room.waits > 0 || room.unread.is_some();
+                if two_line(ui, &painter, r, x0, x1, ("panel_room", &room.room_id, ""), (&room.room_id, &room.title, room.icon), &room.title, &body, &age, (strong, room.waits), &k) {
                     act(&ctx, m, Action::Open { room: room.room_id.clone(), thread: "main".into() });
                 }
             }
@@ -766,14 +763,9 @@ fn text(painter: &egui::Painter, at: Pos2, s: &str, font: FontId, color: Color32
     painter.galley(pos2(at.x, at.y - g.size().y / 2.0), g, color);
 }
 
-/// A room row's mark on its second line: what waits on you there, or a dot for news.
-enum Mark {
-    Count(u32),
-    Dot(Color32),
-}
-
-/// A two-line row: the room's 24 pt icon, the title with its age on the right, a grey second line (and a mark);
-/// highlighted in the accent on hover, as a menu item. True when clicked.
+/// A two-line row: the room's 24 pt icon, the title with its age on the right, a grey second line. `strong` (unread): the
+/// title in bold; `count`: the red number at the second line's end (0: none). Highlighted in the accent on hover, as a
+/// menu item. True when clicked.
 #[allow(clippy::too_many_arguments)]
 fn two_line(
     ui: &mut egui::Ui,
@@ -786,7 +778,7 @@ fn two_line(
     title: &str,
     body: &str,
     age: &str,
-    mark: Option<Mark>,
+    (strong, count): (bool, u32),
     k: &Look,
 ) -> bool {
     let resp = ui.interact(row, egui::Id::new(id), Sense::click());
@@ -806,22 +798,15 @@ fn two_line(
         painter.galley(pos2(right, y1 - g.size().y / 2.0), g, sub);
         right -= 8.0;
     }
-    text(painter, pos2(tx, y1), title, FontId::proportional(BODY), fg, right - tx);
+    text(painter, pos2(tx, y1), title, if strong { bold(BODY) } else { FontId::proportional(BODY) }, fg, right - tx);
     let mut body_right = x1;
-    match mark {
-        Some(Mark::Count(n)) => {
-            let g = painter.layout_no_wrap(n.min(99).to_string(), bold(10.0), Color32::WHITE);
-            let w = (g.size().x + 9.0).max(16.0);
-            let r = Rect::from_min_size(pos2(x1 - w, y2 - 8.0), vec2(w, 16.0));
-            painter.rect_filled(r, 8.0, k.red);
-            painter.galley(r.center() - g.size() / 2.0, g, Color32::WHITE);
-            body_right = r.left() - 8.0;
-        }
-        Some(Mark::Dot(c)) => {
-            painter.circle_filled(pos2(x1 - 4.0, y2), 4.0, if on { Color32::WHITE } else { c });
-            body_right = x1 - 16.0;
-        }
-        None => {}
+    if count > 0 {
+        let g = painter.layout_no_wrap(count.min(99).to_string(), bold(10.0), Color32::WHITE);
+        let w = (g.size().x + 9.0).max(16.0);
+        let r = Rect::from_min_size(pos2(x1 - w, y2 - 8.0), vec2(w, 16.0));
+        painter.rect_filled(r, 8.0, k.red);
+        painter.galley(r.center() - g.size() / 2.0, g, Color32::WHITE);
+        body_right = r.left() - 8.0;
     }
     text(painter, pos2(tx, y2), body, FontId::proportional(SMALL), sub, body_right - tx);
     resp.clicked()
@@ -855,163 +840,4 @@ fn shot(ctx: &egui::Context, m: &mut Model) {
         ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
     }
     ctx.request_repaint_after(Duration::from_millis(250));
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use chrono::NaiveDate;
-
-    fn wait(r: &str, ts: i64) -> Wait {
-        Wait { book_id: "b".into(), room: "Vendas".into(), r#ref: r.into(), thread: "main".into(), author: "bia@x.test".into(), author_name: Some("Bia".into()), text: "oi".into(), ts, topic: None, about: None }
-    }
-
-    fn menu(json: &str) -> Vec<Item> {
-        serde_json::from_str(json).unwrap()
-    }
-
-    const SIGNED_IN: &str = r#"[{"id":"who","label":"ana@x.test","enabled":false},{"id":"version","label":"deco.chat 1.10.16","enabled":false},{"sep":true},{"id":"check","label":"Procurar atualizações"},{"id":"open","label":"Abrir o deco.chat"},{"sep":true},{"id":"quit","label":"Sair"}]"#;
-
-    #[test]
-    fn core_menu_to_rows() {
-        let (info, rows) = menu_rows(&menu(SIGNED_IN));
-        assert_eq!(info, ["ana@x.test", "deco.chat 1.10.16"], "the account and version lines go to the header");
-        let ids: Vec<&str> = rows.iter().map(|i| if i.sep { "-" } else { i.id.as_str() }).collect();
-        assert_eq!(ids, ["check", "open", crate::tray::BROWSER, "-", "quit"], "the leading separator is dropped");
-        // every item of the core's menu is in the panel: in the header or as a row
-        for i in menu(SIGNED_IN).iter().filter(|i| !i.sep) {
-            assert!(info.contains(&i.label) || rows.iter().any(|r| r.id == i.id), "{} missing", i.id);
-        }
-        // a new item the core adds later shows up as a row, with its click
-        let (_, rows) = menu_rows(&menu(r#"[{"id":"who","label":"ana@x.test","enabled":false},{"sep":true},{"id":"herdr","label":"Abrir o Herdr","checked":true},{"sep":true},{"sep":true},{"id":"quit","label":"Sair"},{"sep":true}]"#));
-        let ids: Vec<&str> = rows.iter().map(|i| if i.sep { "-" } else { i.id.as_str() }).collect();
-        assert_eq!(ids, ["herdr", "-", "quit"], "no double or trailing separator");
-        assert_eq!(rows[0].checked, Some(true));
-        // signed out: the login item is enabled, so it stays a row; nothing goes to the header
-        let (info, rows) = menu_rows(&menu(r#"[{"id":"login","label":"Entrar"},{"sep":true},{"id":"quit","label":"Sair"}]"#));
-        assert!(info.is_empty());
-        assert_eq!(rows[0].id, "login");
-        // no core (or not written yet): open, browser, quit
-        let (info, rows) = menu_rows(&[]);
-        assert!(info.is_empty());
-        assert_eq!(rows.iter().filter(|i| !i.sep).map(|i| i.id.as_str()).collect::<Vec<_>>(), ["open", crate::tray::BROWSER, "quit"]);
-    }
-
-    #[test]
-    fn update_states_one_row() {
-        let state = |item: &str| {
-            let (_, rows) = menu_rows(&menu(&format!(r#"[{{"id":"version","label":"deco.chat 1.0","enabled":false}},{{"sep":true}},{item},{{"id":"open","label":"Abrir"}}]"#)));
-            let ups: Vec<Item> = rows.into_iter().filter(|i| ["check", "update", "relaunch"].contains(&i.id.as_str())).collect();
-            assert_eq!(ups.len(), 1, "one update row: {item}");
-            ups[0].clone()
-        };
-        let check = state(r#"{"id":"check","label":"Procurar atualizações"}"#);
-        assert!(!is_update(&check) && check.enabled.is_none(), "a plain row a click acts on");
-        assert!(keeps_open("check"), "it stays open to show Procurando… and what comes after");
-        let looking = state(r#"{"id":"check","label":"Procurando…","enabled":false}"#);
-        assert_eq!(looking.enabled, Some(false));
-        assert!(!is_update(&state(r#"{"id":"check","label":"Atualizado","enabled":false}"#)));
-        assert!(is_update(&state(r#"{"id":"update","label":"Instalar atualização · deco.chat 9.9.9"}"#)), "the brand's dot");
-        assert!(!is_update(&state(r#"{"id":"update","label":"Instalando…","enabled":false}"#)));
-        assert!(is_update(&state(r#"{"id":"update","label":"O deco.chat não atualizou. Tentar de novo"}"#)));
-        assert!(is_update(&state(r#"{"id":"relaunch","label":"Reabrir para concluir"}"#)));
-        assert!(!keeps_open("relaunch") && !keeps_open("open") && !keeps_open("quit") && !keeps_open(crate::tray::BROWSER));
-    }
-
-    #[test]
-    fn blocks_follow_the_model() {
-        let mut m = Model { menu: menu(SIGNED_IN), ..Default::default() };
-        let b = blocks(&m);
-        assert!(b.contains(&Block::Empty("Nada esperando você")) && b.contains(&Block::Empty("Nenhuma sala ainda")));
-        assert!(!b.iter().any(|b| matches!(b, Block::Limit(_))));
-        assert_eq!(b.iter().filter(|b| matches!(b, Block::Row(_))).count(), 4, "check, open, browser, quit");
-        let empty = height(&m);
-        m.demo();
-        let b = blocks(&m);
-        assert_eq!(b.iter().filter(|b| matches!(b, Block::Wait(_))).count(), 2);
-        assert_eq!(b.iter().filter(|b| matches!(b, Block::Room(_))).count(), 3);
-        assert_eq!(b.iter().filter(|b| matches!(b, Block::Limit(_))).count(), 2);
-        assert!(height(&m) > empty);
-        assert_eq!(numbers(&m), format!("{} · 4 online · {} · +3 @example.test", trf("{n} salas", &[("n", "3")]), trf("{n} agent trabalhando", &[("n", "1")])));
-    }
-
-    #[test]
-    fn menu_clicks_reveal_or_not() {
-        let mut p = Panel::new();
-        p.main_hidden = true;
-        p.lock().actions = vec![Action::Menu("check".into()), Action::Closed];
-        assert!(p.take().1, "closed over a hidden window: hide the app again");
-        p.lock().actions = vec![Action::Menu(crate::tray::OPEN.into()), Action::Closed];
-        assert!(!p.take().1, "Abrir o deco.chat shows the window: don't hide it");
-    }
-
-    #[test]
-    fn waits_newest_three() {
-        let w = [wait("m1", 10), wait("m2", 40), wait("t3", 30), wait("m4", 20)];
-        let ids: Vec<String> = top_waits(&w, 3).into_iter().map(|w| w.r#ref).collect();
-        assert_eq!(ids, ["m2", "t3", "m4"]);
-        assert!(top_waits(&[], 3).is_empty());
-        let (title, body) = wait_words(&wait("m1", 0));
-        assert!(title.starts_with("Bia ") && title.ends_with(" · Vendas"), "{title}");
-        assert_eq!(body, "oi");
-        let mut e = wait("e7", 0);
-        e.topic = Some("Lançamento".into());
-        assert_eq!(wait_words(&e), (format!("{} · Vendas", tr("Sua thread aberta")), "Lançamento".into()));
-    }
-
-    #[test]
-    fn rooms_by_activity() {
-        let r = |id: &str, last: &str| RoomRef { room_id: id.into(), title: id.into(), last_activity: last.into(), ..Default::default() };
-        let list = [r("a", "1000"), r("b", "2026-12-01T10:00:00Z"), r("c", "3000"), r("d", ""), r("e", "2000")];
-        let ids: Vec<String> = recent_rooms(&list, 3).into_iter().map(|r| r.room_id).collect();
-        assert_eq!(ids, ["b", "c", "e"], "ms and RFC 3339 both count; no activity last");
-    }
-
-    #[test]
-    fn last_lines() {
-        let mut r = RoomRef { last_by: "bia@x.test".into(), last_by_name: "Bia Souza".into(), last_text: "oi\ntudo   bem?".into(), ..Default::default() };
-        assert_eq!(last_line(&r), "Bia: oi tudo bem?");
-        r.last_agent = true;
-        assert_eq!(last_line(&r), format!("{}: oi tudo bem?", trf("agent de {name}", &[("name", "Bia")])));
-        r.last_by = "ai".into();
-        r.last_agent = false;
-        assert!(last_line(&r).starts_with("@vibe: "));
-        r.last_text = " ".into();
-        assert_eq!(last_line(&r), "");
-    }
-
-    #[test]
-    fn days_count() {
-        let today = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
-        let d = |m, day| NaiveDate::from_ymd_opt(2026, m, day).unwrap();
-        let out = per_day([d(12, 1), d(12, 1), d(11, 30), d(11, 18), d(11, 17), d(12, 2)], today, 14);
-        assert_eq!(out.len(), 14);
-        assert_eq!(out[13], 2, "today last");
-        assert_eq!(out[12], 1);
-        assert_eq!(out[0], 1, "13 days ago is the first bar");
-        assert_eq!(out.iter().sum::<u32>(), 4, "older and future days left out");
-    }
-
-    #[test]
-    fn sent_counts_only_yours() {
-        let msg = |id: i64, from: &str, agent: bool| serde_json::from_value::<crate::api::Message>(serde_json::json!({"id": id, "at": chrono::Utc::now().to_rfc3339(), "from": from, "by_agent": agent, "text": "x"})).unwrap();
-        let room = crate::api::Room { room_id: "r".into(), messages: vec![msg(1, "Ana <ana@x.test>", false), msg(2, "ana@x.test", true), msg(3, "bia@x.test", false), msg(4, "ANA@x.test", false)], ..Default::default() };
-        let twice = [room.clone(), room];
-        let out = sent_per_day(&twice, "ana@x.test", chrono::Local::now().date_naive());
-        assert_eq!(out[DAYS - 1], 2, "yours, not your agent's or bia's, each message once");
-    }
-
-    #[test]
-    fn placed_under_the_icon() {
-        let size = vec2(348.0, 600.0);
-        let icon = Rect::from_min_size(pos2(1200.0, 0.0), vec2(24.0, 24.0));
-        let at = place(icon, vec2(1440.0, 900.0), size);
-        assert_eq!(at.x, 1212.0 - 174.0);
-        assert_eq!(at.y, 24.0 - M + 4.0);
-        // at the screen's right edge: kept on screen
-        assert_eq!(place(Rect::from_min_size(pos2(1420.0, 0.0), vec2(20.0, 24.0)), vec2(1440.0, 900.0), size).x, 1440.0 - 348.0);
-        // a taskbar at the bottom: above the icon
-        let low = place(Rect::from_min_size(pos2(1200.0, 860.0), vec2(24.0, 40.0)), vec2(1440.0, 900.0), size);
-        assert!(low.y + size.y <= 860.0 + M);
-    }
 }

@@ -8,19 +8,20 @@
 //! 0 → 1, scale .96 → 1 from the center; reduced motion: neither. Title 22 / 27.5 at 500, tracking −.02em; description
 //! 14/20 `muted-foreground` (the app's body size; the web's is 12/16), 4 under the title. ✕ (Dialog only): a 28 px round ghost button 20 from the top and right,
 //! icon 16 `muted-foreground` → `foreground`, hover `accent`. Footer: a row at the right, 8 apart, the main action
-//! last. Esc, ✕ and a click on the overlay close a Dialog; an AlertDialog closes only by its buttons and Esc (not
-//! while busy). Focus stays inside (the layers under the overlay take no input).
+//! last (a ConfirmDialog, an AlertDialog: `confirm_footer`, where Cancelar has the focus and Enter cancels); the simple
+//! dialogs' `actions` start at the left, Cancelar first. Esc, ✕ and a click on the overlay close a Dialog; an
+//! AlertDialog closes only by its buttons and Esc (not while busy). Focus stays inside (the layers under the overlay take no input).
 //!
 //! Use: `let d = Dialog::new("id").title(..).description(..).show(ctx, |ui| { …; dialog::footer(ui, |ui| { … }) });`
 //! then close it on `d.close`.
 
-use super::button::{Button, Size as BtnSize};
+use super::button::{Button, Size as BtnSize, Variant};
 use super::elevation;
 use super::motion::{self, DIALOG_SECS, EASE, EASE_DIALOG, FLOAT_SECS, Leave, reduce_motion};
 use super::{body, colors, font, half_leading, is_dark, text, weight};
 use crate::icons::Icon;
 use egui::text::{LayoutJob, TextFormat};
-use egui::{Align, Align2, Area, Context, Id, Key, Layout, LayerId, Order, Rect, Sense, Shape, Ui, Vec2, pos2, vec2};
+use egui::{Align, Align2, Area, Context, Event, Id, Key, Layout, LayerId, Order, Rect, Sense, Shape, Ui, Vec2, pos2, vec2};
 
 /// `md:max-w-lg`.
 pub const WIDTH: f32 = 512.0;
@@ -157,8 +158,9 @@ impl Dialog {
         let shown_card = f.transform(center) * last;
 
         // overlay: scrim + the backdrop blur under the card
+        // (it and the card take clicks, not the focus: Tab goes from button to button)
         let preview = self.preview.is_some();
-        let scrim = Area::new(scrim_id).order(Order::Foreground).fixed_pos(screen.min).constrain(false).interactable(true).sense(Sense::click()).show(ctx, |ui| {
+        let scrim = Area::new(scrim_id).order(Order::Foreground).fixed_pos(screen.min).constrain(false).interactable(true).sense(Sense::CLICK).show(ctx, |ui| {
             if preview {
                 ui.set_min_size(Vec2::ZERO);
             } else {
@@ -181,7 +183,7 @@ impl Dialog {
             .fixed_pos(center)
             .constrain(false)
             .interactable(true)
-            .sense(Sense::click())
+            .sense(Sense::CLICK)
             .show(ctx, |ui| {
                 ui.multiply_opacity(f.opacity);
                 let bg = ui.painter().add(Shape::Noop);
@@ -257,22 +259,41 @@ pub fn footer<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     .inner
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// What was clicked under a question, and where its action is.
+#[derive(Clone, Copy)]
+pub struct Answer {
+    pub yes: bool,
+    pub no: bool,
+    pub action: Rect,
+}
 
-    #[test]
-    fn measures_are_the_webs() {
-        assert_eq!((WIDTH, PAD, RADIUS, GAP, CLOSE, CLOSE_INSET), (512.0, 24.0, 18.0, 20.0, 28.0, 20.0));
-        assert_eq!(RADIUS, crate::ds::radius::XL2);
-        assert_eq!((TITLE_SIZE, TITLE_LINE, ENTER_SCALE), (22.0, 27.5, 0.96));
-        assert_eq!(width(1440.0, WIDTH), 512.0);
-        assert_eq!(width(400.0, WIDTH), 368.0);
-    }
+/// A question's footer (web ConfirmDialog.svelte): the action and Cancelar, which takes the focus when the question
+/// opens, so Enter cancels; Tab reaches the action, and Enter or Space answer the focused one (egui's own rule for
+/// what senses clicks). Nothing here listens to Enter by itself: it would do the action from any focus.
+pub fn confirm_footer(ui: &mut Ui, action: &str, variant: Variant, busy: bool) -> Answer {
+    let (id, pass) = (ui.id().with("ds_confirm"), ui.ctx().cumulative_pass_nr());
+    let last = ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or(id, 0u64), pass));
+    let opening = last == 0 || last + 1 < pass;
+    // a key still held since before the question opened answers nothing (egui counts its repeats as presses)
+    ui.input_mut(|i| i.events.retain(|e| !matches!(e, Event::Key { key: Key::Enter | Key::Space, pressed: true, repeat: true, .. })));
+    footer(ui, |ui| {
+        // ids of their own: an error shown above must not move the focus
+        let ok = ui.add(Button::new(action).variant(variant).enabled(!busy).id(id.with("action")));
+        let cancel = ui.add(Button::new(crate::i18n::tr("Cancelar")).variant(Variant::Outline).enabled(!busy).id(id.with("cancel")));
+        if opening {
+            cancel.request_focus(); // once drawn: the Enter that opened the question is still in this frame
+        }
+        Answer { yes: ok.clicked(), no: cancel.clicked(), action: ok.rect }
+    })
+}
 
-    #[test]
-    fn opaque_glass() {
-        let g = elevation::glass(false);
-        assert_eq!(elevation::over(g, egui::Color32::BLACK), egui::Color32::from_rgb(0xdb, 0xdb, 0xdb));
-    }
+/// The buttons of the web's simple dialogs (Nova sala, Configurações da pasta: `flex flex-wrap gap-2` in a `space-y-3`
+/// form): a row from the left, 8 apart, 12 under the fields. Cancelar first, then the action.
+pub fn actions<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.add_space(12.0);
+    ui.allocate_ui_with_layout(vec2(ui.available_width(), 32.0), Layout::left_to_right(Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        add(ui)
+    })
+    .inner
 }

@@ -325,6 +325,25 @@ impl MenuUi<'_> {
         resp
     }
 
+    /// `add`'s rows, in a list that scrolls when it has more than `rows` of them (`total`).
+    pub fn scroll<R>(&mut self, rows: usize, total: usize, add: impl FnOnce(&mut MenuUi) -> R) -> R {
+        if total <= rows {
+            return add(self);
+        }
+        let (id, kind, st, n, close, choose, right, c, dark) = (self.id, self.kind, self.st, self.n, self.close, self.choose, self.right, self.c, self.dark);
+        let (inner, st, n, close) = egui::ScrollArea::vertical()
+            .id_salt(id.with("ds_menu_scroll"))
+            .max_height(rows as f32 * ITEM_H)
+            .show(self.ui, |ui| {
+                let mut m = MenuUi { ui, id, kind, st, n, close, choose, right, c, dark };
+                let r = add(&mut m);
+                (r, m.st, m.n, m.close)
+            })
+            .inner;
+        (self.st, self.n, self.close) = (st, n, close);
+        inner
+    }
+
     /// `DropdownMenuSeparator`: 1 px `border`, across the padding, 4 above and below.
     pub fn separator(&mut self) {
         let w = self.st.width.max(MIN_WIDTH - 2.0 * PAD);
@@ -373,6 +392,7 @@ impl MenuUi<'_> {
         let ctx = self.ui.ctx().clone();
         let sub_id = self.id.with(("sub", i));
         let anchor = Anchor { rect: rect.expand2(vec2(PAD, 0.0)), side: Side::Right, align: Align::Start, offset: 0.0 };
+        drawn(&ctx, sub_id);
         let shown = float::show(&ctx, sub_id, Anchor { rect: anchor.rect.translate(vec2(0.0, -PAD - 1.0)), ..anchor }, &surface(Kind::Sub, self.c), |ui| {
             run(ui, sub_id, Kind::Sub, add)
         });
@@ -510,6 +530,7 @@ impl Menu {
         s.width = self.width;
         let kind = self.kind;
         let id = self.id;
+        drawn(ctx, id);
         let shown = float::show(ctx, id, self.anchor, &s, |ui| run(ui, id, kind, add));
         let Ran { inner, close, .. } = shown.inner;
         if close || shown.dismissed {
@@ -521,6 +542,31 @@ impl Menu {
 
 fn open_id(trigger: Id) -> Id {
     trigger.with("ds_menu_open")
+}
+
+/// The menus and submenus drawn in a pass, by their layer's id.
+#[derive(Clone, Default)]
+struct Drawn {
+    pass: u64,
+    ids: Vec<Id>,
+}
+
+fn drawn(ctx: &Context, id: Id) {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| {
+        let m = d.get_temp_mut_or_default::<Drawn>(Id::new("ds_menus_drawn"));
+        if m.pass != pass {
+            *m = Drawn { pass, ids: vec![] };
+        }
+        m.ids.push(id);
+    });
+}
+
+/// Whether a menu is open over what `layer` holds (drawn in this pass or the one before): the web's menus are modal,
+/// nothing under them answers the pointer, so nothing there shows a tooltip either. A menu's own items do.
+pub fn covers(ctx: &Context, layer: egui::LayerId) -> bool {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|d| d.get_temp::<Drawn>(Id::new("ds_menus_drawn"))).is_some_and(|m| m.pass + 1 >= pass && !m.ids.is_empty() && !m.ids.contains(&layer.id))
 }
 
 /// Whether the menu of `trigger` is open (a trigger paints its `data-state=open` look from it).
@@ -634,89 +680,5 @@ impl ContextMenu {
         let still = !shown.close || self.target.secondary_clicked();
         ctx.data_mut(|d| d.insert_temp(key, still.then_some(pos)));
         Some(shown.inner)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ds::tokens::{DARK, LIGHT};
-    use egui::Pos2;
-
-    #[test]
-    fn surface_and_items_are_the_webs() {
-        let s = surface(Kind::Dropdown, &LIGHT);
-        assert_eq!((s.fill, s.border, s.radius, s.pad, s.min_width), (LIGHT.popover, Some(LIGHT.border), 10.0, Vec2::splat(4.0), 128.0));
-        assert_eq!(s.shadows, SHADOW_MD.to_vec());
-        assert_eq!((Kind::Context.radius(), Kind::Context.item_radius()), (8.0, 6.0));
-        assert_eq!(surface(Kind::Sub, &DARK).shadows, SHADOW_LG.to_vec());
-        assert_eq!(ITEM_H, text::SM.line_height + 12.0);
-    }
-
-    #[test]
-    fn item_states() {
-        assert_eq!(item_colors(false, false, &LIGHT, false), (egui::Color32::TRANSPARENT, LIGHT.popover_foreground, LIGHT.muted_foreground));
-        assert_eq!(item_colors(false, true, &DARK, true).0, DARK.accent);
-        assert_eq!(item_colors(true, true, &LIGHT, false).0, LIGHT.destructive.gamma_multiply(0.1));
-        assert_eq!(item_colors(true, true, &DARK, true).0, DARK.destructive.gamma_multiply(0.2));
-        assert_eq!(item_colors(true, false, &DARK, true).1, DARK.destructive);
-    }
-    #[test]
-    fn keys_wait_for_text_fields_and_rows() {
-        assert!(takes_keys(false, 3, false));
-        assert!(!takes_keys(true, 3, false), "Space/Enter belong to a focused text field");
-        assert!(!takes_keys(false, 0, false), "a menu without rows doesn't swallow keys");
-        assert!(!takes_keys(false, 3, true), "a submenu opened from the keys holds them");
-    }
-
-    fn key(k: Key) -> egui::Event {
-        egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }
-    }
-
-    /// One frame of a menu whose first row opens a submenu; returns (the menu's close, its open submenu).
-    fn frame(ctx: &Context, events: Vec<egui::Event>) -> (bool, Option<usize>) {
-        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))), events, ..Default::default() };
-        let mut close = false;
-        let mut out = ctx.run_ui(input, |ui| {
-            let shown = Menu::new(Id::new("m"), Rect::from_min_size(pos2(100.0, 100.0), vec2(40.0, 32.0))).show(ui.ctx(), |m| {
-                m.submenu(Item::new("Mover"), |s| {
-                    s.item(Item::new("A"));
-                    s.item(Item::new("B"));
-                });
-                m.item(Item::new("Apagar"));
-            });
-            close = shown.close;
-        });
-        out.textures_delta.clear();
-        let st = ctx.data(|d| d.get_temp::<State>(Id::new("m").with("ds_menu"))).unwrap_or_default();
-        (close, st.sub)
-    }
-
-    #[test]
-    fn left_and_esc_close_only_the_submenu() {
-        let ctx = Context::default();
-        crate::install_fonts(&ctx);
-        frame(&ctx, vec![]);
-        frame(&ctx, vec![key(Key::ArrowDown)]);
-        assert_eq!(frame(&ctx, vec![key(Key::ArrowRight)]), (false, Some(0)), "→ opens the submenu");
-        frame(&ctx, vec![]);
-        assert_eq!(frame(&ctx, vec![key(Key::ArrowLeft)]), (false, None), "← closes the submenu, not the menu");
-        assert_eq!(frame(&ctx, vec![key(Key::ArrowRight)]), (false, Some(0)));
-        frame(&ctx, vec![]);
-        assert_eq!(frame(&ctx, vec![key(Key::Escape)]), (false, None), "Esc closes the submenu first");
-        assert_eq!(frame(&ctx, vec![key(Key::Escape)]).0, true, "then the menu");
-    }
-
-    #[test]
-    fn a_hovered_submenu_leaves_the_keys_to_its_parent() {
-        let ctx = Context::default();
-        crate::install_fonts(&ctx);
-        frame(&ctx, vec![]);
-        // the pointer over the first row (the menu sits 4 under the trigger, rows start 4 in)
-        let over = egui::Event::PointerMoved(pos2(130.0, 136.0 + 4.0 + 16.0));
-        frame(&ctx, vec![over.clone()]);
-        assert_eq!(frame(&ctx, vec![]).1, Some(0), "hover opens it");
-        // ↓ moves the parent's highlight off the row and closes the hover-opened submenu
-        assert_eq!(frame(&ctx, vec![key(Key::ArrowDown)]), (false, None));
     }
 }

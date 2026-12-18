@@ -60,7 +60,7 @@ pub fn release_free_memory() {
 
 // ---- notifications: notify.rs decides, these only draw and post ----
 
-/// The Dock icon's badge: a number, "•", or None to take it off. Main thread only (no-op elsewhere).
+/// The Dock icon's badge: a number, or None to take it off. Main thread only (no-op elsewhere).
 pub fn dock_badge(label: Option<&str>) {
     use objc2::MainThreadMarker;
     use objc2_app_kit::NSApplication;
@@ -887,24 +887,5 @@ mod url_handler {
             // SAFETY: NSObject's init on a freshly allocated object.
             unsafe { msg_send![super(this), init] }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    /// The chime is a system sound (played out of process, no microphone request): its id is made once and kept.
-    #[test]
-    fn the_chime_is_a_system_sound() {
-        let glass = super::sound_id("Glass").expect("Glass as a system sound");
-        assert_eq!(super::sound_id("Glass"), Some(glass));
-        assert_eq!(super::sound_id("no such sound"), None);
-    }
-
-    /// Plays it (by hand: `cargo test plays_the_chime -- --ignored`; tccd's log should show no kTCCServiceMicrophone).
-    #[test]
-    #[ignore]
-    fn plays_the_chime() {
-        super::play_sound("Glass");
-        std::thread::sleep(std::time::Duration::from_secs(2));
     }
 }

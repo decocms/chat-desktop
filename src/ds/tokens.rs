@@ -11,10 +11,11 @@ use egui::Color32;
 pub const STUDIO_SHA256: &str = "eb3311919cdb7d1d1ff2dfb8d422e3d449526450239c572f194b35de1f4aaafb";
 
 /// sha256 of each input this file was generated from (path from the repo root).
-pub const SOURCES: [(&str, &str); 3] = [
+pub const SOURCES: [(&str, &str); 4] = [
     ("assets/ds/studio-tokens.json", "2d783ceafd75bd532deaabac16d91e25bc10d9da71473ec7eda09a10d9a0d926"),
-    ("assets/ds/tailwind.css", "32ee505bcf81d9738f34a7a96a528a1e0258221dc812fc94b2319ee3b4902e16"),
-    ("scripts/gen-tokens.ts", "8c2cf2d210d2315f955148c8cd39c5d54d0066da577f5e56aa44e202b732bda8"),
+    ("assets/ds/tailwind.css", "e6017b8d80a39ab7dacc137ab2efa90b680d4287174f0be3e944efd36401db11"),
+    ("scripts/gen-tokens.ts", "6e39e8e27a4769a5c99257d0b168c0d21bda6a40c20efcadf730a2d869a6b7c0"),
+    ("scripts/ds-css.ts", "da4e12684ca8fc31c1b9d5f684982f9706d2fd9e9d89475c5362f1cd3842cd98"),
 ];
 
 /// Every color token of one theme, named as the web's CSS variable (`--vb-<name>`, `_` for `-`).
@@ -138,22 +139,42 @@ pub struct Colors {
     pub series_7: Color32,
     /// `--vb-series-8`.
     pub series_8: Color32,
-    /// `--vb-agent-claude`.
+    /// `--vb-agent-claude`: the tile behind an agent's mark.
     pub agent_claude: Color32,
-    /// `--vb-agent-claude-text`.
+    /// `--vb-agent-claude-foreground`: the mark on it.
+    pub agent_claude_foreground: Color32,
+    /// `--vb-agent-claude-text`: an agent's name.
     pub agent_claude_text: Color32,
     /// `--vb-agent-codex`.
     pub agent_codex: Color32,
+    /// `--vb-agent-codex-foreground`.
+    pub agent_codex_foreground: Color32,
+    /// `--vb-agent-codex-text`.
+    pub agent_codex_text: Color32,
     /// `--vb-agent-gemini`.
     pub agent_gemini: Color32,
+    /// `--vb-agent-gemini-foreground`.
+    pub agent_gemini_foreground: Color32,
     /// `--vb-agent-gemini-text`.
     pub agent_gemini_text: Color32,
     /// `--vb-agent-cursor`.
     pub agent_cursor: Color32,
+    /// `--vb-agent-cursor-foreground`.
+    pub agent_cursor_foreground: Color32,
+    /// `--vb-agent-cursor-text`.
+    pub agent_cursor_text: Color32,
     /// `--vb-agent-copilot`.
     pub agent_copilot: Color32,
+    /// `--vb-agent-copilot-foreground`.
+    pub agent_copilot_foreground: Color32,
     /// `--vb-agent-copilot-text`.
     pub agent_copilot_text: Color32,
+    /// `--vb-agent-opencode`.
+    pub agent_opencode: Color32,
+    /// `--vb-agent-opencode-foreground`.
+    pub agent_opencode_foreground: Color32,
+    /// `--vb-agent-opencode-text`.
+    pub agent_opencode_text: Color32,
 }
 
 /// Light (`:root`).
@@ -218,13 +239,23 @@ pub const LIGHT: Colors = Colors {
     series_7: Color32::from_rgb(0x6a, 0x4c, 0xe2), // #6a4ce2
     series_8: Color32::from_rgb(0xec, 0x46, 0x47), // #ec4647
     agent_claude: Color32::from_rgb(0xd9, 0x77, 0x57), // #d97757
+    agent_claude_foreground: Color32::from_rgb(0xff, 0xff, 0xff), // #ffffff
     agent_claude_text: Color32::from_rgb(0xa8, 0x4a, 0x25), // #a84a25
     agent_codex: Color32::from_rgb(0x11, 0x11, 0x11), // #111111
+    agent_codex_foreground: Color32::from_rgb(0xff, 0xff, 0xff), // #ffffff
+    agent_codex_text: Color32::from_rgb(0x11, 0x11, 0x11), // #111111
     agent_gemini: Color32::from_rgb(0x4f, 0x7c, 0xf0), // #4f7cf0
+    agent_gemini_foreground: Color32::from_rgb(0xff, 0xff, 0xff), // #ffffff
     agent_gemini_text: Color32::from_rgb(0x2f, 0x5f, 0xd6), // #2f5fd6
     agent_cursor: Color32::from_rgb(0x2b, 0x2b, 0x2b), // #2b2b2b
+    agent_cursor_foreground: Color32::from_rgb(0xff, 0xff, 0xff), // #ffffff
+    agent_cursor_text: Color32::from_rgb(0x2b, 0x2b, 0x2b), // #2b2b2b
     agent_copilot: Color32::from_rgb(0x6e, 0x40, 0xc9), // #6e40c9
+    agent_copilot_foreground: Color32::from_rgb(0xff, 0xff, 0xff), // #ffffff
     agent_copilot_text: Color32::from_rgb(0x6e, 0x40, 0xc9), // #6e40c9
+    agent_opencode: Color32::from_rgb(0x21, 0x1e, 0x1e), // #211e1e
+    agent_opencode_foreground: Color32::from_rgb(0xff, 0xff, 0xff), // #ffffff
+    agent_opencode_text: Color32::from_rgb(0x21, 0x1e, 0x1e), // #211e1e
 };
 
 /// Dark (`:root[data-theme=dark]`).
@@ -289,17 +320,27 @@ pub const DARK: Colors = Colors {
     series_7: Color32::from_rgb(0x98, 0x87, 0xef), // #9887ef
     series_8: Color32::from_rgb(0xeb, 0x62, 0x63), // #eb6263
     agent_claude: Color32::from_rgb(0xe0, 0x7f, 0x55), // #e07f55
+    agent_claude_foreground: Color32::from_rgb(0xff, 0xff, 0xff), // #ffffff
     agent_claude_text: Color32::from_rgb(0xe0, 0x7f, 0x55), // #e07f55
     agent_codex: Color32::from_rgb(0xec, 0xec, 0xec), // #ececec
+    agent_codex_foreground: Color32::from_rgb(0x11, 0x11, 0x11), // #111111
+    agent_codex_text: Color32::from_rgb(0xec, 0xec, 0xec), // #ececec
     agent_gemini: Color32::from_rgb(0x4f, 0x7c, 0xf0), // #4f7cf0
+    agent_gemini_foreground: Color32::from_rgb(0xff, 0xff, 0xff), // #ffffff
     agent_gemini_text: Color32::from_rgb(0x7c, 0x9e, 0xf5), // #7c9ef5
     agent_cursor: Color32::from_rgb(0xd9, 0xd9, 0xd9), // #d9d9d9
+    agent_cursor_foreground: Color32::from_rgb(0x11, 0x11, 0x11), // #111111
+    agent_cursor_text: Color32::from_rgb(0xd9, 0xd9, 0xd9), // #d9d9d9
     agent_copilot: Color32::from_rgb(0x6e, 0x40, 0xc9), // #6e40c9
+    agent_copilot_foreground: Color32::from_rgb(0xff, 0xff, 0xff), // #ffffff
     agent_copilot_text: Color32::from_rgb(0xa2, 0x83, 0xe6), // #a283e6
+    agent_opencode: Color32::from_rgb(0xf1, 0xec, 0xec), // #f1ecec
+    agent_opencode_foreground: Color32::from_rgb(0x21, 0x1e, 0x1e), // #211e1e
+    agent_opencode_text: Color32::from_rgb(0xf1, 0xec, 0xec), // #f1ecec
 };
 
 /// Each token's web name, in declaration order (the gallery's swatches).
-pub const COLOR_NAMES: [&str; 67] = [
+pub const COLOR_NAMES: [&str; 77] = [
     "background",
     "foreground",
     "card",
@@ -360,18 +401,28 @@ pub const COLOR_NAMES: [&str; 67] = [
     "series-7",
     "series-8",
     "agent-claude",
+    "agent-claude-foreground",
     "agent-claude-text",
     "agent-codex",
+    "agent-codex-foreground",
+    "agent-codex-text",
     "agent-gemini",
+    "agent-gemini-foreground",
     "agent-gemini-text",
     "agent-cursor",
+    "agent-cursor-foreground",
+    "agent-cursor-text",
     "agent-copilot",
+    "agent-copilot-foreground",
     "agent-copilot-text",
+    "agent-opencode",
+    "agent-opencode-foreground",
+    "agent-opencode-text",
 ];
 
 impl Colors {
     /// (web name, color) for every token, in `COLOR_NAMES` order.
-    pub fn all(&self) -> [(&'static str, Color32); 67] {
+    pub fn all(&self) -> [(&'static str, Color32); 77] {
         [
             ("background", self.background),
             ("foreground", self.foreground),
@@ -433,13 +484,23 @@ impl Colors {
             ("series-7", self.series_7),
             ("series-8", self.series_8),
             ("agent-claude", self.agent_claude),
+            ("agent-claude-foreground", self.agent_claude_foreground),
             ("agent-claude-text", self.agent_claude_text),
             ("agent-codex", self.agent_codex),
+            ("agent-codex-foreground", self.agent_codex_foreground),
+            ("agent-codex-text", self.agent_codex_text),
             ("agent-gemini", self.agent_gemini),
+            ("agent-gemini-foreground", self.agent_gemini_foreground),
             ("agent-gemini-text", self.agent_gemini_text),
             ("agent-cursor", self.agent_cursor),
+            ("agent-cursor-foreground", self.agent_cursor_foreground),
+            ("agent-cursor-text", self.agent_cursor_text),
             ("agent-copilot", self.agent_copilot),
+            ("agent-copilot-foreground", self.agent_copilot_foreground),
             ("agent-copilot-text", self.agent_copilot_text),
+            ("agent-opencode", self.agent_opencode),
+            ("agent-opencode-foreground", self.agent_opencode_foreground),
+            ("agent-opencode-text", self.agent_opencode_text),
         ]
     }
 }
@@ -557,4 +618,4 @@ pub mod weight {
 
 /// Tailwind's spacing unit in px (`p-1` = 1 × this).
 pub const SPACING: f32 = 4.0;
-// body-sha256: 1392e8810c745f18081d77388bd4abeceb2efb1ef4100fab836ecc597e87947d
+// body-sha256: 66e0719c37ff2ed98a74bee73e1866d0aa1fa1fe4c14a9f1a256b2cf3557993c

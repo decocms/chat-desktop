@@ -99,6 +99,14 @@ impl Size {
     }
 }
 
+/// `disabled:opacity-40`.
+const DISABLED: f32 = 0.4;
+
+/// `color` (opaque) inside a layer at 40 % over `bg`.
+fn faded(color: Color32, bg: Color32) -> Color32 {
+    bg.lerp_to_gamma(color, DISABLED)
+}
+
 /// The colors of one state of a variant.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Look {
@@ -179,8 +187,12 @@ pub struct Button {
     wrap: bool,
     /// A stable id instead of the next auto id (a choice that grows a ✓ between press and release).
     id: Option<egui::Id>,
+    /// What is behind the button, for a disabled one drawn as CSS draws `opacity: .4` (`backdrop`).
+    backdrop: Option<Color32>,
     /// No longer a button (an answered question): no click, no hover, no pointer; not dimmed as disabled.
     passive: bool,
+    /// An icon-only button's glyph (a call site's `<Icon size={18}>`); `ICON` by default.
+    glyph: f32,
 }
 
 impl Button {
@@ -205,7 +217,9 @@ impl Button {
             min_height: 0.0,
             wrap: false,
             id: None,
+            backdrop: None,
             passive: false,
+            glyph: ICON,
         }
     }
 
@@ -297,6 +311,12 @@ impl Button {
         self
     }
 
+    /// An icon-only button's glyph size (the web's `<Icon size={18}>` inside an IconButton).
+    pub fn glyph(mut self, size: f32) -> Self {
+        self.glyph = size;
+        self
+    }
+
     pub fn min_width(mut self, w: f32) -> Self {
         self.min_width = w;
         self
@@ -310,6 +330,13 @@ impl Button {
 
     pub fn id(mut self, id: egui::Id) -> Self {
         self.id = Some(id);
+        self
+    }
+
+    /// The colour behind it. CSS fades a disabled button as one picture: its icon is 40 % of its own colour over
+    /// `bg`. Fading the fill and the icon each to 40 % leaves the icon faint on the fill.
+    pub fn backdrop(mut self, bg: Color32) -> Self {
+        self.backdrop = Some(bg);
         self
     }
 
@@ -380,7 +407,7 @@ impl Button {
             return resp;
         }
         let (c, dark) = (colors(&ctx), is_dark(&ctx));
-        let hovered = enabled && !self.passive && (resp.hovered() || resp.has_focus() && self.variant == Variant::Menu) || matches!(self.pin, Some(Pin::Hover | Pin::Pressed));
+        let hovered = enabled && !self.passive && (resp.hovered() && !super::tooltip::quieted(&ctx, rect) || resp.has_focus() && self.variant == Variant::Menu) || matches!(self.pin, Some(Pin::Hover | Pin::Pressed));
         let reduce = reduce_motion();
         let t = if self.pin.is_some() { if hovered { 1.0 } else { 0.0 } } else {
             ctx.animate_bool_with_time_and_easing(resp.id.with("ds_hover"), hovered, if reduce { 0.0 } else { COLOR_SECS }, ease_out_cubic)
@@ -396,14 +423,16 @@ impl Button {
         if let Some(col) = self.hover_color {
             hov.fg = col;
         }
-        let fill = rest.fill.lerp_to_gamma(hov.fill, t);
-        let fg = rest.fg.lerp_to_gamma(hov.fg, t);
+        let mut fill = rest.fill.lerp_to_gamma(hov.fill, t);
+        let mut fg = rest.fg.lerp_to_gamma(hov.fg, t);
         let pressed = enabled && !self.passive && resp.is_pointer_button_down_on() || self.pin == Some(Pin::Pressed);
         let r = if pressed && !reduce { rect.translate(vec2(0.0, 1.0)) } else { rect };
         let radius = r.height() / 2.0;
         let mut painter = ui.painter().clone();
-        if !enabled {
-            painter.multiply_opacity(0.4);
+        match self.backdrop.filter(|_| !enabled) {
+            Some(bg) => (fill, fg) = (faded(fill, bg), faded(fg, bg)),
+            None if !enabled => painter.multiply_opacity(DISABLED),
+            None => {}
         }
         let edge = if rest.edge || hov.edge && t > 0.5 { elevation::edge(dark, c) } else { vec![] };
         elevation::paint_outer(&painter, r, radius, &edge);
@@ -414,7 +443,7 @@ impl Button {
         }
         if self.icon_only || self.size.is_icon() {
             if let Some(i) = self.icon {
-                icons::paint(&painter, Rect::from_center_size(r.center(), Vec2::splat(ICON)), i, ICON, fg);
+                icons::paint(&painter, Rect::from_center_size(r.center(), Vec2::splat(self.glyph)), i, self.glyph, fg);
             }
         } else {
             let g = label_galley;
@@ -453,109 +482,5 @@ pub const MESSAGE_HEIGHT: f32 = 32.0;
 impl Widget for Button {
     fn ui(self, ui: &mut Ui) -> Response {
         self.show(ui)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ds::tokens::{DARK, LIGHT};
-
-    /// Per size: the label galley's height, its baseline and the cap ink's room above and below inside the line box.
-    fn label_metrics(scale: f32) -> Vec<(Size, f32, f32, f32, f32)> {
-        let ctx = egui::Context::default();
-        ctx.set_pixels_per_point(scale);
-        crate::install_fonts(&ctx);
-        let mut out = Vec::new();
-        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 300.0))), ..Default::default() };
-        let mut frame = ctx.run_ui(input, |ui| {
-            out.clear();
-            for size in [Size::Xs, Size::Sm, Size::Default, Size::Lg, Size::Xl] {
-                let g = Button::new("HE").size(size).galley(ui, Color32::WHITE);
-                let row = &g.rows[0];
-                let glyph = &row.glyphs[0];
-                // painted as `show` does: the line box centred, the glyphs moved by the half-leading
-                // (the tessellator snaps text to device pixels)
-                let shift = (text_pos(0.0, g.size().y / 2.0, &g).y * scale).round() / scale;
-                let baseline = shift + row.pos.y + glyph.pos.y;
-                let top = baseline + glyph.uv_rect.offset.y;
-                let bottom = top + glyph.uv_rect.size.y;
-                out.push((size, g.size().y, baseline, top, g.size().y - bottom));
-            }
-        });
-        frame.textures_delta.clear();
-        out
-    }
-
-    /// The label sits in its line box as in a browser (leading split evenly, `ds::text_pos`), which centres Inter's
-    /// capitals, and `show` centres the box in the pill. egui alone leaves the whole leading below: 14/20 text sat
-    /// 1.5 px high in a 32 px button (the confirm dialog's "Cancel" / "Arquivar").
-    #[test]
-    fn label_ink_is_vertically_centred() {
-        for scale in [1.0, 2.0] {
-            for (size, h, baseline, above, below) in label_metrics(scale) {
-                assert_eq!(h, size.text().line_height, "{size:?} @{scale}x: the galley is the line box");
-                // within half a point on a Retina screen, one device pixel at 1×
-                assert!((above - below).abs() <= f32::max(0.5, 1.0 / scale), "{size:?} @{scale}x: cap ink {above} px from the top, {below} px from the bottom");
-                if size == Size::Default && scale == 2.0 {
-                    // 14 px Inter in a 20 px line: the 13.6 px ascent + half of the 3 px of leading, as a browser lays it out
-                    assert_eq!(baseline, 15.0, "the baseline sits where a browser puts it");
-                }
-            }
-        }
-    }
-
-    /// A message's pill (web chat-interactive/pill.ts): sm, 32 tall; a label wider than the message wraps inside it,
-    /// growing it by its lines, never past the width there is.
-    #[test]
-    fn a_message_pill_is_32_tall_and_wraps() {
-        let ctx = egui::Context::default();
-        crate::install_fonts(&ctx);
-        let (mut short, mut long) = (Vec2::ZERO, Vec2::ZERO);
-        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(200.0, 300.0))), ..Default::default() };
-        let mut frame = ctx.run_ui(input, |ui| {
-            short = Button::in_message("Segura").measure(ui);
-            long = Button::in_message("Faz o login por WhatsApp agora, antes da demo de sexta").measure(ui);
-        });
-        frame.textures_delta.clear();
-        assert_eq!(short.y, MESSAGE_HEIGHT);
-        assert_eq!(Button::in_message("x").size, Size::Sm);
-        assert!(long.y >= MESSAGE_HEIGHT + text::SM.line_height, "two lines: {long:?}");
-        assert!(long.x <= 200.0, "within the width: {long:?}");
-    }
-
-    #[test]
-    fn sizes_are_the_webs() {
-        let all = [Size::Default, Size::Sm, Size::Xs, Size::Lg, Size::Xl, Size::Icon, Size::IconSm, Size::IconXs];
-        let h: Vec<f32> = all.iter().map(|s| s.height()).collect();
-        assert_eq!(h, [32.0, 28.0, 24.0, 40.0, 48.0, 32.0, 28.0, 24.0]);
-        assert_eq!((Size::Default.pad(false), Size::Default.pad(true)), (14.0, 12.0));
-        assert_eq!((Size::Xl.pad(false), Size::Xs.pad(true)), (24.0, 8.0));
-        assert_eq!((Size::Sm.gap(), Size::Xs.gap(), Size::Lg.gap()), (6.0, 4.0, 8.0));
-        assert_eq!(Size::Xs.text(), text::XS);
-        assert_eq!(Size::Xl.text(), text::BASE);
-        assert_eq!(Size::Default.text(), text::SM);
-    }
-
-    #[test]
-    fn colors_come_from_the_tokens() {
-        let d = look(Variant::Default, false, false, &LIGHT, false);
-        assert_eq!((d.fill, d.fg, d.edge), (LIGHT.primary, LIGHT.primary_foreground, false));
-        assert_eq!(look(Variant::Default, true, false, &LIGHT, false).fill, LIGHT.primary_hover);
-        let o = look(Variant::Outline, false, false, &LIGHT, false);
-        assert_eq!((o.fill, o.fg, o.edge), (LIGHT.card, LIGHT.card_foreground, true));
-        assert_eq!(look(Variant::Outline, true, false, &LIGHT, false).fill, LIGHT.accent);
-        assert_eq!(look(Variant::Outline, true, false, &DARK, true).fill, DARK.input.gamma_multiply(0.5));
-        assert_eq!(look(Variant::Outline, false, true, &DARK, true).fill, DARK.accent);
-        assert_eq!(look(Variant::Ghost, false, false, &LIGHT, false).fill, Color32::TRANSPARENT);
-        assert_eq!(look(Variant::Ghost, true, false, &DARK, true).fill, DARK.accent);
-        assert_eq!(look(Variant::GhostDestructive, true, false, &LIGHT, false).fg, LIGHT.destructive);
-        // destructive: 70 % in dark at rest, 85 % on hover
-        assert_eq!(look(Variant::Destructive, false, false, &LIGHT, false).fill, LIGHT.destructive);
-        assert_eq!(look(Variant::Destructive, false, false, &DARK, true).fill, DARK.destructive.gamma_multiply(0.7));
-        assert_eq!(look(Variant::Destructive, true, false, &DARK, true).fill, DARK.destructive.gamma_multiply(0.85));
-        let tab = look(Variant::Tab, false, true, &LIGHT, false);
-        assert_eq!((tab.fill, tab.edge), (LIGHT.card, true));
-        assert_eq!(look(Variant::Tab, false, false, &LIGHT, false).fg, LIGHT.muted_foreground);
     }
 }

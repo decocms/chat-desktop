@@ -3,19 +3,17 @@
 //! reactions, hover toolbar, quote, edit, cards, polls, attachments, @ / # / emoji, every action going to the item's
 //! room. The room is read as a peek of its own (`Cmd::Work`, live.rs `Worker::work`: `room.here` peek + `room.get`,
 //! no presence) that reads its thread (`reads`, web `?peek=1&reads=1`: opening a row reads it, here and in the room) and written through the same connection (`Live::send`). The item's actions sit over
-//! the composer; your Claude's question takes the composer's place (web ComposerAsk, one question: numbered options,
-//! "Outra coisa…" hands over to the composer, as a reply to it). The demo (no server) keeps the item card
+//! the composer; your Claude's question takes the composer's place as in a room (askbar.rs). The demo (no server) keeps the item card
 //! (`inbox_detail`).
 
 use crate::ds::button::{Button, Size as ButtonSize, Variant};
-use crate::ds::radius;
 use crate::i18n::tr;
-use crate::icons::{self, Icon};
-use crate::inbox::{self, Kind};
+use crate::icons::Icon;
+use crate::inbox;
 use crate::md::{self, semibold};
 use crate::theme::Palette;
 use crate::{App, Cmd, RoomCtx};
-use egui::{Align, Align2, FontId, Frame, Key, Layout, Margin, Rect, RichText, Sense, Stroke, Vec2, pos2, vec2};
+use egui::{Align, Align2, FontId, Frame, Layout, Margin, Rect, Stroke, Vec2, pos2, vec2};
 use std::time::{Duration, Instant};
 
 /// The peek has not answered by then: the conversation could not be opened (web phase "gone").
@@ -31,9 +29,7 @@ pub struct Work {
     /// The item drawn (its scroll and picker reset when it changes).
     key: String,
     since: Option<Instant>,
-    /// "Outra coisa…": the composer is shown in the question's place (its text answers the question).
-    typing: bool,
-    /// The question was drawn in the composer's place last frame (Esc hands over to the composer, not closing).
+    /// Your Claude's request was drawn in the composer's place last frame (askbar.rs): the arrows, Enter and Esc are its.
     pub asking: bool,
     /// The pass it was last drawn in: not drawn for a while (the home closed, no item open), the peek closes.
     drawn: u64,
@@ -44,24 +40,6 @@ impl Work {
     pub fn focus(&mut self) {
         self.ctx.focus_composer = true;
     }
-
-    /// "Outra coisa…" / Esc: the composer takes the question's place and the keyboard, as a reply to it.
-    pub fn type_answer(&mut self, question: Option<i64>) {
-        self.typing = true;
-        self.asking = false;
-        self.ctx.focus_composer = true;
-        if question.is_some() {
-            self.ctx.acts.reply = question;
-        }
-    }
-}
-
-/// Your Claude's question on this item, when it is one the picker answers: its message id and options.
-pub fn question(c: &inbox::Card) -> Option<(i64, Vec<String>)> {
-    let w = c.wait.as_ref().filter(|_| c.kind == Kind::Claude)?;
-    let id = w.r#ref.strip_prefix('a')?.parse().ok()?;
-    let ch = c.choices.as_ref().filter(|ch| !ch.multi && !ch.closed && !ch.options.is_empty())?;
-    Some((id, ch.options.clone()))
 }
 
 impl App {
@@ -87,7 +65,6 @@ impl App {
             self.work.ctx = RoomCtx::at(&at.0, &at.1, c.message_id);
             self.work.ctx.room = room;
             self.work.key = c.key.clone();
-            self.work.typing = false;
             if self.work.at.as_ref() != Some(&at) {
                 self.work.since = Some(Instant::now());
                 self.tx.send(Cmd::Work(Some(at.clone()))).ok();
@@ -95,7 +72,7 @@ impl App {
             self.work.at = Some(at.clone());
         }
         let painter = ui.painter().clone();
-        // header (h-14, border-b, pl-5 pr-3, gap-2.5): the room's mark, "room › thread", the room link, ✕
+        // header (h-14, border-b, pl-5 pr-3, gap-2.5): the room's mark, "room › thread", the room link
         let head = Rect::from_min_size(right.min, vec2(right.width(), 56.0));
         painter.hline(right.x_range(), head.bottom() - 0.5, Stroke::new(1.0, p.border));
         let cy = head.center().y;
@@ -104,8 +81,7 @@ impl App {
         crate::avatar::paint_room(ui.ctx(), &painter, mark, &c.room, 5.0, icon.map(|v| (c.book.as_str(), v)));
         let mut hui = ui.new_child(egui::UiBuilder::new().id_salt("work_head").max_rect(Rect::from_min_max(pos2(mark.right() + 10.0, head.top()), pos2(head.right() - 12.0, head.bottom()))).layout(Layout::right_to_left(Align::Center)));
         hui.spacing_mut().item_spacing.x = 4.0;
-        let close = hui.add(Button::icon(Icon::X, tr("Fechar")).size(ButtonSize::IconSm).color(p.muted_fg).hover(p.accent, p.foreground));
-        self.hits.insert("work_close".into(), close.rect);
+        // no ✕ (web #1459, Gimenes msg 3100): Esc and ⌘[ close the item (App::back, the home's keys), and the list stays
         let open = hui.add(Button::new(tr("Ver a conversa inteira na sala")).variant(Variant::Ghost).size(ButtonSize::Sm).leading(Icon::LinkExternal));
         self.hits.insert("home_open".into(), open.rect);
         let loaded = self.work.ctx.room.clone();
@@ -124,9 +100,6 @@ impl App {
         job.wrap = egui::text::TextWrapping::truncate_at_width((open.rect.left() - 12.0 - (mark.right() + 10.0)).max(8.0));
         let g = ui.fonts_mut(|f| f.layout_job(job));
         painter.galley(pos2(mark.right() + 10.0, cy - g.size().y / 2.0), g, p.foreground);
-        if close.clicked() {
-            self.inbox.closed = true;
-        }
         if open.clicked() {
             self.open_card(c);
             return;
@@ -146,17 +119,9 @@ impl App {
         // the room's conversation and composer, on the item's room (every action goes there)
         let mut room_ctx = std::mem::take(&mut self.work.ctx);
         self.swap_room_ctx(&mut room_ctx);
-        let ask = question(c).filter(|_| !self.work.typing && !self.inbox.gone);
-        self.work.asking = ask.is_some();
-        match &ask {
-            Some((_, options)) => {
-                egui::Panel::bottom("work_ask")
-                    .frame(Frame::new().fill(p.background).inner_margin(Margin { left: 16, right: 24, top: 4, bottom: 8 }))
-                    .show_separator_line(false)
-                    .show(&mut chat, |ui| self.work_ask(ui, c, options, p));
-            }
-            None if self.room.is_some() => self.composer(&mut chat, p),
-            None => {}
+        if self.room.is_some() {
+            self.composer(&mut chat, p); // or your Claude's request in its place
+            self.work.asking = self.asks.shown.as_deref() == Some(&self.thread_key());
         }
         // the item's actions over the composer (px-4 pb-1); the question's own options stand for its buttons
         if self.room.is_some() {
@@ -165,7 +130,7 @@ impl App {
                 .show_separator_line(false)
                 .show(&mut chat, |ui| {
                     ui.set_width(ui.available_width());
-                    self.item_actions(ui, c, ask.is_none());
+                    self.item_actions(ui, c, !self.work.asking);
                 });
         }
         self.messages(&mut chat, p);
@@ -183,94 +148,5 @@ impl App {
         for f in std::mem::take(&mut self.later) {
             f(self);
         }
-    }
-
-    /// Your Claude's question in the composer's place (web ComposerAsk, one question): the numbered options and
-    /// "Outra coisa…" (the composer, whose text answers it). 1–9 pick while nothing has the keyboard.
-    fn work_ask(&mut self, ui: &mut egui::Ui, c: &inbox::Card, options: &[String], p: &Palette) {
-        let busy = self.inbox.acting.contains(&c.key);
-        let mut chose: Option<usize> = None;
-        if !busy && ui.ctx().memory(|m| m.focused().is_none()) {
-            let keys = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
-            chose = ui.input_mut(|i| keys.iter().take(options.len() + 1).position(|&k| i.consume_key(egui::Modifiers::NONE, k)));
-        }
-        Frame::new().fill(p.muted).corner_radius(12.0).inner_margin(Margin::same(12)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 12.0;
-            // the title: a clock in a small box, "Seu Claude pergunta"
-            ui.horizontal(|ui| {
-                let (b, _) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
-                ui.painter().rect_filled(b, 6.0, p.background);
-                icons::paint(ui.painter(), b, Icon::Clock, 14.0, p.muted_fg);
-                ui.add_space(4.0);
-                ui.label(RichText::new(tr("Seu Claude pergunta")).font(semibold(14.0)).color(p.foreground));
-            });
-            ui.scope(|ui| {
-                ui.spacing_mut().item_spacing.y = 4.0;
-                for (n, label) in options.iter().map(String::as_str).chain([tr("Outra coisa…")]).enumerate() {
-                    let other = n == options.len();
-                    let w = ui.available_width();
-                    let (row, r) = ui.allocate_exact_size(vec2(w, 36.0), if busy { Sense::hover() } else { Sense::click() });
-                    self.hits.insert(format!("work_option_{n}"), row);
-                    let r = r.on_hover_cursor(if busy { egui::CursorIcon::Default } else { egui::CursorIcon::PointingHand });
-                    let fade = if busy { 0.6 } else { 1.0 };
-                    let pa = ui.painter();
-                    pa.rect(row, radius::MD, p.background, Stroke::new(1.0, if r.hovered() && !busy { p.border } else { egui::Color32::TRANSPARENT }), egui::StrokeKind::Inside);
-                    let num = Rect::from_center_size(pos2(row.left() + 12.0 + 10.0, row.center().y), Vec2::splat(20.0));
-                    pa.rect_stroke(num, 6.0, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
-                    if n < 9 {
-                        pa.text(num.center(), Align2::CENTER_CENTER, (n + 1).to_string(), FontId::proportional(12.0), p.muted_fg.gamma_multiply(fade));
-                    }
-                    let mut job = egui::text::LayoutJob::simple_singleline(label.to_string(), FontId::proportional(14.0), p.foreground.gamma_multiply(fade));
-                    job.wrap = egui::text::TextWrapping::truncate_at_width((row.right() - 12.0 - (num.right() + 12.0)).max(8.0));
-                    let g = ui.fonts_mut(|f| f.layout_job(job));
-                    pa.galley(pos2(num.right() + 12.0, row.center().y - g.size().y / 2.0), g, p.foreground);
-                    if r.clicked() && !other {
-                        chose = Some(n);
-                    } else if r.clicked() {
-                        chose = Some(options.len());
-                    }
-                }
-            });
-            ui.label(RichText::new(tr("1–9 escolhe · Esc escreve")).size(12.0).color(p.muted_fg));
-        });
-        match chose {
-            Some(n) if n < options.len() => self.answer_card(c, &inbox::Act::Choose(options[n].clone())),
-            // drawn with the item's conversation swapped in (`App::workspace`): its composer and reply are `self`'s now
-            Some(_) => {
-                (self.work.typing, self.work.asking) = (true, false);
-                self.focus_composer = true;
-                self.acts.reply = question(c).map(|q| q.0);
-            }
-            None => {}
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_picker_takes_only_your_claudes_open_single_question() {
-        let cards = crate::inbox::tests::demo_cards();
-        let q = cards.iter().find(|c| c.kind == Kind::Claude && c.choices.as_ref().is_some_and(|ch| !ch.multi && !ch.closed));
-        if let Some(q) = q {
-            let (id, options) = question(q).expect("an open question");
-            assert!(id > 0 && !options.is_empty());
-        }
-        assert!(cards.iter().filter(|c| c.kind != Kind::Claude).all(|c| question(c).is_none()));
-    }
-
-    #[test]
-    fn a_new_item_starts_its_room_at_its_thread_on_its_message() {
-        let c = RoomCtx::at("r1", "e7", Some(52));
-        assert_eq!(c.room_id.as_deref(), Some("r1"));
-        assert_eq!((c.focus_msg, c.jump.as_ref().map(|j| (j.id, j.room.clone())), c.to_bottom), (Some(52), Some((52, Some("r1".into()))), false));
-        let c = RoomCtx::at("r1", "main", None);
-        assert!(c.to_bottom && c.focus_msg.is_none());
-        let mut w = Work::default();
-        w.type_answer(Some(52));
-        assert_eq!((w.ctx.acts.reply, w.ctx.focus_composer, w.typing), (Some(52), true, true));
     }
 }

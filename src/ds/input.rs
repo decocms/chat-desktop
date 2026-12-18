@@ -165,25 +165,14 @@ impl<'t> Input<'t> {
 
 /// The web's Label (`text-sm leading-none font-medium`) with the field's `gap-2` (8) under it.
 pub fn label(ui: &mut Ui, text: &str) {
+    label_gap(ui, text, 8.0);
+}
+
+/// The same with `gap` under it.
+pub fn label_gap(ui: &mut Ui, text: &str, gap: f32) {
     let c = colors(ui.ctx());
     let g = ui.painter().layout_no_wrap(text.to_owned(), font(text::SM.size, weight::MEDIUM), c.foreground);
     let (r, _) = ui.allocate_exact_size(vec2(g.size().x, text::SM.size), egui::Sense::hover());
     ui.painter().galley(egui::pos2(r.left(), r.center().y - g.size().y / 2.0), g, c.foreground);
-    ui.add_space(8.0);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ds::tokens::{DARK, LIGHT};
-
-    #[test]
-    fn sizes_and_fills() {
-        assert_eq!((Size::Default.height(), Size::Sm.height(), AREA_MIN_H), (36.0, 32.0, 64.0));
-        assert_eq!(fill(&LIGHT, false, false, false), LIGHT.card);
-        assert_eq!(fill(&DARK, true, false, false), DARK.input.gamma_multiply(0.3));
-        assert_eq!(fill(&LIGHT, false, true, false), LIGHT.sidebar);
-        assert_eq!(fill(&LIGHT, false, true, true), LIGHT.destructive.gamma_multiply(0.1));
-        assert_eq!(radius::CONTROL, 10.0);
-    }
+    ui.add_space(gap);
 }

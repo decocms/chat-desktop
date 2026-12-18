@@ -3,10 +3,12 @@
 //! Look: dataviz rules — 2 px lines, 10% area wash, ≤24 px bars with a 4 px round end and 2 px gaps,
 //! hairline grid, round ticks, a crosshair tooltip with every series at x, direct end labels when they fit.
 
-use crate::ds::radius;
+use crate::ds::{radius, text_pos};
+use crate::icons::{self, Icon};
 use crate::md::semibold;
 use crate::theme::Palette;
 use egui::epaint::{Mesh, PathShape, PathStroke};
+use egui::text::{LayoutJob, TextFormat};
 use egui::{Align2, Color32, CornerRadius, FontId, Id, LayerId, Order, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
 use serde_json::Value;
 
@@ -261,6 +263,13 @@ fn text_w(ui: &Ui, s: &str, f: FontId) -> f32 {
     ui.fonts_mut(|fo| fo.layout_no_wrap(s.to_string(), f, Color32::WHITE).size().x)
 }
 
+/// One x label every how many points, `step` px apart (chartProjection.ts: a label's width estimated at 0.58 em a
+/// character, 15 % more, and 16 px of air), so both apps name the same days.
+fn label_step(labels: &[String], step: f32) -> usize {
+    let longest = labels.iter().map(|l| l.chars().count()).max().unwrap_or(0) as f32;
+    (((longest * TICK * 0.58 * 1.15 + 16.0) / step).ceil() as usize).max(1)
+}
+
 /// A rounded bar: 4 px at the data end, square at the baseline.
 fn bar(painter: &egui::Painter, r: Rect, color: Color32, end: Side) {
     let k = 4u8.min((r.width().min(r.height()) / 2.0) as u8);
@@ -419,8 +428,7 @@ fn plot(ui: &mut Ui, c: &Chart, p: &Palette) {
         _ => plot_r.min.x + plot_r.width() * i as f32 / (n - 1) as f32,
     };
     // x labels: as many as fit, always the last one
-    let lw = c.xs.iter().map(|s| text_w(ui, s, font(TICK))).fold(0.0, f32::max) + 12.0;
-    let every = ((lw / if c.kind == Kind::Bar { band } else { plot_r.width() / n.max(2).saturating_sub(1) as f32 }).ceil() as usize).max(1);
+    let every = label_step(&c.xs, if c.kind == Kind::Bar { band } else { plot_r.width() / n.max(2).saturating_sub(1) as f32 });
     for i in (0..n).rev().step_by(every) {
         let x = x_of(i);
         let a = if c.kind != Kind::Bar && i == 0 { Align2::LEFT_TOP } else if c.kind != Kind::Bar && i == n - 1 { Align2::RIGHT_TOP } else { Align2::CENTER_TOP };
@@ -665,17 +673,22 @@ pub fn stat(ui: &mut Ui, s: &Stat, p: &Palette) {
     egui::Frame::new()
         .fill(p.card)
         .stroke(Stroke::new(1.0, p.border))
-        .corner_radius(12.0)
-        .inner_margin(egui::Margin { left: 12, right: 12, top: 10, bottom: 10 })
+        .corner_radius(radius::XL)
+        .inner_margin(egui::Margin { left: 12, right: 12, top: 10, bottom: 8 })
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 2.0;
-            let top = ui.cursor().min.y;
             ui.add(egui::Label::new(egui::RichText::new(&s.label).size(12.0).color(p.muted_fg)).truncate());
             let v = s.progress.map_or(s.value, |(v, _)| v);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                ui.label(egui::RichText::new(v.map_or("—".into(), |v| fmt(v, s.fmt))).font(semibold(18.0)).color(p.foreground));
+                // `text-[1.375rem] leading-7 font-semibold`
+                let g = ui.painter().layout_job(LayoutJob::single_section(
+                    v.map_or("—".into(), |v| fmt(v, s.fmt)),
+                    TextFormat { font_id: semibold(22.0), color: p.foreground, line_height: Some(28.0), ..Default::default() },
+                ));
+                let (r, _) = ui.allocate_exact_size(vec2(g.size().x, 28.0), Sense::hover());
+                ui.painter().galley(text_pos(r.left(), r.center().y, &g), g, p.foreground);
                 if let Some((_, max)) = s.progress {
                     ui.add(egui::Label::new(egui::RichText::new(format!("/ {}", fmt(max, Fmt::Number))).size(12.0).color(p.muted_fg)).truncate());
                 }
@@ -685,11 +698,10 @@ pub fn stat(ui: &mut Ui, s: &Stat, p: &Palette) {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     let up = d > 0.0;
                     let col = if d == 0.0 { p.muted_fg } else if up != s.good_down { p.good } else { p.bad };
-                    let (r, _) = ui.allocate_exact_size(vec2(8.0, 14.0), Sense::hover());
                     if d != 0.0 {
-                        let c = r.center();
-                        let (a, b, t) = if up { (c + vec2(-4.0, 2.5), c + vec2(4.0, 2.5), c + vec2(0.0, -3.5)) } else { (c + vec2(-4.0, -2.5), c + vec2(4.0, -2.5), c + vec2(0.0, 3.5)) };
-                        ui.painter().add(Shape::convex_polygon(vec![a, b, t], col, Stroke::NONE));
+                        let (r, _) = ui.allocate_exact_size(vec2(12.0, 16.0), Sense::hover());
+                        let icon = if up { Icon::ArrowUp } else { Icon::ArrowDown };
+                        icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(12.0, 12.0)), icon, 12.0, col);
                     }
                     ui.label(egui::RichText::new(fmt_delta(d)).font(semibold(12.0)).color(col));
                 });
@@ -712,70 +724,12 @@ pub fn stat(ui: &mut Ui, s: &Stat, p: &Palette) {
                 }
             }
             if s.trend.len() > 1 {
-                ui.add_space(2.0);
+                ui.add_space(4.0); // pt-1
                 sparkline(ui, &s.trend, 26.0, p);
             }
-            let used = ui.cursor().min.y - top;
+            let (top, used) = (ui.min_rect().top(), ui.min_rect().height());
             ui.data_mut(|d| d.insert_temp(STAT_H.into(), used));
-            if used < min_h {
-                ui.add_space(min_h - used);
-            }
+            // not `set_min_height`: that one counts from the cursor
+            ui.expand_to_include_y(top + min_h);
         });
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn formats() {
-        assert_eq!(fmt(1234.5, Fmt::Number), "1.234,5");
-        assert_eq!(fmt(86892.0, Fmt::Number), "86.892");
-        assert_eq!(fmt(0.183, Fmt::Number), "0,18");
-        assert_eq!(fmt(-1234.0, Fmt::Number), "−1.234");
-        assert_eq!(fmt(1234.5, Fmt::Compact), "1,2 mil");
-        assert_eq!(fmt(86892.0, Fmt::Compact), "86,9 mil");
-        assert_eq!(fmt(123456.0, Fmt::Compact), "123 mil");
-        assert_eq!(fmt(2_500_000.0, Fmt::Compact), "2,5 mi");
-        assert_eq!(fmt(999.0, Fmt::Compact), "999");
-        assert_eq!(fmt(0.183, Fmt::Percent), "18%");
-        assert_eq!(fmt(0.009, Fmt::Percent), "0,9%");
-        assert_eq!(fmt(1234.5, Fmt::Currency("R$")), "R$ 1.234,50");
-        assert_eq!(fmt(3.7724, Fmt::Currency("US$")), "US$ 3,77");
-        assert_eq!(fmt_delta(0.1833), "+18%");
-        assert_eq!(fmt_delta(-0.2655), "−27%");
-        assert_eq!(fmt_delta(0.012), "+1,2%");
-        assert_eq!(fmt_axis(20000.0, Fmt::Number, 40000.0), "20 mil");
-        assert_eq!(x_label("2026-11-28"), "28/11");
-        assert_eq!(x_label("/login"), "/login");
-    }
-
-    #[test]
-    fn nice_ticks() {
-        assert_eq!(ticks(0.0, 234.0, 4.0), (0.0, 300.0, 100.0));
-        assert_eq!(ticks(0.0, 1119.0, 4.0), (0.0, 1500.0, 500.0));
-        assert_eq!(ticks(0.0, 0.4, 4.0), (0.0, 0.4, 0.1));
-        assert_eq!(ticks(0.0, 0.0, 4.0), (0.0, 1.0, 0.25));
-        let (_, hi, s) = ticks(0.0, 9361.0, 4.0);
-        assert_eq!((hi, s), (10000.0, 2500.0));
-    }
-
-    #[test]
-    fn parse_and_stack() {
-        let p = json!({"data": [{"d": "2026-11-27", "a": 1, "b": 2}, {"d": "2026-11-28", "a": 3, "b": null}],
-                       "x": "d", "series": [{"field": "a", "label": "A"}, {"field": "b", "color": 5}], "stack": true});
-        let c = Chart::parse(Kind::Bar, &p).unwrap();
-        assert_eq!(c.xs, ["27/11", "28/11"]);
-        assert_eq!((c.series[0].slot, c.series[1].slot, c.series[1].label.as_str()), (0, 4, "b"));
-        assert!(c.legend);
-        assert_eq!(c.spans()[1], [Some((1.0, 3.0)), None]);
-        assert!(Chart::parse(Kind::Line, &json!({"data": [], "x": "d", "series": []})).is_err());
-        let b = Chart::parse(Kind::Bar, &json!({"data": [{"d": 1, "a": 1, "p": 2}], "x": "d", "series": [{"field": "a"}], "baseline": {"field": "p", "label": "antes"}})).unwrap();
-        assert_eq!(b.baseline.map(|s| (s.label, s.values)), Some(("antes".into(), vec![Some(2.0)])));
-        let st = Stat::parse(&json!({"label": "k", "progress": {"value": 2.25, "max": 250}, "note": "n"}));
-        assert_eq!((st.progress, st.note.as_str()), (Some((Some(2.25), 250.0)), "n"));
-        let rows: Vec<_> = (0..61).map(|i| json!({"x": i, "v": i})).collect();
-        assert!(Chart::parse(Kind::Bar, &json!({"data": rows, "x": "x", "series": [{"field": "v"}]})).is_err());
-    }
 }

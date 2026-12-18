@@ -6,18 +6,21 @@
 //   bun scripts/gen-tokens.ts           writes src/ds/tokens.rs
 //   bun scripts/gen-tokens.ts --check   exits 1 when src/ds/tokens.rs is not what it would write
 //
-// Refresh: fetch both files again (assets/ds/README.md), run this, `cargo test` (src/ds/mod.rs checks the digests).
+// Refresh: `bun scripts/web-tokens.ts pull` fetches both files from decocms/chat's main, records the commit in
+// assets/ds/source.json and runs this; then `cargo test` (src/ds/mod.rs checks the digests).
 // Colors come from the web's CSS (what the browser paints); every one the Studio JSON also has must agree with it,
 // or this stops: a web-only override is listed in WEB_OVERRIDES with the reason.
 
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { block, DARK, LIGHT, THEME } from "./ds-css";
 
 const ROOT = join(import.meta.dir, "..");
 const JSON_PATH = "assets/ds/studio-tokens.json";
 const CSS_PATH = "assets/ds/tailwind.css";
 const SELF_PATH = "scripts/gen-tokens.ts";
+const PARSER_PATH = "scripts/ds-css.ts";
 const OUT_PATH = "src/ds/tokens.rs";
 
 const read = (p: string) => readFileSync(join(ROOT, p));
@@ -84,74 +87,34 @@ const COLORS: [string, string, string][] = [
   ["series_6", "series-6", ""],
   ["series_7", "series-7", ""],
   ["series_8", "series-8", ""],
-  ["agent_claude", "agent-claude", ""],
-  ["agent_claude_text", "agent-claude-text", ""],
+  ["agent_claude", "agent-claude", "the tile behind an agent's mark"],
+  ["agent_claude_foreground", "agent-claude-foreground", "the mark on it"],
+  ["agent_claude_text", "agent-claude-text", "an agent's name"],
   ["agent_codex", "agent-codex", ""],
+  ["agent_codex_foreground", "agent-codex-foreground", ""],
+  ["agent_codex_text", "agent-codex-text", ""],
   ["agent_gemini", "agent-gemini", ""],
+  ["agent_gemini_foreground", "agent-gemini-foreground", ""],
   ["agent_gemini_text", "agent-gemini-text", ""],
   ["agent_cursor", "agent-cursor", ""],
+  ["agent_cursor_foreground", "agent-cursor-foreground", ""],
+  ["agent_cursor_text", "agent-cursor-text", ""],
   ["agent_copilot", "agent-copilot", ""],
+  ["agent_copilot_foreground", "agent-copilot-foreground", ""],
   ["agent_copilot_text", "agent-copilot-text", ""],
+  ["agent_opencode", "agent-opencode", ""],
+  ["agent_opencode_foreground", "agent-opencode-foreground", ""],
+  ["agent_opencode_text", "agent-opencode-text", ""],
 ];
 
 // Web variables whose value differs from the Studio JSON on purpose (none today).
 const WEB_OVERRIDES: Record<string, string> = {};
 
 // ---- CSS parsing ---------------------------------------------------------------------------------------------------
-const cssText = read(CSS_PATH).toString("utf8").replace(/\/\*[\s\S]*?\*\//g, "");
-
-/** The declarations of the first top-level block whose selector is exactly `selector` (whitespace-normalized). */
-function block(selector: string): Map<string, string> {
-  const want = selector.replace(/\s+/g, " ").trim();
-  let depth = 0;
-  let start = 0;
-  for (let i = 0; i < cssText.length; i++) {
-    const c = cssText[i];
-    if (c === "{") {
-      if (depth === 0) {
-        const head = cssText.slice(start, i).replace(/\s+/g, " ").trim();
-        if (head === want) return decls(body(i));
-      }
-      depth++;
-    } else if (c === "}") {
-      depth--;
-      if (depth === 0) start = i + 1;
-    } else if (c === ";" && depth === 0) {
-      start = i + 1;
-    }
-  }
-  throw new Error(`no block ${selector} in ${CSS_PATH}`);
-}
-
-/** The text between the `{` at `open` and its matching `}`, nested blocks removed. */
-function body(open: number): string {
-  let depth = 0;
-  let out = "";
-  for (let i = open; i < cssText.length; i++) {
-    const c = cssText[i];
-    if (c === "{") depth++;
-    else if (c === "}") {
-      depth--;
-      if (depth === 0) return out;
-    } else if (depth === 1) out += c;
-  }
-  throw new Error("unclosed block");
-}
-
-function decls(text: string): Map<string, string> {
-  const m = new Map<string, string>();
-  for (const d of text.split(";")) {
-    const i = d.indexOf(":");
-    if (i < 0) continue;
-    const k = d.slice(0, i).trim();
-    if (k.startsWith("--")) m.set(k, d.slice(i + 1).replace(/\s+/g, " ").trim());
-  }
-  return m;
-}
-
-const light = block(":root");
-const dark = block(':root[data-theme="dark"], .dark');
-const theme = block("@theme inline");
+const cssText = read(CSS_PATH).toString("utf8");
+const light = block(cssText, LIGHT);
+const dark = block(cssText, DARK);
+const theme = block(cssText, THEME);
 
 /** `v` with every var(--x[, fallback]) replaced from `scopes` (first that has it). */
 function resolve(v: string, scopes: Map<string, string>[]): string {
@@ -221,8 +184,7 @@ const studioScopes = (mode: "light" | "dark") => {
   return mode === "light" ? [l] : [new Map(Object.entries(studio.darkOverrides)), l];
 };
 
-// the digest sits in a comment, so it is read from the raw file (cssText has comments stripped)
-const cssDigest = read(CSS_PATH).toString("utf8").match(/Studio source digest: ([0-9a-f]{64})/)?.[1];
+const cssDigest = cssText.match(/Studio source digest: ([0-9a-f]{64})/)?.[1];
 if (cssDigest !== studio.sha256) {
   throw new Error(`${CSS_PATH} was built from Studio ${cssDigest}, ${JSON_PATH} is ${studio.sha256}: fetch both again`);
 }
@@ -303,7 +265,7 @@ const rgba = (c: Rgba) =>
     ? `Color32::from_rgb(0x${c[0].toString(16).padStart(2, "0")}, 0x${c[1].toString(16).padStart(2, "0")}, 0x${c[2].toString(16).padStart(2, "0")})`
     : `Color32::from_rgba_unmultiplied_const(0x${c[0].toString(16).padStart(2, "0")}, 0x${c[1].toString(16).padStart(2, "0")}, 0x${c[2].toString(16).padStart(2, "0")}, 0x${c[3].toString(16).padStart(2, "0")})`;
 
-const sources: [string, string][] = [JSON_PATH, CSS_PATH, SELF_PATH].map((p) => [p, sha256(read(p))]);
+const sources: [string, string][] = [JSON_PATH, CSS_PATH, SELF_PATH, PARSER_PATH].map((p) => [p, sha256(read(p))]);
 
 const L: string[] = [];
 L.push("// @generated by scripts/gen-tokens.ts — do not edit by hand.");
