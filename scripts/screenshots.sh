@@ -62,6 +62,10 @@
 # tab: the colored launcher), panel-closed (✕ clicked: the card is back, no ◫ in the bar, no tooltip), panel-closed-narrow
 # (the same in a narrow window: no card, ◫ at the bar's end under the still pointer, no tooltip; web #1442), panel-last-tab (the last tab closed: the panel closes, the card is back), panel-crowded (every pane a tab);
 # dm and dm-files (a DM's card, and its panel).
+# Broadcasts ("Comunicados", src/broadcast.rs): broadcast-dm (the sender's line in a DM with its thread's card:
+# "Comunicado · prazo … · marque quando terminar"), broadcast-thread (that thread: "Para você" and "Marcar como feito"),
+# broadcast-done (a Ciente one done: "Ciente" and "✓ Ana Teste está ciente") and broadcast-inbox (the home's Inbox:
+# "Comunicado de Bia Souza · prazo …" with the verb "Marcar como feito").
 # Every state light first, then every state dark, each pass with mocks of its own. SHOTS_BUDGET (seconds; 780 on GitHub
 # Actions, whose step stops the script at 900; none by default) skips the prints left once it is spent, so the dark
 # pass is cut short rather than the whole run timing out (main's Linux build did, Dec 18, at ~190 prints).
@@ -70,7 +74,7 @@ set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 APP=${DECO_APP:-$ROOT/target/debug/deco-chat-desktop}
 OUT=$(mkdir -p "${1:-$ROOT/bench/out/screenshots}" && cd "${1:-$ROOT/bench/out/screenshots}" && pwd)
-ONLY=${2:-room,agents,cards,inbox,inbox-dismissed,for-you-dismiss,for-you-dismissed,for-you-paused,inbox-filter,inbox-done,pins,pins-closed,group,notifications,panel,settings,smart,smart-dms,brief,brief-proofs,brief-remind,brief-triage,brief-end,smart-agents,smart-usage,smart-search,smart-search-loading,smart-search-error,search-empty,search-empty-person,search-empty-only-person,search-empty-long,for-you-landing,for-you-3,for-you-1,for-you-0,for-you-hover,team,team-hover,team-chip,team-chip-mine,team-remove,team-you-hover,team-mine,team-wizard,thread-menu,thread-title-hover,thread-rename,thread-deleted,invite,invite-chips,invite-sent,ask-permission,ask-always,ask-many,ask-review,ask-other,ask-refused,ask-card,ask-done,ask-rules,ask-inbox,palette-recents,palette-link,palette-link-other-room,digits-hover,forward-hover,forward-one,forward-range,forward-picker,forward-search,forward-error,forward-composer,forward-copied,forward-over-ask,thread-dismissed,room-menu,folder-menu,new-room,folder-settings,settings-account,archived,archived-restored,rows,rows-system,thread-files,composer-lines,composer-mention,composer-rooms,composer-emoji,composer-emoji-recent,composer-attach,files,files-folder,files-versions,files-empty,reminders,reminders-form,reminders-refused,reminders-delete,reminders-empty,decisions,decisions-empty,doc-versions,doc-version,doc-edit,app-share-private,app-share-public,chat-channel,chat-channel-reactions,rich-text,receipts,media,card-form,card-select,card-table-full,card-numbers}
+ONLY=${2:-room,agents,cards,inbox,inbox-dismissed,for-you-dismiss,for-you-dismissed,for-you-paused,inbox-filter,inbox-done,pins,pins-closed,group,notifications,panel,settings,smart,smart-dms,brief,brief-proofs,brief-remind,brief-triage,brief-end,smart-agents,smart-usage,smart-search,smart-search-loading,smart-search-error,search-empty,search-empty-person,search-empty-only-person,search-empty-long,for-you-landing,for-you-3,for-you-1,for-you-0,for-you-hover,team,team-hover,team-chip,team-chip-mine,team-remove,team-you-hover,team-mine,team-wizard,thread-menu,thread-title-hover,thread-rename,thread-deleted,invite,invite-chips,invite-sent,ask-permission,ask-always,ask-many,ask-review,ask-other,ask-refused,ask-card,ask-done,ask-rules,ask-inbox,palette-recents,palette-link,palette-link-other-room,digits-hover,forward-hover,forward-one,forward-range,forward-picker,forward-search,forward-error,forward-composer,forward-copied,forward-over-ask,thread-dismissed,room-menu,folder-menu,new-room,folder-settings,settings-account,archived,archived-restored,rows,rows-system,thread-files,composer-lines,composer-mention,composer-rooms,composer-emoji,composer-emoji-recent,composer-attach,files,files-folder,files-versions,files-empty,reminders,reminders-form,reminders-refused,reminders-delete,reminders-empty,decisions,decisions-empty,doc-versions,doc-version,doc-edit,app-share-private,app-share-public,chat-channel,chat-channel-reactions,rich-text,receipts,media,card-form,card-select,card-table-full,card-numbers,broadcast-dm,broadcast-thread,broadcast-done,broadcast-inbox}
 SIZE=${DECO_SIZE:-1360x860}
 THEMES=${THEMES:-light dark}
 BUDGET=${SHOTS_BUDGET:-$([ "${GITHUB_ACTIONS:-}" = true ] && echo 780 || echo 0)}
@@ -163,6 +167,10 @@ for theme in $THEMES; do
       panel-last-tab) shot panel-last-tab "$theme" rail DECO_ROOM=room-expiry DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:people_button_close,wait:20,tap:doc_button_close,wait:60 ;;
       panel-crowded) shot panel-crowded "$theme" rail DECO_ROOM=room-expiry DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:panel_add,wait:20,tap:add_files_button,wait:20,tap:panel_add,wait:20,tap:add_apps_button,wait:20,tap:panel_add,wait:20,tap:add_reminders_button,wait:60 ;;
       dm) shot dm "$theme" groups DECO_ROOM=dm000000000000000000b1 ;;
+      broadcast-dm) shot broadcast-dm "$theme" broadcast DECO_ROOM=dm0000000000000000bc01 ;;
+      broadcast-thread) shot broadcast-thread "$theme" broadcast DECO_ROOM=dm0000000000000000bc01 DECO_EPIC=bc1 ;;
+      broadcast-done) shot broadcast-done "$theme" broadcast DECO_ROOM=dm0000000000000000bc02 DECO_EPIC=bc2 ;;
+      broadcast-inbox) shot broadcast-inbox "$theme" broadcast DECO_HOME=1 ;;
       dm-files) shot dm-files "$theme" groups DECO_ROOM=dm000000000000000000b1 DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,cmd-alt:B,wait:60 ;;
       notifications) shot notifications "$theme" rail DECO_ROOM=room-expiry DECO_NAV=menu-notify:r-suporte ;;
       panel) shot panel "$theme" - DECO_ROOM=x DECO_SKELETON=1 DECO_TRAY_PANEL=demo ;;

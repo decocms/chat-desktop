@@ -606,7 +606,8 @@ pub fn model(data: &InboxResult, room: Option<&str>, hidden: &HashSet<String>) -
         .map(|w| Message {
             // a thread's news (u<thread>) is part of its conversation, like an answer: the thread's one row (web
             // roomInboxModel `/^[ru]/`); only a/b are your Claude's questions, each a row of its own
-            kind: if w.r#ref.starts_with('m') {
+            // a broadcast (c) is a person's ask to you, never your Claude's (web roomInboxModel `/^[mc]/`)
+            kind: if w.r#ref.starts_with(['m', 'c']) {
                 Kind::Ask
             } else if w.r#ref.starts_with(['r', 'u']) {
                 Kind::Reply
@@ -621,7 +622,8 @@ pub fn model(data: &InboxResult, room: Option<&str>, hidden: &HashSet<String>) -
             message_id: message_id(&w.r#ref),
             author: w.author.clone(),
             author_name: w.author_name.clone(),
-            text: w.text.clone(),
+            // a broadcast's text is mode|due: its line says who sent it and when it is due (web waitText)
+            text: crate::broadcast::wait_label(w, crate::i18n::english()).unwrap_or_else(|| w.text.clone()),
             ts: w.ts as f64, // ms; the mentions' ts is a JSON number: one scale to sort them together
             wait: Some((*w).clone()),
             mention: None,
@@ -1030,13 +1032,14 @@ pub fn thread_rows(feed: Vec<Card>) -> Vec<Card> {
         .collect()
 }
 
-/// A wait ref the server's resolve takes (shared/schemas.ts ResolveWaitBody: `[mabrd]\d+|[tu][\w-]+`): an ask, your
-/// Claude's question, an answer, a task in review, a conversation unread for you. Never an open thread (e<epic>: only
-/// Concluir closes it).
+/// A wait ref the server's resolve takes (shared/schemas.ts ResolveWaitBody: `[mabrd]\d+|[tuc][\w-]+`): an ask, your
+/// Claude's question, an answer, a task in review, a conversation unread for you, a broadcast. Never an open thread
+/// (e<epic>: only Concluir closes it).
 fn clearable(r: &str) -> bool {
     match r.split_at_checked(1) {
         Some(("m" | "a" | "b" | "r", n)) => !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()),
-        Some(("t" | "u", n)) => !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'),
+        // c<task>: a broadcast; ✓ marks its thread done on the server (POST /api/waits/resolve, decocms/chat#1380)
+        Some(("t" | "u" | "c", n)) => !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'),
         _ => false,
     }
 }

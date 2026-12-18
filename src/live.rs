@@ -402,6 +402,14 @@ struct WEpic {
     /// Who may delete it (shared/threadKill.ts `wireKillers`): absent when only its owner may.
     #[serde(default)]
     can_kill: Option<Vec<String>>,
+    /// A broadcast's thread in a DM (shared/room.ts `broadcast`); a wrong shape reads as none.
+    #[serde(default, deserialize_with = "lenient")]
+    broadcast: Option<crate::api::Broadcast>,
+}
+
+/// An optional field that never fails the whole state: a value of the wrong shape is None.
+fn lenient<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(d: D) -> Result<Option<T>, D::Error> {
+    Ok(serde_json::from_value(Value::deserialize(d)?).ok())
 }
 
 #[derive(Deserialize, Clone)]
@@ -517,6 +525,7 @@ impl Wire {
                     done: e.done.unwrap_or(false),
                     prod: e.prod.clone(),
                     can_kill: e.can_kill.clone(),
+                    broadcast: e.broadcast.clone(),
                 })
                 .collect(),
             messages: self.messages.iter().filter(shown).map(|m| self.message(m, &by_id)).collect(),

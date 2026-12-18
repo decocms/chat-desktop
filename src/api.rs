@@ -279,6 +279,22 @@ pub struct Epic {
     /// Who may delete it (web `can_kill`, emails): absent, only its owner (thread_actions.rs `can_kill_thread`).
     #[serde(default)]
     pub can_kill: Option<Vec<String>>,
+    /// Live only: a broadcast's thread in a DM (broadcast.rs; shared/room.ts `broadcast`). Its recipient owns its one
+    /// task; it stays once done, so the thread still says what it was.
+    #[serde(default)]
+    pub broadcast: Option<Broadcast>,
+}
+
+/// A broadcast's thread (decocms/chat shared/room.ts EpicSchema `broadcast`): "done" (Feito) or "ack" (Ciente; anything
+/// else reads as "done"), its due day (YYYY-MM-DD) and its sender's email.
+#[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq)]
+pub struct Broadcast {
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default)]
+    pub due: Option<String>,
+    #[serde(default)]
+    pub sender: String,
 }
 
 /// An epic's deploy stage (web shared/room.ts `prod`): "deployed" or "verified", what the agent checked, and when (ms).

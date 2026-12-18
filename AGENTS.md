@@ -247,6 +247,15 @@ In this repo:
   showed when it opened; the thread leaves Pra você and stops counting until someone takes part again (`room.get`
   `dismissedThreads`, the `threadFollow` event). "Notificações dispensadas"; the server's `thread changed` says "A thread
   tem mensagens novas. Abra a thread e tente de novo.".
+- `src/broadcast.rs`: broadcasts ("Comunicados", decocms/chat#1380/#1381), the recipient's side. Each recipient gets a
+  thread in the DM with the sender, with one task they own and no thread owner; the thread carries `broadcast {mode,
+  due, sender}` (api.rs `Epic`). Its card under the DM's line says "Comunicado · prazo … · <state>" with the sender's
+  face; the thread's origin box has "Para você" and "Marcar como feito" (or "Ciente"): `epic.status` done with `via:
+  "broadcast"`, live only (the server refuses the agent's /mcp write). Done, the chat ends with "✓ <recipient> fez
+  isso" / "está ciente". The `c<task>` wait (text `mode|due`) is a person's ask in the Inbox, its line "Comunicado de
+  <name> · prazo <day>", its verb "Marcar como feito" (`briefing::DoneKind::C`, before an @mention of the same
+  thread), and ✓ resolves it (the server marks the thread done). It is never a banner (its DM line already alerted).
+  Screens: `scripts/screenshots.sh broadcast-*` (mock mode `broadcast`).
 - `src/thread_actions.rs`: "Deletar thread" and "Renomear thread" (web threadActions.ts, session.ts, shared/threadKill.ts;
   contract decocms/chat-ux `room-sidebar.kill-thread`, `room-shell.rename-thread`). Deletar: the thread menu's last
   item, after a separator, red, only for who may (`can_kill_thread`: your email in the epic's `can_kill`, or without it

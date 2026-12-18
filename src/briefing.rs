@@ -24,6 +24,8 @@ pub enum DoneKind {
     B,
     /// Your Claude's question.
     A,
+    /// A broadcast for you to mark done or read (c<task>, broadcast.rs).
+    C,
     /// A message for you.
     M,
     /// Your task in review.
@@ -32,13 +34,16 @@ pub enum DoneKind {
     E,
 }
 
-const DONE_ORDER: [DoneKind; 5] = [DoneKind::B, DoneKind::A, DoneKind::M, DoneKind::T, DoneKind::E];
+// a broadcast before a message: the sender's reminder is an @mention in the same thread, and the row's verb stays
+// "Marcar como feito"
+const DONE_ORDER: [DoneKind; 6] = [DoneKind::B, DoneKind::A, DoneKind::C, DoneKind::M, DoneKind::T, DoneKind::E];
 
 fn done_kind(r: &str) -> Option<DoneKind> {
     match r.chars().next()? {
         'b' => Some(DoneKind::B),
         'a' => Some(DoneKind::A),
         'm' => Some(DoneKind::M),
+        'c' => Some(DoneKind::C),
         't' => Some(DoneKind::T),
         'e' => Some(DoneKind::E),
         _ => None,
@@ -102,8 +107,10 @@ pub fn request_of<'a>(waits: impl IntoIterator<Item = &'a Wait>) -> Option<Reque
         DoneKind::T => ("Aprovar", 1),
         DoneKind::E => ("Fechar", 2),
         DoneKind::M => ("Responder", 3),
+        DoneKind::C if crate::broadcast::wait(best).is_some_and(|(m, _)| m == crate::broadcast::Mode::Ack) => ("Marcar como ciente", 3),
+        DoneKind::C => ("Marcar como feito", 3),
     };
-    let who = (kind == DoneKind::M && !best.author.is_empty() && best.author != "ai").then(|| {
+    let who = (matches!(kind, DoneKind::M | DoneKind::C) && !best.author.is_empty() && best.author != "ai").then(|| {
         let name = best.author_name.as_deref().filter(|n| !n.is_empty()).unwrap_or_else(|| best.author.split('@').next().unwrap_or(""));
         first_name(name)
     });
@@ -294,6 +301,10 @@ fn fragment(item: &Item, en: bool, full: bool) -> Sentence {
         (DoneKind::T, false) => f("tem tarefa pra aprovar"),
         (DoneKind::E, true) => f("{thread} dá pra fechar"),
         (DoneKind::E, false) => f("uma thread dá pra fechar"),
+        (DoneKind::C, true) if r.who.is_some() => f("{name} mandou um comunicado em {thread}"),
+        (DoneKind::C, false) if r.who.is_some() => f("{name} mandou um comunicado"),
+        (DoneKind::C, true) => f("chegou um comunicado em {thread}"),
+        (DoneKind::C, false) => f("chegou um comunicado"),
     };
     match place {
         Some(p) => around(&text, vec![vec![Part { text: p.clone(), key: Some(item.key.clone()) }]]),
