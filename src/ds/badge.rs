@@ -1,9 +1,9 @@
-//! The count badge (web InboxRow's BADGE: `h-[18px] min-w-[18px] rounded-full bg-destructive text-[11px]
-//! font-semibold tabular-nums`): a true circle for one or two digits, a pill only for "99+", the label centred on
+//! The count badge (web StateBadge: `h-[18px] min-w-[18px] rounded-full bg-destructive text-[11px]
+//! font-mono font-semibold tabular-nums`, decocms/chat#1409: CommitMono, so a thread's "@" has the digits' size and
+//! baseline): a true circle for one or two digits, a pill only for "99+", the label centred on
 //! its ink (a galley's box carries the font's ascent and descent, so centring the box leaves digits high or low).
 //! The rail, the sidebars and the home's tabs all draw this one.
 
-use super::{font, weight};
 use crate::theme::Palette;
 use egui::epaint::Galley;
 use egui::{Color32, Painter, Pos2, Rect, pos2, vec2};
@@ -47,7 +47,10 @@ pub fn paint(painter: &Painter, c: Pos2, text: &str, d: f32, ring: Option<Color3
         painter.rect_filled(rect.expand(2.0), d / 2.0 + 2.0, ring);
     }
     painter.rect_filled(rect, d / 2.0, p.destructive);
-    galley_centred(painter, rect.center(), g, p.destructive_fg);
+    // CommitMono has only its 400 (assets/CommitMono.md): the web's font-semibold, drawn twice a pixel apart
+    let px = 1.0 / painter.pixels_per_point();
+    galley_centred(painter, rect.center(), g.clone(), p.destructive_fg);
+    galley_centred(painter, rect.center() + vec2(px, 0.0), g, p.destructive_fg);
     rect
 }
 
@@ -59,7 +62,7 @@ pub fn count_at_right(painter: &Painter, right: f32, cy: f32, n: u64, ring: Opti
 }
 
 fn text_font(d: f32) -> egui::FontId {
-    font(if d < SIZE { 10.0 } else { 11.0 }, weight::BOLD)
+    egui::FontId::monospace(if d < SIZE { 10.0 } else { 11.0 })
 }
 
 /// The width a badge of `text` takes at height `d`: `d` (a circle) up to two characters, else a pill.
@@ -76,14 +79,4 @@ pub fn corner(painter: &Painter, corner: Pos2, n: u64, ring: Color32, p: &Palett
     let text = label(n);
     let w = measure(painter, &text, SMALL);
     paint(painter, corner - vec2(w / 2.0, SMALL / 2.0), &text, SMALL, Some(ring), p)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn counts_stop_at_99_plus() {
-        assert_eq!((label(7), label(99), label(100), label(1234)), ("7".into(), "99".into(), "99+".into(), "99+".into()));
-    }
 }

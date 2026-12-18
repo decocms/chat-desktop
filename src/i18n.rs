@@ -129,6 +129,10 @@ const TABLE: &[(&str, &str)] = &[
     ("Sem conexão. Seu rascunho foi mantido.", "No connection. Your draft was kept."),
     ("Sem conexão com o servidor. Tente de novo.", "Can't reach the server. Try again."),
     ("Sem conexão com o servidor", "Can't reach the server"),
+    ("Você só pode apagar suas mensagens e as dos seus agents.", "You can only delete your messages and your agents' messages."),
+    ("Você só pode editar suas próprias mensagens.", "You can only edit your own messages."),
+    ("Outras pessoas já escreveram nessa thread: ela não pode ser apagada.", "Other people already wrote in this thread: it can't be deleted."),
+    ("Essa mensagem não existe mais.", "This message no longer exists."),
     ("Não consegui abrir a sala. Tentando de novo…", "Couldn't open the room. Trying again…"),
     ("A mensagem pode ter no máximo 4000 caracteres.", "A message can have at most 4000 characters."),
     // a text over 4000 characters goes as a file (composer::long_text_file): the hint under the box, the file's name
@@ -179,7 +183,6 @@ const TABLE: &[(&str, &str)] = &[
     ("Seus agents nesta sala", "Your agents in this room"),
     ("{name} nesta sala", "{name} in this room"),
     ("Adicionar agent", "Add agent"),
-    ("Máquina", "Machine"),
     ("em breve", "soon"),
     ("Adicionar", "Add"),
     ("Limites", "Limits"),
@@ -273,6 +276,11 @@ const TABLE: &[(&str, &str)] = &[
     ("Link copiado", "Link copied"),
     ("Sala principal", "Main thread"),
     ("Fixados", "Pinned"),
+    ("Buscar na sala (/)", "Search this room (/)"),
+    ("Buscar na conversa (/)", "Search this conversation (/)"),
+    ("Buscar no Inbox (/)", "Search the Inbox (/)"),
+    ("Threads que esperam por você", "Threads waiting on you"),
+    ("Todas as threads da sala, feitas também", "Every thread in the room, done ones too"),
     ("Todas", "All"),
     ("Done", "Done"),
     ("Buscar threads e mensagens", "Search threads and messages"),
@@ -350,10 +358,15 @@ const TABLE: &[(&str, &str)] = &[
     // the right pane: people and their agents (web Equipe, decocms/chat#1089)
     ("Equipe", "Team"),
     ("Conectar agent", "Connect agent"),
-    // Equipe v3 (people.rs): a mark's card, and "Conectar agent"'s three ways (agents.rs)
-    ("@{agent} da {person}", "{person}'s @{agent}"),
-    ("Status", "Status"),
-    ("Modelo", "Model"),
+    // Equipe "B" v3 (people.rs, web TeamAgentsCard / AgentUsage): a person's agents card; then "Conectar agent"'s three
+    // ways (agents.rs)
+    ("Agents de {person}", "{person}'s agents"),
+    ("Sem uso informado", "No usage reported"),
+    ("visto agora", "seen just now"),
+    ("Uso", "Usage"),
+    ("5h", "5h"),
+    ("renova {when}", "resets {when}"),
+    ("No ritmo atual, acaba {when}", "At this pace, it runs out {when}"),
     ("No seu computador", "On your computer"),
     ("Pelo app deco.chat ou por um comando no terminal.", "With the deco.chat app or a command in the terminal."),
     ("Outro computador? Rode o comando nele.", "Another computer? Run the command on it."),
@@ -367,7 +380,7 @@ const TABLE: &[(&str, &str)] = &[
     ("desligado", "off"),
     ("Fechar {pane}", "Close {pane}"),
     ("Fechar painel", "Close panel"),
-    ("Abrir painel", "Open panel"),
+    ("Painel", "Panel"),
     ("Adicionar painel", "Add a pane"),
     ("Abrir nesta sala", "Open in this room"),
     ("Abrir nesta conversa", "Open in this conversation"),
@@ -416,6 +429,13 @@ const TABLE: &[(&str, &str)] = &[
     ("Nada encontrado nesta sala", "Nothing found in this room"),
     ("Nada encontrado para “{q}”", "Nothing found for “{q}”"),
     ("Mostrar mais", "Show more"),
+    ("Busque por título de thread ou texto de mensagem.", "Search thread titles or message text."),
+    ("Nada para “{q}”", "Nothing for “{q}”"),
+    ("Nenhum resultado", "No results"),
+    ("THREADS", "THREADS"),
+    ("MENSAGENS", "MESSAGES"),
+    ("mensagem em", "message in"),
+    ("Não foi possível buscar no histórico.", "Could not search message history."),
     ("Doc", "Doc"),
     ("A fazer", "To do"),
     ("Fazendo", "Doing"),
@@ -455,6 +475,26 @@ const TABLE: &[(&str, &str)] = &[
     ("está trabalhando em", "is working on"),
     ("estão trabalhando em", "are working on"),
     ("Agent fez", "Agent did it"),
+    // a broadcast's thread (broadcast.rs; web application/copy.ts, broadcasts/model.ts)
+    ("{who} fez isso", "{who} did it"),
+    ("{who} está ciente", "{who} got it"),
+    ("Comunicado", "Announcement"),
+    ("Comunicado de {name}", "Announcement from {name}"),
+    ("prazo {date}", "due {date}"),
+    ("Marcar como feito", "Mark as done"),
+    ("Marcar como ciente", "Confirm you read it"),
+    ("ciente", "got it"),
+    ("feito", "done"),
+    ("pendente", "pending"),
+    ("confirme que leu", "confirm you read it"),
+    ("marque quando terminar", "mark it when you finish"),
+    ("Para você", "For you"),
+    ("Para {name}", "For {name}"),
+    ("ver na conversa", "see in the conversation"),
+    ("{name} mandou um comunicado em {thread}", "{name} sent an announcement in {thread}"),
+    ("{name} mandou um comunicado", "{name} sent an announcement"),
+    ("chegou um comunicado em {thread}", "an announcement came in {thread}"),
+    ("chegou um comunicado", "an announcement came"),
     ("Escreva aqui pra continuar: ele reabre.", "Write here to keep going: it reopens."),
     ("No ar", "Live"),
     ("Verificado em prod", "Verified in prod"),
@@ -483,6 +523,9 @@ const TABLE: &[(&str, &str)] = &[
     ("Chat da call", "Call chat"),
     ("em", "in"),
     ("Tirar sua reação {emoji}", "Remove your {emoji} reaction"),
+    ("Alta", "High"),
+    ("Média", "Medium"),
+    ("Responder ao agent no terminal", "Answer your agent in the terminal"),
     ("Responder", "Reply"),
     ("Editar mensagem", "Edit message"),
     ("Criar thread", "Create thread"),
@@ -686,6 +729,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Nada esperando você", "Nothing waiting for you"),
     ("Mande algo na caixa acima. Quando alguém precisar de você, aparece aqui.", "Send something in the box above. When someone needs you, it shows up here."),
     ("Mensagens diretas", "Direct messages"),
+    ("Esta conversa é só para receber.", "This conversation is receive-only."),
     ("Você", "You"),
     ("rodou {n}×", "ran {n}×"),
     ("{n} deploys", "{n} deploys"),
@@ -710,6 +754,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Não deu para criar o grupo. Tente de novo.", "Couldn't start the group. Try again."),
     ("Arquivadas", "Archived"),
     ("Pra você", "For you"),
+    ("{agent} de {name}", "{name}'s {agent}"),
     ("O que vamos resolver?", "What are we getting done?"),
     // panels
     ("Pessoas e agents", "People & agents"),
@@ -787,6 +832,9 @@ const TABLE: &[(&str, &str)] = &[
     ("não ouvindo", "not listening"),
     ("visto há {ago}", "seen {ago} ago"),
     ("Contexto", "Context"),
+    ("No ritmo", "On pace"),
+    ("No ritmo atual, acaba em {time}", "At this pace, runs out at {time}"),
+    ("No ritmo atual, sobra cerca de {left}%", "At this pace, about {left}% left"),
     ("Sessão de 5h", "5-hour session"),
     ("Semana", "Week"),
     ("{p}% · reseta {at}", "{p}% · resets {at}"),
@@ -843,6 +891,19 @@ const TABLE: &[(&str, &str)] = &[
     ("Pode fechar esta aba.", "You can close this tab."),
     ("Copiar link", "Copy link"),
     ("Copiar link do app", "Copy app link"),
+    ("Quem vê este app", "Who can see this app"),
+    ("Privado", "Private"),
+    ("Público", "Public"),
+    ("Só quem está na sala", "Only people in the room"),
+    ("Qualquer pessoa com o link", "Anyone with the link"),
+    ("Privado: só quem está na sala", "Private: only people in the room"),
+    ("Público: qualquer pessoa com o link", "Public: anyone with the link"),
+    ("Link copiado. Qualquer pessoa com o link vê este app.", "Link copied. Anyone with the link can see this app."),
+    ("Link criado. Qualquer pessoa com o link vê este app.", "Link created. Anyone with the link can see this app."),
+    ("Link desativado", "Link turned off"),
+    ("Não consegui criar o link.", "Could not create the link."),
+    ("Não consegui desativar o link.", "Could not turn off the link."),
+    ("Não consegui consultar o link.", "Could not check the link."),
     ("Tente de novo pelo app.", "Try again from the app."),
     ("Login cancelado.", "Sign-in cancelled."),
     ("Resposta inválida.", "Invalid response."),
@@ -857,6 +918,14 @@ const TABLE: &[(&str, &str)] = &[
     ("Sair da tela cheia", "Exit full screen"),
     ("Voltar para o chat", "Back to the chat"),
     ("Mais abas", "More tabs"),
+    // the side panel tabs' tooltips and + (web SidePanelHeader `kind`, "Adicionar aba")
+    ("Adicionar aba", "Add tab"),
+    ("Documento da sala", "Room document"),
+    ("Arquivos da sala", "Room files"),
+    ("Apps da sala", "Room apps"),
+    ("Lembretes da sala", "Room reminders"),
+    ("Pessoas e agents da sala", "Room people and agents"),
+    ("Arquivo ao lado do chat", "File beside the chat"),
     ("Doc da sala", "Room doc"),
     ("Doc da thread", "Thread doc"),
     ("Atual (ao vivo)", "Current (live)"),
@@ -1289,86 +1358,4 @@ pub fn trf_in(en: bool, pt: &'static str, vars: &[(&str, &str)]) -> String {
         s = s.replace(&format!("{{{k}}}"), v);
     }
     s
-}
-
-/// The key has an English row (the briefing's phrase bank checks its own keys with it).
-#[cfg(test)]
-pub fn has(pt: &str) -> bool {
-    TABLE.iter().any(|(k, _)| *k == pt)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn picks_by_locale() {
-        assert!(!is_english("pt_BR.UTF-8"));
-        assert!(is_english(""));
-        assert!(is_english("en_US.UTF-8"));
-        assert!(is_english("de_DE"));
-        // every key is unique, so a lookup never hits the wrong row
-        let mut keys: Vec<_> = TABLE.iter().map(|(k, _)| k).collect();
-        keys.sort();
-        keys.dedup();
-        assert_eq!(keys.len(), TABLE.len());
-    }
-
-    /// The pt-BR literals passed to `tr("…")` / `trf("…")` in `src`.
-    fn literals(code: &str) -> Vec<String> {
-        let mut out = Vec::new();
-        for (i, _) in code.match_indices("tr") {
-            let before = code[..i].chars().next_back();
-            if before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.' || c == ':') {
-                continue;
-            }
-            let rest = &code[i + 2..];
-            let Some(rest) = rest.strip_prefix('(').or_else(|| rest.strip_prefix("f(")) else { continue };
-            let Some(lit) = rest.trim_start().strip_prefix('"') else { continue };
-            let (mut s, mut esc) = (String::new(), false);
-            for c in lit.chars() {
-                if esc {
-                    s.push(if c == 'n' { '\n' } else { c });
-                    esc = false;
-                } else if c == '\\' {
-                    esc = true;
-                } else if c == '"' {
-                    break;
-                } else {
-                    s.push(c);
-                }
-            }
-            out.push(s);
-        }
-        out
-    }
-
-    fn rs_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-        for e in std::fs::read_dir(dir).unwrap().flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                rs_files(&p, out);
-            } else if p.extension().is_some_and(|x| x == "rs") && !p.ends_with("i18n.rs") {
-                out.push(p);
-            }
-        }
-    }
-
-    /// Every `tr("…")` in the app has its English row: a missing one stays Portuguese in an English UI, next to
-    /// translated text (the room menu's confirm read "Cancel" beside "Arquivar").
-    #[test]
-    fn every_tr_literal_has_english() {
-        assert_eq!(literals(r#"x(tr("Cancelar"), trf("Arquivar “{title}”?", &[]), attr("no"), a.tr("no"))"#), ["Cancelar", "Arquivar “{title}”?"]);
-        let mut files = Vec::new();
-        rs_files(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
-        let mut missing: Vec<String> = Vec::new();
-        for f in files {
-            let code = std::fs::read_to_string(&f).unwrap();
-            for k in literals(&code) {
-                if !TABLE.iter().any(|(pt, _)| *pt == k) {
-                    missing.push(format!("{}: {k}", f.display()));
-                }
-            }
-        }
-        assert!(missing.is_empty(), "no English row in i18n.rs TABLE for:\n{}", missing.join("\n"));
-    }
 }

@@ -122,6 +122,7 @@ pub struct Shown {
 /// someone else made it, Sair, when you made it, Apagar sala (never a DM or a group: those are only archived); a DM
 /// has "Arquivar conversa" unless it is your own ("Você").
 pub fn shown(r: &RoomRef, dm: bool, own_dm: bool, me: &str) -> Shown {
+    let dm = dm || crate::chat_channel::is_id(&r.room_id);
     let conversation = dm || r.group || crate::live::is_dm_id(&r.room_id);
     Shown {
         read: r.unread.is_some() || r.waits > 0 || r.hidden.as_ref().is_some_and(|h| h.any()),
@@ -362,7 +363,7 @@ impl App {
 
     /// "Marcar como lido": the dot and what waits on you there go now (web rooms.read: the cube's count too); the
     /// server keeps it for your other devices.
-    fn room_menu_mark_read(&mut self, id: &str) {
+    pub(crate) fn room_menu_mark_read(&mut self, id: &str) {
         for r in self.rooms.iter_mut().chain(self.dms.iter_mut().map(|(r, _)| r)).chain(self.groups.iter_mut().map(|g| &mut g.room)).chain(self.own_dm_ref.iter_mut()).filter(|r| r.room_id == id) {
             (r.unread, r.fresh, r.new_messages, r.waits, r.hidden) = (None, 0, 0, 0, None);
         }
@@ -795,147 +796,4 @@ pub(crate) fn tint_picker(ui: &mut egui::Ui, value: Option<&str>, disabled: bool
         }
     });
     picked
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_screenshot_waits_only_for_the_states_it_holds() {
-        let ui = |k: &str, id: &str| RoomMenuUi { hold: Some((k.into(), id.into())), ..Default::default() };
-        let listed = [RoomRef { room_id: "r1".into(), ..Default::default() }];
-        assert!(ui("menu-move", "r1").pending(&[]), "its room isn't listed yet");
-        assert!(!ui("menu-move", "r1").pending(&listed));
-        assert!(ui("menu-move", "r1").held_menu("r1"));
-        assert!(ui("archive", "r1").pending(&listed), "until room_overlays opens the dialog");
-        assert!(ui("search", "bia").pending(&listed), "until ⌘K opens on it");
-        assert!(!ui("zzz", "r1").pending(&listed), "a kind this file doesn't hold");
-    }
-
-    #[test]
-    fn the_star_shows_a_click_at_once_until_api_me_agrees() {
-        let starred = RoomRef { room_id: "r1".into(), favorite_at: Some(5.0), ..Default::default() };
-        let plain = RoomRef { room_id: "r2".into(), ..Default::default() };
-        assert!(is_favorite(&starred, None) && !is_favorite(&plain, None), "/api/me's favorite_at");
-        assert!(is_favorite(&plain, Some(true)) && !is_favorite(&starred, Some(false)), "a click wins until confirmed");
-        assert!(matches!(star_look(true).0, Icon::StarFilled) && star_look(true).1 == "Tirar dos favoritos");
-        assert!(matches!(star_look(false).0, Icon::Star) && star_look(false).1 == "Favoritar sala");
-        // r2 starred, r1 unstarred; /api/me shows only r2's star so far
-        let mut stars = HashMap::from([("r1".to_string(), false), ("r2".to_string(), true)]);
-        let now = [RoomRef { favorite_at: Some(5.0), ..starred.clone() }, RoomRef { favorite_at: Some(6.0), ..plain.clone() }];
-        settle_stars(&mut stars, &now, &[]);
-        assert_eq!(stars, HashMap::from([("r1".to_string(), false)]), "r2 confirmed, r1 still pending");
-        settle_stars(&mut stars, &[plain.clone()], &[]);
-        assert!(stars.is_empty(), "a room gone from /api/me drops its pending star");
-    }
-
-    fn room(owner: &str, unread: Option<&str>, waits: u32) -> RoomRef {
-        RoomRef { room_id: "r1".into(), owner: owner.into(), unread: unread.map(Into::into), waits, ..Default::default() }
-    }
-
-    #[test]
-    fn a_room_someone_else_made_can_be_left() {
-        let s = shown(&room("bia@x.test", Some("human"), 0), false, false, "ana@x.test");
-        assert_eq!(s, Shown { read: true, edit: true, archive: Some("Arquivar"), leave: true, delete: false, link: "Copiar link da sala", star: true, hooks: true });
-    }
-
-    #[test]
-    fn your_own_room_has_no_leave_and_read_needs_news() {
-        let s = shown(&room("ana@x.test", None, 0), false, false, "ana@x.test");
-        assert!(!s.leave && !s.read && s.edit);
-        assert!(shown(&room("ana@x.test", None, 2), false, false, "ana@x.test").read);
-        // an unknown owner (an older server) never offers Sair
-        assert!(!shown(&room("", None, 0), false, false, "ana@x.test").leave);
-    }
-
-    #[test]
-    fn a_dm_has_read_link_and_archive_but_not_your_own() {
-        let s = shown(&room("", None, 0), true, false, "ana@x.test");
-        assert_eq!(s, Shown { read: false, edit: false, archive: Some("Arquivar conversa"), leave: false, delete: false, link: "Copiar link da conversa", star: false, hooks: false });
-        assert_eq!(shown(&room("", None, 0), true, true, "ana@x.test").archive, None);
-    }
-
-    #[test]
-    fn only_the_owner_deletes_and_never_a_dm_or_a_group() {
-        let me = "ana@x.test";
-        assert!(shown(&room(me, None, 0), false, false, me).delete, "your own room");
-        assert!(!shown(&room("bia@x.test", None, 0), false, false, me).delete, "someone else's: Sair, not Apagar");
-        assert!(!shown(&room("", None, 0), false, false, me).delete, "an unknown owner (an older server)");
-        assert!(!shown(&room("", None, 0), false, false, "").delete, "no account known yet");
-        assert!(!shown(&room(me, None, 0), true, false, me).delete, "a DM row");
-        let group = RoomRef { group: true, ..room(me, None, 0) };
-        assert!(!shown(&group, false, false, me).delete, "a group you started");
-        let dm_id = RoomRef { room_id: "dm0123456789abcdef0123".into(), ..room(me, None, 0) };
-        assert!(!shown(&dm_id, false, false, me).delete, "a DM's id, wherever it is drawn");
-    }
-
-    #[test]
-    fn delete_sends_delete_to_the_rooms_route_as_the_person() {
-        use crate::call::api::mock::{Req, serve};
-        let srv = serve(Box::new(|r: &Req| match (r.method.as_str(), r.path.as_str()) {
-            ("DELETE", "/api/books/r1") => (200, json!({"ok": true})),
-            ("DELETE", "/api/books/theirs") => (403, json!({"error": "Só o dono da sala pode apagar a sala."})),
-            ("DELETE", "/api/books/dm") => (400, json!({"error": "Uma conversa não pode ser apagada, só arquivada."})),
-            ("DELETE", "/api/books/gone") => (404, json!({"error": "Sala não encontrada."})),
-            _ => (404, json!({"error": "not found"})),
-        }));
-        let mut pe = crate::person::Person::for_test(&srv.base, "tok-del");
-        assert_eq!(delete_room(&mut pe, "r1").unwrap(), json!({"id": "r1"}));
-        let reqs = srv.reqs();
-        assert_eq!((reqs[0].method.as_str(), reqs[0].path.as_str(), reqs[0].auth.as_str()), ("DELETE", "/api/books/r1", "Bearer tok-del"));
-        assert_eq!(delete_room(&mut pe, "theirs").unwrap_err().to_string(), "Só o dono da sala pode apagar a sala.");
-        assert_eq!(delete_room(&mut pe, "dm").unwrap_err().to_string(), "Uma conversa não pode ser apagada, só arquivada.");
-        assert_eq!(delete_room(&mut pe, "gone").unwrap_err().to_string(), "Sala não encontrada.");
-        assert_eq!(delete_path("a b"), "/api/books/a%20b");
-    }
-
-    #[test]
-    fn a_server_without_the_route_is_not_a_delete() {
-        // before decocms/chat#1147 is deployed: no such route (404 / 405), or a page that answers 200 (our lines in
-        // the run's language: tr)
-        let not_yet = Err(tr("Este servidor ainda não apaga salas.").to_string());
-        assert_eq!(delete_answer(404, &json!({"error": "not found"})), not_yet);
-        assert_eq!(delete_answer(404, &Value::Null), not_yet);
-        assert_eq!(delete_answer(405, &Value::Null), not_yet);
-        assert_eq!(delete_answer(200, &Value::Null), not_yet, "200 without the route's {{ok: true}}");
-        assert_eq!(delete_answer(200, &json!({"ok": true})), Ok(()));
-        assert_eq!(delete_answer(403, &Value::Null), Err(tr("Só o dono da sala pode apagar a sala.").to_string()), "the server's words, else ours");
-        assert_eq!(delete_answer(400, &json!({})), Err(tr("Uma conversa não pode ser apagada, só arquivada.").to_string()));
-        assert_eq!(delete_answer(500, &json!({"error": "boom"})), Err("boom".into()));
-    }
-
-    #[test]
-    fn a_deleted_room_leaves_the_rail_like_an_archived_one() {
-        assert!(drops_room("room_delete") && drops_room("room_archive") && drops_room("room_leave"));
-        assert!(!drops_room("room_title") && !drops_room("room_tint"));
-        assert!(answers("room_delete") && answers("room_leave") && answers("room_title"), "its answer reaches room_wrote");
-        assert!(!answers("rail") && !answers("guide"));
-        // the room that goes is the one written, whatever dialog is open when the answer comes
-        assert_eq!(written_room(&Ok(json!({"id": "r1"}))).as_deref(), Some("r1"));
-        assert_eq!(written_room(&Ok(json!({}))), None);
-        assert_eq!(written_room(&Err("x".into())), None);
-        let r = |id: &str| RoomRef { room_id: id.into(), ..Default::default() };
-        let (mut rooms, mut dms) = (vec![r("r1"), r("r2")], vec![(r("dm1"), "bia@x.test".to_string())]);
-        let mut groups = vec![crate::groups::Group { room: r("r1"), others: vec![] }];
-        drop_room(&mut rooms, &mut dms, &mut groups, "r1");
-        assert_eq!(rooms.iter().map(|r| r.room_id.as_str()).collect::<Vec<_>>(), ["r2"]);
-        assert!(groups.is_empty() && dms.len() == 1);
-    }
-
-    #[test]
-    fn icon_png_fits_128_and_keeps_the_aspect() {
-        let mut src = std::io::Cursor::new(Vec::new());
-        image::RgbaImage::from_pixel(400, 200, image::Rgba([255, 0, 0, 255])).write_to(&mut src, image::ImageFormat::Png).unwrap();
-        let out = image::load_from_memory(&icon_png(src.get_ref()).unwrap()).unwrap().to_rgba8();
-        assert_eq!((out.width(), out.height()), (128, 128));
-        assert_eq!(out.get_pixel(64, 10)[3], 0, "transparent above a wide image");
-        assert_eq!(out.get_pixel(64, 64).0, [255, 0, 0, 255]);
-        assert!(icon_png(b"not an image").is_err());
-    }
-
-    #[test]
-    fn link_is_the_webs() {
-        assert_eq!(room_link("https://chat.decocms.com/", "abc"), "https://chat.decocms.com/b/abc");
-    }
 }

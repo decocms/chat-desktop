@@ -4,11 +4,11 @@ Native desktop client for deco.chat, written from zero in Rust (eframe/egui, glo
 Runs on macOS (the reference), Windows (x86_64-pc-windows-msvc) and Linux (x86_64-unknown-linux-gnu, X11 or Wayland):
 it is the deco.chat app (window + menu bar icon in one), released from this repo on all four runners (the Tauri `tray/` is gone). macOS-only
 code sits behind `cfg(target_os = "macos")` (`src/mac.rs`, objc2/AppKit); what Windows and Linux do instead is in
-"Known limits" → "Windows and Linux". CI (`.github/workflows/ci.yml`) builds and tests on all three, packages Windows
-and Linux with stand-in CLI/hc, and draws the Linux window once under Xvfb (`linux.png` in the run's artifacts).
-Prints for a PR: CI runs `scripts/screenshots.sh` on Linux under Xvfb (room, cards, inbox, group, notifications, the
-menu bar panel; light and dark; sample data from `bench/session-mock.py`, no account) and comments links to them on
-the PR (artifacts `screenshots` and `screenshots.png`). Locally: `cargo build && scripts/screenshots.sh [out] [state,…]`
+"Known limits" → "Windows and Linux". CI (`.github/workflows/ci.yml`) builds on all three on every PR (no unit tests in CI);
+on main it packages Windows and Linux with stand-in CLI/hc and draws the Linux window once under Xvfb (`linux.png`
+in the run's artifacts). Prints: CI on main runs `scripts/screenshots.sh` on Linux under Xvfb (room, cards, inbox,
+group, notifications, the menu bar panel; light and dark; sample data from `bench/session-mock.py`, no account;
+artifacts `screenshots` and `screenshots.png`). Locally: `cargo build && scripts/screenshots.sh [out] [state,…]`
 (PNGs in `bench/out/screenshots`; Linux without a display: `xvfb-run -a scripts/screenshots.sh`). CI's step stops at 900 s (ci.yml), so on
 GitHub Actions the script draws every state light, then dark until `SHOTS_BUDGET` (780 s) is spent; the sheet shrinks
 its prints to stay under ImageMagick's 16K-pixel limit.
@@ -41,7 +41,7 @@ standalone "deco.chat Desktop.app" (`v0.x` releases, `release.sh`, its self-upda
   `@decocms/chat` with the newest release's `release.json` `cli`. Newer: it builds the next patch (1.11.0 → 1.11.1)
   with that CLI, commits `chore(release): <version> with deco-chat CLI <cli> (automatic)` (Cargo.toml + Cargo.lock) to
   `main` as github-actions (GITHUB_TOKEN: that push starts no workflow) and publishes `v<version>` at that commit.
-  Guards (tested in `scripts/plan.test.ts`): nothing when the CLIs match (so no loop) or before the first release with
+  Guards (`scripts/plan.ts`): nothing when the CLIs match (so no loop) or before the first release with
   a `release.json`; a `Cargo.toml` version raised by hand and not released yet wins (its release takes npm's CLI
   anyway; when that version is the bot's own commit whose release failed, a `cli-patch` run by hand releases it as it
   is); a patch number already tagged is skipped; a blip (npm, the site) skips without failing; an automatic run that
@@ -55,10 +55,24 @@ standalone "deco.chat Desktop.app" (`v0.x` releases, `release.sh`, its self-upda
   exists. decocms/chat's `publish-cli.yml` can send the `repository_dispatch` to cut the wait from 15 minutes to
   one; it needs a token there that may dispatch on this repo (not set up: the schedule alone is enough).
   `main` has no branch protection; if it gets one, the bot's commit needs a bypass (or the run fails at the push).
+- **macOS signing** (Gui, Dec 2026): until the company has its own Apple Developer account, the Mac builds are signed
+  with Gui's personal Developer ID (team `V8H62PWVV9`; Gatekeeper shows his legal name). The repository's secrets, set
+  by Gui from his own terminal (`gh secret set NAME -R decocms/chat-desktop < file`), never pasted anywhere:
+  `APPLE_CERTIFICATE` (base64 of the "Developer ID Application" .p12) + `APPLE_CERTIFICATE_PASSWORD`, and for
+  notarization either a **team** App Store Connect API key (`APPLE_API_KEY_P8` = the .p8's text, `APPLE_API_KEY` = key
+  id, `APPLE_API_ISSUER`; individual keys cannot notarize) or `APPLE_ID` + `APPLE_PASSWORD` (app-specific) +
+  `APPLE_TEAM_ID`. With them, the macOS builds import the certificate into a temporary keychain, `scripts/sign-mac.sh`
+  signs inside out with the hardened runtime and a timestamp (`deco-chat`: `scripts/macos/deco-chat.entitlements`,
+  allow-jit for Bun; the app: `scripts/macos/app.entitlements`, audio-input for calls; `hc`: none), and
+  `scripts/notarize-mac.sh` notarizes and staples the .app (before the .app.tar.gz and the .dmg are made from it), then
+  the signed .dmg. Without the certificate's secrets (forks, or before they exist) the builds are ad hoc as before.
+  Moving to the company's team later changes the Team ID in the designated requirement: macOS asks again for the
+  permissions it granted (notifications are kept by bundle id; microphone etc. are asked again) and Keychain items
+  made by the old signature would ask for access: so keep the session in its 0600 file (person.rs) until then.
 - By hand: Actions → Release → Run workflow. `dry_run` (default on) only builds: the files are in the run's artifacts
   (`app-<system>`); `calls` on with it builds with `--features calls` (a private build to try calls, never a
   release). Off, on `main`, it publishes the version if it is new. A pull request that changes the release
-  files (release.yml, `scripts/bins.ts`, `scripts/plan.ts` and their tests, bundle.sh, package.sh, the .wxs) or
+  files (release.yml, `scripts/bins.ts`, `scripts/plan.ts`, bundle.sh, package.sh, the .wxs) or
   `Cargo.toml` (a version bump) runs it as a dry run; its plan also prints what the schedule would do now.
 - How people get it: decocms/chat's `/api/tray/latest` (5-minute edge cache) answers the newest of this repo's
   releases (those with `SHA256SUMS.txt`) and decocms/chat's old `tray-v*` ones, with each file's link. The core's
@@ -102,10 +116,19 @@ What makes green worth trusting:
    repo").
 2. CI runs on every PR. Never merge red. Never skip, weaken or turn off a check to get green.
 3. `main` is always shippable: a merge to `main` is a release, or goes out with the next one. If `main` breaks, fix
-   forward at once (a revert is a good fix) before other work.
+   forward at once before other work ("After your PR merges").
 4. Risky, large or half-done work goes in behind a feature flag, off by default, so it merges early and in small PRs.
    Remove the flag when the feature is done.
 5. Small PRs: one feature or one epic per PR.
+
+After your PR merges (Gimenes, 2026-12-18). PR CI is fast (lint, compile, quick checks); the long e2e, device and
+loopback tests run only on `main`, so `main` is where a change is verified:
+
+- Watch `main`'s CI run for your merge commit until it completes (`gh run list --branch main --commit <sha>`, then
+  `gh run watch <id>`). Each merge commit gets its own run on `main`; only PR runs cancel each other.
+- If `main` goes red, open a follow-up fix PR at once: fix forward; revert only when a fix is not quick. Link the PR
+  that broke `main` in the fix PR, and say so in the deco.chat thread.
+- Never leave `main` red, and merge nothing on a red `main` except the fix.
 
 Across repos:
 
@@ -117,8 +140,8 @@ Across repos:
 In this repo:
 
 - Tier: surface. Merge your own PR when it is green.
-- Green: `CI` (`cargo build --all-targets` and `cargo test` with warnings as errors on macOS, Windows and Linux, the
-  Windows and Linux packages, one Linux window under Xvfb) and cubic. Before the PR, also run the parity bench states
+- Green: `CI` (`cargo build --all-targets` with warnings as errors on macOS, Windows and Linux; the Windows and Linux
+  packages and the Linux window under Xvfb run on main only) and cubic. Before the PR, also run the parity bench states
   and checks of the area (`bun bench/bench.ts --only …`) and look at a `DECO_SCREENSHOT` of a visible change; put both
   in the PR. A parity PR (desktop ≈ web) also runs the pixel parity check (`bun bench/parity.ts`, "Pixel parity
   check" below) with a check for each region it touches, and puts its report table in the PR.
@@ -238,6 +261,15 @@ In this repo:
   showed when it opened; the thread leaves Pra você and stops counting until someone takes part again (`room.get`
   `dismissedThreads`, the `threadFollow` event). "Notificações dispensadas"; the server's `thread changed` says "A thread
   tem mensagens novas. Abra a thread e tente de novo.".
+- `src/broadcast.rs`: broadcasts ("Comunicados", decocms/chat#1380/#1381), the recipient's side. Each recipient gets a
+  thread in the DM with the sender, with one task they own and no thread owner; the thread carries `broadcast {mode,
+  due, sender}` (api.rs `Epic`). Its card under the DM's line says "Comunicado · prazo … · <state>" with the sender's
+  face; the thread's origin box has "Para você" and "Marcar como feito" (or "Ciente"): `epic.status` done with `via:
+  "broadcast"`, live only (the server refuses the agent's /mcp write). Done, the chat ends with "✓ <recipient> fez
+  isso" / "está ciente". The `c<task>` wait (text `mode|due`) is a person's ask in the Inbox, its line "Comunicado de
+  <name> · prazo <day>", its verb "Marcar como feito" (`briefing::DoneKind::C`, before an @mention of the same
+  thread), and ✓ resolves it (the server marks the thread done). It is never a banner (its DM line already alerted).
+  Screens: `scripts/screenshots.sh broadcast-*` (mock mode `broadcast`).
 - `src/thread_actions.rs`: "Deletar thread" and "Renomear thread" (web threadActions.ts, session.ts, shared/threadKill.ts;
   contract decocms/chat-ux `room-sidebar.kill-thread`, `room-shell.rename-thread`). Deletar: the thread menu's last
   item, after a separator, red, only for who may (`can_kill_thread`: your email in the epic's `can_kill`, or without it
@@ -370,7 +402,7 @@ In this repo:
   (`task.status done`), Reprovar (`doing`) and your Claude's choice buttons (`msg` reply_to the question): panels.rs
   `send_command` sends it as the person (`room.command` over /api/rpc, Job::Command), `acted` hides the item and says "Tarefa
   aprovada"… (`NOTICE` 2.4 s, not over the Undo toast). On a live session the right side is the item's thread
-  (workspace.rs, web TaskWorkspace): `Cmd::Work` keeps a peek of its own (live.rs `Worker::work`: `room.here` with `peek`, `room.get` on
+  (workspace.rs, web TaskWorkspace; its header has no ✕, web #1459: Esc and ⌘[ close the item): `Cmd::Work` keeps a peek of its own (live.rs `Worker::work`: `room.here` with `peek`, `room.get` on
   the item's thread; live events and `messages.getMany` as the warm rooms; no read, no presence), `Ev::Work` brings its Room
   into `Work::ctx`, a `RoomCtx` (main.rs: room id, Room, thread, cards, scroll, toolbar, `acts`, the post on its way).
   The pane swaps it in (`swap_room_ctx`, `elsewhere` set) and draws the room's own `composer` + `messages`: the same
@@ -430,7 +462,7 @@ In this repo:
   corner, "Sala · Nome: texto", time, the red number of its waits; room rows: its icon); DMs is in Pra você's pattern: one
   list of DmNav's rows by time, "Você" among them by its time (always there: the tab is its shortcut; at the bottom before you ever wrote there, as
   the web DmNav `flat`), no "Conversas"
-  header and no Caixa de entrada row (`dm_tab`, `dm_nav_in`; the home's DmNav keeps "Você" pinned and the header). No Equipe; the bar says "Inbox · Só você e seus agents veem". The
+  header and no Caixa de entrada row (`dm_tab`, `dm_nav_in`; the home's DmNav keeps "Você" pinned and the header). No Equipe. The Inbox is the conversation "chat" (next item). The
   doc opens beside the chat with "Uso da semana" (from the room's agents read: `mine[].usage`, one line per computer +
   client, the bar with the warning mark of what the pace would have used by now, the pace as muted text, red only when
   the week runs out first) over the doc; no "Precisa de você" and no agent hint there (decocms/chat#1355: chat's
@@ -439,25 +471,47 @@ In this repo:
   an open computer that never joined, `POST /room-agents`) and Uso e ritmo (a card per plan: % of the week, the bar,
   Esperado hoje, Renova, the pace line, the 5-hour window). Pure parts unit-tested (the web's groups.ts, usagePace.ts,
   usage.ts, agents.ts). `DECO_SMART=1|dms|agents|usage` opens it on launch; screenshots `smart*` (session-mock.py
-  `smart`; /api/me `counts` and an unread DM, for the red numbers). A thread opened from the list opens beside it
-  (`Smart.beside`: the sidebar stays the Inbox's while that room is open, as the web's `?inbox=1`), and a thread's
-  unsent draft takes its row's last line ("Rascunho: …", `LastWho::Draft`, composer.rs `unsent`; Gimenes #12809). Not
-  here yet: the phone's foot bar (no phone), the review's action buttons (the web has none either).
+  `smart`). Since Gimenes's web changes of Dec 15 (#12773 to #12860) the sidebar is "Pra você | DMs" (chips, no number:
+  #210), and what is said above of Conversas is Pra você': one list of the threads you follow and your DMs and groups (`todas`; no rooms: being
+  in one is not following its threads; an agent's reaction is not following either, server side), unread first, then by time (`unread_on_top`); unread counts are on the rows; DMs is always by time. Both tabs show +. A row opens beside the list (`Smart.beside`: the
+  sidebar stays while that room is open) and keeps its place while open (`hold_open`, web holdOpen.ts); a thread's
+  unsent draft takes its last line ("Rascunho: …", `LastWho::Draft`, composer.rs `unsent`). Switching tabs slides the
+  list in from the tab's side, 12 pt, 200 ms, fading (none with reduced motion). Not here yet: the phone's foot bar
+  (no phone), the review's action buttons (the web has none either).
 - chat's summary of the day in the smart Inbox (`src/brief.rs`; decocms/chat#1355, the web's SmartBrief). The server
   posts it there as `ai` (drawn as @vibe) once a day, edited in place; its card's state `inbox_brief` holds the summary,
   which `brief::of` reads and `brief_ui` draws in place of the card and the text: the greeting with the counts of what is
   left, "Precisa de você" (5 rows, "+N mais"; verb · há N, red past a day for decidir; a click opens the thread beside
-  the Inbox's list), "N parecem concluídas" (proofs on click, "Concluir N"), each stuck thread with "Lembrar {nome}"
+  the Inbox's list), "Parecem concluídas" one row per thread (decocms/chat#1379: room icon, title, "why · room"; a click
+  opens it; ✓ "Concluir" and × "Não fechar" on hover or on the row J/K focused, E/M/Enter on it; the row handled becomes
+  "Concluída · Desfazer" / "Mantida aberta · Desfazer" in place for 5 s, `Pending.inline`; "Concluir todas (N)"; a
+  quiet key hint line under the box), each stuck thread with "Lembrar {nome}"
   (shows the line, sends only on "Enviar": the room command `msg` as the person) and "Triar agora" (T). The triage: one
-  row at a time ("3 de 5", a bar), E concluir, S adiar até amanhã 9:00, R responder (opens the thread), J próxima, Esc
-  sai; each row that leaves is a one-line receipt; the end is one muted line ("Fim da triagem · …" / "Tudo em dia").
+  row at a time ("3 de 5", a bar): what needs you, then what looks done, then what is stuck; E concluir, S adiar até
+  amanhã 9:00, R responder (opens the thread), J próxima, Esc sai; on a row that looks done E concluir, M manter
+  aberta, Enter abrir (no S, no R); each row that leaves is a one-line receipt; the end is one muted line ("Fim da
+  triagem · …" / "Tudo em dia").
   The keys belong to the newest summary on screen and never fire while a text field has focus ("Triar agora" takes the
   focus off the composer). Concluir / Adiar wait 5 s with "Desfazer" (a newer action, leaving the Inbox or quitting
   sends the waiting one at once; a failure puts the rows back with "Não deu certo"). Routes, the web's: `POST
-  /api/books/<id>/threads/<epic>/done` (404 = done already) + `/api/waits/resolve-many`, `POST /api/smart-inbox/snooze`.
+  /api/books/<id>/threads/<epic>/done` (404 = done already) + `/api/waits/resolve-many`, `POST /api/smart-inbox/snooze`,
+  `POST /api/smart-inbox/keep {book_id, thread}` (Não fechar / M: not offered as done again until a newer line).
   Local state is per message and per run (the web's is per tab). Its words are in brief.rs `COPY` (not i18n.rs: the
-  count phrases are also keys of #232's foot line). `DECO_BRIEF=triage|end|remind|proofs` opens it in that state;
-  screenshots `brief*` (session-mock.py `smart`, whose room ends with the summary).
+  count phrases are also keys of #232's foot line). `DECO_BRIEF=triage|triage-done|end|remind|done` opens it in that
+  state; screenshots `brief*` (session-mock.py `smart`, whose room ends with the summary).
+- The Inbox is one conversation, "chat" (`src/inbox_chat.rs`; Pamela, Dec 2026; decocms/chat#1379, mock chat-inbox-v3).
+  The server copies the chat channel's notices (`ch` + 20 hex) into the Inbox as `ai` lines with `client_id`
+  `chat-notice-<id>`. Here: the top bar is chat's picture (assets/chat-avatar.png, the same file as #228), "chat" and
+  "Seu Inbox · avisos, novidades e resumo · (lock) resumo só seu"; "chat" is pinned on top of both tabs (`chat_pinned`:
+  the pin, the channel's /api/me row's last line and a bold title while it is unread, no dot (#243); a click is the cube's) and the channel
+  is not a row of Pra você or DMs (`conversas`, `dm_tab`); the Inbox open marks the channel read (`chat_read_tick`,
+  `POST /api/books/<ch…>/read`); chat's lines in the Inbox carry "Aviso oficial" (a copied notice) or "só você vê"
+  (the rest: the summary) beside the time, and a notice and a summary never share a header (main.rs `continues`); the
+  composer (`composer_mode`, from the room's agents read: your `callable` rows with `on`) is a bar "Ligue seu agent para
+  conversar aqui · Ligar" (opens the add-agent dialog) with no agent on, else the box with "Fale com @nome…"; until the
+  agents are read, the plain composer. Its words are in its own `COPY`. Screenshots `chat`, `chat-dms`
+  (session-mock.py `smart` has the channel and a copied notice). Not here: the author is still @vibe until #228 lands
+  ("chat" with the mark), and the rail still shows the channel as a room until #230 lists it with the DMs.
 - The list's filter (Bia, Dec 2026; the web has none: its Inbox v2 dropped the tabs, and Gimenes took "Concluídas" out
   of its list in chat#1167, so here done threads show only when picked): one button beside the title with the current
   option and a chevron (panels.rs `filter_menu`, the DS dropdown, the current one checked). inbox.rs `Filter`: Pendentes
@@ -496,19 +550,28 @@ In this repo:
   `GET`/`POST /api/books/<id>/org {open}` as the person over HTTP, as the web does: not a socket command; the row shows
   when the GET gives a `domain`, never in a DM), then Online — N / Offline — N (dimmed) / Convidados — N (state
   `pending`/`invited`/`declined`), 40 pt rows: face (28) with its presence dot, the name (the email only in the row's
-  hover tooltip), and on the right the person's agents as 20 pt marks, each 4 over the one before
+  hover tooltip), and on the right one chip of the person's agents (Pamela's design "B", mock `equipe-marcas-v3`,
+  decocms/chat#1374): the lead agent's 20 pt mark with its status dot and a muted "+N" when there are more (bordered
+  then, and on hover; no chip without agents; hits `team_chip_<email>`, also `team_mark_<email>_0`)
   (`GET /api/books/<id>/agents`, refetched on `/realtime` `agents {book}`; yours from its `callable` list, on or off;
   another person's the processes the room sees, `agent_rows`), each with a status dot (`team_row`, `mark_state`): green
   listening, amber working (an ack `doing` from that person's agent on a line of the last 48 h, agents.rs `working`),
-  gray off. No progress bar, no @chip, no model text in the row. Live only.
+  gray off. The lead is the most active (`by_activity`: working, listening, off, else the room's order). No progress
+  bar, no @chip, no model text in the row. Live only.
   Row actions as the web's (people/PeoplePanel.svelte + api.ts), as the person over HTTP: a name opens your DM with them
   (`POST /api/friends`, not for yourself or an invite); on hover an invite shows "copiar" (the web's inviteMessage to
-  the clipboard) and "reenviar" (`POST /members` again); × removes a member or cancels an invite after the web's confirm
+  the clipboard) and "reenviar" (`POST /members` again) and × cancels it; a member's row keeps a 24 pt slot at its
+  right end (so nothing moves on hover) where the row's hover shows a direct user-minus icon, tooltip "Remover da sala"
+  (hit `team_remove_<email>`; no ⋮ menu), both after the web's confirm
   (`DELETE /api/books/<id>/members/<email>`; not the owner, you, or a declined invite); "Pedindo pra entrar" (state and
   `requests`/`members` events) lists access requests with "liberar" and × (confirm; `POST /requests {email, ok}`).
-  Hovering a mark outlines it and draws its card under it (`mark_tip`, 268 wide): the mark, "@claude da Bia" (yours:
-  "@claude") over "Claude Code" / "Codex", then Status, Modelo, Máquina (only yours: another person's processes don't
-  say their computer) and Contexto %; an unknown line is left out (`mark_card`).
+  Hovering the chip opens "Agents de <Nome> · N" on its left (`agents_card`, 320 wide, hits `team_agents_card` /
+  `agent_card`; it stays open while the pointer is on it), as the web's TeamAgentsCard: the lead expanded on a muted
+  block (tile, @name, client · machine, the status at the right: a dot and ouvindo / trabalhando / desligado / offline;
+  then email · plan · model, "Uso" with 5h and Semana bars, the pace tick and the projection sentence, Contexto, and
+  machine · visto), the others compact (head, then one line of 5h / Semana mini bars, or "Sem uso informado" (yours
+  only) · visto). Plan usage (`AgentRow.usage`, the room's `mine[].usage`) shows only on your own agents; the pace is
+  the web's planPace (`plan_pace`, `usage_meters`). No "Fazendo agora": working is the amber dot and "trabalhando".
 - `src/actions.rs`: every write the web makes from a room, as the person, with the web's UI: the hover toolbar (quick
   reactions, emoji picker, reply, edit, forward, thread on yours and on what your agent wrote, reply, forward, copy on
   anyone else's, the rest in ⋯: `places`; only while the message's top is inside the list's view,
@@ -702,15 +765,18 @@ In this repo:
   storage (`sidebar_closed`, this computer's choice like the theme); the home keeps its own sidebar. `DECO_SIDEBAR=closed`
   starts closed (screenshots); probes `sidebar_shortcut`, `sidebar_toggle_button`, `shot_sidebar_tip`.
 - Sidebar inbox (main.rs `sidebar`, `inbox_lines`, `inbox_row`; web room-sidebar/InboxList + InboxRow + inbox.ts): a
-  bar of 26 pt chips "Pra você" / "Todas" / "Done" (always the three, in this order, no count: `INBOX_CHIPS`; the
-  selected one inverted; Pamela, 2026-12-16, web decocms/chat#1322). A room opens on the chip you last picked, but on
+  bar of 30 pt chips "Pra você" / "Todas" (always the two, in this order, no count, each with its tooltip: `INBOX_CHIPS`;
+  the selected one inverted; Pamela, 2026-12-16, web decocms/chat#1322; no "Done" since Gimenes, 2026-12-18, web
+  decocms/chat#1402: a done thread stays in Todas, muted, and a saved `done` pick falls back to Todas). A room opens on the chip you last picked, but on
   Todas when Pra você has nothing (`inbox_landing`, `ChipLanding`): once per room, when its threads are there, so
   closing your last thread there keeps you on Pra você. Its empty state (`for_you_empty`), centred in the list: "Nada
   esperando você" (muted) and, with open threads, a pill (row accent at 70%, full on hover, focusable) with up to 3
   faces of the last people / agents / bots who wrote in them (the creator when none of a thread is loaded;
   `open_threads`) and "N threads abertas"; a click (or Enter) opens Todas. Probe hit `for_you_open_threads`; shots
-  `for-you-*` (session-mock.py `foryou`). Then 🔍 (or "/") that opens "Buscar threads e mensagens" over the bar (it filters the rows by title and the chat's
-  messages; Esc or × closes) and 📌 that slides Fixados open under it (header + "Fixar um link", the pins, a rule). Fixados is all there is of pins
+  `for-you-*` (session-mock.py `foryou`). Then 📌 ("Fixados") and, always last, 🔍 ("Buscar na sala (/)"; "/" opens it too)
+  that opens "Buscar threads e mensagens" over the bar (`sidebar_search_field`, shared with the Inbox's and a DM's bar:
+  🔍 and only the close ×, no "Limpar busca" ×, web decocms/chat#1415; it filters the rows by title and the chat's
+  messages; Esc or × closes). 📌 slides Fixados open under the bar (header + "Fixar um link", the pins, a rule). Fixados is all there is of pins
   (no top bar pane): + opens the "Fixar um link" dialog (link and optional name, `panels::Dialog::Pin`), a click opens
   the pin (an app or file beside the chat, a link in the browser), a right click its menu (open, Copiar link,
   Desafixar; probes `pins_panel`, `pins_unpin`).
@@ -718,11 +784,13 @@ In this repo:
   "Name:"), at its end an amber dot when something waits on you, a red @ badge for an unread mention, nothing more
   when it is only unread (the bold title says it, no dot: web waits/badge.ts), ✓ when done; a 2 pt bar in the status color (full without tasks). Pra você = not done and you wrote, were
   @ed, your agent wrote, or something waits on you there; Todas = every thread, done ones too (the web's inboxView);
-  Done = done or dismissed. Order: open threads first, then done ones, each by the latest interaction first
+  Order: open threads first, then done ones, each by the latest interaction first
   (inboxOrder; Pamela, Dec 2026: no time of completion on the server, so a done thread goes by its last interaction);
   the search's hits by time alone (web threadHits); no paging, every row (the web has no
   "Ver mais"). The row's
-  tooltip (its title) waits 400 ms (`Tip::delay`). The room's search is here, not in the top bar.
+  tooltip (its title) waits 400 ms (`Tip::delay`). Search lives only in the sidebar's top bar (web decocms/chat#1402,
+  #1414, #1429): the room's here, a DM's or group's in its sidebar (below), the Inbox's in `smart_nav`; no top bar has
+  a search field.
 - DM sidebar (main.rs `dm_nav`, web app-navigation/DmNav): a DM's sidebar and the home's are the same: "Mensagens
   diretas" (+ Nova mensagem) over a rule, Caixa de entrada (selected at home, its count), "Você" (your own DM), then
   "Conversas": one InboxRow per DM you talked in, newest first (/api/me books): 32 pt face with a presence dot (brand
@@ -747,10 +815,14 @@ In this repo:
   two or more: "Criar grupo com N pessoas" (or Enter in the empty field) → `POST /api/groups {emails}` as the person,
   the new group listed from its chips until /api/me has it (`made_group`) and opened. `bench/groups.sh [light|dark]`
   (session-mock.py `groups`): shots of the list, an open group, one and two chips, and a real POST checked in the log.
-- Conversation search (`src/convo_search.rs`, web chat/RoomSearchField + RoomSearch + roomSearch.ts): a DM's and a
-  group's top bar ends with "Buscar na conversa" before the tabs (w-44, 240 focused, 256 with a person; the bar's fit
-  counts it), a person filter (user-01, "Filtrar por pessoa": the members, you first; the pick is a chip, Backspace in
-  the empty field takes it out) and × "Limpar busca"; Esc clears and leaves the field. Two letters or a person open the
+- Conversation search (`src/convo_search.rs`, web chat/RoomSearch + roomSearch.ts): the search is the sidebar top
+  bar's last button, 🔍 (web decocms/chat#1414, #1429; `smart_inbox.rs` `sidebar_search_button` /
+  `sidebar_search_open`): in the DM sidebar's bar ("Mensagens diretas", + then 🔍) and the Inbox's ("Pra você | DMs",
+  + then 🔍), "Buscar na conversa (/)" with a DM or group open, else "Buscar no Inbox (/)"; "/" opens it. It opens the
+  same field as a room's over the bar (`sidebar_search_field`: only the close ×; Esc or × closes it and ends the
+  search). The person filter ("Filtrar por pessoa": the members, you first) is on the Search pane's top row (the
+  person as a chip with ×; `room_person_row`), for rooms and conversations alike. No top bar has a search field
+  (`convo_search_field` is no longer drawn). Two letters or a person open the
   right pane's `Side::Search` (clearing gives back the pane open before, `pane_step` = web searchPaneStep): "N
   resultados" / "N+ resultados", the loaded matches merged with `GET /api/books/<id>/search?q=&from=&before=` (as the
   person, saved session only, 300 ms after typing; `mergeHits`), words marked (brand/30), "Mostrar mais", and when
@@ -760,10 +832,17 @@ In this repo:
   `search-empty*`, session-mock.py's QUIET member); a click jumps (jump.rs). The search is its conversation's:
   `swap_room` ends it and its pane.
   Not live: loaded matches only. A room's words come from its sidebar inbox's field (it still filters the threads): two
-  letters open the same Search pane, whose top row holds the person filter ("Filtrar por pessoa", the person as a chip
-  with ×; `room_person_row`); closing the field ends the search and gives the pane back. Divergence: the person list
-  has no search field and no faces (ds::menu rows); the web's desktop room lists the message hits inline under the
-  threads, the desktop beside the chat (chat-ux room-shell.room-search). `bench/dm-search.sh [light|dark]`
+  letters open the same Search pane; closing the field ends the search and gives the pane back. Divergences: the
+  person list has no search field and no faces (ds::menu rows); the web's desktop room lists the message hits inline
+  under the threads, the desktop beside the chat (chat-ux room-shell.room-search). The Inbox's scope (web #1429,
+  room-sidebar/InboxSearchResults; `inbox_search_results`) searches the Inbox room, even beside a thread it opened, and
+  draws in the sidebar in place of the list, no Search pane: THREADS (titles, newest first), MENSAGENS in the web's
+  compact row (`inbox_hit_row`: a muted tile with message-circle, "author: text" on one line with its time, "mensagem
+  em <thread>"), words marked warning/20; while the first page is asked with nothing to show, three rows of the Inbox
+  skeleton (`skeleton::inbox_rows`, web InboxSkeleton); a failed ask (`Search::failure`, the first page or Mostrar mais)
+  shows "Não foi possível buscar no histórico." and an outline "Tentar de novo" (`Search::retry`) in place of Mostrar
+  mais. Screenshot states `smart-search`, `smart-search-loading` (the mock holds q=demora) and `smart-search-error`
+  (q=falhou answers 500). The Search pane has no error row yet. `bench/dm-search.sh [light|dark]`
   (session-mock.py `groups` answers the search): shots of the bar, results, Mostrar mais, the people list, a person,
   nothing found, a jump and Esc; the searches checked in the mock's log (its `wait:60` after typing can beat the 300 ms
   debounce on a fast, idle machine). `bench/room-search.sh [light|dark]`: a room's search (results, the people list, a
@@ -778,24 +857,34 @@ In this repo:
   dentro te convidar." with "Verificar acesso novamente" (live.rs reads a refused room again at once on its re-open),
   plus the desktop's "Pedir acesso no navegador"; both have "suas salas" (the home).
 - Top bar (main.rs `top_bar`, web RoomHeader + RoomBarTitle): a room's main thread shows no name (web `mainNoName`: the room's name is in the sidebar's top row); a thread
-  ← (Voltar pra sala principal: always this room's main chat, a step ⌘[ can undo; not history's back), its owner's face, the title 14/500, the status pill, 🔗 "Copiar link da thread" (the desktop's own: the web has it only in the thread menu; `<origin>/b/<room>?t=<thread>`, "Link copiado"; hit `thread_link`) and "Marcar feito". At the end
-  then the room's search ("Buscar em <sala>", the DM's field `convo_search_field` 104 pt wider, the same Search pane;
-  a DM's stays at the bar's end), the browser tab (while the agent browser is open), the call and a file's chip. No row
+  ← (Voltar pra sala principal: always this room's main chat, a step ⌘[ can undo; not history's back), its owner's face, the title 14/500 (the status pill is the left-most of the bar's buttons on the right, web #1459, Gimenes msg 3102; a box of its own width, `status_pill_w`), 🔗 "Copiar link da thread" (the desktop's own: the web has it only in the thread menu; `<origin>/b/<room>?t=<thread>`, "Link copiado"; hit `thread_link`) and "Marcar feito". At the end
+  (no search field: search lives in the sidebar's top bar, web decocms/chat#1414) the browser tab (while the agent browser is open), the call and a file's chip. No row
   of pane buttons (Rafael, Dec 2026; web counterpart decocms/chat feat/room-side-panel). While the side panel is open
-  the bar ends at its column's left border; while it is closed ◫ (layout-right, hit `doc_toggle`, "Abrir painel", ⌥⌘B
-  in its tooltip) is at the bar's end.
+  the bar ends at its column's left border (the column fades and moves 24 px, web #1435; the chat changes its width
+  once per toggle: `DECO_PROBE=doc_toggle_resizes_once` shuts it with ✕ and opens it with ⌥⌘B, samples the chat's width
+  on every frame and wants two changes, as web screens.ts --dock-video); while it is closed ◫ (layout-right, hit `doc_toggle`, "Painel", ⌥⌘B
+  in its tooltip) is at the bar's end only where the card can't show (`card_fits`: a narrow room; web #1442, where a
+  call beside the chat keeps it too, which the desktop has not). Where the card shows, the card opens the panel. ◫ has
+  no menu (web #1455, Gimenes msg 3032): a click opens the panel on its list (the launcher, the card's items with their
+  tiles and counts, `open_panel_list`), starting from no tabs as the card does; a pick shows that pane. ⌥⌘B keeps its
+  rule (the tabs it had). Enter on ◫ puts the focus on the list's first item; Esc in the list shuts the panel and gives
+  the focus back to ◫. Probes: `narrow_panel_list`, `narrow_panel_keys`; prints: screenshots.sh `panel-narrow-list`.
 - Room side panel (main.rs `side_card`, `column_header`, `Pane`, `PaneSet`, `pane_chips`, `close_chip`, `open_chip`):
   the panel is a full-height column (Rafael, Dec 2026), from the card's top to its bottom, with a left border the whole
   height. Its header (52, aligned with the room's top bar, a hairline under it) has the open panes as chips on the
   left, `[Doc ×] [Equipe ×] [+]` (the one on screen on `accent`, the others plain, accent on hover), and on the right
-  ⤢ (the doc's expand: the only one, the doc's own bar has none; a file and an app keep theirs) and ◫ ("Fechar
-  painel"). The pane's own header (the doc's title, ✎, ⋯) is under it. A chip's click shows its pane; its × closes only
-  that chip (the one on screen gives way to its left neighbour, else the first; the last one closes the panel). + lists
+  ⤢ (the doc's expand: the only one, the doc's own bar has none; a file and an app keep theirs) and ✕ ("Fechar
+  painel", hit `side_panel_close`, also `doc_toggle` while open; web #1442). A mouse click on ✕ moves no focus, and
+  the strip of the bar under the pointer takes no hover until it moves (`ds::tooltip::quiet`): no tooltip left open
+  where ✕ was. Enter on ✕ gives the focus to the bar's ◫, else to the composer (`focus_after_close`). The pane's own header (the doc's title, ✎, ⋯) is under it. A chip's click shows its pane; its × closes only
+  that chip (the one on screen gives way to its left neighbour, else the first; the last one closes the panel and the
+  card comes back; from the keyboard the focus goes to the card's first row, or to the bar's ◫ in a narrow room: web
+  #1433, `DECO_PROBE=last_tab_keys`). + lists
   the panes not yet chips; a pick adds that one and shows it. With no pane open, a card on the chat's right
-  (`SIDE_CARD_W` 184) has a muted heading "Abrir nesta sala" ("Open in this room") and every pane, icon + label: Doc
+  (web SidePanelCard: 240 wide, 24 from the chat's right edge, 16 under the bar; `bun bench/parity.ts --only side.card`) has a muted heading "Abrir nesta sala" ("Open in this room") and every pane, icon + label: Doc
   (d/n), Equipe, Arquivos, Apps, Lembretes (`PaneSet`: a DM or a group has no Doc and no Equipe, the Inbox no Equipe).
   A row opens its pane and makes the chips that pane, then Equipe (`opened_from_card`). The chips stay in memory while
-  you switch rooms. When the chat would get narrower than `CHAT_MIN` the card is not drawn (◫ still opens the panel).
+  you switch rooms. When the chat would get narrower than `CHAT_MIN` the card is not drawn (the bar's ◫ opens the panel).
   Obvious before clean (decocms/chat rule 14): Doc and Equipe are always visible on the card or as chips, never only
   inside a menu. A row and its chip share a hit (`doc_button`, `people_button`, `files_button`, `apps_button`,
   `reminders_button`; the × `<hit>_close`, + `panel_add`, its rows `add_<hit>`, ⤢ `doc_expand`). Screenshots:
@@ -804,10 +893,10 @@ In this repo:
   beside the chat is a chip too (its name, on screen; its × goes back to the last pane chip, else closes the panel), and
   the column's ⤢ is its full screen and an app's (`nav.full`), the doc's expand otherwise: the file viewer's and the
   app's own bars have no ⤢ and the file viewer no ×. The header stays over a file or an app in full screen (its ⤢ and
-  Esc come back). Equipe at a wide column, a question for the team: `DECO_TEAM_WIDE=a` snaps the column to 360 while
-  Equipe is on screen (the doc's width comes back with Doc), `b` keeps the width and draws people as cards in a grid
-  (`people.rs` `people_cards`, `grid_columns`: two or more columns of 200+), your card opening "Seus agents" as your row does; unset, the
-  column is at most 330 while Equipe is on screen. Tests: `the_open_panes_are_chips`, `closing_a_chip`, `the_side_card_lists_every_pane`.
+  Esc come back). The column has one width for every pane, the Doc, Equipe, an app, a file (web #1455, Gimenes msg
+  3035: no 330 limit and no option A for Equipe; `DECO_PROBE=dock_same_width`). `DECO_TEAM_WIDE=b` draws Equipe's people
+  as cards in a grid on a wide column (`people.rs` `people_cards`, `grid_columns`: two or more columns of 200+), your card
+  opening "Seus agents" as your row does; unset, the list. Tests: `the_open_panes_are_chips`, `closing_a_chip`, `the_side_card_lists_every_pane`.
 - Sidebar foot (main.rs `sidebar_foot`, web UserCenter): your agent (AgentFoot: mark + status dot, "Seu agent" over
   não conectado / desligado nesta sala / computador offline / trabalhando / ouvindo · N%, ⌃⌄ lists your agents from
   `/api/books/<id>/agents` `callable`), then you (photo, full name from /api/me, Online / Reconectando… / Offline).
@@ -1009,8 +1098,8 @@ In this repo:
   `source.json` = the web commit they are from; `bun scripts/web-tokens.ts pull` refreshes them, `check` names the tokens
   the web changed since, and `.github/workflows/design-tokens.yml` runs it daily and keeps one issue with the list):
   77 colour tokens light/dark, the web's own scales (radius `xl` 14, `control` 10, `surface` 16, `button` pill; text
-  2xs 11/16 … base 15/23; `font-semibold` = 500, `font-bold` = 600) and the 4 px spacing unit. `cargo test` fails when
-  it drifts from its sources. `ds::font(size, weight)` picks Inter 400/500/600 (`md::semibold` = 500, `md::bold` = 600
+  2xs 11/16 … base 15/23; `font-semibold` = 500, `font-bold` = 600) and the 4 px spacing unit. `bun scripts/gen-tokens.ts --check`
+  fails when it drifts from its sources. `ds::font(size, weight)` picks Inter 400/500/600 (`md::semibold` = 500, `md::bold` = 600
   only where the web says `font-bold`), `ds::italic` the real italic; radii come from `ds::radius`.
   Text laid out at a `line_height` is placed with `ds::text_pos` (or `ds::half_leading`): egui puts the baseline at the
   font's ascent and all of the leading below it, a browser splits it in half; without it a 14/20 label sat 1.5 px high.
@@ -1025,7 +1114,7 @@ In this repo:
   timestamps and metadata (a time, "Online"/status lines, an email or count beside a name, a shortcut hint):
   `ds::meta()` (`ds::META` = `text::XS`, 12); quotes; Markdown headings; jumbo emoji; count badges and status chips
   (`ds::badge`, 11); glyphs drawn inside an icon or tile (the agent's mark, ✻); the DS tooltip (`text::XS`, as the
-  web's); the sidebar's filter chips "Pra você" / "Todas" / "Done" (13, Rafael's call); the Inbox briefing's title
+  web's); the sidebar's filter chips "Pra você" / "Todas" (13, Rafael's call); the Inbox briefing's title
   (32/40 medium) and summary (17/28), the web's HomeBriefing `text-[2rem]` / `text-[17px]` (Pamela's v2: the
   briefing is read as a headline), and its key hints' kbd (11); a card's Stat number (22/28, the web's CardStat: the
   tile exists to show that number). A new exception goes into this list with its reason.
@@ -1223,7 +1312,7 @@ In this repo:
   automation); the protocol, the clicks' path (`DECO_TRAY_CLICK`) and the window's states are. A local
   `scripts/bundle.sh` without `APP_CLI` (and `cargo run`) has no CLI inside, so no menu bar icon: only the deco.chat app has one. The
   release (`.github/workflows/release.yml`) is checked by its dry run on pull requests (four builds, nothing published);
-  its first publish, an update from 1.10.59 to it and an automatic CLI patch (schedule → bot commit → release) were not run before the merge (the patch rules are unit tests: `scripts/plan.test.ts`).
+  its first publish, an update from 1.10.59 to it and an automatic CLI patch (schedule → bot commit → release) were not run before the merge
   An app opened by an update (setup.sh's `open`, "Reabrir") shows its window, as a first install does.
 - Browser do agent: view-only (no clicks or typing into the tab), one tab (the newest call's), no agent name (the hub
   knows only the agent id), and a headed Chrome renders no frames for a tab behind another or a minimized window (the
@@ -1316,10 +1405,8 @@ cargo run --release --features calls --example call_loopback -- --secs 15 --apm 
 DECO_CALL_DEMO=in DECO_THEME=dark HOME=$(mktemp -d) VIBEBOOK_HOME=$(mktemp -d) DECO_ORIGIN=http://127.0.0.1:9 \
   DECO_ROOM=x DECO_SKELETON=1 DECO_SCREENSHOT=/tmp/call.png cargo run     # the call panel with no call (joining|in|muted|mic…)
 LK_CUSTOM_WEBRTC=$(scripts/webrtc.sh aarch64-apple-darwin) cargo run --features calls   # with the call engine
-cargo test --features calls                           # + the engine's own tests (two PeerConnections, a file's voice)
-cargo test
 ```
-Keep `cargo build` warning-free and `cargo test` green.
+Keep `cargo build --all-targets` warning-free (`RUSTFLAGS=-D warnings`, as CI builds it). There are no unit tests.
 
 ## Herdr layout (`herdr/`)
 A deco.chat look for the Herdr desktop app: `layouts/deco.json`, `themes/deco-{light,dark}.json`, `mods/deco/` (the rail:
@@ -1342,8 +1429,9 @@ APP_NAME=deco.chat APP_VERSION=<version> APP_TARGET=<triple> APP_CLI=<deco-chat>
 scripts/dev-install.sh     # this checkout's binary into the installed deco.chat.app (~/Applications or /Applications,
                            # DECO_CHAT_APP=<path>); quits and reopens it. Without an installed app it says to run setup.sh
 ```
-Bundle id `com.decocms.chat.desktop`, the icon of decocms/chat's old Tauri tray app. No cargo-bundle (bun only for `scripts/bins.ts`). Not signed with a
-certificate and not notarized (ad hoc signature only); nothing is installed by bundle.sh. release.yml runs it with
+Bundle id `com.decocms.chat.desktop`, the icon of decocms/chat's old Tauri tray app. No cargo-bundle (bun only for `scripts/bins.ts`). bundle.sh signs ad hoc
+only; release.yml then runs `scripts/sign-mac.sh` (Developer ID when the secrets are set, see "Release / deploy",
+"macOS signing") and `scripts/notarize-mac.sh`; nothing is installed by bundle.sh. release.yml runs it with
 `APP_NAME=deco.chat APP_TARGET APP_CLI APP_HC APP_LICENSES` (and `APP_VERSION`) and takes `target/deco.chat.app`. `APP_NAME` defaults to
 `deco.chat` too. `scripts/install.sh` installs nothing now: it prints the setup.sh line (kept for the old one-liner).
 The deco.chat app (`APP_*`): the same exe as CFBundleExecutable, `deco-chat` and `hc` beside it in Contents/MacOS, herdr-core's

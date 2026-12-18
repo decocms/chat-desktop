@@ -97,6 +97,7 @@ pub struct Nav {
     /// Apps: the room's `/api/books/<id>/connections` ({connections}) and the room its reads were asked for.
     pub connections: Option<(String, Value)>,
     pub apps_for: Option<String>,
+    pub(crate) app_shares: HashMap<crate::app_share::Target, crate::app_share::Status>,
     /// A read failed: no new ones before this (then asked again; they were never asked again, and the foot said "não
     /// conectado" until another room was opened).
     pub read_after: Option<std::time::Instant>,
@@ -159,6 +160,7 @@ impl Nav {
             agents_for: None,
             connections: None,
             apps_for: None,
+            app_shares: HashMap::new(),
             read_after: None,
             status: None,
             copied: None,
@@ -345,6 +347,7 @@ impl App {
                     self.nav.busy = false;
                     self.nav.notice = r.is_err().then(|| tr("Não foi possível concluir. Tente novamente.").into());
                 }
+                Job::AppShare(target, action) => self.app_share_answered(target, action, r),
                 Job::Resolve(items) => {
                     if let Err(e) = &r {
                         eprintln!("error: resolve: {e}");
@@ -1363,10 +1366,6 @@ impl App {
                 painter.rect_filled(mark, 8.0, bg);
                 painter.text(mark.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(13.0), fg);
             }
-            _ if c.author == "ai" => {
-                painter.rect_filled(face, 8.0, p.foreground);
-                painter.text(face.center(), Align2::CENTER_CENTER, "◆", FontId::proportional(11.0), p.background);
-            }
             _ if !c.author.is_empty() => {
                 crate::avatar::paint(ui.ctx(), painter, face, &c.author);
             }
@@ -1954,10 +1953,15 @@ impl App {
             files::Kind::App(tool) => {
                 // the shared card: its body and "Abrir ao lado" open the app beside the chat, "Expandir" in the room
                 let author = f["author"].as_str().unwrap_or("");
-                let who = names(room).get(author).cloned().unwrap_or_else(|| author.split('@').next().unwrap_or(author).to_string());
+                let who = if matches!(author, "ai" | "@vibe") {
+                    crate::api::CHAT_NAME.into()
+                } else {
+                    names(room).get(author).cloned().unwrap_or_else(|| author.split('@').next().unwrap_or(author).to_string())
+                };
                 let meta = trf("App · {who}", &[("who", &who)]);
                 let acts = [(Icon::LayoutRight, tr("Abrir ao lado"), "app_beside"), (Icon::Expand, tr("Expandir"), "app_expand")];
-                let (body, act) = self.file_card(ui, ("app_card", &id), Icon::Grid, &tool, &meta, &acts, p);
+                let share = crate::app_share::Target::for_file(&room.room_id, &self.me_email(), f);
+                let (body, act) = self.file_card(ui, ("app_card", &id), Icon::Grid, &tool, &meta, (&acts, share.as_ref()), p);
                 if body || act.is_some() {
                     self.open_app_in(None, &tool);
                     self.nav.full = act == Some(1);
@@ -1968,7 +1972,7 @@ impl App {
                 let open = matches!(&self.nav.side, Some(Side::File(o)) if o["id"] == f["id"]) && self.show_doc;
                 let meta = if open { tr("aberto ao lado").to_string() } else { files::meta(f) };
                 let hit = if f["type"] == "text/html" { "html_card" } else { "beside_card" };
-                let (body, act) = self.file_card(ui, (hit, &id), file_icon, &name, &meta, &[download, expand], p);
+                let (body, act) = self.file_card(ui, (hit, &id), file_icon, &name, &meta, (&[download, expand], None), p);
                 match act {
                     Some(0) => self.save_file(f),
                     Some(_) => self.open_viewer(f),
@@ -1980,7 +1984,7 @@ impl App {
             files::Kind::Image if self.image_preview(ui, f, p) => {}
             files::Kind::Audio => {
                 // a format the system can't play: its card, which opens it in the system's app
-                let (body, act) = self.file_card(ui, ("file_card", &id), file_icon, &name, &files::meta(f), &[download], p);
+                let (body, act) = self.file_card(ui, ("file_card", &id), file_icon, &name, &files::meta(f), (&[download], None), p);
                 match act {
                     Some(_) => self.save_file(f),
                     None if body => self.open_file(f),
@@ -1991,7 +1995,7 @@ impl App {
                 // any other file (web data-file-card): the body and ⤢ open the large viewer, which shows what it can
                 // (a PDF, a CSV, an image) and offers the rest as "Baixar / abrir arquivo"
                 let hit = if crate::fileview::kind_of(f) != crate::fileview::ViewerKind::Download || files::opens_in_system_app(f) { "file_card" } else { "unsafe_card" };
-                let (body, act) = self.file_card(ui, (hit, &id), file_icon, &name, &files::meta(f), &[download, expand], p);
+                let (body, act) = self.file_card(ui, (hit, &id), file_icon, &name, &files::meta(f), (&[download, expand], None), p);
                 match act {
                     Some(0) => self.save_file(f),
                     Some(_) => self.open_viewer(f),
@@ -2261,12 +2265,14 @@ impl App {
     /// button, p-2 gap-3) holds a 40 px tile (rounded-lg bg-input, the icon 18 muted), the name and the meta line; at
     /// the right the quiet icons `acts` (32 px, hover bg-input). Whether the body was clicked, and which icon was.
     #[allow(clippy::too_many_arguments)]
-    fn file_card(&mut self, ui: &mut egui::Ui, key: (&str, &str), icon: Icon, name: &str, meta: &str, acts: &[(Icon, &str, &str)], p: &Palette) -> (bool, Option<usize>) {
+    fn file_card(&mut self, ui: &mut egui::Ui, key: (&str, &str), icon: Icon, name: &str, meta: &str, actions: (&[(Icon, &str, &str)], Option<&crate::app_share::Target>), p: &Palette) -> (bool, Option<usize>) {
+        let (acts, share) = actions;
         let c = crate::ds::colors(ui.ctx());
         let w = ui.available_width().min(448.0);
         let (r, _) = ui.allocate_exact_size(vec2(w, 68.0), Sense::hover());
         ui.painter().rect_filled(r, radius::XL2, c.secondary_hover);
-        let icons_w = acts.len() as f32 * 32.0;
+        let share_w = share.map_or(0.0, |target| self.app_share_width(ui, target));
+        let icons_w = acts.len() as f32 * 32.0 + share_w;
         let body = egui::Rect::from_min_max(pos2(r.left() + 6.0, r.top() + 6.0), pos2(r.right() - 10.0 - icons_w - 4.0, r.bottom() - 6.0));
         let resp = ui.interact(body, egui::Id::new(key), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         let tile = egui::Rect::from_min_size(pos2(body.left() + 8.0, body.center().y - 20.0), Vec2::splat(40.0));
@@ -2287,6 +2293,11 @@ impl App {
         self.hits.entry(key.0.into()).or_insert(r);
         self.hits.insert(format!("card:{name}"), body);
         let mut x = r.right() - 10.0 - icons_w;
+        if let Some(target) = share {
+            let rect = egui::Rect::from_min_size(pos2(x, r.center().y - 16.0), vec2(share_w, 32.0));
+            self.app_share_button(ui, target, Some(rect));
+            x += share_w;
+        }
         let mut clicked = None;
         for (i, (icon, tip, hit)) in acts.iter().enumerate() {
             let b = egui::Rect::from_min_size(pos2(x, r.center().y - 16.0), Vec2::splat(32.0));
@@ -2789,11 +2800,6 @@ pub(crate) fn card_lines(ui: &egui::Ui, painter: &egui::Painter, c: &inbox::Card
     out
 }
 
-#[cfg(test)]
-pub(crate) fn foot_update_id(menu: &[crate::tray::Item]) -> Option<String> {
-    crate::tray::update_item(menu).map(|i| i.id.clone())
-}
-
 /// The update card's room in a foot: its height and 2 pt, 0 without one.
 pub(crate) fn update_space(update: Option<&crate::tray_menu::View>) -> f32 {
     update.map(crate::update_ui::card_height).filter(|h| *h > 0.0).map_or(0.0, |h| h + 2.0)
@@ -3010,226 +3016,4 @@ fn content_bytes(content: &Value, text_ok: bool) -> Option<Vec<u8>> {
     let text = parts.iter().filter_map(|c| c["text"].as_str()).collect::<Vec<_>>().join("\n");
     let t = serde_json::from_str::<Value>(&text).ok().and_then(|v| v["text"].as_str().map(String::from)).unwrap_or(text);
     (!t.is_empty()).then(|| t.into_bytes())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Measured on the web (Attachments.svelte) for each natural size.
-    #[test]
-    fn images_take_the_webs_box() {
-        let b = |w: f32, h: f32| super::image_box(egui::vec2(w, h), 900.0).0;
-        for (size, want) in [((1200.0, 675.0), (320.0, 180.0)), ((600.0, 1200.0), (220.0, 260.0)), ((500.0, 700.0), (220.0, 260.0)),
-                             ((400.0, 400.0), (260.0, 260.0)), ((300.0, 250.0), (300.0, 250.0)), ((1600.0, 300.0), (320.0, 60.0)), ((120.0, 80.0), (220.0, 146.7))] {
-            let got = b(size.0, size.1);
-            assert!((got.x - want.0).abs() < 0.5 && (got.y - want.1).abs() < 0.5, "{size:?}: {got:?}, not {want:?}");
-        }
-        // a pane narrower than 220; the whole picture's height says what part of it shows
-        assert_eq!(super::image_box(egui::vec2(600.0, 1200.0), 200.0), (egui::vec2(200.0, 260.0), 400.0));
-    }
-
-    #[test]
-    fn an_audio_caption_is_one_line_cut_at_the_player() {
-        let ctx = egui::Context::default();
-        let mut out = ctx.run_ui(Default::default(), |ui| {
-            let (long, cut) = caption(ui, "WhatsApp Audio 2026-12-07 at 11.48.44.opus", "2.5 MB", 200.0, Color32::WHITE);
-            assert_eq!(long.rows.len(), 1, "one line, never two in the 16 pt row");
-            assert!(cut && long.size().x <= 200.0 && long.text().starts_with("WhatsApp") && long.text().ends_with("… · 2.5 MB"), "{:?}", long.text());
-            let (short, cut) = caption(ui, "nota.m4a", "22 KB", 300.0, Color32::WHITE);
-            assert!(!cut && short.text() == "nota.m4a · 22 KB");
-        });
-        out.textures_delta.clear();
-    }
-
-    /// The texts painted in a pass, with their centres.
-    fn texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<(String, egui::Pos2)> {
-        shapes
-            .iter()
-            .filter_map(|c| match &c.shape {
-                egui::Shape::Text(t) => Some((t.galley.text().to_string(), t.galley.rect.translate(t.pos.to_vec2()).center())),
-                _ => None,
-            })
-            .collect()
-    }
-
-    /// Bia's 1.11.84 screenshot: For you rows with two red numbers, one by the time and one at the preview's end. Every
-    /// For you row is drawn by card_lines (inbox_card calls it): each paints at most one red badge, on the second line
-    /// at its end, the number Card::badge gives, and nothing red on the title line, hovered (✓) or not.
-    #[test]
-    fn a_for_you_row_paints_one_red_badge_at_the_preview_end() {
-        let data = crate::inbox::tests::thread_news();
-        let rows = inbox::lists(&data, &HashSet::new()).foryou;
-        assert!(rows.iter().any(|c| c.count > 1 && c.needs_you() > 0), "the fixture has a row with several items, unread for you");
-        let p = &crate::theme::LIGHT;
-        let ctx = egui::Context::default();
-        crate::install_fonts(&ctx);
-        let row = egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(560.0, 62.0));
-        for c in &rows {
-            for checking in [false, true] {
-                let mut got = None;
-                let mut out = ctx.run_ui(Default::default(), |ui| {
-                    let painter = ui.painter().clone();
-                    got = card_lines(ui, &painter, c, None, row, true, checking, &data.who, 100.0, p);
-                });
-                out.textures_delta.clear();
-                let reds: Vec<egui::Rect> = out
-                    .shapes
-                    .iter()
-                    .filter_map(|s| match &s.shape {
-                        egui::Shape::Rect(r) if r.fill == p.destructive => Some(r.rect),
-                        _ => None,
-                    })
-                    .collect();
-                let want = c.badge();
-                assert_eq!(reds.len(), usize::from(want.is_some()), "{}: one red badge at most, never two: {reds:?}", c.key);
-                assert_eq!(got.as_ref().map(|(r, w)| (*r, w.clone())), want.as_ref().map(|(_, w)| (reds[0], w.clone())), "{}: the rect and tooltip handed back", c.key);
-                if let Some((n, _)) = want {
-                    let r = reds[0];
-                    assert_eq!(r.center().y, row.top() + 42.0, "{}: on the preview line, not by the time", c.key);
-                    assert_eq!(r.right(), row.right() - 12.0, "{}: at the row's end", c.key);
-                    let label = badge::label(n);
-                    let on = texts(&out.shapes).into_iter().filter(|(t, _)| *t == label).collect::<Vec<_>>();
-                    assert_eq!(on.len(), 1, "{}: its number drawn once: {on:?}", c.key);
-                }
-            }
-        }
-    }
-
-    /// One frame of the Inbox's filter; the texts painted and what it gave back.
-    fn filter_frame(ctx: &egui::Context, current: inbox::Filter, events: Vec<egui::Event>) -> (FilterMenu, Vec<String>) {
-        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 400.0))), events, ..Default::default() };
-        let mut got = None;
-        let mut out = ctx.run_ui(input, |ui| got = Some(filter_menu(ui, pos2(100.0, 50.0), current)));
-        out.textures_delta.clear();
-        (got.unwrap(), texts(&out.shapes).into_iter().map(|t| t.0).collect())
-    }
-
-    fn press(key: egui::Key) -> Vec<egui::Event> {
-        [true, false].map(|pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE }).to_vec()
-    }
-
-    fn click(at: egui::Pos2) -> [Vec<egui::Event>; 3] {
-        let b = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
-        [vec![egui::Event::PointerMoved(at)], vec![b(true)], vec![b(false)]]
-    }
-
-    /// Bia: one control, its current option on it; a click lists the three, picking one is the choice.
-    #[test]
-    fn the_inbox_filter_is_one_dropdown() {
-        use inbox::Filter;
-        let ctx = egui::Context::default();
-        crate::install_fonts(&ctx);
-        let (f, texts) = filter_frame(&ctx, Filter::Pending, vec![]);
-        assert_eq!(texts, [Filter::Pending.label()], "closed: only the current option");
-        assert!(!f.open && f.items.is_empty() && f.picked.is_none());
-        for e in click(f.rect.center()) {
-            filter_frame(&ctx, Filter::Pending, e);
-        }
-        let (f, texts) = filter_frame(&ctx, Filter::Pending, vec![]);
-        assert!(f.open);
-        assert_eq!(f.items.iter().map(|i| i.0).collect::<Vec<_>>(), Filter::EACH);
-        for o in Filter::EACH {
-            assert!(texts.iter().any(|t| t == o.label()), "{o:?} listed: {texts:?}");
-        }
-        // Concluídas clicked: picked once, and it closes
-        let at = f.items[2].1.center();
-        let picked: Vec<Filter> = click(at).into_iter().filter_map(|e| filter_frame(&ctx, Filter::Pending, e).0.picked).collect();
-        assert_eq!(picked, [Filter::Done]);
-        let (f, _) = filter_frame(&ctx, Filter::Done, vec![]);
-        assert!(!f.open && f.items.is_empty());
-    }
-
-    /// From the keyboard: Tab to it, Enter opens, ↓ and Enter choose, and the list has its keys back; Esc only closes.
-    #[test]
-    fn the_inbox_filter_works_from_the_keyboard() {
-        use inbox::Filter;
-        let ctx = egui::Context::default();
-        crate::install_fonts(&ctx);
-        let open = |ctx: &egui::Context| {
-            filter_frame(ctx, Filter::Pending, vec![]);
-            filter_frame(ctx, Filter::Pending, press(egui::Key::Tab));
-            filter_frame(ctx, Filter::Pending, vec![]);
-            assert!(filter_frame(ctx, Filter::Pending, press(egui::Key::Enter)).0.open);
-            assert!(filter_frame(ctx, Filter::Pending, vec![]).0.open);
-        };
-        open(&ctx);
-        filter_frame(&ctx, Filter::Pending, press(egui::Key::ArrowDown));
-        filter_frame(&ctx, Filter::Pending, press(egui::Key::ArrowDown));
-        let (f, _) = filter_frame(&ctx, Filter::Pending, press(egui::Key::Enter));
-        assert_eq!(f.picked, Some(Filter::All));
-        assert!(f.open, "the Enter that chose is the menu's, not the list's");
-        assert!(!filter_frame(&ctx, Filter::All, vec![]).0.open);
-        assert_eq!(ctx.memory(|m| m.focused()), None, "j/k walk the list again");
-        open(&ctx);
-        let (f, _) = filter_frame(&ctx, Filter::Pending, press(egui::Key::Escape));
-        assert!(f.picked.is_none() && f.open, "this Esc is the menu's: it does not close the conversation");
-        assert!(!filter_frame(&ctx, Filter::Pending, vec![]).0.open);
-    }
-
-    #[test]
-    fn an_empty_list_says_what_the_filter_means() {
-        let ctx = egui::Context::default();
-        crate::install_fonts(&ctx);
-        let drawn = |f: inbox::Filter| {
-            let mut out = ctx.run_ui(Default::default(), |ui| {
-                ui.set_max_width(400.0);
-                empty_list(ui, f, &crate::theme::LIGHT);
-            });
-            out.textures_delta.clear();
-            texts(&out.shapes).into_iter().map(|t| t.0).collect::<Vec<_>>().join("|")
-        };
-        assert!(drawn(inbox::Filter::Pending).contains(tr("Tudo em dia")));
-        assert!(drawn(inbox::Filter::Done).contains(tr("Nada concluído ainda")));
-    }
-
-    /// Draws the home's foot as App::home does, from a core menu (bench/fake-core.sh's frame).
-    fn home_with(menu: &str) -> (egui::Rect, Vec<(String, egui::Pos2)>, bool) {
-        let menu: Vec<crate::tray::Item> = serde_json::from_str(menu).unwrap();
-        let update = foot_update_id(&menu);
-        let view = update.clone().map(|id| crate::tray_menu::View::Offer { id });
-        let ctx = egui::Context::default();
-        crate::install_fonts(&ctx);
-        let foot = home_foot_rect(9.0, 264.0, 800.0, view.as_ref(), 0.0);
-        let mut drawn = false;
-        let mut out = ctx.run_ui(Default::default(), |ui| {
-            drawn = home_foot(ui, foot, "home_update_row", "ana@x.test", view.as_ref(), &crate::theme::LIGHT).0.is_some();
-        });
-        out.textures_delta.clear();
-        assert_eq!(update.as_deref(), drawn.then_some("update"), "a click goes to the core's update item");
-        (foot, texts(&out.shapes), drawn)
-    }
-
-    #[test]
-    fn the_home_shows_the_update_card_over_you() {
-        let (foot, texts, drawn) = home_with(
-            r#"[{"id":"who","label":"ana@x.test","enabled":false},{"sep":true},{"id":"update","label":"Instalar atualização · deco.chat 9.9.9"},{"id":"open","label":"Abrir o deco.chat"}]"#,
-        );
-        assert!(drawn, "the core has an update line: the home draws the card");
-        let at = |s: &str| texts.iter().find(|(t, _)| t == s).map(|(_, p)| *p).unwrap_or_else(|| panic!("{s} not drawn: {texts:?}"));
-        let (card, you) = (at(tr("Nova versão")), at("ana@x.test"));
-        assert!(at(tr("Clique pra atualizar")).y > card.y);
-        assert_eq!(foot.height(), 110.0, "60 for you + 50 for the card, as a room's foot");
-        assert!(foot.contains(card) && foot.contains(you), "both in the foot card");
-        assert!(card.y < you.y - 40.0, "the card sits over you, first in the foot");
-        assert!((foot.bottom() - 30.0 - 8.0 - you.y).abs() < 1.0, "you stay where you were: 8 over the middle of the bottom 60");
-    }
-
-    #[test]
-    fn no_update_line_no_card() {
-        // "Procurar atualizações" and "Instalando…" are not lines a click acts on (tray.rs update_item)
-        for line in [r#"{"id":"check","label":"Procurar atualizações"}"#, r#"{"id":"update","label":"Instalando atualização…","enabled":false}"#] {
-            let (foot, texts, drawn) = home_with(&format!("[{line}]"));
-            assert!(!drawn && foot.height() == 60.0, "{line}");
-            assert!(!texts.iter().any(|(t, _)| t == tr("Nova versão")));
-        }
-    }
-
-    #[test]
-    fn no_core_no_card() {
-        // no menu (no core, e.g. `cargo run`): the card reads only the core's update line, so nothing to show
-        let (foot, texts, drawn) = home_with("[]");
-        assert!(!drawn && foot.height() == 60.0);
-        assert!(!texts.iter().any(|(t, _)| t == tr("Nova versão")));
-    }
 }

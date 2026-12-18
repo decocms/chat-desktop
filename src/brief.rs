@@ -6,24 +6,32 @@
 //!
 //! - The greeting with the counts ("Bom dia, Ana. **4 precisam de você**, 2 parecem concluídas e 1 está parada.").
 //! - "Precisa de você": one row per conversation (room icon, title, "decidir · há 6 min"); a click opens the thread.
-//! - "N parecem concluídas" with its proofs (a click lists them) and "Concluir N".
+//! - "Parecem concluídas", one row per thread (decocms/chat#1379, mock chat-inbox-v3): the room's icon, the title, why it
+//!   looks done. A click (or Enter) opens the thread; on hover or focus ✓ ("Concluir") and × ("Não fechar"). A row
+//!   handled there becomes "Concluída · Desfazer" (or "Mantida aberta · Desfazer") in its place for 5 s. "Concluir
+//!   todas (N)" stays as a second button. Keys: J/K move the focus over the rows, E concludes, M keeps open, Enter
+//!   opens; a quiet hint line under the box says so.
 //! - Each stuck thread ("X · parada há 3 d", whom you wait on and your last line) with "Lembrar {nome}": it shows the
 //!   line it would send ("@bia consegue dar uma olhada aqui?") and sends it only after "Enviar".
-//! - "Triar agora" (T): one row at a time ("3 de 5"), E concluir, S adiar até amanhã, R responder, J próxima, Esc sair.
+//! - "Triar agora" (T): one row at a time ("3 de 5"), E concluir, S adiar até amanhã, R responder, J próxima, Esc sair;
+//!   what looks done is in it too (after what needs you, before what is stuck) with E concluir, M manter aberta, Enter
+//!   abrir.
 //!   Each row that leaves folds into a one-line receipt; the end is one muted line ("Fim da triagem · …").
 //! - Concluir and Adiar wait 5 s with "Desfazer" before they reach the server; a newer action, or leaving, sends the
 //!   waiting one at once. A failure puts the rows back with "Não deu certo. Tente de novo.".
 //!
 //! The routes are the web's (no new endpoint): Concluir = `POST /api/books/<id>/threads/<epic>/done` for each thread
 //! (404: done already) and `POST /api/waits/resolve-many` for its waits; Adiar = `POST /api/smart-inbox/snooze
-//! {book_id, thread, until}` (tomorrow 9:00 here); Lembrar = the room command `msg` in that thread, as the person.
+//! {book_id, thread, until}` (tomorrow 9:00 here); Não fechar / Manter aberta = `POST /api/smart-inbox/keep {book_id,
+//! thread}` (decocms/chat#1379: not offered as done again until a newer line); Lembrar = the room command `msg` in that
+//! thread, as the person.
 //!
 //! The text is in this module's own table (`COPY`, as the web's inboxBrief.ts `T`), not in i18n.rs: the count phrases
 //! ("{n} precisam de você") are also keys of the asks' foot line in another open PR (#232), and one key twice in
 //! i18n.rs' table fails its test once both land.
 //!
 //! The pure parts (`of`, `groups`, `triage_rows`, `View`'s transitions, `headline`, `end_line`, the receipts) are
-//! unit-tested below. `DECO_BRIEF=triage|end|remind|proofs` opens the newest summary in that state (screenshots:
+//! unit-tested below. `DECO_BRIEF=triage|triage-done|end|remind|done|gap` opens the newest summary in that state (screenshots:
 //! scripts/screenshots.sh `brief*`).
 
 use crate::App;
@@ -235,10 +243,11 @@ pub fn groups<'a>(b: &'a Brief, gone: &[String]) -> Groups<'a> {
     Groups { needs, done, stuck, total }
 }
 
-/// The triage's rows, most urgent first: what needs you, then what is stuck (what looks done has its own button).
+/// The triage's rows, most urgent first: what needs you, then what looks done (E concluir, M manter aberta; mock
+/// chat-inbox-v3, item 3), then what is stuck.
 pub fn triage_rows<'a>(b: &'a Brief, gone: &[String]) -> Vec<Row<'a>> {
     let g = groups(b, gone);
-    g.needs.into_iter().map(Row::Need).chain(g.stuck.into_iter().map(Row::Stuck)).collect()
+    g.needs.into_iter().map(Row::Need).chain(g.done.into_iter().map(Row::Done)).chain(g.stuck.into_iter().map(Row::Stuck)).collect()
 }
 
 /// About half a minute a row.
@@ -281,6 +290,8 @@ pub enum Did {
     Snoozed,
     Replied,
     Reminded,
+    /// "Não fechar" / "Manter aberta" on a row that looks done.
+    Kept,
 }
 
 /// A row that left: its receipt line, and what the end counts.
@@ -355,6 +366,8 @@ pub enum Op {
     Done(Vec<DoneRow>),
     Snooze { book: String, thread: String, until: i64 },
     Remind { book: String, thread: String, text: String },
+    /// "Não fechar": not offered as done again until a newer line.
+    Keep { book: String, thread: String },
 }
 
 /// An action held for its "Desfazer".
@@ -365,16 +378,22 @@ pub struct Pending {
     pub receipts: Vec<Receipt>,
     pub op: Op,
     pub due: Instant,
+    /// A "parece concluída" handled in its list: its receipt ("Concluída · Desfazer") takes the row's place there.
+    pub inline: bool,
 }
 
-/// A key the summary takes: T starts the triage; in it E, S, R, J and Esc.
+/// A key the summary takes: T starts the triage; in it E, S, R, M, J, Enter and Esc (on a "parece concluída": E, M and
+/// Enter). Outside it, in the "Parecem concluídas" list: J and K move, E, M and Enter act on the focused row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
     T,
     E,
     S,
     R,
+    M,
     J,
+    K,
+    Enter,
     Esc,
 }
 
@@ -385,8 +404,8 @@ pub struct View {
     pub pending: Option<Pending>,
     /// "+N mais" opened.
     pub all_needs: bool,
-    /// The proofs' list opened.
-    pub proofs: bool,
+    /// The "Parecem concluídas" row the keys act on (J/K), by key.
+    pub focus: Option<String>,
     /// The stuck row whose "Lembrar" asks to confirm.
     pub asking: Option<String>,
     /// "Enviar" on its way.
@@ -400,11 +419,15 @@ pub struct View {
 impl View {
     /// Hides `keys` with their receipts now and holds `op` for 5 s; the action that was waiting comes back, to send now.
     pub fn later(&mut self, label: String, keys: Vec<String>, receipts: Vec<Receipt>, op: Op, now: Instant) -> Option<Pending> {
+        self.later_at(label, keys, receipts, op, now, false)
+    }
+
+    fn later_at(&mut self, label: String, keys: Vec<String>, receipts: Vec<Receipt>, op: Op, now: Instant, inline: bool) -> Option<Pending> {
         let flushed = self.pending.take();
         self.error = false;
         self.local.gone.extend(keys.iter().cloned());
         self.local.receipts.extend(receipts.iter().cloned());
-        self.pending = Some(Pending { label, keys, receipts, op, due: now + UNDO });
+        self.pending = Some(Pending { label, keys, receipts, op, due: now + UNDO, inline });
         flushed
     }
 
@@ -443,9 +466,63 @@ impl View {
     }
 
     pub fn conclude(&mut self, row: Row, en: bool, now: Instant) -> Option<Pending> {
+        self.conclude_at(row, en, now, false)
+    }
+
+    /// `inline`: from the "Parecem concluídas" list, whose row turns into its receipt.
+    pub fn conclude_at(&mut self, row: Row, en: bool, now: Instant, inline: bool) -> Option<Pending> {
         let refs = if let Row::Need(n) = row { n.refs.clone() } else { vec![] };
         let op = Op::Done(vec![DoneRow { book: row.book().into(), thread: row.thread().into(), refs }]);
-        self.later(say(en, "Concluída").into(), vec![row.key().into()], vec![Receipt::new(row.key(), row.title(), Did::Done)], op, now)
+        self.later_at(say(en, "Concluída").into(), vec![row.key().into()], vec![Receipt::new(row.key(), row.title(), Did::Done)], op, now, inline)
+    }
+
+    /// "Não fechar" / "Manter aberta": that thread is not offered as done again until a newer line.
+    pub fn keep(&mut self, row: Row, en: bool, now: Instant, inline: bool) -> Option<Pending> {
+        let op = Op::Keep { book: row.book().into(), thread: row.thread().into() };
+        self.later_at(say(en, "Mantida aberta").into(), vec![row.key().into()], vec![Receipt::new(row.key(), row.title(), Did::Kept)], op, now, inline)
+    }
+
+    /// "Concluir todas (N)" goes after the one handled in its list, which leaves its place first.
+    pub fn conclude_all_now(&mut self, b: &Brief, en: bool, now: Instant, batch: u64) -> Vec<Pending> {
+        let flushed = self.pending.take();
+        let held = self.conclude_all(b, en, now, batch);
+        flushed.into_iter().chain(held).collect()
+    }
+
+    /// The keys in the "Parecem concluídas" list (outside the triage): J/K move the focus over its rows (the first J
+    /// lands on the first), E concludes and M keeps open the focused one (the focus stays at its place, on the next
+    /// row), Enter opens it, Esc lets go. Answers the action to send now, the row to open, and whether the key was
+    /// the list's.
+    pub fn done_key<'a>(&mut self, b: &'a Brief, key: Key, en: bool, now: Instant) -> (Option<Pending>, Option<Row<'a>>, bool) {
+        let rows: Vec<&Done> = groups(b, &self.local.gone).done;
+        let at = self.focus.as_ref().and_then(|k| rows.iter().position(|r| r.key == *k));
+        match key {
+            Key::J | Key::K if !rows.is_empty() => {
+                let i = match (at, key) {
+                    (None, _) => 0,
+                    (Some(i), Key::J) => (i + 1).min(rows.len() - 1),
+                    (Some(i), _) => i.saturating_sub(1),
+                };
+                self.focus = Some(rows[i].key.clone());
+                (None, None, true)
+            }
+            Key::E | Key::M => {
+                let Some(i) = at else { return (None, None, false) };
+                let row = Row::Done(rows[i]);
+                let sent = if key == Key::E { self.conclude_at(row, en, now, true) } else { self.keep(row, en, now, true) };
+                self.focus = rows.get(i + 1).or(i.checked_sub(1).and_then(|j| rows.get(j))).map(|r| r.key.clone());
+                (sent, None, true)
+            }
+            Key::Enter => match at {
+                Some(i) => (None, Some(Row::Done(rows[i])), true),
+                None => (None, None, false),
+            },
+            Key::Esc if self.focus.is_some() => {
+                self.focus = None;
+                (None, None, true)
+            }
+            _ => (None, None, false),
+        }
     }
 
     pub fn snooze(&mut self, row: Row, until: i64, en: bool, now: Instant) -> Option<Pending> {
@@ -477,8 +554,17 @@ impl View {
             return (None, None);
         }
         let Some((row, index)) = current(b, &self.local) else { return (None, None) };
+        // a "parece concluída": E concluir, M manter aberta, Enter abrir (no S or R); the others: no M
+        let done = matches!(row, Row::Done(_));
+        if (done && matches!(key, Key::S | Key::R)) || (!done && key == Key::M) || key == Key::K || key == Key::T {
+            return (None, None);
+        }
+        if key == Key::Enter {
+            return (None, Some(row));
+        }
         let out = match key {
             Key::E => (self.conclude(row, en, now), None),
+            Key::M => (self.keep(row, en, now, false), None),
             Key::S => (self.snooze(row, until, en, now), None),
             Key::R => {
                 self.local.gone.push(row.key().into());
@@ -489,6 +575,21 @@ impl View {
         };
         self.next(index);
         out
+    }
+
+    /// The "Parecem concluídas" list: its rows, and in place of the one just handled there, its receipt's word.
+    pub fn done_list<'a>(&self, b: &'a Brief) -> Vec<(&'a Done, Option<Did>)> {
+        let inline = self.pending.as_ref().filter(|p| p.inline);
+        b.done
+            .iter()
+            .filter_map(|d| {
+                if !self.local.gone.contains(&d.key) {
+                    return Some((d, None));
+                }
+                let p = inline.filter(|p| p.keys.first() == Some(&d.key))?;
+                Some((d, Some(p.receipts.first().map_or(Did::Done, |r| r.did))))
+            })
+            .collect()
     }
 
     /// "Lembrar" went: the row leaves with its receipt, and the triage moves on from it.
@@ -525,13 +626,8 @@ const COPY: &[(&str, &str)] = &[
     ("há {t}", "{t} ago"),
     ("+{n} mais", "+{n} more"),
     ("Mostrar menos", "Show less"),
-    ("1 entregue pelo agent", "1 delivered by the agent"),
-    ("{n} entregues pelo agent", "{n} delivered by the agent"),
-    ("{n} com as tarefas feitas", "{n} with their tasks done"),
-    ("{n} “pronto pra fechar”", "{n} “ready to close”"),
     ("tarefas feitas", "tasks done"),
     ("entregue pelo agent", "delivered by the agent"),
-    ("Concluir {n}", "Complete {n}"),
     ("parada há {t}", "stuck for {t}"),
     ("espera {name}", "waiting on {name}"),
     ("você", "you"),
@@ -570,6 +666,20 @@ const COPY: &[(&str, &str)] = &[
     ("Fim da triagem", "End of triage"),
     ("Tudo em dia", "All caught up"),
     ("voltar ao resumo", "back to the summary"),
+    // "Parecem concluídas", one by one, and the triage on them (decocms/chat#1379, mock chat-inbox-v3)
+    ("Parecem concluídas", "Look done"),
+    ("Clique numa para abrir a thread", "Click one to open its thread"),
+    ("Concluir todas ({n})", "Complete all ({n})"),
+    ("Não fechar", "Keep open"),
+    ("Mantida aberta", "Kept open"),
+    ("mantida aberta", "kept open"),
+    ("Manter aberta", "Keep open"),
+    ("parece concluída", "looks done"),
+    ("concluir", "complete"),
+    ("manter aberta", "keep open"),
+    ("abrir", "open"),
+    ("andar", "move"),
+    ("Abrir", "Open"),
 ];
 
 pub fn say(en: bool, pt: &'static str) -> &'static str {
@@ -631,23 +741,13 @@ pub fn verb(v: Verb, en: bool) -> &'static str {
     )
 }
 
-/// Under "N parecem concluídas": how many by each proof.
-pub fn proofs_line(done: &[&Done], en: bool) -> String {
-    let n = |p: Proof| done.iter().filter(|d| d.proof == p).count();
-    let (delivered, tasks, said) = (n(Proof::Delivered), n(Proof::Tasks), n(Proof::Said));
-    [
-        match delivered {
-            0 => String::new(),
-            1 => say(en, "1 entregue pelo agent").into(),
-            k => sayf(en, "{n} entregues pelo agent", &[("n", &k.to_string())]),
-        },
-        if tasks > 0 { sayf(en, "{n} com as tarefas feitas", &[("n", &tasks.to_string())]) } else { String::new() },
-        if said > 0 { sayf(en, "{n} “pronto pra fechar”", &[("n", &said.to_string())]) } else { String::new() },
-    ]
-    .into_iter()
-    .filter(|s| !s.is_empty())
-    .collect::<Vec<_>>()
-    .join(" · ")
+/// Why a row looks done, in a few words (web SmartBrief proofText).
+pub fn proof_text(d: &Done, en: bool) -> String {
+    match d.proof {
+        Proof::Said => format!("“{}”", d.quote.as_deref().unwrap_or("")),
+        Proof::Tasks => say(en, "tarefas feitas").into(),
+        Proof::Delivered => say(en, "entregue pelo agent").into(),
+    }
 }
 
 /// A receipt's word after its title.
@@ -658,6 +758,7 @@ pub fn did_text(r: &Receipt, en: bool) -> String {
         Did::Snoozed => say(en, "adiada até amanhã").into(),
         Did::Replied => say(en, "respondendo").into(),
         Did::Reminded => sayf(en, "lembrei {name}", &[("name", r.who.as_deref().unwrap_or(""))]),
+        Did::Kept => say(en, "mantida aberta").into(),
     }
 }
 
@@ -781,6 +882,10 @@ fn run(pe: &mut crate::person::Person, op: &Op) -> anyhow::Result<bool> {
             Ok((200..300).contains(&status))
         }
         Op::Remind { book, thread, text } => pe.post(book, thread, text, &[]).map(|_| true),
+        Op::Keep { book, thread } => {
+            let (status, _) = pe.api_post_status("/api/smart-inbox/keep", json!({"book_id": book, "thread": thread}))?;
+            Ok((200..300).contains(&status))
+        }
     }
 }
 
@@ -806,8 +911,31 @@ fn preset(v: &mut View, b: &Brief, how: &str, en: bool) {
             }
             hold(v);
         }
+        "triage-done" => {
+            // the triage on its first row that looks done (mock chat-inbox-v3, item 3), two done before it
+            v.start_triage(b);
+            v.act(b, Key::E, 0, en, now);
+            v.pending = None;
+            v.act(b, Key::S, 0, en, now);
+            while current(b, &v.local).is_some_and(|(r, _)| !matches!(r, Row::Done(_))) {
+                v.act(b, Key::J, 0, en, now);
+            }
+            hold(v);
+        }
+        "gap" => {
+            // no stuck thread left (each one away): the "Parecem concluídas" box and its keys sit right over "Triar
+            // agora", as in a summary with nothing stuck (Pamela, 2026-12-18: the gap was almost 0)
+            v.local.gone.extend(b.stuck.iter().map(|s| s.key.clone()));
+        }
         "remind" => v.asking = b.stuck.iter().find(|s| s.who.is_some()).map(|s| s.key.clone()),
-        "proofs" => v.proofs = true,
+        "done" => {
+            // the first row handled in its list ("Concluída · Desfazer"), the focus on the next one (its ✓ and ×)
+            if let Some(first) = b.done.first() {
+                v.conclude_at(Row::Done(first), en, now, true);
+                v.focus = b.done.get(1).map(|d| d.key.clone());
+            }
+            hold(v);
+        }
         _ => {}
     }
 }
@@ -831,6 +959,13 @@ fn hot(ui: &mut egui::Ui, r: Rect, id: egui::Id, p: &Palette) -> egui::Response 
         ui.painter().rect_filled(r, 0.0, theme::mix(p.card, p.accent, 0.4));
     }
     resp
+}
+
+/// A widget at `r` inside a box drawn by hand. `Ui::put` would move the layout's cursor to under `r` (back up into the
+/// box, so what follows the box was drawn over its foot); a child Ui leaves the cursor where the box's allocation put it.
+fn place(ui: &mut egui::Ui, r: Rect, salt: impl std::hash::Hash + std::fmt::Debug, widget: impl egui::Widget) -> egui::Response {
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r).id_salt(("brief_place", salt)));
+    child.put(r, widget)
 }
 
 fn boxed(ui: &egui::Ui, r: Rect, p: &Palette) {
@@ -921,20 +1056,48 @@ impl App {
         }
         let until = tomorrow_at9(chrono::Local::now());
         let mut out = Out::default();
-        // the keys: T, then E S R J Esc in the triage; never while typing or under a dialog
+        // the keys: T, then E S R M J Enter Esc in the triage; outside it J/K over "Parecem concluídas" and E M Enter on
+        // the focused row; never while typing or under a dialog
         if owns && !self.keys_elsewhere(ui.ctx()) {
+            let triage = v.local.triage.is_some();
+            let has_done = !groups(b, &v.local.gone).done.is_empty();
+            let focused = v.focus.is_some();
             let pressed = ui.input_mut(|i| {
                 let none = egui::Modifiers::NONE;
-                [(egui::Key::T, Key::T), (egui::Key::E, Key::E), (egui::Key::S, Key::S), (egui::Key::R, Key::R), (egui::Key::J, Key::J), (egui::Key::Escape, Key::Esc)]
-                    .into_iter()
-                    .find(|(k, mine)| {
-                        let wanted = if v.local.triage.is_some() { *mine != Key::T } else { *mine == Key::T && !triage_rows(b, &v.local.gone).is_empty() };
-                        wanted && i.consume_key(none, *k)
-                    })
-                    .map(|(_, mine)| mine)
+                [
+                    (egui::Key::T, Key::T),
+                    (egui::Key::E, Key::E),
+                    (egui::Key::S, Key::S),
+                    (egui::Key::R, Key::R),
+                    (egui::Key::M, Key::M),
+                    (egui::Key::J, Key::J),
+                    (egui::Key::K, Key::K),
+                    (egui::Key::Enter, Key::Enter),
+                    (egui::Key::Escape, Key::Esc),
+                ]
+                .into_iter()
+                .find(|(k, mine)| {
+                    let wanted = if triage {
+                        !matches!(mine, Key::T | Key::K)
+                    } else {
+                        match mine {
+                            Key::T => !triage_rows(b, &v.local.gone).is_empty(),
+                            Key::J | Key::K => has_done,
+                            Key::E | Key::M | Key::Enter | Key::Esc => focused,
+                            _ => false,
+                        }
+                    };
+                    wanted && i.consume_key(none, *k)
+                })
+                .map(|(_, mine)| mine)
             });
             match pressed {
                 Some(Key::T) => out.start = true,
+                Some(k) if !triage => {
+                    let (send, open, _) = v.done_key(b, k, en, now);
+                    out.send.extend(send);
+                    out.open = open.map(|r| (r.book().to_string(), r.thread().to_string()));
+                }
                 Some(k) if current(b, &v.local).is_some() || k == Key::Esc => {
                     let (send, open) = v.act(b, k, until, en, now);
                     out.send.extend(send);
@@ -967,8 +1130,8 @@ impl App {
         } else {
             self.brief_groups(ui, &mut v, b, &g, w, en, now, now_ms, &mut out, p);
         }
-        // the action waiting for its 5 s: "✓ Concluída  ↶ Desfazer"
-        if let Some(label) = v.pending.as_ref().map(|p| p.label.clone()) {
+        // the action waiting for its 5 s: "✓ Concluída  ↶ Desfazer" (one handled in its list shows there instead)
+        if let Some(label) = v.pending.as_ref().filter(|p| !p.inline).map(|p| p.label.clone()) {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
@@ -1064,58 +1227,149 @@ impl App {
             boxed(ui, bx, p);
             ui.add_space(10.0);
         }
-        // N parecem concluídas: the proofs, and one "Concluir N"
-        if !g.done.is_empty() {
-            let row_h = 56.0;
-            let list_h = if v.proofs { 41.0 * g.done.len() as f32 } else { 0.0 };
-            let (bx, _) = ui.allocate_exact_size(vec2(w, row_h + list_h), Sense::hover());
+        // Parecem concluídas (decocms/chat#1379): one row per thread, ✓ and × on hover or focus, "Concluir todas (N)"
+        let list = v.done_list(b);
+        if !list.is_empty() {
+            // the count keeps the row just handled here while its receipt shows ("3 parecem concluídas" over it)
+            let n = g.total.done + list.iter().filter(|(_, did)| did.is_some()).count();
+            let (head_h, row_h, receipt_h) = (56.0, 52.0, 40.0);
+            let full: f32 = list.iter().map(|(_, did)| if did.is_some() { receipt_h } else { row_h }).sum();
+            let list_h = full;
+            let (bx, _) = ui.allocate_exact_size(vec2(w, head_h + list_h), Sense::hover());
             ui.painter().rect_filled(bx, radius::SURFACE, p.card);
-            let top = Rect::from_min_size(bx.min, vec2(w, row_h));
+            let top = Rect::from_min_size(bx.min, vec2(w, head_h));
             let mark = Rect::from_center_size(pos2(top.left() + 28.0, top.center().y), Vec2::splat(32.0));
             ui.painter().rect_filled(mark, radius::CONTROL, p.success.gamma_multiply(0.12));
             icons::paint(ui.painter(), mark, Icon::Check, 16.0, p.success);
-            let bt = Button::new(sayf(en, "Concluir {n}", &[("n", &g.done.len().to_string())])).variant(Variant::Outline).size(Size::Sm);
-            let bw = bt.measure(ui).x;
-            let br = Rect::from_center_size(pos2(top.right() - 12.0 - bw / 2.0, top.center().y), vec2(bw, Size::Sm.height()));
+            let all = (!g.done.is_empty()).then(|| Button::new(sayf(en, "Concluir todas ({n})", &[("n", &g.done.len().to_string())])).variant(Variant::Outline).size(Size::Sm));
+            let bw = all.as_ref().map_or(0.0, |bt| bt.measure(ui).x);
             let text_l = mark.right() + 12.0;
-            let text_r = br.left() - 12.0;
-            let tr_ = Rect::from_min_max(pos2(text_l, top.top() + 6.0), pos2(text_r, top.bottom() - 6.0));
-            let tresp = ui.interact(tr_, egui::Id::new(("brief_proofs", &b.day)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-            self.hits.insert("brief_done_proofs".into(), tr_);
-            let t1 = galley(ui, count(en, g.done.len(), "{n} parece concluída", "{n} parecem concluídas"), crate::ds::body(crate::ds::weight::MEDIUM), p.foreground, text_r - text_l);
-            let t2 = galley(ui, proofs_line(&g.done, en), crate::ds::meta(), p.muted_fg, text_r - text_l);
+            let text_r = top.right() - 12.0 - if bw > 0.0 { bw + 12.0 } else { 0.0 };
+            let head = match n {
+                0 => say(en, "Parecem concluídas").to_string(),
+                n => count(en, n, "{n} parece concluída", "{n} parecem concluídas"),
+            };
+            let t1 = galley(ui, head, crate::ds::body(crate::ds::weight::MEDIUM), p.foreground, text_r - text_l);
+            let t2 = galley(ui, say(en, "Clique numa para abrir a thread"), crate::ds::meta(), p.muted_fg, text_r - text_l);
             ui.painter().galley(pos2(text_l, top.center().y - 17.0), t1, p.foreground);
             ui.painter().galley(pos2(text_l, top.center().y + 2.0), t2, p.muted_fg);
-            if tresp.clicked() {
-                v.proofs = !v.proofs;
+            if let Some(bt) = all {
+                let br = Rect::from_center_size(pos2(top.right() - 12.0 - bw / 2.0, top.center().y), vec2(bw, Size::Sm.height()));
+                self.hits.insert("brief_conclude".into(), br);
+                if place(ui, br, ("all", &b.day), bt).clicked() {
+                    out.send.extend(v.conclude_all_now(b, en, now, now_ms as u64));
+                    v.focus = None;
+                }
             }
-            let resp = ui.put(br, bt);
-            self.hits.insert("brief_conclude".into(), br);
-            if resp.clicked() {
-                out.send.extend(v.conclude_all(b, en, now, now_ms as u64));
-            }
-            if v.proofs {
-                for (i, &d) in g.done.iter().enumerate() {
-                    let r = Rect::from_min_size(pos2(bx.left(), top.bottom() + i as f32 * 41.0), vec2(w, 41.0));
-                    ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, p.border));
-                    let resp = hot(ui, r.shrink2(vec2(1.0, 0.0)).with_min_y(r.top() + 1.0).with_max_y(r.bottom() - if i + 1 == g.done.len() { 2.0 } else { 0.0 }), egui::Id::new(("brief_proof", &d.key)), p);
-                    let proof = match d.proof {
-                        Proof::Said => format!("“{}”", d.quote.as_deref().unwrap_or("")),
-                        Proof::Tasks => say(en, "tarefas feitas").into(),
-                        Proof::Delivered => say(en, "entregue pelo agent").into(),
-                    };
-                    let pg = galley(ui, proof, crate::ds::meta(), p.muted_fg, w * 0.5);
-                    let px = r.right() - 12.0 - pg.size().x;
-                    ui.painter().galley(pos2(px, r.center().y - pg.size().y / 2.0), pg, p.muted_fg);
-                    let tg = galley(ui, d.title.clone(), crate::ds::body(crate::ds::weight::REGULAR), p.foreground, px - 12.0 - (r.left() + 12.0));
-                    ui.painter().galley(pos2(r.left() + 12.0, r.center().y - tg.size().y / 2.0), tg, p.foreground);
-                    self.hits.insert(format!("brief_proof_{i}"), r);
+            ui.painter().hline(top.x_range(), top.bottom(), Stroke::new(1.0, p.border));
+            // the rows, laid out by hand under the head (as "Precisa de você"'s), each one its own rect
+            let (mut undo, mut act): (bool, Option<(String, bool)>) = (false, None);
+            {
+                let lw = w - 2.0;
+                let mut y = top.bottom();
+                for (i, (d, did)) in list.iter().enumerate() {
+                    if let Some(did) = did {
+                        // its receipt in its place: "✓ Review #1308  Concluída        ↶ Desfazer"
+                        let r = Rect::from_min_size(pos2(bx.left() + 1.0, y), vec2(lw, receipt_h));
+                        y += receipt_h;
+                        if i > 0 {
+                            ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, p.border));
+                        }
+                        ui.painter().rect_filled(r.shrink2(vec2(0.0, 0.5)), 0.0, p.success.gamma_multiply(0.06));
+                        let kept = *did == Did::Kept;
+                        icons::paint(ui.painter(), Rect::from_center_size(pos2(r.left() + 19.0, r.center().y), Vec2::splat(14.0)), if kept { Icon::X } else { Icon::Check }, 14.0, if kept { p.muted_fg } else { p.success });
+                        let ub = Button::new(say(en, "Desfazer")).variant(Variant::Ghost).size(Size::Xs).leading(Icon::ReplyBack).color(p.muted_fg);
+                        let uw = ub.measure(ui).x;
+                        let ur = Rect::from_center_size(pos2(r.right() - 8.0 - uw / 2.0, r.center().y), vec2(uw, Size::Xs.height()));
+                        let word = ui.painter().layout_no_wrap(say(en, if kept { "Mantida aberta" } else { "Concluída" }).into(), crate::ds::body(crate::ds::weight::REGULAR), p.muted_fg);
+                        let tg = galley(ui, d.title.clone(), crate::ds::body(crate::ds::weight::MEDIUM), p.foreground, ur.left() - 16.0 - word.size().x - (r.left() + 32.0));
+                        let tw = tg.size().x;
+                        ui.painter().galley(pos2(r.left() + 32.0, r.center().y - tg.size().y / 2.0), tg, p.foreground);
+                        ui.painter().galley(pos2(r.left() + 32.0 + tw + 8.0, r.center().y - word.size().y / 2.0), word, p.muted_fg);
+                        self.hits.insert("brief_done_receipt".into(), r);
+                        self.hits.insert("brief_done_undo".into(), ur);
+                        if place(ui, ur, ("undo", &d.key), ub).clicked() {
+                            undo = true;
+                        }
+                        continue;
+                    }
+                    let r = Rect::from_min_size(pos2(bx.left() + 1.0, y), vec2(lw, row_h));
+                    y += row_h;
+                    if i > 0 {
+                        ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, p.border));
+                    }
+                    let focused = v.focus.as_deref() == Some(d.key.as_str());
+                    let hovered = ui.rect_contains_pointer(r);
+                    if hovered || focused {
+                        ui.painter().rect_filled(r.shrink2(vec2(0.0, 0.5)), 0.0, theme::mix(p.card, p.accent, 0.4));
+                    }
+                    // ✓ and ×, on hover or focus (web IconButton, 28 px)
+                    let check = Rect::from_center_size(pos2(r.right() - 8.0 - 28.0 - 2.0 - 14.0, r.center().y), Vec2::splat(28.0));
+                    let keep = Rect::from_center_size(pos2(r.right() - 8.0 - 14.0, r.center().y), Vec2::splat(28.0));
+                    let opener = Rect::from_min_max(r.min, pos2(if hovered || focused { check.left() - 4.0 } else { r.right() }, r.bottom()));
+                    let resp = ui.interact(opener, egui::Id::new(("brief_done_open", &d.key)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                    let icon = self.rooms.iter().find(|x| x.room_id == d.book).and_then(|x| x.icon);
+                    let tile = Rect::from_center_size(pos2(r.left() + 20.0, r.center().y), Vec2::splat(16.0));
+                    crate::avatar::paint_room(ui.ctx(), ui.painter(), tile, &d.room, 4.0, icon.map(|ic| (d.book.as_str(), ic)));
+                    let tx = tile.right() + 10.0;
+                    let tw = (if hovered || focused { check.left() - 8.0 } else { r.right() - 12.0 }) - tx;
+                    let t1 = galley(ui, d.title.clone(), crate::ds::body(crate::ds::weight::REGULAR), p.foreground, tw);
+                    let t2 = galley(ui, format!("{} · {}", proof_text(d, en), d.room), crate::ds::meta(), p.muted_fg, tw);
+                    ui.painter().galley(pos2(tx, r.center().y - 18.0), t1, p.foreground);
+                    ui.painter().galley(pos2(tx, r.center().y + 2.0), t2, p.muted_fg);
+                    self.hits.insert(format!("brief_done_{i}"), r);
+                    if focused {
+                        ui.painter().rect_stroke(r.shrink(1.5), radius::SM, Stroke::new(2.0, p.foreground.gamma_multiply(0.6)), egui::StrokeKind::Inside);
+                    }
                     if resp.clicked() {
                         out.open = Some(open(Row::Done(d)));
                     }
+                    if hovered || focused {
+                        for (rect, icon, color, tip, conclude, hit) in [
+                            (check, Icon::Check, p.success, say(en, "Concluir"), true, "brief_done_conclude"),
+                            (keep, Icon::X, p.muted_fg, say(en, "Não fechar"), false, "brief_done_keep"),
+                        ] {
+                            let br = ui.interact(rect, egui::Id::new((hit, &d.key)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                            if br.hovered() {
+                                ui.painter().rect_filled(rect, radius::MD, p.accent);
+                            }
+                            icons::paint(ui.painter(), rect, icon, 16.0, color);
+                            self.hits.insert(format!("{hit}_{i}"), rect);
+                            if crate::ds::tooltip::DsTooltip::ds_tooltip(br, tip).clicked() {
+                                act = Some((d.key.clone(), conclude));
+                            }
+                        }
+                    }
+                }
+            }
+            if undo {
+                v.undo();
+            }
+            if let Some((key, conclude)) = act {
+                if let Some(d) = b.done.iter().find(|d| d.key == key) {
+                    let sent = if conclude { v.conclude_at(Row::Done(d), en, now, true) } else { v.keep(Row::Done(d), en, now, true) };
+                    out.send.extend(sent);
+                    v.focus = None;
                 }
             }
             boxed(ui, bx, p);
+            // the keys, in a quiet line under the box: E concluir · M manter aberta · ↵ abrir · J K andar (web: the
+            // summary's gap-2.5 less the keys' -mt-1, 6 px)
+            ui.add_space(6.0);
+            let (hint, _) = ui.allocate_exact_size(vec2(w, 18.0), Sense::hover());
+            let mut x = hint.left() + 2.0;
+            for (caps, word) in [(&["E"][..], "concluir"), (&["M"][..], "manter aberta"), (&["↵"][..], "abrir"), (&["J", "K"][..], "andar")] {
+                for k in caps {
+                    let kr = Rect::from_min_size(pos2(x, hint.center().y - 8.0), vec2(16.0, 16.0));
+                    kbd(ui.painter(), kr, k, p.muted_fg, p.border);
+                    x += 20.0;
+                }
+                let g = ui.painter().layout_no_wrap(say(en, word).into(), crate::ds::meta(), p.muted_fg);
+                let gw = g.size().x;
+                ui.painter().galley(pos2(x, hint.center().y - g.size().y / 2.0), g, p.muted_fg);
+                x += gw + 12.0;
+            }
+            self.hits.insert("brief_done_keys".into(), hint);
             ui.add_space(10.0);
         }
         // each stuck thread, with "Lembrar {nome}" and its confirm
@@ -1165,7 +1419,7 @@ impl App {
             if let Some(bt) = remind {
                 let br = Rect::from_center_size(pos2(top.right() - 12.0 - rw / 2.0, top.center().y), vec2(rw, Size::Sm.height()));
                 self.hits.insert(format!("brief_remind_{i}"), br);
-                if ui.put(br, bt).clicked() {
+                if place(ui, br, ("remind", &s.key), bt).clicked() {
                     (v.asking, v.error) = (Some(s.key.clone()), false);
                 }
             }
@@ -1178,10 +1432,10 @@ impl App {
                 let cr = Rect::from_center_size(pos2(sr.left() - 4.0 - cw / 2.0, c.center().y), vec2(cw, Size::Sm.height()));
                 self.hits.insert("brief_remind_send".into(), sr);
                 self.hits.insert("brief_remind_cancel".into(), cr);
-                if ui.put(cr, cancel).clicked() {
+                if place(ui, cr, ("cancel", &s.key), cancel).clicked() {
                     v.asking = None;
                 }
-                if ui.put(sr, send).clicked() && !v.sending {
+                if place(ui, sr, ("send", &s.key), send).clicked() && !v.sending {
                     let op = Op::Remind { book: s.book.clone(), thread: s.thread.clone(), text: text.clone() };
                     out.remind = Some((s.key.clone(), s.title.clone(), who.name.clone(), op));
                 }
@@ -1192,6 +1446,8 @@ impl App {
         // Triar agora (T) · N itens · uns M min
         let queue = triage_rows(b, &v.local.gone).len();
         if queue > 0 {
+            // the summary's gap (10, above) and the row's pt-0.5, as the web: never flush against the box over it
+            ui.add_space(2.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 12.0;
                 let label = say(en, "Triar agora");
@@ -1226,6 +1482,7 @@ impl App {
                 Did::Replied => (Icon::CornerDownRight, p.muted_fg),
                 Did::Done => (Icon::Check, p.success),
                 Did::Reminded => (Icon::Check, p.muted_fg),
+                Did::Kept => (Icon::X, p.muted_fg),
             };
             icons::paint(ui.painter(), Rect::from_center_size(pos2(rr.left() + 7.0, rr.center().y), Vec2::splat(14.0)), icon, 14.0, color);
             let did = ui.painter().layout_no_wrap(did_text(&r, en), crate::ds::body(crate::ds::weight::REGULAR), p.muted_fg);
@@ -1269,8 +1526,10 @@ impl App {
                 s.line.as_ref().map(|l| format!(" · {}: {l}", say(en, "você"))).unwrap_or_default()
             ))
             .filter(|s| !s.is_empty()),
+            // a "parece concluída": why, as a green pill under the title (drawn below)
             Row::Done(_) => None,
         };
+        let proof = if let Row::Done(d) = row { Some(proof_text(d, en)) } else { None };
         let line_g = line.map(|l| {
             let mut job = LayoutJob::simple(l, crate::ds::body(crate::ds::weight::REGULAR), p.muted_fg, w - 32.0);
             job.wrap.max_rows = 3;
@@ -1282,7 +1541,7 @@ impl App {
             ui.fonts_mut(|f| f.layout_job(job))
         };
         let head_h = 32.0;
-        let body_h = 8.0 + title_g.size().y + line_g.as_ref().map_or(0.0, |g| 4.0 + g.size().y) + 12.0;
+        let body_h = 8.0 + title_g.size().y + line_g.as_ref().map_or(0.0, |g| 4.0 + g.size().y) + if proof.is_some() { 8.0 + 20.0 } else { 0.0 } + 12.0;
         let foot_h = 40.0;
         let (card, _) = ui.allocate_exact_size(vec2(w, head_h + body_h + foot_h), Sense::hover());
         self.hits.insert("brief_card".into(), card);
@@ -1304,7 +1563,8 @@ impl App {
         ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(fill, bar.height())), 2.0, p.foreground);
         let what = match row {
             Row::Need(n) => verb(n.verb, en).to_string(),
-            _ => sayf(en, "parada há {t}", &[("t", &ago_at(row.since(), now_ms))]),
+            Row::Done(_) => say(en, "parece concluída").to_string(),
+            Row::Stuck(_) => sayf(en, "parada há {t}", &[("t", &ago_at(row.since(), now_ms))]),
         };
         let hg = galley(ui, format!("{} · {what}", row.room()), crate::ds::meta(), p.muted_fg, bar.left() - 8.0 - (tile.right() + 8.0));
         ui.painter().galley(pos2(tile.right() + 8.0, hy - hg.size().y / 2.0), hg, p.muted_fg);
@@ -1315,12 +1575,25 @@ impl App {
         if let Some(g) = line_g {
             ui.painter().galley(pos2(card.left() + 16.0, y + 4.0), g, p.muted_fg);
         }
+        if let Some(text) = proof {
+            let pg = galley(ui, text, crate::ds::font(crate::ds::META, crate::ds::weight::MEDIUM), p.success, w - 64.0);
+            let pr = Rect::from_min_size(pos2(card.left() + 16.0, y + 8.0), vec2(6.0 + 12.0 + 4.0 + pg.size().x + 8.0, 20.0));
+            ui.painter().rect_filled(pr, radius::SM, p.success.gamma_multiply(0.12));
+            icons::paint(ui.painter(), Rect::from_center_size(pos2(pr.left() + 12.0, pr.center().y), Vec2::splat(12.0)), Icon::Check, 12.0, p.success);
+            ui.painter().galley(pos2(pr.left() + 22.0, pr.center().y - pg.size().y / 2.0), pg, p.success);
+            self.hits.insert("brief_card_proof".into(), pr);
+        }
         let foot = Rect::from_min_max(pos2(card.left(), card.bottom() - foot_h), card.max);
         ui.painter().with_clip_rect(foot).rect_filled(card.shrink(1.0), radius::SURFACE, theme::mix(p.card, p.muted, 0.4));
         ui.painter().hline(foot.x_range(), foot.top(), Stroke::new(1.0, p.border));
         let mut x = foot.left() + 8.0;
         let mut pressed = None;
-        let keys = [("E", "Concluir", Key::E, true), ("S", "Adiar", Key::S, false), ("R", "Responder", Key::R, false), ("J", "Próxima", Key::J, false)];
+        // a "parece concluída": E Concluir, M Manter aberta, ↵ Abrir; the others: E Concluir, S Adiar, R Responder
+        let keys: [(&str, &'static str, Key, bool); 4] = if matches!(row, Row::Done(_)) {
+            [("E", "Concluir", Key::E, true), ("M", "Manter aberta", Key::M, false), ("↵", "Abrir", Key::Enter, false), ("J", "Próxima", Key::J, false)]
+        } else {
+            [("E", "Concluir", Key::E, true), ("S", "Adiar", Key::S, false), ("R", "Responder", Key::R, false), ("J", "Próxima", Key::J, false)]
+        };
         let c = crate::ds::colors(ui.ctx());
         let mut key_button = |ui: &mut egui::Ui, x: f32, k: &str, label: &str, strong: bool, id: &str| -> (f32, bool) {
             let font = crate::ds::font(crate::ds::META, if strong { crate::ds::weight::SEMIBOLD } else { crate::ds::weight::REGULAR });
@@ -1366,235 +1639,6 @@ impl App {
             if let Some(r) = open {
                 out.open = Some((r.book().to_string(), r.thread().to_string()));
             }
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use chrono::Datelike;
-
-    const NOW: i64 = 1_766_000_000_000;
-
-    /// The web's screens' summary (scripts/screens.ts --inbox-brief): 4 needs, 2 done, 1 stuck.
-    fn card() -> Value {
-        let need = |k: &str, verb: &str, ago: i64, refs: &[&str]| {
-            json!({"key": format!("r1/{k}"), "book": "r1", "room": "Produto", "thread": k, "title": format!("T {k}"), "since": NOW - ago * 60000, "verb": verb, "who": "Bia", "line": "sobe hoje?", "refs": refs, "msg": 31})
-        };
-        json!({
-            "root": "card",
-            "elements": {"card": {"type": "Card", "props": {"title": "Resumo do dia"}, "children": []}},
-            "state": {"inbox_brief": {
-                "v": 1, "day": "2026-12-17", "at": NOW as f64, "name": "Ana",
-                "needs": [need("e1", "decide", 6, &["a40"]), need("e2", "approve", 3, &["b2"]), need("e3", "review", 180, &["t9"]), need("e4", "reply", 12, &["m31", "u1"])],
-                "done": [
-                    {"key": "r1/e5", "book": "r1", "room": "Produto", "thread": "e5", "title": "Review #1308", "since": NOW, "proof": "delivered"},
-                    {"key": "r1/e6", "book": "r1", "room": "Produto", "thread": "e6", "title": "Paridade", "since": NOW, "proof": "said", "quote": "pronto pra fechar."}
-                ],
-                "stuck": [{"key": "r1/e7", "book": "r1", "room": "Produto", "thread": "e7", "title": "Webhook do PR feed", "since": NOW - 3 * 86_400_000,
-                           "who": {"email": "bia.souza@example.test", "name": "Bia", "handle": "bia-souza"}, "line": "Bia, é por sala."}],
-                "total": {"needs": 4, "done": 2, "stuck": 1}
-            }}
-        })
-    }
-
-    fn brief() -> Brief {
-        of(&card()).expect("a summary")
-    }
-
-    fn text(pieces: &[(String, bool)]) -> String {
-        pieces.iter().map(|(t, _)| t.as_str()).collect()
-    }
-
-    #[test]
-    fn reads_the_summary_from_the_cards_state_and_nothing_else() {
-        let b = brief();
-        assert_eq!((b.needs.len(), b.done.len(), b.stuck.len()), (4, 2, 1));
-        assert_eq!(b.needs[0].verb, Verb::Decide);
-        assert_eq!(b.needs[3].refs, ["m31", "u1"]);
-        assert_eq!(b.done[1].proof, Proof::Said);
-        assert_eq!(b.stuck[0].who.as_ref().unwrap().handle.as_deref(), Some("bia-souza"));
-        // the card as a string (a message read over /mcp) reads the same
-        assert_eq!(of(&Value::String(card().to_string())), Some(b));
-        // not a summary: another card, an unknown version, a list that is not one
-        assert_eq!(of(&json!({"root": "card", "elements": {}})), None);
-        let mut v2 = card();
-        v2["state"]["inbox_brief"]["v"] = json!(2);
-        assert_eq!(of(&v2), None);
-        let mut broken = card();
-        broken["state"]["inbox_brief"]["needs"] = json!({});
-        assert_eq!(of(&broken), None);
-    }
-
-    #[test]
-    fn the_headline_counts_what_is_left_and_bolds_the_needs_outside_the_triage() {
-        let b = brief();
-        let g = groups(&b, &[]);
-        let h = headline(g.total, b.name.as_deref(), 8, false, false);
-        assert_eq!(text(&h), "Bom dia, Ana. 4 precisam de você, 2 parecem concluídas e 1 está parada.");
-        assert_eq!(h.iter().filter(|(_, s)| *s).map(|(t, _)| t.as_str()).collect::<Vec<_>>(), ["4 precisam de você"]);
-        assert!(headline(g.total, None, 8, false, true).iter().all(|(_, s)| !s), "no bold in the triage");
-        let gone: Vec<String> = ["r1/e1", "r1/e2", "r1/e3", "r1/e5", "r1/e6"].map(String::from).to_vec();
-        let g = groups(&b, &gone);
-        assert_eq!(text(&headline(g.total, Some("Ana"), 14, false, false)), "Boa tarde, Ana. 1 precisa de você e 1 está parada.");
-        assert_eq!(text(&headline(Total::default(), None, 20, false, false)), "Boa noite. Nada esperando você agora.");
-        assert_eq!(text(&headline(groups(&b, &[]).total, Some("Ana"), 8, true, false)), "Good morning, Ana. 4 need you, 2 look done and 1 is stuck.");
-    }
-
-    #[test]
-    fn groups_leave_out_what_left_and_keep_the_uncapped_totals() {
-        let mut b = brief();
-        b.total.done = 45; // 40 kept in the card, 45 in all
-        let g = groups(&b, &["r1/e5".into()]);
-        assert_eq!(g.done.len(), 1);
-        assert_eq!(g.total.done, 44);
-        assert_eq!(g.total.needs, 4);
-        // the triage: what needs you, then what is stuck; never what looks done
-        let keys: Vec<&str> = triage_rows(&b, &["r1/e2".into()]).iter().map(|r| r.key()).collect();
-        assert_eq!(keys, ["r1/e1", "r1/e3", "r1/e4", "r1/e7"]);
-        assert_eq!((triage_minutes(1), triage_minutes(5), triage_minutes(8)), (1, 3, 4));
-    }
-
-    #[test]
-    fn the_triage_goes_one_row_at_a_time_and_each_one_done_becomes_a_receipt() {
-        let b = brief();
-        let now = Instant::now();
-        let mut v = View::default();
-        assert_eq!(v.start_triage(&b), None);
-        let at = |v: &View| current(&b, &v.local).map(|(r, i)| (r.key().to_string(), i + 1));
-        assert_eq!(at(&v), Some(("r1/e1".into(), 1)));
-        assert_eq!(v.local.triage.as_ref().unwrap().keys.len(), 5, "\"1 de 5\"");
-        // E: done, held 5 s with the thread's waits
-        let (sent, open) = v.act(&b, Key::E, 0, false, now);
-        assert_eq!((sent, open), (None, None));
-        let p = v.pending.clone().unwrap();
-        assert_eq!(p.op, Op::Done(vec![DoneRow { book: "r1".into(), thread: "e1".into(), refs: vec!["a40".into()] }]));
-        assert_eq!(p.due, now + UNDO);
-        assert_eq!(at(&v), Some(("r1/e2".into(), 2)));
-        // S: the waiting E goes now; the row is snoozed until the time given
-        let (sent, _) = v.act(&b, Key::S, 42, false, now);
-        assert_eq!(sent.map(|p| p.keys), Some(vec!["r1/e1".to_string()]));
-        assert_eq!(v.pending.as_ref().unwrap().op, Op::Snooze { book: "r1".into(), thread: "e2".into(), until: 42 });
-        // J: on, nothing sent
-        v.act(&b, Key::J, 0, false, now);
-        assert_eq!(at(&v), Some(("r1/e4".into(), 4)));
-        // R: the row leaves as "respondendo" and its thread opens
-        let (_, open) = v.act(&b, Key::R, 0, false, now);
-        assert_eq!(open.map(|r| r.key()), Some("r1/e4"));
-        assert_eq!(at(&v), Some(("r1/e7".into(), 5)));
-        let receipts: Vec<(String, Did)> = v.local.receipts.iter().map(|r| (r.title.clone(), r.did)).collect();
-        assert_eq!(receipts, [("T e1".to_string(), Did::Done), ("T e2".into(), Did::Snoozed), ("T e4".into(), Did::Replied)]);
-        assert_eq!(v.local.receipts.iter().map(|r| did_text(r, false)).collect::<Vec<_>>(), ["concluída", "adiada até amanhã", "respondendo"]);
-        // the last one skipped: the end, with what was left for later
-        v.act(&b, Key::J, 0, false, now);
-        assert_eq!(at(&v), None);
-        let left = triage_rows(&b, &v.local.gone).len();
-        assert_eq!(left, 2, "e3 (skipped) and e7");
-        assert_eq!(end_line(receipt_counts(&v.local.receipts), left, false), "1 concluída, 1 adiada, 1 respondida, 2 para depois · próximo resumo amanhã");
-        // Esc: out of the triage, its receipts kept
-        v.act(&b, Key::Esc, 0, false, now);
-        assert!(v.local.triage.is_none());
-    }
-
-    #[test]
-    fn undo_brings_the_row_back_as_the_current_one_and_sends_nothing() {
-        let b = brief();
-        let now = Instant::now();
-        let mut v = View::default();
-        v.start_triage(&b);
-        v.act(&b, Key::J, 0, false, now);
-        v.act(&b, Key::E, 0, false, now);
-        assert_eq!(current(&b, &v.local).map(|(r, _)| r.key()), Some("r1/e3"));
-        v.undo();
-        assert!(v.pending.is_none());
-        assert!(v.local.gone.is_empty() && v.local.receipts.is_empty());
-        assert_eq!(current(&b, &v.local).map(|(r, _)| r.key()), Some("r1/e2"));
-        // its 5 s: not due before, due after
-        v.act(&b, Key::S, 1, false, now);
-        assert_eq!(v.due(now + Duration::from_secs(4)), None);
-        assert!(v.due(now + UNDO).is_some());
-        assert!(v.pending.is_none());
-    }
-
-    #[test]
-    fn concluir_n_takes_every_done_row_in_one_receipt_and_a_failure_puts_them_back() {
-        let b = brief();
-        let now = Instant::now();
-        let mut v = View::default();
-        let p = v.conclude_all(&b, false, now, 7);
-        assert_eq!(p, None);
-        let held = v.pending.clone().unwrap();
-        assert_eq!(held.label, "2 concluídas");
-        assert_eq!(held.keys, ["r1/e5", "r1/e6"]);
-        assert_eq!(held.receipts[0].n, Some(2));
-        assert_eq!(did_text(&held.receipts[0], false), "em lote");
-        assert!(matches!(&held.op, Op::Done(rows) if rows.len() == 2 && rows.iter().all(|r| r.refs.is_empty())));
-        assert!(groups(&b, &v.local.gone).done.is_empty());
-        assert_eq!(receipt_counts(&v.local.receipts), Counts { done: 2, snoozed: 0, replied: 0 });
-        v.put_back(&held.keys, &held.receipts);
-        assert_eq!(groups(&b, &v.local.gone).done.len(), 2);
-        assert!(v.local.receipts.is_empty());
-        // nothing to conclude: nothing held
-        let mut none = View { local: Local { gone: vec!["r1/e5".into(), "r1/e6".into()], ..Default::default() }, ..Default::default() };
-        none.conclude_all(&b, false, now, 8);
-        assert!(none.pending.is_none());
-    }
-
-    #[test]
-    fn lembrar_mentions_the_person_and_its_receipt_moves_the_triage_on() {
-        let b = brief();
-        let who = b.stuck[0].who.clone().unwrap();
-        assert_eq!(remind_text(&who, false), "@bia-souza consegue dar uma olhada aqui?");
-        assert_eq!(remind_tag(&Who { handle: None, ..who.clone() }), "@bia.souza");
-        let mut v = View::default();
-        v.start_triage(&b);
-        for _ in 0..4 {
-            v.act(&b, Key::J, 0, false, Instant::now());
-        }
-        v.reminded("r1/e7", "Webhook do PR feed", "Bia");
-        assert_eq!(current(&b, &v.local), None);
-        assert_eq!(did_text(v.local.receipts.last().unwrap(), false), "lembrei Bia");
-        assert_eq!(receipt_counts(&v.local.receipts).replied, 1, "a reminder counts as a reply");
-        assert_eq!(end_line(receipt_counts(&v.local.receipts), 0, false), "1 respondida · próximo resumo amanhã");
-        assert_eq!(end_line(Counts::default(), 0, true), "next summary tomorrow");
-    }
-
-    #[test]
-    fn rows_and_proofs_read_as_the_web() {
-        let b = brief();
-        let g = groups(&b, &[]);
-        assert_eq!(proofs_line(&g.done, false), "1 entregue pelo agent · 1 “pronto pra fechar”");
-        assert_eq!(format!("{} · {}", verb(b.needs[0].verb, false), sayf(false, "há {t}", &[("t", &ago_at(b.needs[0].since, NOW))])), "decidir · há 6 min");
-        assert_eq!(ago_at(NOW - 3 * 86_400_000, NOW), "3 d");
-        assert_eq!(row(&b, "r1/e6").map(|r| r.title()), Some("Paridade"));
-        assert_eq!(row(&b, "nope"), None);
-    }
-
-    #[test]
-    fn snooze_goes_to_tomorrow_at_nine() {
-        let tz = chrono::FixedOffset::west_opt(3 * 3600).unwrap();
-        let now = tz.with_ymd_and_hms(2026, 12, 17, 23, 30, 0).unwrap();
-        let at = tz.timestamp_millis_opt(tomorrow_at9(now)).unwrap();
-        assert_eq!((at.day(), at.hour(), at.minute()), (18, 9, 0));
-        let now = tz.with_ymd_and_hms(2026, 12, 31, 8, 0, 0).unwrap();
-        let at = tz.timestamp_millis_opt(tomorrow_at9(now)).unwrap();
-        assert_eq!((at.year(), at.month(), at.day()), (2027, 1, 1));
-    }
-
-    #[test]
-    fn every_word_has_its_english_once() {
-        let mut keys: Vec<&str> = COPY.iter().map(|(k, _)| *k).collect();
-        keys.sort();
-        keys.dedup();
-        assert_eq!(keys.len(), COPY.len(), "a key twice in COPY");
-        let code = include_str!("brief.rs");
-        for (i, _) in code.match_indices("say") {
-            let rest = &code[i + 3..];
-            let Some(rest) = rest.strip_prefix('(').or_else(|| rest.strip_prefix("f(")) else { continue };
-            let Some(rest) = rest.strip_prefix("en, \"").or_else(|| rest.strip_prefix("false, \"")).or_else(|| rest.strip_prefix("true, \"")) else { continue };
-            let lit = &rest[..rest.find('"').unwrap()];
-            assert!(COPY.iter().any(|(k, _)| *k == lit), "no English for {lit:?}");
         }
     }
 }

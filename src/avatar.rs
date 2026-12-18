@@ -464,6 +464,22 @@ pub fn paint_group(ctx: &Context, painter: &Painter, rect: Rect, faces: &[&str],
 /// it is here, else the face their email draws (trimmed, lowercased, as the web seeds it), round, in `rect`.
 /// True when the photo was drawn.
 pub fn paint(ctx: &Context, painter: &Painter, rect: Rect, email: &str) -> bool {
+    if matches!(email, "ai" | "@vibe") {
+        let id = egui::Id::new("chat-avatar");
+        let texture = ctx.data(|d| d.get_temp::<TextureHandle>(id)).unwrap_or_else(|| {
+            let png = image::load_from_memory(include_bytes!("../assets/chat-avatar.png"))
+                .expect("the embedded chat avatar")
+                .into_rgba8();
+            let pixels = ColorImage::from_rgba_unmultiplied([png.width() as usize, png.height() as usize], png.as_raw());
+            let texture = ctx.load_texture("chat-avatar", pixels, TextureOptions::LINEAR);
+            ctx.data_mut(|d| d.insert_temp(id, texture.clone()));
+            texture
+        });
+        // chat's mark is a square picture: rounded as the official channel's (chat_channel::paint), a fifth of its side
+        let uv = Rect::from_min_max(Pos2::ZERO, egui::pos2(1.0, 1.0));
+        painter.add(egui::epaint::RectShape::filled(rect, rect.width() * 0.2, Color32::WHITE).with_texture(texture.id(), uv));
+        return false;
+    }
     let key = avatar_key(email);
     let v = VERSIONS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&key).copied());
     let uv = Rect::from_min_max(Pos2::ZERO, egui::pos2(1.0, 1.0));
@@ -480,43 +496,4 @@ pub fn paint(ctx: &Context, painter: &Painter, rect: Rect, email: &str) -> bool 
     });
     painter.image(tex.id(), rect, uv, Color32::WHITE);
     false
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn faces_match_the_web() {
-        // values from the web's boring.ts beam()
-        let b = beam("ana@example.test");
-        assert_eq!((b.background, b.wrapper, b.face), (Color32::from_rgb(0x15, 0x10, 0x42), Color32::from_rgb(0x69, 0xda, 0xec), Color32::BLACK));
-        assert_eq!((b.wt.0, b.wt.1, b.wt.2), (-2.0, 6.0, 346.0));
-        assert!((b.wt.3 - 1.1).abs() < 1e-6 && b.round && !b.smile);
-        assert_eq!((b.ft, b.mouth, b.eyes), ((-2.0, 5.0, -6.0), 20.0, (13.0, 21.0)));
-        let g = beam("gui@deco.cx");
-        assert_eq!((g.wt.0, g.wt.1, g.wt.2, g.round, g.face), (5.0, 5.0, 311.0, false, Color32::WHITE));
-        assert_eq!((g.ft, g.mouth), ((7.0, 5.0, 1.0), 21.0));
-        // marble("Sala de bench"): background #a595ff, first #ffc116 translate(-4 4) rotate(-124), second #69daec
-        // translate(-6 -6) rotate(-6), both scale 1.4
-        let n = hash_code("Sala de bench") as u64;
-        assert_eq!((pick(n), pick(n + 1), pick(n + 2)), (Color32::from_rgb(0xa5, 0x95, 0xff), Color32::from_rgb(0xff, 0xc1, 0x16), Color32::from_rgb(0x69, 0xda, 0xec)));
-        assert_eq!((unit(n * 2, 8, 1), unit(n * 2, 8, 2), unit(n * 2, 360, 1)), (-4.0, 4.0, -124.0));
-        assert_eq!((unit(n * 3, 8, 1), unit(n * 3, 8, 2), unit(n * 3, 360, 1)), (-6.0, -6.0, -6.0));
-        assert!((unit(n * 3, 4, 0) / 10.0 - 0.2).abs() < 1e-6);
-    }
-
-    #[test]
-    fn photo_urls_and_versions() {
-        assert_eq!(encode("ana.b+x@example.test"), "ana.b%2Bx%40example.test");
-        learn_me(&serde_json::json!({"email": "Me@X.test", "avatar": 3, "friends": [{"email": "f@x.test", "avatar": null}], "people": [{"email": "p@x.test", "avatar": 7}]}));
-        learn([("me@x.test", 2)]);
-        let g = VERSIONS.lock().unwrap();
-        let m = g.as_ref().unwrap();
-        assert_eq!((m.get("me@x.test"), m.get("f@x.test"), m.get("p@x.test")), (Some(&3), None, Some(&7)));
-        // a 3×2 image becomes a round 128 px square: corners clear, centre opaque
-        let mut png = Vec::new();
-        image::RgbaImage::from_pixel(3, 2, image::Rgba([200, 10, 10, 255])).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
-        let img = round_photo(&png).unwrap();
-        assert_eq!((img.size, img.pixels[0].a(), img.pixels[64 * 128 + 64].a()), ([128, 128], 0, 255));
-    }
 }

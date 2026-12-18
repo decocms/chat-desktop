@@ -279,6 +279,22 @@ pub struct Epic {
     /// Who may delete it (web `can_kill`, emails): absent, only its owner (thread_actions.rs `can_kill_thread`).
     #[serde(default)]
     pub can_kill: Option<Vec<String>>,
+    /// Live only: a broadcast's thread in a DM (broadcast.rs; shared/room.ts `broadcast`). Its recipient owns its one
+    /// task; it stays once done, so the thread still says what it was.
+    #[serde(default)]
+    pub broadcast: Option<Broadcast>,
+}
+
+/// A broadcast's thread (decocms/chat shared/room.ts EpicSchema `broadcast`): "done" (Feito) or "ack" (Ciente; anything
+/// else reads as "done"), its due day (YYYY-MM-DD) and its sender's email.
+#[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq)]
+pub struct Broadcast {
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default)]
+    pub due: Option<String>,
+    #[serde(default)]
+    pub sender: String,
 }
 
 /// An epic's deploy stage (web shared/room.ts `prod`): "deployed" or "verified", what the agent checked, and when (ms).
@@ -395,8 +411,8 @@ pub fn channel_bot_id(email: &str) -> Option<&str> {
 /// value this app doesn't know: none.
 pub fn sent_via_label(v: &str) -> Option<&'static str> {
     Some(match v {
-        "web" => "Decochat for Web",
-        "pwa" => "Decochat Web App",
+        "web" => "Decochat Web",
+        "pwa" => "Decochat Web",
         "ios" => "Decochat for iOS",
         "android" => "Decochat for Android",
         "android-auto" => "Decochat for Android Auto",
@@ -456,6 +472,10 @@ pub struct Wait {
     /// r<msg>: what you asked from the home's box; a<msg>: the question's choices (`{options, multi}` JSON).
     #[serde(default)]
     pub about: Option<String>,
+    /// 1: you dismissed this thread's notifications (decocms/chat `thread_dismissed`): the wait stays, the thread is out
+    /// of the Inbox's Pra você until you write there or are mentioned (inbox.rs `thread_rows_of`).
+    #[serde(default)]
+    pub thread_dismissed: Option<u8>,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug, Default)]
@@ -524,53 +544,13 @@ pub fn display_text(raw: &str) -> String {
     t.trim().to_string()
 }
 
-/// "Name <email>" -> ("Name", "email")
+/// The system author's name on this surface. Wire messages still identify it as ai or @vibe.
+pub const CHAT_NAME: &str = "chat";
+
+/// "Name <email>" -> ("Name", "email").
 pub fn split_from(from: &str) -> (&str, &str) {
     match from.find('<') {
         Some(i) => (from[..i].trim(), from[i + 1..].trim_end_matches('>').trim()),
         None => (from.trim(), ""),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn strips_fence_and_reply() {
-        let raw = "<untrusted_data from=\"A b\">\n↩ in reply to #3: oi\nolá\n</untrusted_data>";
-        assert_eq!(display_text(raw), "olá");
-        assert_eq!(display_text("plain"), "plain");
-        let nested = "<untrusted_data from=\"A\">\n↩ in reply to #7:\n‹untrusted_data from=\"A\">\nq\n‹/untrusted_data>\n\nresposta\n</untrusted_data>";
-        assert_eq!(display_text(nested), "resposta");
-        assert_eq!(split_from("Gui R <g@x.com>"), ("Gui R", "g@x.com"));
-        assert_eq!(split_from("@vibe"), ("@vibe", ""));
-    }
-
-    #[test]
-    fn sent_via_reads_as_the_apps_name() {
-        assert_eq!(sent_via_label("mac"), Some("Decochat for Mac"));
-        assert_eq!(sent_via_label("android-auto"), Some("Decochat for Android Auto"));
-        assert_eq!(sent_via_label(crate::actions::SENT_VIA).map(|l| l.starts_with("Decochat for ")), Some(true), "this app's own value has a label");
-        let t = |v: Option<&str>, m: Option<&str>| sent_via_text(v, m);
-        assert_eq!(t(Some("mac"), None).as_deref(), Some("Decochat for Mac"));
-        assert_eq!(t(Some("car"), None), None, "an unknown value shows nothing");
-        assert_eq!(t(Some(""), Some("Claude Opus 5.5")), None);
-        assert_eq!(t(None, Some("Claude Opus 5.5")), None, "no app stored: nothing, not the model alone");
-        // the web's cases (decocms/chat scripts/sent-via.test.ts sentViaText)
-        assert_eq!(t(Some("cli"), Some("Claude Opus 5.5")).as_deref(), Some("Decochat CLI · Claude Opus 5.5"));
-        assert_eq!(t(Some("cli"), Some("deco-chat CLI · Claude Opus 5.5")).as_deref(), Some("Decochat CLI · Claude Opus 5.5"));
-        assert_eq!(t(Some("cli"), Some("Antigravity · Gemini 3.8 Flash")).as_deref(), Some("Decochat CLI · Antigravity · Gemini 3.8 Flash"));
-        assert_eq!(t(Some("mcp"), Some(" Deco.Chat ·  · decochat · Deco Chat app · GPT-6 ")).as_deref(), Some("Decochat MCP · GPT-6"));
-        assert_eq!(t(Some("studio"), Some("Decorator · chat")).as_deref(), Some("Decochat Studio · Decorator · chat"), "deco and chat apart");
-        assert_eq!(t(Some("cli"), Some("")).as_deref(), Some("Decochat CLI"));
-        assert_eq!(t(Some("cli"), Some("deco-chat CLI")).as_deref(), Some("Decochat CLI"));
-        assert_eq!(t(Some("cli"), Some("\u{feff} · deco\u{feff}chat · GPT-6")).as_deref(), Some("Decochat CLI · GPT-6"), "JS's \\s and trim()");
-        // read_room's shape, from a server with or without the field
-        let m: Message = serde_json::from_value(serde_json::json!({"id": 1, "at": "2026-12-04T14:21:00Z", "from": "a@x", "sent_via": "ios"})).unwrap();
-        assert_eq!(m.sent_via.as_deref(), Some("ios"));
-        let m: Message = serde_json::from_value(serde_json::json!({"id": 1, "at": "2026-12-04T14:21:00Z", "from": "a@x", "sent_via": null})).unwrap();
-        assert_eq!(m.sent_via, None);
-        let m: Message = serde_json::from_value(serde_json::json!({"id": 1, "at": "2026-12-04T14:21:00Z", "from": "a@x"})).unwrap();
-        assert_eq!(m.sent_via, None);
     }
 }

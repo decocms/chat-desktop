@@ -2,17 +2,19 @@
 //! (web/features/people/PeoplePanel.svelte with `members`) in Pamela's v3 (Dec 2026): a card with "Convidar pessoas"
 //! (→ an email field) and "Aberta pra @<domain>" (a switch: `POST /api/books/<id>/org {open}` as the person, read with
 //! `GET` of the same route, which also says the domain), then Online — N / Offline — N (dimmed) / Convidados — N, one
-//! row per person: face with a presence dot, the name ("você" after yours) and, on the right, their agents as small marks
-//! (`GET /api/books/<id>/agents`, refetched on `/realtime` `agents`), overlapping, each with a status dot: green
-//! listening, amber working (an ack `doing`), gray off. The email shows on the row's hover; a mark's hover shows its
-//! card (@name da Pessoa · Claude Code, Status, Modelo, Máquina, Contexto). Under your row only "+ Conectar agent" (the
+//! row per person: face with a presence dot, the name ("você" after yours) and, on the right, one chip of their agents
+//! (`GET /api/books/<id>/agents`, refetched on `/realtime` `agents`; Pamela's design "B", decocms/chat#1374): the most
+//! active agent's mark with its status dot (green listening, amber working: an ack `doing`, gray off) and "+N". The
+//! email shows on the row's hover; the chip's hover opens "Agents de <Nome> · N" (`agents_card`: the lead with "Uso",
+//! pace and context, the others compact; plan usage only on yours). After the chip, the row's hover shows a direct
+//! remove icon (user-minus, "Remover da sala") in a slot every row keeps. Under your row only "+ Conectar agent" (the
 //! dialog, agents.rs `open_wizard`): no switch in the list. A click on your row (its hover says "Seus agents ›") opens
 //! "Seus agents" beside it (mock v4): the sidebar foot's own list with each agent's switch for this room
 //! (agents.rs `picker_body`, one code path) and "+ Conectar agent".
 //! Presence, invites and both reads are live only; without a person session it is the member list.
 //! Row actions as the web's (people/PeoplePanel.svelte, api.ts), as the person over HTTP: a name opens your DM with
 //! them (`POST /api/friends`, `open_dm`, also behind a message author's photo and name); on hover, an invite's "copiar" (the invite message to the clipboard) and "reenviar"
-//! (`POST /members` again), × removes someone or cancels an invite (`DELETE /api/books/<id>/members/<email>`, after the
+//! (`POST /members` again), the user-minus icon removes someone and × cancels an invite (`DELETE /api/books/<id>/members/<email>`, after the
 //! web's confirm); "Pedindo pra entrar" lists access requests with "liberar" and × (`POST /requests {email, ok}`).
 
 use crate::App;
@@ -27,26 +29,17 @@ use egui::{Align2, Color32, FontId, Rect, Sense, Stroke, Vec2, pos2, vec2};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
-/// Equipe at a wide column, a design question for the team (Rafael, Dec 2026), behind `DECO_TEAM_WIDE`: `a` snaps
-/// the column to 360 while Equipe is on screen (main.rs), `b` keeps the width and draws the people as a grid of cards
-/// when the column is wide. Unset: today's behaviour (the column at most 330 while Equipe is on screen). For scripted
-/// runs only (the screenshots that compare them), as AGENTS.md has every `DECO_*` but the tray's escape hatch.
+/// Equipe at a wide column (Rafael, Dec 2026), behind `DECO_TEAM_WIDE`: `b` draws the people as a grid of cards when
+/// the column is wide. Unset: the list. The column has one width for every pane (web #1455, Gimenes msg 3035): the old
+/// option A, which narrowed it for Equipe, and the 330 limit are gone. For scripted runs only (the screenshots), as
+/// AGENTS.md has every `DECO_*` but the tray's escape hatch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TeamWide {
-    Snap,
     Grid,
 }
 
 pub fn team_wide() -> Option<TeamWide> {
-    team_wide_of(std::env::var("DECO_TEAM_WIDE").ok().as_deref())
-}
-
-fn team_wide_of(v: Option<&str>) -> Option<TeamWide> {
-    match v {
-        Some("a") => Some(TeamWide::Snap),
-        Some("b") => Some(TeamWide::Grid),
-        _ => None,
-    }
+    (std::env::var("DECO_TEAM_WIDE").ok().as_deref() == Some("b")).then_some(TeamWide::Grid)
 }
 
 /// Option B's grid: how many card columns fit `w` (cards at least 200 wide, 8 apart); 1 = the list.
@@ -60,8 +53,8 @@ pub fn you_first(mut list: Vec<String>, me: &str) -> Vec<String> {
     list
 }
 
-/// One agent of a person (web room-sidebar/model.ts PresenceRow): a mark on their Equipe row.
-#[derive(Debug, PartialEq)]
+/// One agent of a person (web room-sidebar/model.ts PresenceRow): one of their agents in Equipe (their chip, their card).
+#[derive(Clone, Debug, PartialEq)]
 pub struct AgentRow {
     pub name: Option<String>,
     /// What picks its mark: its kind or model.
@@ -79,6 +72,10 @@ pub struct AgentRow {
     pub all_rooms: bool,
     /// {tokens, window, limits: {five_hour|seven_day: {p, r}}} or null: the hover card's meters.
     pub context: Value,
+    /// Its plan usage as its runner last reported it (shared/subscriptionUsage.ts UsageEntry: {five_hour, seven_day:
+    /// {pct, resets_at}, at, plan, account: {email, plan, org}}), or null. Only your own agents say it (the room's
+    /// `mine`), so only they show "Uso" in Equipe's card (web agentLive `usage`).
+    pub usage: Value,
 }
 
 fn ctx_percent(c: &Value) -> Option<u8> {
@@ -91,20 +88,66 @@ fn compact_tokens(v: f64) -> String {
     if v >= 1e6 { format!("{}M", (v / 1e5).round() / 10.0) } else { format!("{}k", (v / 1000.0).round()) }
 }
 
+fn projection(week: bool, pct: f64, reset: f64, at: f64, now: f64) -> Option<(f32, String)> {
+    let (length, first, step) = if week { (604800., 86400., 3600.) } else { (18000., 3600., 600.) };
+    let passed = at - (reset - length);
+    if reset <= now || passed < first || passed >= length || (now - at).abs() > 3600. || pct >= 100. {
+        return None;
+    }
+    let fraction = passed / length;
+    let end = pct / fraction;
+    let text = if end > 105. {
+        let out = reset - length + passed * 100. / pct;
+        if out <= now { return None; }
+        let near = (out / step).round() * step;
+        let time = chrono::DateTime::from_timestamp((if near > now { near } else { near + step }) as i64, 0)?.with_timezone(&chrono::Local);
+        let mut when = time.format("%H:%M").to_string();
+        if week { when = format!("{} {when}", weekday(time.format("%u").to_string().parse().ok()?)); }
+        trf("No ritmo atual, acaba em {time}", &[("time", &when)])
+    } else if end >= 95. {
+        tr("No ritmo").to_owned()
+    } else {
+        let by = if fraction < 0.5 { 5. } else { 1. };
+        let left = ((100. - end) / by).round() * by;
+        trf("No ritmo atual, sobra cerca de {left}%", &[("left", &left.to_string())])
+    };
+    Some((fraction as f32, text))
+}
+
 /// The hover card's meters (web contextSections): context, then the plan's limits not yet reset. (label, %, detail)
 pub fn context_sections(c: &Value, now_ms: i64) -> Vec<(&'static str, u8, String)> {
-    let Some(pct) = ctx_percent(c) else { return vec![] };
-    let mut out = vec![(tr("Contexto"), pct, format!("{pct}% · {}/{}", compact_tokens(c["tokens"].as_f64().unwrap_or(0.0)), compact_tokens(c["window"].as_f64().unwrap_or(0.0))))];
+    card_sections(c, &Value::Null, now_ms).into_iter().map(|(l,p,d,_)| (l,p,d)).collect()
+}
+
+type CardMeter = (&'static str, u8, String, Option<(f32, String)>);
+
+fn card_sections(c: &Value, usage: &Value, now_ms: i64) -> Vec<CardMeter> {
+    let now = now_ms as f64 / 1000.;
+    let at = usage["at"].as_f64().map(|ms| ms / 1000.).filter(|at| {
+        !["five_hour", "seven_day"].iter().any(|k| usage[*k]["resets_at"].as_f64().is_some_and(|r| r > 0. && r <= *at))
+    });
+    let mut out = Vec::new();
+    if let Some(pct) = ctx_percent(c) {
+        out.push((tr("Contexto"), pct, format!("{pct}% · {}/{}", compact_tokens(c["tokens"].as_f64().unwrap_or(0.0)), compact_tokens(c["window"].as_f64().unwrap_or(0.0))), None));
+    }
     for key in ["five_hour", "seven_day"] {
         let l = &c["limits"][key];
-        let (Some(p), Some(r)) = (l["p"].as_f64(), l["r"].as_i64()) else { continue };
-        if r * 1000 < now_ms {
-            continue;
-        }
+        let label = if key == "five_hour" { tr("Sessão de 5h") } else { tr("Semana") };
+        let reading = &usage[key];
+        let (p, r, pace) = if let (Some(p), Some(r)) = (reading["pct"].as_f64(), reading["resets_at"].as_f64()) {
+            let p = p.clamp(0., 100.);
+            if r == 0. {
+                out.push((label, p.round() as u8, format!("{}%", p.round()), None));
+                continue;
+            }
+            (p, r as i64, at.and_then(|t| projection(key == "seven_day", p, r, t, now)))
+        } else if let (Some(p), Some(r)) = (l["p"].as_f64(), l["r"].as_i64()) {
+            (p, r, None)
+        } else { continue };
+        if r as f64 <= now { continue; }
         let Some(at) = chrono::DateTime::from_timestamp(r, 0).map(|t| t.with_timezone(&chrono::Local)) else { continue };
         let at = if key == "five_hour" { at.format("%H:%M").to_string() } else { format!("{} {}", weekday(at.format("%u").to_string().parse().unwrap_or(1)), at.format("%H:%M")) };
-        let label = if key == "five_hour" { tr("Sessão de 5h") } else { tr("Semana") };
-        out.push((label, p.round().clamp(0.0, 100.0) as u8, trf("{p}% · reseta {at}", &[("p", &(p.round() as i64).to_string()), ("at", &at)])));
+        out.push((label, p.round().clamp(0.0, 100.0) as u8, trf("{p}% · reseta {at}", &[("p", &(p.round() as i64).to_string()), ("at", &at)]), pace));
     }
     out
 }
@@ -161,6 +204,11 @@ pub fn agent_rows(data: &Value, email: &str, me: &str) -> Vec<AgentRow> {
             let named = personas.iter().find(|p| p["id"] == r["id"]).and_then(|p| s(&p["machine_name"]));
             named.or_else(|| machines.iter().find(|m| m["id"].is_string() && m["id"] == r["machine"]).and_then(|m| s(&m["name"])))
         };
+        // web agentLive: your persona by its id, else by its @name
+        let usage = |r: &Value| {
+            let persona = personas.iter().find(|p| p["id"].is_string() && p["id"] == r["id"]).or_else(|| personas.iter().find(|p| p["name"].is_string() && p["name"] == r["name"]));
+            persona.map_or(Value::Null, |p| p["usage"].clone())
+        };
         if let Some(callable) = data["callable"].as_array() {
             return callable
                 .iter()
@@ -179,6 +227,7 @@ pub fn agent_rows(data: &Value, email: &str, me: &str) -> Vec<AgentRow> {
                         ctx: ctx_percent(&r["context"]),
                         all_rooms: process.is_some_and(|a| a["all_rooms"] == true),
                         context: r["context"].clone(),
+                        usage: usage(r),
                     }
                 })
                 .collect();
@@ -209,6 +258,7 @@ pub fn agent_rows(data: &Value, email: &str, me: &str) -> Vec<AgentRow> {
             ctx: ctx_percent(&a["context"]),
             all_rooms: a["all_rooms"] == true,
             context: a["context"].clone(),
+            usage: Value::Null,
         })
         .collect()
 }
@@ -247,6 +297,7 @@ pub fn mark_state(a: &AgentRow, owner: &str, working: &[(String, Option<String>)
 pub struct TeamRow {
     pub email: String,
     pub you: bool,
+    /// The lead first (`by_activity`): the chip shows it, and "+N" for the rest.
     pub marks: Vec<(AgentRow, MarkState)>,
     /// "+ Conectar agent" under it: your row, with a session. Nothing else goes under a row (no switch: those stay in
     /// the sidebar foot), and nothing under another person's.
@@ -260,7 +311,7 @@ pub fn team_row(email: &str, me: &str, agents: Option<&Value>, working: &[(Strin
         let st = mark_state(&a, email, working);
         (a, st)
     });
-    TeamRow { email: email.into(), you: email == me, marks: marks.collect(), connect: email == me && live }
+    TeamRow { email: email.into(), you: email == me, marks: by_activity(marks.collect()), connect: email == me && live }
 }
 
 /// The product a mark is (the tooltip's second line), from its kind or model.
@@ -286,32 +337,242 @@ fn paint_mark(painter: &egui::Painter, r: Rect, via: &str, p: &Palette) {
     painter.text(r.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(if r.width() > 24.0 { 15.0 } else { 12.0 }), fg);
 }
 
+/// An agent's tile with its status dot (web TeamMarkTile): 20 in a chip, 28 in the card; the dot rings in `ring`
+/// (the surface under it). An agent that is off is faded.
+fn paint_tile(painter: &egui::Painter, r: Rect, via: &str, st: MarkState, ring: Color32, p: &Palette) {
+    paint_mark(painter, r, via, p);
+    if st == MarkState::Off {
+        painter.rect_filled(r, if r.width() > 24.0 { 8.0 } else { 6.0 }, ring.gamma_multiply(0.3));
+    }
+    let c = r.right_bottom() + vec2(1.0, 1.0);
+    painter.circle_filled(c, 6.0, ring);
+    painter.circle_filled(c, 4.0, st.color(p));
+}
+
+/// A row's head in "Agents de …": the 28 tile, the @name over "client · machine", and the status at the right (a dot
+/// and its word: "trabalhando" in amber's dot when it works).
+fn card_head(ui: &mut egui::Ui, w: f32, a: &AgentRow, st: MarkState, ring: Color32, p: &Palette) {
+    let (r, _) = ui.allocate_exact_size(vec2(w, 30.0), Sense::hover());
+    let tile = Rect::from_min_size(r.min, Vec2::splat(28.0));
+    paint_tile(ui.painter(), tile, &a.via, st, ring, p);
+    let status = ui.painter().layout_no_wrap(mark_status(a, st).into(), FontId::proportional(12.0), p.foreground);
+    let sx = r.right() - status.size().x;
+    ui.painter().circle_filled(pos2(sx - 7.0, r.top() + 9.0), 3.0, st.color(p));
+    ui.painter().galley(pos2(sx, r.top() + 9.0 - status.size().y / 2.0), status, p.foreground);
+    let text_w = (sx - 16.0 - (tile.right() + 10.0)).max(20.0);
+    for (i, (text, font, color)) in [(mark_name(a), ds::font(14.0, ds::weight::MEDIUM), p.foreground), (mark_where(a), FontId::proportional(11.0), p.muted_fg)].into_iter().enumerate() {
+        let mut job = egui::text::LayoutJob::simple_singleline(text, font, color);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(if i == 0 { text_w } else { w - 38.0 });
+        let g = ui.painter().layout_job(job);
+        ui.painter().galley(pos2(tile.right() + 10.0, if i == 0 { r.top() } else { r.top() + 17.0 }), g, color);
+    }
+}
+
+/// A "Uso" bar (web AgentUsage): the percent used in brand, on `track`, with the pace tick (how much of the window
+/// had passed: 2 × 6, foreground) when there is one.
+fn usage_bar(painter: &egui::Painter, bar: Rect, m: &UsageMeter, track: Color32, stale: bool, p: &Palette) {
+    let fade = |c: Color32| if stale { c.gamma_multiply(0.6) } else { c };
+    let r = bar.height() / 2.0;
+    painter.rect_filled(bar, r, fade(track));
+    painter.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * m.pct as f32 / 100.0, bar.height())), r, fade(p.brand));
+    if let Some(pace) = &m.pace {
+        let x = bar.left() + bar.width() * (pace.pace as f32 / 100.0).clamp(0.0, 1.0);
+        painter.rect_filled(Rect::from_min_size(pos2(x - 1.0, bar.center().y - 3.0), vec2(2.0, 6.0)), 1.0, fade(p.foreground));
+    }
+}
+
 /// "Seus agents"' head (mock v4): the compact title and "#sala · só muda aqui" (the switches act on this room only).
 pub fn team_agents_head(room_title: &str) -> (&'static str, String) {
     (tr("Seus agents"), trf("#{room} · só muda aqui", &[("room", room_title)]))
 }
 
-/// A mark's card (hover): its title, then (label, value) lines; an unknown model, computer or context is left out.
-pub fn mark_card(a: &AgentRow, st: MarkState, owner: &str, you: bool) -> (String, Vec<(&'static str, String)>) {
-    let agent = a.name.clone().unwrap_or_else(|| kind_label(&a.via).split(' ').next().unwrap_or("agent").to_lowercase());
-    let title = if you { format!("@{agent}") } else { trf("@{agent} da {person}", &[("agent", &agent), ("person", owner.split_whitespace().next().unwrap_or(owner))]) };
-    let status = match st {
-        MarkState::Listening => tr("ouvindo").to_string(),
-        MarkState::Working => tr("trabalhando").to_string(),
-        MarkState::Off if !a.on => tr("desligado nesta sala").to_string(),
-        MarkState::Off => a.seen_at.map_or_else(|| tr("não ouvindo").to_string(), |t| trf("visto há {ago}", &[("ago", &ago(t))])),
+/// A person's agents for their chip and card (web teamMarks.ts byActivity): the most active first (working, then
+/// listening, then off), else in the room's order. The first is the lead: its mark and its dot are the chip's.
+pub fn by_activity(mut marks: Vec<(AgentRow, MarkState)>) -> Vec<(AgentRow, MarkState)> {
+    let rank = |s: MarkState| match s {
+        MarkState::Working => 0,
+        MarkState::Listening => 1,
+        MarkState::Off => 2,
     };
-    let mut lines = vec![(tr("Status"), status)];
-    if let Some(who) = &a.who {
-        lines.push((tr("Modelo"), pretty_model(who).trim_start_matches("Claude ").to_string()));
+    marks.sort_by_key(|(_, st)| rank(*st)); // stable: the room's order within a state
+    marks
+}
+
+/// An agent's name in Equipe's card: "@claude", or its client when its process said no @name.
+pub fn mark_name(a: &AgentRow) -> String {
+    a.name.as_ref().map_or_else(|| kind_label(&a.via).to_string(), |n| format!("@{n}"))
+}
+
+/// The line under its name (web TeamAgentsCard `where`): "Claude Code · MacBook da Ana".
+pub fn mark_where(a: &AgentRow) -> String {
+    std::iter::once(kind_label(&a.via).to_string()).chain(a.machine.clone()).collect::<Vec<_>>().join(" · ")
+}
+
+/// Its status beside it (web teamMarks.ts markStatus): working, listening, off (its switch here) or offline (on, but
+/// not listening). Working is the amber dot and this word: there is no "Fazendo agora" (Pamela, mock "B" v3).
+pub fn mark_status(a: &AgentRow, st: MarkState) -> &'static str {
+    match st {
+        MarkState::Working => tr("trabalhando"),
+        MarkState::Listening => tr("ouvindo"),
+        MarkState::Off if !a.on => tr("desligado"),
+        MarkState::Off => tr("offline"),
     }
-    if let Some(m) = &a.machine {
-        lines.push((tr("Máquina"), m.clone()));
+}
+
+/// "visto agora" / "visto há 3 h" (web profile copy `agentSeen`), from its process's last sign of life.
+fn seen(a: &AgentRow) -> Option<String> {
+    let t = a.seen_at?;
+    let when = ago(t);
+    Some(if when == "agora" { tr("visto agora").to_string() } else { trf("visto há {ago}", &[("ago", &when)]) })
+}
+
+/// The lead's account line (web TeamAgentsCard `plan`, agentLive.ts usageAccount): the plan's email, its plan
+/// (capitalized; Codex's `plan_type` when the account has none) and the model, the ones known.
+pub fn account_line(a: &AgentRow) -> Option<String> {
+    let acc = &a.usage["account"];
+    let plan = s(&acc["plan"]).or_else(|| s(&a.usage["plan"])).map(|p| {
+        let mut c = p.chars();
+        c.next().map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
+    });
+    let model = a.who.as_deref().map(|w| pretty_model(w).trim_start_matches("Claude ").to_string());
+    let parts: Vec<String> = [s(&acc["email"]), plan, model].into_iter().flatten().collect();
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+/// The lead's foot: its machine · visto (web TeamAgentsCard `foot`).
+pub fn foot_line(a: &AgentRow) -> Option<String> {
+    let parts: Vec<String> = [a.machine.clone(), seen(a)].into_iter().flatten().collect();
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+/// A compact row without usage: "Sem uso informado" (only your own agents, which could report it) · visto.
+pub fn fallback_line(a: &AgentRow, mine: bool) -> Option<String> {
+    let parts: Vec<String> = [mine.then(|| tr("Sem uso informado").to_string()), seen(a)].into_iter().flatten().collect();
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+/// The card's head (web teamAgentsOf "Agents de {person}"): the text before and after the person's name, which the
+/// card draws in the foreground between them.
+pub fn agents_of() -> (String, String) {
+    let t = tr("Agents de {person}");
+    let (before, after) = t.split_once("{person}").unwrap_or((t, ""));
+    (before.to_string(), after.to_string())
+}
+
+/// What a plan window's pace says (web planPace.ts PlanPace): `pace` is the share of the window that had passed when
+/// the usage was read (0–100), then `left` percent over at the reset, on pace, or `out` of plan at about that time.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PaceState {
+    Left(i64),
+    On,
+    Out(i64),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlanPace {
+    pub pace: f64,
+    pub state: PaceState,
+}
+
+const HOUR_MS: i64 = 3_600_000;
+/// Usage older than this reads as stale: dimmed, and no projection (planPace.ts USAGE_STALE).
+const USAGE_STALE: i64 = HOUR_MS;
+
+/// web planPace: the pace and projection of one window (`five_hour` or `seven_day`), read at `at` (ms). None = no
+/// projection: the window just started, the reading is old (or ahead), the window reset after it, the reset is
+/// unknown, or the plan is already used up.
+pub fn plan_pace(key: &str, pct: f64, resets_at: i64, at: i64, now: i64) -> Option<PlanPace> {
+    let (length, first, step) = if key == "five_hour" { (5 * HOUR_MS, HOUR_MS, HOUR_MS / 6) } else { (7 * 24 * HOUR_MS, 24 * HOUR_MS, HOUR_MS) };
+    let reset = resets_at * 1000;
+    let passed = at - (reset - length);
+    if resets_at == 0 || reset <= now || passed < first || passed >= length || (now - at).abs() > USAGE_STALE || pct >= 100.0 {
+        return None;
     }
-    if let Some(n) = a.ctx {
-        lines.push((tr("Contexto"), format!("{n}%")));
+    let pace = passed as f64 / length as f64 * 100.0;
+    let end = pct / pace * 100.0;
+    let state = if end > 105.0 {
+        let out = (reset - length) as f64 + passed as f64 * 100.0 / pct;
+        if out <= now as f64 {
+            return None;
+        }
+        let near = ((out / step as f64).round() as i64) * step;
+        PaceState::Out(if near > now { near } else { near + step })
+    } else if end >= 95.0 {
+        PaceState::On
+    } else {
+        let by = if pace < 50.0 { 5.0 } else { 1.0 };
+        PaceState::Left((((100.0 - end) / by).round() * by) as i64)
+    };
+    Some(PlanPace { pace, state })
+}
+
+/// One bar of "Uso" (web agents/model.ts UsageMeter): 5h or Semana, its percent, its reset ("17:00", "sex 17:00")
+/// and its pace.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UsageMeter {
+    pub key: &'static str,
+    pub pct: u8,
+    pub resets: String,
+    pub pace: Option<PlanPace>,
+}
+
+/// web usageMeters: the windows not yet reset, and whether the reading is stale (over an hour old). None = nothing
+/// to show (no usage: another person's agent, or yours before its runner reported).
+pub fn usage_meters(usage: &Value, now: i64) -> Option<(Vec<UsageMeter>, bool)> {
+    let at = usage["at"].as_f64()? as i64;
+    let keys = ["five_hour", "seven_day"];
+    // a window that had already reset at `at` says those numbers are older than they look: no projection for any
+    let old = keys.iter().any(|k| usage[*k]["resets_at"].as_f64().is_some_and(|r| r > 0.0 && (r * 1000.0) as i64 <= at));
+    let meters: Vec<UsageMeter> = keys
+        .iter()
+        .filter_map(|&key| {
+            let w = &usage[key];
+            let pct = w["pct"].as_f64()?.clamp(0.0, 100.0);
+            let resets_at = w["resets_at"].as_f64().filter(|r| *r > 0.0).map_or(0, |r| r as i64);
+            if resets_at != 0 && resets_at * 1000 < now {
+                return None;
+            }
+            let resets = chrono::DateTime::from_timestamp(resets_at, 0).filter(|_| resets_at != 0).map(|t| t.with_timezone(&chrono::Local)).map_or_else(String::new, |t| {
+                if key == "five_hour" { t.format("%H:%M").to_string() } else { format!("{} {}", weekday(t.format("%u").to_string().parse().unwrap_or(1)), t.format("%H:%M")) }
+            });
+            let pace = if old { None } else { plan_pace(key, pct, resets_at, at, now) };
+            Some(UsageMeter { key, pct: pct.round() as u8, resets, pace })
+        })
+        .collect();
+    (!meters.is_empty()).then_some((meters, now - at > USAGE_STALE))
+}
+
+/// web planPace.ts outWhen: "às 16h", "quinta às 15h" (the 5 hours: only the time).
+fn out_when(key: &str, out: i64) -> String {
+    let Some(t) = chrono::DateTime::from_timestamp_millis(out).map(|t| t.with_timezone(&chrono::Local)) else { return String::new() };
+    let (h, m) = (t.format("%H").to_string().parse::<u32>().unwrap_or(0), t.format("%M").to_string().parse::<u32>().unwrap_or(0));
+    let en = crate::i18n::english();
+    let time = if en {
+        let (n, ap) = match h {
+            0 => (12, "AM"),
+            1..12 => (h, "AM"),
+            12 => (12, "PM"),
+            _ => (h - 12, "PM"),
+        };
+        if m > 0 { format!("at {n}:{m:02} {ap}") } else { format!("at {n} {ap}") }
+    } else {
+        format!("{} {h}h{}", if h < 2 { "à" } else { "às" }, if m > 0 { format!("{m:02}") } else { String::new() })
+    };
+    if key == "five_hour" { time } else { format!("{} {time}", crate::smart_inbox::weekday(out, en)) }
+}
+
+/// The projection's sentence under a bar (web AgentUsage paceText).
+pub fn pace_sentence(key: &str, pace: &PlanPace) -> String {
+    match pace.state {
+        PaceState::Left(n) => trf("No ritmo atual, sobra cerca de {left}%", &[("left", &n.to_string())]),
+        PaceState::On => tr("No ritmo").to_string(),
+        PaceState::Out(at) => trf("No ritmo atual, acaba {when}", &[("when", &out_when(key, at))]),
     }
-    (title, lines)
+}
+
+/// A meter's label: "5h" or "Semana".
+pub fn meter_label(key: &str) -> &'static str {
+    if key == "five_hour" { tr("5h") } else { tr("Semana") }
 }
 
 /// The web's Switch (studio/Switch.svelte): 32 × 18, the thumb 14.
@@ -541,7 +802,7 @@ impl App {
         let grid = team_wide() == Some(TeamWide::Grid) && grid_columns(w) >= 2;
         let working = crate::agents::working(room, crate::live_ui::now_ms());
         let mut first = true;
-        let mut tip: Option<(Rect, AgentRow, MarkState, String, bool)> = None;
+        let mut tip: Option<(Rect, Vec<(AgentRow, MarkState)>, String, bool, String)> = None;
         let mut you_row: Option<Rect> = None;
         for (key, title, list) in groups {
             if list.is_empty() {
@@ -574,44 +835,61 @@ impl App {
                     ui.painter().circle_filled(c, 4.5, if key == "online" { p.brand } else { p.subtle_fg });
                 }
                 let mine = target.as_deref() == Some(email.as_str());
-                // the agents' marks at the row's right (20, rounded 6, ringed in the row's colour), each 4 over the one
-                // before it; their dots drawn after them all, so an overlapped mark still shows its state
+                // right to left (Pamela, mock "B" v3): the remove slot, then the agents' chip. The slot keeps its place
+                // on every person's row, so nothing moves under the pointer; its button shows on the row's hover
+                // (the bench's target shows it), never on your own row. An invite keeps its × "Cancelar convite".
                 let mut x = row.right() - 4.0;
-                let n = row_model.marks.len();
-                let mut on_mark = false;
-                if n > 0 {
-                    let x0 = x - 4.0 - (20.0 + (n - 1) as f32 * 16.0);
-                    let rects: Vec<Rect> = (0..n).map(|i| Rect::from_min_size(pos2(x0 + i as f32 * 16.0, row.center().y - 10.0), Vec2::splat(20.0))).collect();
-                    let pointer = ui.ctx().pointer_hover_pos();
-                    let over = rects.iter().rposition(|r| pointer.is_some_and(|q| r.expand(2.0).contains(q)) && ui.rect_contains_pointer(row));
-                    for (i, ((a, _), r)) in row_model.marks.iter().zip(&rects).enumerate() {
-                        let painter = ui.painter();
-                        painter.rect_filled(r.expand(2.0), 8.0, bg);
-                        paint_mark(painter, *r, &a.via, p);
-                        if over == Some(i) {
-                            painter.rect_stroke(r.expand(3.5), 9.0, Stroke::new(1.5, p.foreground), egui::StrokeKind::Inside);
-                        }
-                        self.hits.insert(format!("team_mark_{email}_{i}"), *r);
-                        self.hits.entry("agent_presence".into()).or_insert(*r);
-                    }
-                    for ((_, st), r) in row_model.marks.iter().zip(&rects) {
-                        let c = r.right_bottom() + vec2(1.0, 1.0);
-                        ui.painter().circle_filled(c, 6.0, bg);
-                        ui.painter().circle_filled(c, 4.0, st.color(p));
-                    }
-                    if let Some(i) = over {
-                        let (a, st) = &row_model.marks[i];
-                        let a = AgentRow { name: a.name.clone(), via: a.via.clone(), who: a.who.clone(), repo: a.repo.clone(), machine: a.machine.clone(), on: a.on, listening: a.listening, seen_at: a.seen_at, ctx: a.ctx, all_rooms: a.all_rooms, context: a.context.clone() };
-                        tip = Some((rects[i], a, *st, name_of(email), row_model.you));
-                        on_mark = true;
-                    }
-                    x = x0 - 8.0;
-                }
-                // then, right to left from the marks: × (remove / cancel the invite), reenviar, copiar, then the invite's
-                // badge; the actions wait behind hover, as the web's (the bench's target shows them), and never move the marks
                 let declined = live.is_some_and(|l| l.declined.contains(email));
                 let can_remove = self.live && *email != me && live.is_some_and(|l| l.owner != *email) && !declined;
-                if can_remove && (hot || mine) {
+                if key != "invited" {
+                    let slot = Rect::from_center_size(pos2(x - 12.0, row.center().y), Vec2::splat(24.0));
+                    if can_remove && (hot || mine) {
+                        let xresp = ui.interact(slot, egui::Id::new(("member_rm", email)), Sense::click());
+                        if xresp.hovered() {
+                            ui.painter().rect_filled(slot, radius::SM, theme::mix(p.accent, p.bad, 0.15));
+                        }
+                        icons::paint(ui.painter(), slot.shrink(5.0), Icon::UserMinus, 14.0, if xresp.hovered() { p.bad } else { p.muted_fg });
+                        self.hits.insert(format!("team_remove_{email}"), slot);
+                        if mine {
+                            self.hits.insert("target_remove".into(), slot);
+                        }
+                        let xresp = xresp.on_hover_cursor(egui::CursorIcon::PointingHand).ds_tip(Tip::new(tr("Remover da sala")).side(Side::Bottom, 4.0));
+                        if writes && xresp.clicked() {
+                            self.acts.confirm = Some(crate::actions::Confirm::People { email: email.clone(), deny: false, invited: false });
+                        }
+                    }
+                    x = slot.left() - 4.0;
+                }
+                // the chip (web AgentMarks): the lead agent's mark (20, its status dot) and a muted "+N" when there are
+                // more, bordered then (and on hover); its hover opens "Agents de <Nome> · N" beside it
+                let mut on_mark = false;
+                if let Some((lead, st)) = row_model.marks.first() {
+                    let more = row_model.marks.len() - 1;
+                    let plus = (more > 0).then(|| ui.painter().layout_no_wrap(format!("+{more}"), FontId::proportional(12.0), p.muted_fg));
+                    let cw = 4.0 + 20.0 + plus.as_ref().map_or(4.0, |g| 4.0 + g.size().x + 6.0);
+                    let chip = Rect::from_min_size(pos2(x - cw, row.center().y - 14.0), vec2(cw, 28.0));
+                    let over = ui.rect_contains_pointer(chip);
+                    let held = ui.ctx().data(|d| d.get_temp::<String>(egui::Id::new("team_card_of"))).as_deref() == Some(email.as_str())
+                        && ui.ctx().data(|d| d.get_temp::<Rect>(egui::Id::new("team_card_rect"))).is_some_and(|r| ui.ctx().pointer_hover_pos().is_some_and(|q| r.contains(q)));
+                    if more > 0 || over || held {
+                        ui.painter().rect_stroke(chip, radius::SM, Stroke::new(1.0, if over || held { theme::mix(p.border, p.foreground, 0.25) } else { p.border }), egui::StrokeKind::Inside);
+                    }
+                    let tile = Rect::from_min_size(pos2(chip.left() + 4.0, chip.center().y - 10.0), Vec2::splat(20.0));
+                    paint_tile(ui.painter(), tile, &lead.via, *st, bg, p);
+                    if let Some(g) = plus {
+                        ui.painter().galley(pos2(tile.right() + 4.0, chip.center().y - g.size().y / 2.0), g, p.muted_fg);
+                    }
+                    self.hits.insert(format!("team_chip_{email}"), chip);
+                    self.hits.insert(format!("team_mark_{email}_0"), chip);
+                    self.hits.entry("agent_presence".into()).or_insert(chip);
+                    if over || held {
+                        tip = Some((chip, row_model.marks.clone(), name_of(email), row_model.you, email.clone()));
+                        on_mark = true;
+                    }
+                    x = chip.left() - 8.0;
+                }
+                // an invite: × cancels it, at the row's right
+                if key == "invited" && can_remove && (hot || mine) {
                     let xr = Rect::from_center_size(pos2(x - 12.0, row.center().y), Vec2::splat(24.0));
                     let xresp = ui.interact(xr, egui::Id::new(("member_rm", email)), Sense::click());
                     if xresp.hovered() {
@@ -621,9 +899,8 @@ impl App {
                     if mine {
                         self.hits.insert("target_remove".into(), xr);
                     }
-                    let label = if key == "invited" { tr("Cancelar convite").to_string() } else { trf("Remover {email}", &[("email", email)]) };
-                    if writes && xresp.ds_tooltip(label).clicked() {
-                        self.acts.confirm = Some(crate::actions::Confirm::People { email: email.clone(), deny: false, invited: key == "invited" });
+                    if writes && xresp.ds_tooltip(tr("Cancelar convite")).clicked() {
+                        self.acts.confirm = Some(crate::actions::Confirm::People { email: email.clone(), deny: false, invited: true });
                     }
                     x = xr.left() - 2.0;
                 }
@@ -704,8 +981,9 @@ impl App {
                 }
             }
         }
-        if let Some((r, a, st, owner, you)) = tip {
-            self.mark_tip(ui.ctx(), r, &a, st, &owner, you, p);
+        match tip {
+            Some((chip, marks, person, you, email)) => self.agents_card(ui.ctx(), chip, &marks, &person, you, &email, p),
+            None => ui.ctx().data_mut(|d| d.remove::<String>(egui::Id::new("team_card_of"))),
         }
         match you_row {
             Some(r) if self.picker.team => self.team_agents(ui.ctx(), r, room, id, &agents.unwrap_or(Value::Null), &me, p),
@@ -835,45 +1113,138 @@ impl App {
         resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
     }
 
-    /// A mark's card (the mock's `.tip`, w 268, under the mark, its right edge near the mark's): the mark and
-    /// "@name da Pessoa" over "Claude Code", a rule, then Status, Modelo, Máquina and Contexto.
+    /// "Agents de <Nome> · N" (web TeamAgentsCard, Pamela's mock "B" v3), beside the chip (on its left, w 320): the lead
+    /// (the most active) expanded on a muted block: its head, account · plan · model, "Uso" (5h and Semana with the
+    /// pace tick and the projection), Contexto, machine · visto. The others compact: their head and one line of 5h and
+    /// Semana bars, or "Sem uso informado · visto…". Plan usage only shows for your own agents (only they report it).
+    /// No "Fazendo agora": working is the amber dot and "trabalhando". It stays open while the pointer is on it.
     #[allow(clippy::too_many_arguments)]
-    fn mark_tip(&mut self, ctx: &egui::Context, mark: Rect, a: &AgentRow, st: MarkState, owner: &str, you: bool, p: &Palette) {
-        let (title, lines) = mark_card(a, st, owner, you);
-        let w = 268.0;
-        let pos = pos2((mark.right() + 14.0 - w).max(8.0), mark.bottom() + 10.0);
-        let area = egui::Area::new(egui::Id::new("agent_card")).order(egui::Order::Tooltip).fixed_pos(pos).interactable(false).show(ctx, |ui| {
-            egui::Frame::new()
-                .fill(p.popover)
-                .stroke(Stroke::new(1.0, p.border))
-                .corner_radius(radius::SURFACE)
-                .inner_margin(12.0)
-                .shadow(egui::epaint::Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(31) })
-                .show(ui, |ui| {
-                    ui.set_width(w - 24.0);
-                    let (h, _) = ui.allocate_exact_size(vec2(w - 24.0, 32.0), Sense::hover());
-                    let tile = Rect::from_min_size(pos2(h.left(), h.center().y - 14.0), Vec2::splat(28.0));
-                    paint_mark(ui.painter(), tile, &a.via, p);
-                    let c = tile.right_bottom() + vec2(1.0, 1.0);
-                    ui.painter().circle_filled(c, 6.0, p.popover);
-                    ui.painter().circle_filled(c, 4.0, st.color(p));
-                    ui.painter().text(pos2(tile.right() + 10.0, h.center().y - 8.0), Align2::LEFT_CENTER, &title, ds::font(13.0, ds::weight::SEMIBOLD), p.foreground);
-                    ui.painter().text(pos2(tile.right() + 10.0, h.center().y + 9.0), Align2::LEFT_CENTER, kind_label(&a.via), FontId::proportional(12.0), p.muted_fg);
-                    ui.add_space(10.0);
-                    let (rule, _) = ui.allocate_exact_size(vec2(w - 24.0, 1.0), Sense::hover());
-                    ui.painter().hline(rule.x_range(), rule.center().y, Stroke::new(1.0, p.border));
-                    ui.add_space(6.0);
-                    for (label, value) in &lines {
-                        let (r, _) = ui.allocate_exact_size(vec2(w - 24.0, 20.0), Sense::hover());
-                        ui.painter().text(pos2(r.left(), r.center().y), Align2::LEFT_CENTER, *label, FontId::proportional(12.0), p.muted_fg);
-                        let mut job = egui::text::LayoutJob::simple_singleline(value.clone(), FontId::proportional(12.0), p.foreground);
-                        job.wrap = egui::text::TextWrapping::truncate_at_width(w - 24.0 - 80.0);
+    fn agents_card(&mut self, ctx: &egui::Context, chip: Rect, marks: &[(AgentRow, MarkState)], person: &str, mine: bool, email: &str, p: &Palette) {
+        let w = 320.0;
+        let now = crate::live_ui::now_ms();
+        let inner = w - 16.0;
+        let screen = ctx.content_rect();
+        let area = egui::Area::new(egui::Id::new("team_agents_card"))
+            .order(egui::Order::Tooltip)
+            .pivot(Align2::RIGHT_TOP)
+            .fixed_pos(pos2(chip.left() - 6.0, (chip.top() - 8.0).max(screen.top() + 8.0)))
+            .constrain(true)
+            .interactable(false)
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(p.popover)
+                    .stroke(Stroke::new(1.0, p.border))
+                    .corner_radius(radius::SURFACE)
+                    .inner_margin(8.0)
+                    .shadow(egui::epaint::Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(31) })
+                    .show(ui, |ui| {
+                        ui.set_width(inner);
+                        ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                        // the head: "Agents de " muted, the person in foreground, the count at the right
+                        let (h, _) = ui.allocate_exact_size(vec2(inner, 26.0), Sense::hover());
+                        let (before, after) = agents_of();
+                        let mut job = egui::text::LayoutJob::default();
+                        let f = FontId::proportional(13.0);
+                        job.append(&before, 0.0, egui::TextFormat::simple(f.clone(), p.muted_fg));
+                        job.append(person, 0.0, egui::TextFormat::simple(ds::font(13.0, ds::weight::MEDIUM), p.foreground));
+                        job.append(&after, 0.0, egui::TextFormat::simple(f.clone(), p.muted_fg));
+                        job.wrap = egui::text::TextWrapping::truncate_at_width(inner - 40.0);
                         let g = ui.painter().layout_job(job);
-                        ui.painter().galley(pos2(r.right() - g.size().x, r.center().y - g.size().y / 2.0), g, p.foreground);
-                    }
-                });
+                        ui.painter().galley(pos2(h.left() + 4.0, h.center().y - g.size().y / 2.0 - 2.0), g, p.foreground);
+                        ui.painter().text(pos2(h.right() - 4.0, h.center().y - 2.0), Align2::RIGHT_CENTER, marks.len().to_string(), f, p.muted_fg);
+                        let Some((lead, st)) = marks.first() else { return };
+                        // the lead, expanded, on a muted block
+                        egui::Frame::new().fill(p.muted).corner_radius(radius::MD).inner_margin(10.0).show(ui, |ui| {
+                            let iw = inner - 20.0;
+                            ui.set_width(iw);
+                            ui.spacing_mut().item_spacing = vec2(0.0, 6.0);
+                            card_head(ui, iw, lead, *st, p.muted, p);
+                            let sub = |ui: &mut egui::Ui, text: String| {
+                                let mut job = egui::text::LayoutJob::simple_singleline(text, FontId::proportional(11.0), p.muted_fg);
+                                job.wrap = egui::text::TextWrapping::truncate_at_width(iw - 38.0);
+                                let g = ui.painter().layout_job(job);
+                                let (r, _) = ui.allocate_exact_size(vec2(iw, g.size().y), Sense::hover());
+                                ui.painter().galley(pos2(r.left() + 38.0, r.top()), g, p.muted_fg);
+                            };
+                            if let Some(line) = account_line(lead) {
+                                sub(ui, line);
+                            }
+                            if let Some((meters, stale)) = usage_meters(&lead.usage, now) {
+                                let fade = |c: Color32| if stale { c.gamma_multiply(0.6) } else { c };
+                                let (r, _) = ui.allocate_exact_size(vec2(iw, 14.0), Sense::hover());
+                                ui.painter().text(pos2(r.left() + 38.0, r.center().y), Align2::LEFT_CENTER, tr("Uso"), ds::font(11.0, ds::weight::SEMIBOLD), fade(p.foreground));
+                                for m in &meters {
+                                    let label = if m.resets.is_empty() { meter_label(m.key).to_string() } else { format!("{} · {}", meter_label(m.key), trf("renova {when}", &[("when", &m.resets)])) };
+                                    let (r, _) = ui.allocate_exact_size(vec2(iw, 14.0), Sense::hover());
+                                    ui.painter().text(pos2(r.left() + 38.0, r.center().y), Align2::LEFT_CENTER, label, FontId::proportional(11.0), fade(p.muted_fg));
+                                    ui.painter().text(pos2(r.right(), r.center().y), Align2::RIGHT_CENTER, format!("{}%", m.pct), FontId::proportional(11.0), fade(p.foreground));
+                                    let (bar, _) = ui.allocate_exact_size(vec2(iw, 6.0), Sense::hover());
+                                    usage_bar(ui.painter(), Rect::from_min_max(pos2(bar.left() + 38.0, bar.center().y - 2.0), pos2(bar.right(), bar.center().y + 2.0)), m, p.background, stale, p);
+                                    if let Some(pace) = &m.pace {
+                                        let c = if matches!(pace.state, PaceState::Out(_)) { p.warning } else { p.foreground };
+                                        let (r, _) = ui.allocate_exact_size(vec2(iw, 14.0), Sense::hover());
+                                        ui.painter().text(pos2(r.left() + 38.0, r.center().y), Align2::LEFT_CENTER, pace_sentence(m.key, pace), FontId::proportional(11.0), fade(c));
+                                    }
+                                }
+                            }
+                            if let Some(n) = lead.ctx {
+                                let (r, _) = ui.allocate_exact_size(vec2(iw, 14.0), Sense::hover());
+                                ui.painter().text(pos2(r.left() + 38.0, r.center().y), Align2::LEFT_CENTER, tr("Contexto"), FontId::proportional(11.0), p.muted_fg);
+                                ui.painter().text(pos2(r.right(), r.center().y), Align2::RIGHT_CENTER, format!("{n}%"), FontId::proportional(11.0), p.foreground);
+                                let (bar, _) = ui.allocate_exact_size(vec2(iw, 4.0), Sense::hover());
+                                let bar = Rect::from_min_max(pos2(bar.left() + 38.0, bar.top()), bar.max);
+                                ui.painter().rect_filled(bar, 2.0, p.background);
+                                ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * n as f32 / 100.0, bar.height())), 2.0, p.muted_fg);
+                            }
+                            if let Some(line) = foot_line(lead) {
+                                sub(ui, line);
+                            }
+                        });
+                        // the others, compact
+                        for (a, st) in &marks[1..] {
+                            ui.add_space(4.0);
+                            let (rule, _) = ui.allocate_exact_size(vec2(inner, 1.0), Sense::hover());
+                            ui.painter().hline(rule.x_range(), rule.center().y, Stroke::new(1.0, p.border));
+                            egui::Frame::new().inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
+                                let iw = inner - 20.0;
+                                ui.set_width(iw);
+                                ui.spacing_mut().item_spacing = vec2(0.0, 6.0);
+                                card_head(ui, iw, a, *st, p.popover, p);
+                                if let Some((meters, stale)) = usage_meters(&a.usage, now) {
+                                    let (r, _) = ui.allocate_exact_size(vec2(iw, 14.0), Sense::hover());
+                                    let half = (iw - 38.0 - 16.0) / 2.0;
+                                    for (i, m) in meters.iter().enumerate() {
+                                        let x0 = r.left() + 38.0 + i as f32 * (half + 16.0);
+                                        let fade = |c: Color32| if stale { c.gamma_multiply(0.6) } else { c };
+                                        let lg = ui.painter().layout_no_wrap(meter_label(m.key).into(), FontId::proportional(11.0), fade(p.muted_fg));
+                                        let pg = ui.painter().layout_no_wrap(format!("{}%", m.pct), FontId::proportional(11.0), fade(p.foreground));
+                                        let (lw, pw) = (lg.size().x, pg.size().x);
+                                        ui.painter().galley(pos2(x0, r.center().y - lg.size().y / 2.0), lg, p.muted_fg);
+                                        ui.painter().galley(pos2(x0 + half - pw, r.center().y - pg.size().y / 2.0), pg, p.foreground);
+                                        let bar = Rect::from_min_max(pos2(x0 + lw + 6.0, r.center().y - 2.0), pos2(x0 + half - pw - 6.0, r.center().y + 2.0));
+                                        if bar.width() > 8.0 {
+                                            usage_bar(ui.painter(), bar, m, p.muted, stale, p);
+                                        }
+                                    }
+                                } else if let Some(line) = fallback_line(a, mine) {
+                                    let mut job = egui::text::LayoutJob::simple_singleline(line, FontId::proportional(11.0), p.muted_fg);
+                                    job.wrap = egui::text::TextWrapping::truncate_at_width(iw - 38.0);
+                                    let g = ui.painter().layout_job(job);
+                                    let (r, _) = ui.allocate_exact_size(vec2(iw, g.size().y), Sense::hover());
+                                    ui.painter().galley(pos2(r.left() + 38.0, r.top()), g, p.muted_fg);
+                                }
+                            });
+                        }
+                    });
+            });
+        let rect = area.response.rect;
+        self.hits.insert("agent_card".into(), rect);
+        self.hits.insert("team_agents_card".into(), rect);
+        // keep it open while the pointer crosses to it and stays on it (the web HoverCard's)
+        ctx.data_mut(|d| {
+            d.insert_temp(egui::Id::new("team_card_of"), email.to_string());
+            d.insert_temp(egui::Id::new("team_card_rect"), Rect::from_min_max(rect.min, pos2(chip.right(), rect.max.y.max(chip.bottom()))));
         });
-        self.hits.insert("agent_card".into(), area.response.rect);
     }
 
     /// The web's hover card on one of your agents' rows in "Seus agents" (agents.rs `picker_body` with `team`, #227;
@@ -898,7 +1269,7 @@ impl App {
             Some(repo) => format!("{repo} · {status}"),
             None => status,
         };
-        let sections = context_sections(&a.context, crate::live_ui::now_ms());
+        let sections = card_sections(&a.context, &a.usage, crate::live_ui::now_ms());
         let w = 256.0;
         let pos = pos2((row.left() - 8.0 - w).max(8.0), row.top());
         let area = egui::Area::new(egui::Id::new("agent_card")).order(egui::Order::Tooltip).fixed_pos(pos).interactable(false).show(ctx, |ui| {
@@ -907,7 +1278,7 @@ impl App {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 ui.label(egui::RichText::new(format!("{model} · {person}")).font(ds::body(ds::weight::SEMIBOLD)).color(p.foreground));
                 ui.label(egui::RichText::new(line).font(ds::meta()).color(p.muted_fg));
-                for (label, pct, detail) in &sections {
+                for (label, pct, detail, pace) in &sections {
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new(*label).font(ds::body(ds::weight::SEMIBOLD)).color(p.foreground));
@@ -916,182 +1287,13 @@ impl App {
                     ui.add_space(2.0);
                     let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 6.0), Sense::hover());
                     meter(ui.painter(), bar, *pct, p);
+                    if let Some((fraction, text)) = pace {
+                        ui.painter().vline(bar.left() + bar.width() * *fraction, bar.y_range(), Stroke::new(2.0, p.foreground));
+                        ui.label(egui::RichText::new(text.as_str()).font(ds::meta()).color(p.muted_fg));
+                    }
                 }
             });
         });
         self.hits.insert("agent_card".into(), area.response.rect);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn team_wide_options_and_grid_columns() {
-        assert_eq!(team_wide_of(None), None);
-        assert_eq!(team_wide_of(Some("a")), Some(TeamWide::Snap));
-        assert_eq!(team_wide_of(Some("b")), Some(TeamWide::Grid));
-        assert_eq!(team_wide_of(Some("c")), None);
-        // a 330 column is the list; 760 (less the pane's margins) takes three cards
-        assert_eq!(grid_columns(314.0), 1);
-        assert_eq!(grid_columns(416.0), 2);
-        assert_eq!(grid_columns(744.0), 3);
-    }
-
-    #[test]
-    fn equipe_lists_you_first() {
-        let l = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(you_first(l(&["bia@x", "ana@x", "carla@x"]), "ana@x"), l(&["ana@x", "bia@x", "carla@x"]));
-        assert_eq!(you_first(l(&["bia@x", "carla@x"]), "ana@x"), l(&["bia@x", "carla@x"]));
-    }
-
-    /// The room's agents for the Equipe tests: Ana (you) has @claude listening on her MacBook and @codex off here; Bia
-    /// a listening Claude; Caio a Claude and a Codex, both listening.
-    fn team_data() -> Value {
-        json!({
-            "mine": [{"id": "p1", "name": "claude", "kind": "claude", "machine": "m1", "machine_name": "MacBook da Ana"},
-                     {"id": "p2", "name": "codex", "kind": "codex", "machine": "m1", "machine_name": "MacBook da Ana"}],
-            "machines": [{"id": "m1", "name": "MacBook da Ana", "kind": "herdr", "online": true}],
-            "agents": [
-                {"id": "a1", "email": "ana@x.test", "who": "claude-opus-5-5", "repo": "chat", "listening": true, "seen_at": 9, "context": null},
-                {"email": "bia@x.test", "who": "claude-opus-5-5", "repo": "site", "listening": true, "seen_at": 9, "name": "claude", "context": {"tokens": 36000, "window": 200000}},
-                {"email": "caio@x.test", "who": "claude-sonnet-5-0", "repo": "checkout", "listening": true, "seen_at": 9, "name": "claude", "context": null},
-                {"email": "caio@x.test", "who": "codex", "repo": "checkout", "listening": true, "seen_at": 9, "name": "codex", "context": null}
-            ],
-            "callable": [
-                {"id": "p1", "name": "claude", "email": "ana@x.test", "kind": "claude", "machine": "m1", "process": "a1", "on": true, "listening": true, "context": null},
-                {"id": "p2", "name": "codex", "email": "ana@x.test", "kind": "codex", "machine": "m1", "process": null, "on": false, "listening": false, "context": null}
-            ]
-        })
-    }
-
-    fn states(r: &TeamRow) -> Vec<(Option<&str>, MarkState)> {
-        r.marks.iter().map(|(a, st)| (a.name.as_deref(), *st)).collect()
-    }
-
-    /// Equipe v3: each row's marks and their dots (green listening, amber working, gray off); "+ Conectar agent" only
-    /// under your row, and only with a session.
-    #[test]
-    fn team_rows_have_marks_with_status_dots() {
-        let v = team_data();
-        let working = vec![("caio@x.test".to_string(), Some("claude".to_string()))];
-        let ana = team_row("ana@x.test", "ana@x.test", Some(&v), &working, true);
-        assert!(ana.you && ana.connect);
-        // yours: every @name of yours here, the one switched off as a gray mark (its switch is the sidebar foot's)
-        assert_eq!(states(&ana), [(Some("claude"), MarkState::Listening), (Some("codex"), MarkState::Off)]);
-        assert_eq!(ana.marks[0].0.machine.as_deref(), Some("MacBook da Ana"));
-        assert!(!team_row("ana@x.test", "ana@x.test", Some(&v), &working, false).connect, "no session: nothing to connect with");
-        let bia = team_row("bia@x.test", "ana@x.test", Some(&v), &working, true);
-        assert!(!bia.you && !bia.connect, "nothing under another person's row");
-        assert_eq!(states(&bia), [(Some("claude"), MarkState::Listening)]);
-        // Caio's Claude has a `doing` ack: amber; his Codex still listens: green
-        let caio = team_row("caio@x.test", "ana@x.test", Some(&v), &working, true);
-        assert_eq!(states(&caio), [(Some("claude"), MarkState::Working), (Some("codex"), MarkState::Listening)]);
-        // an ack that names no agent makes every listening mark of that person amber, never an off one
-        let anyone = vec![("ana@x.test".to_string(), None)];
-        assert_eq!(states(&team_row("ana@x.test", "ana@x.test", Some(&v), &anyone, true)), [(Some("claude"), MarkState::Working), (Some("codex"), MarkState::Off)]);
-        // no agents read yet, or a person with none: no marks
-        assert!(team_row("bia@x.test", "ana@x.test", None, &working, true).marks.is_empty());
-        assert!(team_row("duda@x.test", "ana@x.test", Some(&v), &working, true).marks.is_empty());
-        let p = theme::LIGHT;
-        assert_eq!([MarkState::Listening, MarkState::Working, MarkState::Off].map(|s| s.color(&p)), [p.brand, p.warning, p.muted_fg]);
-    }
-
-    /// The mark's hover card: "@claude da Bia" (yours: "@claude"), then Status, Modelo, Máquina (when known), Contexto.
-    #[test]
-    fn mark_card_says_status_model_machine_and_context() {
-        let v = team_data();
-        let bia = team_row("bia@x.test", "ana@x.test", Some(&v), &[], true);
-        let (a, st) = &bia.marks[0];
-        let (title, lines) = mark_card(a, *st, "Bia Souza", false);
-        assert_eq!(title, trf("@{agent} da {person}", &[("agent", "claude"), ("person", "Bia")]));
-        assert_eq!(lines, [(tr("Status"), tr("ouvindo").to_string()), (tr("Modelo"), "Opus 5.5".into()), (tr("Contexto"), "18%".into())]);
-        assert_eq!(kind_label(&a.via), "Claude Code");
-        let ana = team_row("ana@x.test", "ana@x.test", Some(&v), &[], true);
-        let (title, lines) = mark_card(&ana.marks[1].0, ana.marks[1].1, "Ana Teste", true);
-        assert_eq!(title, "@codex");
-        assert_eq!(lines, [(tr("Status"), tr("desligado nesta sala").to_string()), (tr("Máquina"), "MacBook da Ana".into())]);
-        assert_eq!(kind_label(&ana.marks[1].0.via), "Codex");
-    }
-
-    /// The tab has no switch and no list of your agents (decocms/chat-desktop: Pamela's v3): the per-room on/off stays
-    /// in the sidebar foot. Before, Equipe drew agents.rs `picker_body` (switches, "Outras formas de conectar" and its
-    /// tiles) under your name.
-    #[test]
-    fn equipe_has_no_switch() {
-        let src = include_str!("people.rs").replace("\r\n", "\n"); // a Windows checkout has CRLF
-        let from = src.find("    fn team_list(").expect("team_list");
-        let to = from + src[from..].find("\n    }\n").expect("its end");
-        let body = &src[from..to];
-        for gone in [concat!("picker", "_body"), concat!("switch", "("), concat!("Outras formas", " de conectar"), concat!("self.agent", "_row(")] {
-            assert!(!body.contains(gone), "Equipe draws {gone}");
-        }
-        assert!(body.contains(concat!("add_agent", "_row(")) && body.contains(concat!("open", "_wizard()")), "+ Conectar agent opens the dialog");
-        // a click on your row opens "Seus agents", whose list is the sidebar foot's own (one code path for the switches)
-        assert!(body.contains(concat!("self.picker.team", " = !self.picker.team")) && body.contains(concat!("self.team", "_agents(")));
-        let from = src.find("    fn team_agents(").expect("team_agents");
-        let to = from + src[from..].find("\n    }\n").expect("its end");
-        assert!(src[from..to].contains(concat!("self.picker", "_body(ui, v, id, me, true, p)")), "the popover reuses picker_body");
-    }
-
-    /// "Seus agents" (mock v4): a compact title, not "Seus agents nesta sala", and the room it acts on.
-    #[test]
-    fn your_agents_popover_head() {
-        let (title, sub) = team_agents_head("produto");
-        assert_eq!(title, tr("Seus agents"));
-        assert_ne!(title, tr("Seus agents nesta sala"));
-        assert_eq!(sub, trf("#{room} · só muda aqui", &[("room", "produto")]));
-    }
-
-    #[test]
-    fn access_card_notice_is_red_only_for_an_error() {
-        let p = &theme::LIGHT;
-        let ok = ("dm", None);
-        let failed = ("invite", Some("403 not allowed".to_string()));
-        assert_eq!(notice_tone(Some(&ok)), Tone::Ok);
-        assert_eq!(tone_color(notice_tone(Some(&ok)), p), p.muted_fg, "a confirmation is neutral");
-        assert_eq!(notice_tone(Some(&failed)), Tone::Bad);
-        assert_eq!(tone_color(notice_tone(Some(&failed)), p), p.bad, "a refusal stays red");
-        assert_eq!(notice_tone(None), Tone::Bad, "a line with no write behind it is not taken for a success");
-        assert_ne!(p.muted_fg, p.bad);
-    }
-
-    #[test]
-    fn rows_as_the_web() {
-        let data = json!({
-            "agents": [
-                {"id": "a1", "email": "bia@x.test", "who": "claude-opus-4-5", "repo": "chat", "listening": false, "all_rooms": false, "seen_at": 1, "context": null},
-                {"id": "a2", "email": "bia@x.test", "who": "claude-opus-4-5", "repo": "chat", "listening": true, "all_rooms": false, "seen_at": 2, "context": {"tokens": 50000, "window": 200000}},
-                {"id": "a3", "email": "bia@x.test", "who": "claude-opus-4-5", "repo": "site", "listening": false, "all_rooms": false, "seen_at": 3, "context": null},
-                {"id": "a4", "email": "ana@x.test", "who": "codex", "repo": null, "listening": true, "all_rooms": false, "seen_at": 4, "context": null}
-            ],
-            "callable": [{"id": "p1", "name": "claude", "email": "ana@x.test", "kind": "claude", "process": "a4", "on": true, "listening": true, "context": null}]
-        });
-        // bia: the listening one first; the same model+repo not listening is dropped, another repo stays
-        let bia = agent_rows(&data, "bia@x.test", "ana@x.test");
-        assert_eq!(bia.len(), 2);
-        assert!(bia[0].listening && bia[0].ctx == Some(25));
-        assert_eq!((bia[1].seen_at, bia[1].repo.as_deref()), (Some(3), Some("site")));
-        // you: the callable list, its process's model
-        let ana = agent_rows(&data, "ana@x.test", "ana@x.test");
-        assert_eq!(ana.len(), 1);
-        assert_eq!((ana[0].name.as_deref(), ana[0].who.as_deref()), (Some("claude"), Some("codex")));
-        // your own usage (Equipe's rows of yours, agents.rs picker_body): the callable row's context
-        let mut data = data;
-        data["callable"][0]["context"] = json!({"tokens": 194000, "window": 1000000});
-        assert_eq!(agent_rows(&data, "ana@x.test", "ana@x.test")[0].ctx, Some(19));
-    }
-
-    #[test]
-    fn hover_card_meters_and_invite() {
-        let now = 1_000_000_000_000i64;
-        let c = json!({"tokens": 90000, "window": 1_500_000, "limits": {"five_hour": {"p": 41.6, "r": now / 1000 + 60}, "seven_day": {"p": 5, "r": now / 1000 - 60}}});
-        let s = context_sections(&c, now);
-        assert_eq!(s.len(), 2, "a reset limit is left out");
-        assert_eq!((s[0].1, s[0].2.as_str()), (6, "6% · 90k/1.5M"));
-        assert_eq!(s[1].1, 42);
-        assert!(context_sections(&Value::Null, now).is_empty());
-        let m = invite_message("Sala", "abc", "davi@x.test", "https://o.test");
-        assert!(m.contains("https://o.test/b/abc") && m.contains("davi@x.test") && m.contains("Read https://o.test/llms.txt"));
     }
 }

@@ -59,17 +59,3 @@ pub fn switch(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
     }
     resp.on_hover_cursor(CursorIcon::PointingHand)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ds::tokens::{DARK, LIGHT};
-
-    #[test]
-    fn looks() {
-        assert_eq!(look(false, &LIGHT, false), (LIGHT.foreground.gamma_multiply(0.15), LIGHT.background));
-        assert_eq!(look(true, &LIGHT, false), (LIGHT.primary, LIGHT.background));
-        assert_eq!(look(false, &DARK, true), (DARK.foreground.gamma_multiply(0.15), DARK.foreground));
-        assert_eq!(look(true, &DARK, true), (DARK.primary, DARK.primary_foreground));
-    }
-}

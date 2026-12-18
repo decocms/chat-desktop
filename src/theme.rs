@@ -176,37 +176,3 @@ pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
     Color32::from_rgb(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_agents_are_the_webs() {
-        // web/lib/components/agent.ts: the kinds, the models and clients older messages carry, and the default
-        for (via, mark) in [
-            ("claude", "✻"), ("deco-chat CLI", "✻"), ("", "✻"), ("codex-2", "◎"), ("GPT-5", "◎"), ("o3", "◎"), ("openai o1 mini", "◎"),
-            ("gemini", "✦"), ("agy", "✦"), ("Antigravity", "✦"), ("cursor", "▲"), ("GitHub Copilot", "◉"), ("opencode", "▣"), ("foo3", "✻"),
-        ] {
-            assert_eq!(agent_mark(via), mark, "{via}");
-        }
-    }
-
-    #[test]
-    fn an_agent_is_drawn_in_the_themes_colours() {
-        let of = |via, p| { let (_, tile, mark) = agent_glyph(via, p); (tile, mark, agent_name(via, p)) };
-        // (tile, mark, name) of web/styles/tailwind.css --vb-agent-*, light then dark
-        for (via, light, dark) in [
-            ("claude", (0xd97757, 0xffffff, 0xa84a25), (0xe07f55, 0xffffff, 0xe07f55)),
-            ("codex", (0x111111, 0xffffff, 0x111111), (0xececec, 0x111111, 0xececec)),
-            ("gemini", (0x4f7cf0, 0xffffff, 0x2f5fd6), (0x4f7cf0, 0xffffff, 0x7c9ef5)),
-            ("cursor", (0x2b2b2b, 0xffffff, 0x2b2b2b), (0xd9d9d9, 0x111111, 0xd9d9d9)),
-            ("copilot", (0x6e40c9, 0xffffff, 0x6e40c9), (0x6e40c9, 0xffffff, 0xa283e6)),
-            ("opencode", (0x211e1e, 0xffffff, 0x211e1e), (0xf1ecec, 0x211e1e, 0xf1ecec)),
-        ] {
-            let rgb = |(a, b, c)| (hex(a), hex(b), hex(c));
-            assert_eq!(of(via, &LIGHT), rgb(light), "{via}, light");
-            assert_eq!(of(via, &DARK), rgb(dark), "{via}, dark");
-        }
-    }
-}

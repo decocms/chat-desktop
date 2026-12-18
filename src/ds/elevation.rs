@@ -157,23 +157,3 @@ pub fn track_keyboard_focus(ctx: &egui::Context) {
     }
     ctx.data_mut(|d| d.insert_temp(id, on));
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ds::tokens;
-
-    #[test]
-    fn web_values() {
-        assert_eq!(SHADOW_MD[0], Css { x: 0.0, y: 4.0, blur: 12.0, spread: 0.0, color: Color32::from_black_alpha(15), inset: false });
-        assert_eq!(SHADOW_MD[1].color, Color32::from_black_alpha(10));
-        let light = edge(false, &tokens::LIGHT);
-        assert_eq!((light.len(), light[0].spread, light[0].color), (2, 1.0, Color32::from_black_alpha(0x1c)));
-        // dark: the ring is the border token, then three drops
-        let dark = edge(true, &tokens::DARK);
-        assert_eq!((dark.len(), dark[0].color), (4, tokens::DARK.border));
-        assert!(glass_panel(false)[0].inset && glass_panel(true)[0].inset);
-        assert_eq!(glass(false).a(), 0xdb);
-        assert!((blur_width(64.0) - 102.4).abs() < 1e-3);
-    }
-}

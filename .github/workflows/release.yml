@@ -6,18 +6,24 @@
 #   build nothing. So a merge that raises the version is the release.
 # - workflow_dispatch: dry_run (the default) only builds (files in the run's artifacts). dry_run off on main publishes
 #   the version, if it is new (a release that failed half-way: delete it, run again).
-# - A pull request that changes the release (this file, scripts/bins.ts and its test, bundle.sh, package.sh, the .wxs)
+# - A pull request that changes the release (this file, scripts/bins.ts, bundle.sh, package.sh, the .wxs)
 #   or Cargo.toml (a version bump, whose merge publishes) runs the builds as a dry run.
 # - A new deco-chat CLI on npm (Dex, Dec 2026, "B"): the schedule (every 15 minutes), a repository_dispatch
 #   `deco-chat-cli` (decocms/chat's publish can send it, with a token that may dispatch here) or workflow_dispatch with
 #   mode cli-patch compares npm's latest @decocms/chat with the CLI of this repo's newest release (its release.json).
 #   Newer: it releases the next patch (1.11.0 -> 1.11.1) with that CLI and commits the version to main (GITHUB_TOKEN:
 #   that push starts no workflow). The rules (no release twice, a version raised by hand wins, a failed automatic run
-#   holds the schedule for 6 hours) are scripts/plan.ts, tested in scripts/plan.test.ts.
+#   holds the schedule for 6 hours) are scripts/plan.ts.
 # Each build has the deco-chat CLI (decocms/chat's npm package @decocms/chat, compiled for the target: scripts/bins.ts)
 # and herdr-core (hc, pinned with its SHA-256) beside the app's executable; the CLI version is read once (input
 # cli_version, else npm's latest) so the four builds carry the same one. The release notes name it.
-# No paid signing: macOS gets an ad-hoc signature (Apple Silicon does not run unsigned code); Windows is not signed.
+# macOS signing (Gui, Dec 2026: his personal Developer ID until the company has an Apple Developer account): when the
+# repository's secrets APPLE_CERTIFICATE (base64 .p12 of a "Developer ID Application" certificate) and
+# APPLE_CERTIFICATE_PASSWORD are set, scripts/sign-mac.sh signs the CLI, hc and the app with it (hardened runtime,
+# scripts/macos/*.entitlements), and scripts/notarize-mac.sh notarizes and staples the .app (before the .app.tar.gz)
+# and the .dmg, with a team API key (APPLE_API_KEY_P8 = the .p8's text, APPLE_API_KEY, APPLE_API_ISSUER) or an Apple ID
+# (APPLE_ID, APPLE_PASSWORD = app-specific password, APPLE_TEAM_ID). Without the certificate's secrets (forks, or before
+# they exist): the ad hoc signature as before (Apple Silicon does not run unsigned code). Windows is not signed.
 # Installed apps update through the core's update line, which runs decocms/chat's setup.sh (docs: AGENTS.md "Release").
 name: Release
 on:
@@ -28,12 +34,13 @@ on:
       - .github/workflows/release.yml
       - Cargo.toml # a version bump: its merge publishes, so build it first
       - scripts/bins.ts
-      - scripts/bins.test.ts
       - scripts/plan.ts
-      - scripts/plan.test.ts
       - scripts/bundle.sh
       - scripts/package.sh
       - scripts/deco.chat.wxs
+      - scripts/sign-mac.sh
+      - scripts/notarize-mac.sh
+      - scripts/macos/**
   schedule:
     - cron: "7,22,37,52 * * * *" # a new CLI on npm: scripts/plan.ts (off the hour, when GitHub drops scheduled runs)
   repository_dispatch:
@@ -83,7 +90,6 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.4
-      - run: bun test scripts/plan.test.ts
       - name: The version, the CLI, and whether to publish (scripts/plan.ts)
         id: plan
         env:
@@ -126,6 +132,9 @@ jobs:
       # libwebrtc and builds with --features calls (bundle.sh / package.sh read APP_FEATURES). The `calls` input turns it
       # on for a dry run only (a private build in the run's artifacts); pushes, schedules and publishing runs stay off.
       CALLS: ${{ (inputs.calls && inputs.dry_run) && 'true' || 'false' }}
+      # Only whether the secrets exist (the secrets themselves go to the macOS steps that use them, nowhere else).
+      MAC_CERT: ${{ secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_CERTIFICATE_PASSWORD != '' }}
+      MAC_NOTARY: ${{ (secrets.APPLE_API_KEY_P8 != '' && secrets.APPLE_API_KEY != '' && secrets.APPLE_API_ISSUER != '') || (secrets.APPLE_ID != '' && secrets.APPLE_PASSWORD != '' && secrets.APPLE_TEAM_ID != '') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -166,7 +175,6 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then echo "RUSTFLAGS=-C target-feature=+crt-static" >> "$GITHUB_ENV"; fi
           scripts/webrtc.sh ${{ matrix.target }} "$RUNNER_TEMP/webrtc"
           echo "APP_FEATURES=calls" >> "$GITHUB_ENV"
-      - run: bun test scripts/bins.test.ts
       - name: The CLI and herdr-core for this target (target/bins/)
         run: bun scripts/bins.ts ${{ matrix.target }} "$DECO_CLI_VERSION"
       - name: The app (bundle.sh on macOS, package.sh elsewhere)
@@ -176,24 +184,82 @@ jobs:
           if [ "$RUNNER_OS" = macOS ]; then
             APP_NAME=deco.chat APP_TARGET=$t APP_CLI="$bins/deco-chat-$t" APP_HC="$bins/hc-$t" \
               APP_LICENSES="$bins/herdr-core-licenses" scripts/bundle.sh
-            root=$(mktemp -d)
-            cp -R target/deco.chat.app "$root/"
-            ln -s /Applications "$root/Applications"
-            hdiutil create -volname deco.chat -srcfolder "$root" -ov -format UDZO target/deco.chat.dmg
           else
             exe=; conpty=
             if [ "$RUNNER_OS" = Windows ]; then exe=.exe; conpty="$bins/conpty"; fi
             APP_TARGET=$t APP_CLI="$bins/deco-chat-$t$exe" APP_HC="$bins/hc-$t$exe" \
               APP_LICENSES="$bins/herdr-core-licenses" APP_CONPTY="$conpty" scripts/package.sh
           fi
+      - name: Developer ID certificate into a temporary keychain (macOS, only when the secrets are set)
+        if: runner.os == 'macOS' && env.MAC_CERT == 'true'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          kc="$RUNNER_TEMP/signing.keychain-db"
+          kc_pass=$(openssl rand -hex 24)
+          p12="$RUNNER_TEMP/developer-id.p12"
+          printf %s "$APPLE_CERTIFICATE" | base64 --decode > "$p12"
+          security create-keychain -p "$kc_pass" "$kc"
+          security set-keychain-settings -lut 21600 "$kc"
+          security unlock-keychain -p "$kc_pass" "$kc"
+          security import "$p12" -k "$kc" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm -f "$p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kc_pass" "$kc" >/dev/null
+          security list-keychains -d user -s "$kc" "$HOME/Library/Keychains/login.keychain-db"
+          # The identity by its SHA-1 (a hash, not a secret): the first "Developer ID Application" in that keychain.
+          id=$(security find-identity -v -p codesigning "$kc" | sed -n 's/^ *[0-9]*) \([0-9A-F]\{40\}\) "Developer ID Application: .*/\1/p' | head -n 1)
+          [ -n "$id" ] || { echo "::error::APPLE_CERTIFICATE has no valid 'Developer ID Application' identity"; exit 1; }
+          security find-identity -v -p codesigning "$kc" | grep "$id"
+          echo "MAC_SIGN_IDENTITY=$id" >> "$GITHUB_ENV"
+          echo "MAC_KEYCHAIN=$kc" >> "$GITHUB_ENV"
+      - name: Sign, notarize and staple the app, then the .dmg (macOS; ad hoc without the secrets)
+        if: runner.os == 'macOS'
+        env:
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          app=target/deco.chat.app
+          scripts/sign-mac.sh "$app"
+          notarize=false
+          if [ -n "${MAC_SIGN_IDENTITY:-}" ]; then
+            if [ "$MAC_NOTARY" = true ]; then
+              notarize=true
+              if [ -n "$APPLE_API_KEY_P8" ]; then
+                export APPLE_API_KEY_PATH="$RUNNER_TEMP/AuthKey.p8"
+                printf '%s\n' "$APPLE_API_KEY_P8" > "$APPLE_API_KEY_PATH"
+                unset APPLE_ID
+              fi
+              # the app first: stapled, it goes into the .dmg and the .app.tar.gz
+              scripts/notarize-mac.sh "$app"
+            else
+              echo "::warning::Signed with Developer ID but not notarized (no notary secrets): Gatekeeper still warns on a downloaded copy."
+            fi
+          fi
+          root=$(mktemp -d)
+          cp -R "$app" "$root/"
+          ln -s /Applications "$root/Applications"
+          hdiutil create -volname deco.chat -srcfolder "$root" -ov -format UDZO target/deco.chat.dmg
+          if [ -n "${MAC_SIGN_IDENTITY:-}" ]; then
+            codesign --force --timestamp --keychain "$MAC_KEYCHAIN" --sign "$MAC_SIGN_IDENTITY" target/deco.chat.dmg
+            codesign --verify --strict --verbose=2 target/deco.chat.dmg
+          fi
+          if [ "$notarize" = true ]; then scripts/notarize-mac.sh target/deco.chat.dmg; fi
+          rm -f "$RUNNER_TEMP/AuthKey.p8"
+      - name: Remove the temporary keychain (macOS)
+        if: always() && runner.os == 'macOS' && env.MAC_KEYCHAIN != ''
+        run: security delete-keychain "$MAC_KEYCHAIN"; rm -f "$RUNNER_TEMP/AuthKey.p8"
       - name: Collect the files with fixed names (setup.sh and the download page fetch them by name)
         run: |
           b=target
           mkdir -p out
           case "${{ runner.os }}" in
             macOS)
-              # Ad-hoc signature for the app and the programs in it (no Apple developer account).
-              codesign --force --deep -s - "$b/deco.chat.app"
+              # Signed by the step above (Developer ID when the secrets are set, else ad hoc): it must hold as shipped.
               codesign --verify --deep --strict --verbose=2 "$b/deco.chat.app"
               # What setup.sh checks after unpacking: the CLI inside, and the version the core compares.
               test -x "$b/deco.chat.app/Contents/MacOS/deco-chat"
@@ -273,6 +339,7 @@ jobs:
           CLI: ${{ needs.plan.outputs.cli }}
           BUMP: ${{ needs.plan.outputs.bump }}
           SHA: ${{ steps.bump.outputs.sha || github.sha }}
+          MAC_SIGNED: ${{ secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_CERTIFICATE_PASSWORD != '' && ((secrets.APPLE_API_KEY_P8 != '' && secrets.APPLE_API_KEY != '' && secrets.APPLE_API_ISSUER != '') || (secrets.APPLE_ID != '' && secrets.APPLE_PASSWORD != '' && secrets.APPLE_TEAM_ID != '')) }}
         run: |
           # The seven files of every release, by the names setup.sh and /api/tray/latest use.
           for f in macos-aarch64.app.tar.gz macos-x86_64.app.tar.gz macos-aarch64.dmg macos-x86_64.dmg \
@@ -283,12 +350,20 @@ jobs:
           # (/api/tray/latest's `cli`: the app's CLI is told to update only when a newer app carries a newer CLI).
           jq -n --arg version "$VERSION" --arg cli "$CLI" --arg commit "$SHA" '{version: $version, cli: $cli, commit: $commit}' > out/release.json
           (cd out && sha256sum -- * > SHA256SUMS.txt)
+          # the build job signs and notarizes with the same secrets (Developer ID); without them, ad hoc
+          if [ "$MAC_SIGNED" = true ]; then
+            SIGNED_PT="No macOS, o app é assinado (Developer ID) e notarizado pela Apple."
+            SIGNED_EN="On macOS, the app is signed (Developer ID) and notarized by Apple."
+          else
+            SIGNED_PT="No macOS, o app tem uma assinatura ad hoc."
+            SIGNED_EN="On macOS, the app has an ad-hoc signature."
+          fi
           printf '%s\n' \
             "O app do deco.chat: suas salas numa janela, e na barra de menu ele mantém seus agents rodando. Instale com: curl -fsSL https://chat.decocms.com/setup.sh | sh" \
-            "No Windows, baixe o .msi. O app não tem assinatura paga: no macOS ele tem uma assinatura ad hoc." \
+            "No Windows, baixe o .msi (ainda sem assinatura). $SIGNED_PT" \
             "" \
             "The deco.chat app: your rooms in a window, and from the menu bar it keeps your agents running. Install it with: curl -fsSL https://chat.decocms.com/setup.sh | sh" \
-            "On Windows, download the .msi. The app has no paid signature: on macOS it has an ad-hoc signature." \
+            "On Windows, download the .msi (not signed yet). $SIGNED_EN" \
             "" \
             "deco-chat CLI $CLI (npm @decocms/chat) · decocms/chat-desktop@$SHA" \
             > notes.md

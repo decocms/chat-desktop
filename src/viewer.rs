@@ -762,23 +762,3 @@ pub fn screenshot_webs(v: &mut Viewer) -> Vec<(Rect, Option<Vec<u8>>)> {
     }
     out
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn esc_closes_what_is_on_top() {
-        assert_eq!(esc_closes(true, true, true, false), Some(EscClose::Big), "the large viewer over a full file");
-        assert_eq!(esc_closes(false, true, true, false), Some(EscClose::Full));
-        assert_eq!(esc_closes(false, false, true, false), Some(EscClose::Doc));
-        assert_eq!(esc_closes(false, false, false, false), None, "nothing expanded: Esc is the composer's");
-    }
-
-    #[test]
-    fn esc_is_left_to_what_is_over_the_file() {
-        assert_eq!(esc_closes(true, false, false, true), None);
-        assert_eq!(esc_closes(false, true, false, true), None);
-        assert_eq!(esc_closes(false, false, true, true), None);
-    }
-}

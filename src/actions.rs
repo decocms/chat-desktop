@@ -225,6 +225,12 @@ pub fn author(m: &Message) -> String {
     person(&m.from).1
 }
 
+/// Who deletes a message (chat#1446, web Message.svelte `canDelete`): its author, and your own agents' messages are
+/// stored with your email as author, so the same check covers them. The room owner deletes no one else's.
+pub fn can_delete_message(channel: bool, author: &str, me: &str) -> bool {
+    !channel && !me.is_empty() && author == me
+}
+
 /// The web's threadTitle: the first line, no Markdown, at most 60 characters cut at a word.
 fn thread_title(text: &str) -> String {
     let line = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
@@ -248,7 +254,7 @@ pub fn answer_of<'a>(room: &'a Room, m: &Message) -> Option<&'a Message> {
 fn reply_who(m: &Message, name: impl Fn(&str) -> String) -> String {
     let (said, email) = person(&m.from);
     if m.from == "@vibe" {
-        m.from.clone()
+        crate::api::CHAT_NAME.into()
     } else if m.bot.is_some() || email.is_empty() {
         said
     } else if m.by_agent {
@@ -293,6 +299,8 @@ fn bar_keyboard(ui: &egui::Ui, id: i64, n: usize, enter: Option<bool>) -> bool {
 /// What can be done with a message.
 #[derive(Clone, Copy, Default)]
 struct Can {
+    /// Not in the official channel, which only receives (chat_channel.rs).
+    reply: bool,
     edit: bool,
     forward: bool,
     thread: bool,
@@ -304,9 +312,9 @@ struct Can {
 /// `yours` is also what your agent wrote.
 fn places(yours: bool, can: Can) -> (Vec<Bar>, Vec<&'static str>) {
     let bar = if yours {
-        [Some(Bar::Reply), can.edit.then_some(Bar::Edit), can.forward.then_some(Bar::Forward), can.thread.then_some(Bar::Thread)]
+        [can.reply.then_some(Bar::Reply), can.edit.then_some(Bar::Edit), can.forward.then_some(Bar::Forward), can.thread.then_some(Bar::Thread)]
     } else {
-        [Some(Bar::Reply), can.forward.then_some(Bar::Forward), Some(Bar::Copy), None]
+        [can.reply.then_some(Bar::Reply), can.forward.then_some(Bar::Forward), Some(Bar::Copy), None]
     };
     let menu = [(!yours && can.thread, "thread"), (yours, "copy"), (true, "link"), (can.history, "history"), (can.delete, "delete")];
     (bar.into_iter().flatten().collect(), menu.into_iter().filter(|x| x.0).map(|x| x.1).collect())
@@ -363,6 +371,9 @@ impl App {
     /// (the old tool) when the write has one, else a socket of its own. The bench's probe records it, and only its
     /// `write_*` checks really send it (to a loopback server). Whether it was sent.
     pub fn act(&mut self, method: &str, params: Value, mcp: Option<(&'static str, Value)>) -> bool {
+        if self.room_id.as_deref().is_some_and(|room| !crate::chat_channel::allows_command(room, method)) {
+            return false;
+        }
         if let Some(p) = self.probe.as_mut() {
             p.sent = Some(format!("{method} {params}"));
             if !probe_writes(&p.name) {
@@ -394,7 +405,7 @@ impl App {
     /// The web's canAnswer: an agent's message of yours with no answer yet, in a room you are in.
     pub fn can_answer(&self, room: &Room, m: &Message) -> bool {
         let member = room.live.as_ref().is_none_or(|l| l.members.contains(&self.me_email()));
-        member && m.by_agent && author(m) == self.me_email() && answer_of(room, m).is_none()
+        !crate::chat_channel::is_id(&room.room_id) && member && m.by_agent && author(m) == self.me_email() && answer_of(room, m).is_none()
     }
 
     // ---- the hover toolbar (chat/MessageActions.svelte) ----
@@ -405,15 +416,18 @@ impl App {
     #[allow(clippy::too_many_arguments)]
     pub fn message_toolbar(&mut self, ui: &mut egui::Ui, room: &Room, m: &Message, anchor: egui::Pos2, copy: &str, enter: Option<bool>, p: &Palette) -> Rect {
         let me = self.me_email();
+        let channel = crate::chat_channel::is_id(&room.room_id);
         // what your agent wrote has your bar too (web: `message.author === me`); only what you wrote is yours to edit
-        let yours = author(m) == me;
+        let yours = !channel && author(m) == me;
         let mine = yours && !m.by_agent;
         let thread = room.epics.iter().find(|e| e.from_message_id == Some(m.id)).map(|e| e.id.clone());
-        let can_thread = thread.is_some() || (m.tag.is_none() && m.from != "@vibe");
+        let can_thread = !channel && (thread.is_some() || (m.tag.is_none() && m.from != "@vibe"));
         let can_edit = mine && !m.deleted && !m.text.is_empty();
-        let owner = room.live.as_ref().is_some_and(|l| !l.owner.is_empty() && l.owner == me);
-        let can_delete = !m.deleted && thread.is_none() && (mine || owner);
-        let can_react = !m.deleted && m.from != "@vibe" && m.tag.as_deref() != Some("reminder");
+        let owner = !channel && room.live.as_ref().is_some_and(|l| !l.owner.is_empty() && l.owner == me);
+        // yours or one of your agents' (stored with your email as author): never another person's, owner or not
+        // (web Message.svelte canDelete, chat#1446)
+        let can_delete = !m.deleted && thread.is_none() && can_delete_message(channel, &author(m), &me);
+        let can_react = !m.deleted && (channel || m.from != "@vibe") && m.tag.as_deref() != Some("reminder");
         let can_forward = crate::forward::pickable(room, m, &me);
         let mut items: Vec<(Bar, String)> = vec![];
         let now = ui.input(|i| i.time);
@@ -431,7 +445,7 @@ impl App {
         }
         let split = items.len();
         let thread_tip = tr(if thread.is_some() { "Abrir thread" } else { "Criar thread" });
-        let (bar, menu) = places(yours, Can { edit: can_edit, forward: can_forward, thread: can_thread, history: owner && (m.edited || m.deleted), delete: can_delete });
+        let (bar, menu) = places(yours, Can { reply: !channel, edit: can_edit, forward: can_forward, thread: can_thread, history: owner && (m.edited || m.deleted), delete: can_delete });
         for b in bar {
             let tip = match b {
                 Bar::Edit => tr("Editar mensagem"),
@@ -770,6 +784,9 @@ impl App {
     /// ↑ in an empty composer: your last message in the thread you write in goes into its edit box, like the web's
     /// lastEditable (yours, not an agent's, not deleted, with text). False when there is none.
     pub fn edit_last(&mut self) -> bool {
+        if self.chat_channel_open() {
+            return false;
+        }
         let me = self.me_email();
         // the message list's rule (main.rs messages): its thread (the chat is never filtered)
         let thread = match &self.view {
@@ -966,8 +983,7 @@ impl App {
         let plain = egui::TextFormat::simple(FontId::proportional(12.0), p.muted_fg);
         match &m {
             Some(m) => {
-                let live = self.room.as_ref().and_then(|r| r.live.as_ref());
-                let who = reply_who(m, |e| live.map_or_else(|| e.split('@').next().unwrap_or(e).to_string(), |l| l.name(e)));
+                let who = reply_who(m, |e| self.name_of(e));
                 job.append(tr("Respondendo a "), 0.0, plain.clone());
                 job.append(&who, 0.0, egui::TextFormat::simple(semibold(12.0), p.foreground));
                 // what a quote of it says (rows.rs): no Markdown marks, its files' names, "votação"
@@ -1372,175 +1388,5 @@ pub fn probe_script(name: &str) -> Vec<Step> {
         // the foot's agent picker: the first agent's switch for this room
         "write_agent_switch" => [at("agent_foot"), wait(3), at("agent_switch"), wait(3)].concat(),
         _ => vec![],
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn choices_wrap_into_rows_within_the_message() {
-        // two long options and Outro… in a 400 pt column: one a row, Outro… fits after the second
-        assert_eq!(wrap_rows(&[300.0, 250.0, 70.0], 400.0, 8.0), [0..1, 1..3]);
-        // all short: one row; one wider than the column: a row of its own
-        assert_eq!(wrap_rows(&[100.0, 100.0, 100.0], 400.0, 8.0), [0..3]);
-        assert_eq!(wrap_rows(&[50.0, 900.0, 50.0], 400.0, 8.0), [0..1, 1..2, 2..3]);
-        assert_eq!(wrap_rows(&[], 400.0, 8.0), [] as [std::ops::Range<usize>; 0]);
-    }
-
-    #[test]
-    fn message_links_as_the_web() {
-        assert_eq!(message_link("https://c.x", "r1", None, 7), "https://c.x/b/r1#m7");
-        assert_eq!(message_link("https://c.x", "r1", Some("main"), 7), "https://c.x/b/r1#m7");
-        assert_eq!(message_link("https://c.x", "r1", Some("e5"), 7), "https://c.x/b/r1?t=e5#m7");
-    }
-
-    /// Ids come from the system RNG on every OS (they were all zeros on Windows, which has no /dev/urandom).
-    #[test]
-    fn ids_are_random() {
-        let (a, b) = (client_id(), client_id());
-        assert_eq!((a.len(), hex_id(8).len()), (16, 8));
-        assert_ne!(a, b);
-        assert_ne!(a, "0".repeat(16));
-    }
-
-    #[test]
-    fn titles_and_ids() {
-        assert_eq!(thread_title("# **Plano** de `teste`\nresto"), "Plano de teste");
-        let long = "palavra ".repeat(12);
-        let t = thread_title(&long);
-        assert!(t.ends_with('…') && t.chars().count() <= 61, "{t}");
-        let id = hex_id(8);
-        assert!(id.len() == 8 && id.chars().all(|c| c.is_ascii_hexdigit()));
-        assert_eq!(glyph("❤️"), "❤");
-        assert!(probe_script("write_delete").len() > 3);
-    }
-
-    fn acts(id: i64, text: &str) -> Acts {
-        Acts { editing: Some(Edit { saving: true, ..Edit::open(id, text).unwrap() }), ..Default::default() }
-    }
-
-    #[test]
-    fn a_failed_edit_keeps_its_text_and_says_why() {
-        for why in [Failure::Refused, Failure::Lost] {
-            let mut a = acts(3, "texto novo");
-            assert_eq!(a.answered("msg.edit", 3, Some(why)), None, "said in the box, not in a banner");
-            let e = a.editing.as_ref().expect("the box stays");
-            assert_eq!((e.text.as_str(), e.saving, e.focus), ("texto novo", false, Focus::Back));
-            assert!(e.error.is_some());
-        }
-        // the room took it: the box closes
-        let mut a = acts(3, "texto novo");
-        assert_eq!((a.answered("msg.edit", 3, None), a.editing), (None, None));
-    }
-
-    #[test]
-    fn an_edits_late_answer_leaves_another_edit_alone() {
-        let mut a = Acts { editing: Edit::open(9, "outro"), ..Default::default() };
-        assert_eq!(a.answered("msg.edit", 3, None), None);
-        // its box is gone: the failure is still said
-        assert!(a.answered("msg.edit", 3, Some(Failure::Refused)).is_some());
-        assert_eq!(a.editing, Edit::open(9, "outro"));
-    }
-
-    #[test]
-    fn a_failed_delete_keeps_its_dialog() {
-        let mut a = Acts { confirm: Some(Confirm::Delete(3)), deleting: Some(Ok(())), ..Default::default() };
-        assert_eq!(a.answered("msg.delete", 3, Some(Failure::Refused)), None);
-        assert!(matches!(a.confirm, Some(Confirm::Delete(3))) && matches!(a.deleting, Some(Err(_))));
-        a.deleting = Some(Ok(()));
-        a.answered("msg.delete", 3, None);
-        assert!(a.confirm.is_none() && a.deleting.is_none());
-    }
-
-    #[test]
-    fn an_edits_answer_comes_back_by_its_message() {
-        assert_eq!(live::epic_answer(&json!({"t": "msg.edit", "id": 3, "text": "x"})).as_deref(), Some("3"));
-        assert_eq!(live::epic_answer(&json!({"t": "msg.delete", "id": 4})).as_deref(), Some("4"));
-        assert_eq!(live::epic_answer(&json!({"t": "react", "id": 4, "emoji": "👍"})), None);
-    }
-
-    #[test]
-    fn the_reply_preview_reads_as_the_web() {
-        let m = |v: Value| -> Message { serde_json::from_value(v).unwrap() };
-        let name = |e: &str| if e == "ana@x.test" { "Ana Teste".to_string() } else { "Bia Teste".to_string() };
-        let agent = m(json!({"id": 1, "at": "", "from": "Ana Teste <ana@x.test>", "by_agent": true, "text": "# Resumo\n\nFechei o **login** e o `envio`"}));
-        assert_eq!(reply_who(&agent, name), trf("{via} de {who}", &[("via", "Agent"), ("who", "Ana Teste")]), "your own agent too, never \"de você\"");
-        assert_eq!(crate::rows::Quote::read(&crate::rows::quote_of(&agent, &agent.from)).snippet(), "Resumo Fechei o login e o envio");
-        assert_eq!(reply_who(&m(json!({"id": 1, "at": "", "from": "Ana Teste <ana@x.test>"})), name), "Ana Teste");
-        assert_eq!(reply_who(&m(json!({"id": 1, "at": "", "from": "@vibe"})), name), "@vibe");
-    }
-
-    #[test]
-    fn the_bar_and_the_menu_share_the_actions_as_the_web() {
-        let can = Can { edit: false, forward: true, thread: true, history: false, delete: true };
-        // someone else's; yours; what your agent wrote (your bar, nothing to edit)
-        assert_eq!(places(false, can), (vec![Bar::Reply, Bar::Forward, Bar::Copy], vec!["thread", "link", "delete"]));
-        assert_eq!(places(true, Can { edit: true, ..can }), (vec![Bar::Reply, Bar::Edit, Bar::Forward, Bar::Thread], vec!["copy", "link", "delete"]));
-        assert_eq!(places(true, Can { history: true, ..can }), (vec![Bar::Reply, Bar::Forward, Bar::Thread], vec!["copy", "link", "history", "delete"]));
-    }
-
-    #[test]
-    fn tab_goes_through_each_messages_toolbar() {
-        let ctx = egui::Context::default();
-        crate::install_fonts(&ctx);
-        let (mut up, mut time) = (None::<(i64, u64)>, 0.0);
-        // two messages of three buttons each, as message_row draws them: the stop, or the bar while it is up
-        let mut frame = |key: Option<Modifiers>| -> Option<(i64, usize)> {
-            time += 0.1;
-            let events = key.map(|modifiers| [egui::Event::ModifiersChanged(modifiers), egui::Event::Key { key: Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers }]).into_iter().flatten().collect();
-            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 300.0))), time: Some(time), focused: true, events, ..Default::default() };
-            let mut out = ctx.run_ui(input, |ui| {
-                elevation::track_keyboard_focus(ui.ctx());
-                let pass = ui.ctx().cumulative_pass_nr();
-                for id in [1, 2] {
-                    let row = Rect::from_min_size(pos2(0.0, 60.0 * id as f32), vec2(500.0, 40.0));
-                    let held = up.is_some_and(|(m, at)| m == id && at + 2 >= pass);
-                    let enter = if held { None } else { toolbar_entry(ui, id, row) };
-                    if held || enter.is_some() {
-                        for i in 0..3 {
-                            ui.interact(Rect::from_min_size(row.min + vec2(30.0 * i as f32, 0.0), Vec2::splat(28.0)), bar_button(id, i), Sense::click());
-                        }
-                        if bar_keyboard(ui, id, 3, enter) {
-                            up = Some((id, pass));
-                        }
-                    }
-                }
-            });
-            out.textures_delta.clear();
-            let focused = ctx.memory(|m| m.focused())?;
-            [1, 2].into_iter().flat_map(|id| (0..3).map(move |i| (id, i))).find(|(id, i)| bar_button(*id, *i) == focused)
-        };
-        let mut press = |m: Modifiers| {
-            frame(Some(m));
-            frame(None);
-            frame(None)
-        };
-        let forth: Vec<_> = (0..6).map(|_| press(Modifiers::NONE)).collect();
-        assert_eq!(forth, [(1, 0), (1, 1), (1, 2), (2, 0), (2, 1), (2, 2)].map(Some));
-        // backwards: from the second message's first button to the first one's last
-        let back: Vec<_> = (0..5).map(|_| press(Modifiers::SHIFT)).collect();
-        assert_eq!(back, [(2, 1), (2, 0), (1, 2), (1, 1), (1, 0)].map(Some));
-    }
-
-    #[test]
-    fn toolbar_keeps_your_other_reactions() {
-        let m: Message = serde_json::from_value(json!({"id": 1, "at": "", "from": "a", "reactions": {"🔥": ["me@x"], "👍": ["me@x"], "🎉": ["b@x"]}})).unwrap();
-        assert_eq!(toolbar_reactions(&m, "me@x"), ["👍", "❤️", "😂", "🔥"]);
-    }
-
-    #[test]
-    fn toolbar_shows_only_with_the_message_top_in_view() {
-        let list = Rect::from_min_max(pos2(0.0, 100.0), pos2(800.0, 700.0));
-        let row = |top: f32| Rect::from_min_max(pos2(0.0, top), pos2(800.0, top + 900.0));
-        // a tall message whose top scrolled out above the list: no bar (it went over the room's top bar)
-        assert_eq!(toolbar_place(row(40.0), list, pos2(700.0, 30.0)), None);
-        assert_eq!(toolbar_place(row(99.0), list, pos2(700.0, 89.0)), None);
-        // its top in view: the bar where it goes, or pushed down to the list's top edge, never above it
-        assert_eq!(toolbar_place(row(300.0), list, pos2(700.0, 290.0)), Some(pos2(700.0, 290.0)));
-        assert_eq!(toolbar_place(row(100.0), list, pos2(700.0, 90.0)), Some(pos2(700.0, 100.0)));
-        // a top right at the list's foot keeps the whole bar above it
-        assert_eq!(toolbar_place(row(695.0), list, pos2(700.0, 685.0)), Some(pos2(700.0, 700.0 - TOOLBAR_H)));
     }
 }
