@@ -4598,9 +4598,10 @@ impl App {
         // the official chat channel (chat_channel.rs) has no doc: its column shows only a file, an app or search
         let channel_pane = !self.chat_channel_open() || self.app.is_some() || matches!(self.nav.side, Some(panels::Side::File(_) | panels::Side::Search));
         let panel = (self.show_doc && !dm_doc && channel_pane) || self.launcher;
-        // the column slides open and shut (web #1370: 220 ms, ease-out; at once with reduced motion, and not on the
-        // first frame)
-        let slide = ctx.animate_bool_with_time_and_easing(egui::Id::new("column_slide"), panel, if ds::motion::reduce_motion() { 0.0 } else { 0.22 }, ds::motion::ease_out_cubic);
+        // the column fades and moves 24 px open and shut (web #1435: translate and opacity only, 200 ms, ease-out; at
+        // once with reduced motion, and not on the first frame). Its width is taken at once on open and kept until it
+        // is gone on close, so the chat changes its width once per toggle, not on each frame.
+        let slide = ctx.animate_bool_with_time_and_easing(egui::Id::new("column_slide"), panel, if ds::motion::reduce_motion() { 0.0 } else { 0.2 }, ds::motion::ease_out_cubic);
         // the column's width: 260 ≤ doc ≤ room − sidebar − 320 of chat (web/features/room-layout/model.ts); until its
         // edge is dragged the doc is half of what is right of the sidebar (chat and doc 50/50, dashboards and apps too).
         let max = (area.width() - CHAT_MIN).max(DOC_MIN);
@@ -4632,7 +4633,12 @@ impl App {
         if panel {
             self.col_last = col_w;
         }
-        let col_w = full_w * slide;
+        let col_w = if slide > 0.0 { full_w } else { 0.0 };
+        // shutting: the column stays drawn while it fades (no app or native pane: their views can't fade)
+        let closing = !panel && slide > 0.0 && !dm_doc && channel_pane && !self.launcher && self.native.is_none();
+        if closing {
+            self.app = None; // hiding the doc pane closes its app (the webview would float over the chat)
+        }
         // The room's top bar ends at the column's left border (Rafael, Dec 2026: the panel is a full-height column)
         let left = egui::Rect::from_min_max(area.min, pos2(area.max.x - col_w, area.max.y));
         let mut rest = left;
@@ -4641,11 +4647,16 @@ impl App {
             self.top_bar(&mut bar_ui, &p);
             rest = bar_ui.available_rect_before_wrap();
         }
-        if panel {
-            // while it slides, the column keeps its full width and is cut at the window's edge (clipped, not squeezed)
-            let mut doc = egui::Rect::from_min_size(pos2(area.max.x - col_w, area.min.y), vec2(full_w, area.height()));
+        if panel || closing {
+            // while it moves, the column keeps its full width, 24 px to the right at most, cut at the window's edge
+            let shift = 24.0 * (1.0 - slide);
+            let mut doc = egui::Rect::from_min_size(pos2(area.max.x - col_w + shift, area.min.y), vec2(full_w, area.height()));
             let ui = &mut ui.new_child(egui::UiBuilder::new().id_salt("column_clip").max_rect(doc));
             ui.set_clip_rect(doc.intersect(area));
+            if slide < 1.0 {
+                ui.multiply_opacity(slide);
+                ctx.request_repaint();
+            }
             // the column's own header (52, aligned with the room's top bar): chips, +, ⤢ and ◫; also over a file or an
             // app in full screen, where its ⤢ is the way back (and Esc)
             let head = egui::Rect::from_min_size(doc.min, vec2(doc.width(), 52.0));
@@ -4681,10 +4692,11 @@ impl App {
         } else {
             self.app = None; // hiding the doc pane closes its app (the webview would float over the chat)
             if col_w > 0.5 {
-                // sliding shut: the column's empty frame, its hairline on the left
+                // shutting with nothing to fade (an app's or a native pane's view): the column's empty frame, its
+                // hairline fading, until the chat takes the width back at once
                 let gone = egui::Rect::from_min_max(pos2(area.max.x - col_w, area.min.y), area.max);
                 ui.painter().rect_filled(gone, 0.0, p.background);
-                ui.painter().vline(gone.min.x + 0.5, area.y_range(), Stroke::new(1.0, p.border));
+                ui.painter().vline(gone.min.x + 0.5, area.y_range(), Stroke::new(1.0, p.border.gamma_multiply(slide)));
             }
         }
         // no pane open: the card of panes beside the chat (crossfades in as the column goes)
