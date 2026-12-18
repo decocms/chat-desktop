@@ -879,6 +879,7 @@ fn room_ref(b: &Value, seen: &HashMap<String, i64>, needs: &HashMap<String, u32>
     RoomRef {
         title: b["title"].as_str().unwrap_or("").to_string(),
         last_activity: n("updated_at").to_string(),
+        opened_at: b["opened_at"].as_f64().map(|t| t as i64),
         unread: unread.map(Into::into),
         fresh: if unread == Some("human") { (human.max(agent) - read).max(1) as u32 } else { 0 },
         new_messages: if unread.is_some() { (human.max(agent) - read).max(1) as u64 } else { 0 },
@@ -905,6 +906,14 @@ fn room_ref(b: &Value, seen: &HashMap<String, i64>, needs: &HashMap<String, u32>
         room_id: id,
         hidden: None,
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_room_knows_when_you_opened_it() {
+    let row = |b: Value| room_ref(&b, &HashMap::new(), &HashMap::new()).opened_at;
+    assert_eq!(row(serde_json::json!({"id": "r1", "opened_at": 1797530512000i64})), Some(1797530512000));
+    assert_eq!(row(serde_json::json!({"id": "r1", "opened_at": null})), None);
 }
 
 // ---- the transport: /realtime and POST /api/rpc ----

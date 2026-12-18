@@ -155,6 +155,9 @@ pub struct RoomRef {
     pub title: String,
     #[serde(default)]
     pub last_activity: String,
+    /// Live (/api/me `opened_at`): when you last opened it (ms since the epoch): the order of the composer's # list.
+    #[serde(default)]
+    pub opened_at: Option<i64>,
     /// Messages since this session last read the room (the home's "N novas").
     #[serde(default)]
     pub new_messages: u64,

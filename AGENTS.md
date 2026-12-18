@@ -212,7 +212,9 @@ In this repo:
 - `src/composer.rs`: the web's composer. `+` menu (native open panel, `src/mac.rs`), drop on the window, ⌘V of an image
   (`mac.rs` watches ⌘V: egui-winit drops it when the clipboard has no text). Files upload at once as the person
   (`POST /api/books/<id>/files`, raw body + `x-filename`) and show as chips; the message carries their ids (`msg.files`).
-  `@par` and `:sho` suggestions, emoji picker. `@` lists as the web's mentionPicks: the room's people, then every agent
+  The field is body text (14) on the web's 20 px lines, its buttons stay on the last line (`field_row`), the ring shows only with
+  the focus. `@par`, `#sal` and `:sho` suggestions, emoji picker. `#` lists your rooms and groups, last opened first
+  (`mention_rooms`), then threads of all your rooms (the web: only the open room's). `@` lists as the web's mentionPicks: the room's people, then every agent
   by its full form `@<handle>-<agent>` (yours "seu agent nesta sala" / "no sandbox", another person's "Ana · claude";
   from People's `/api/books/<id>/agents` read: `callable` rows that are on + the `roster`'s agents of others with an
   id, no webhook), then @room, ranked as the web's mentionRank (`mention_rank`: exact handle, handle start, a name
@@ -298,7 +300,9 @@ In this repo:
   `DECO_COMPOSER_DEMO=emoji` opens the composer's picker (screenshots). The pickers (the composer's, the edit box's and the toolbar's reaction 🙂, all
   `composer::emoji_popover`) list the web's catalog (`catalog`: `assets/emoji/emojiData.json`, a copy of decocms/chat
   web/features/composer/emojiData.json; copy it again when the web's changes) by category, with the web's search
-  (`picks`: Portuguese/English names, words, :shortcodes:). The picker, suggestions and reactions paint them
+  (`picks`: Portuguese/English names, words, :shortcodes:), its jump bar, sticky titles and Recentes (`recent`: your last
+  16, per account, in eframe storage `emoji_recent`; the edit box has none, as the web's). Enter in the search picks the
+  first listed; ↓ goes into the grid. The picker, suggestions and reactions paint them
   (`paint`); all other text goes
   through `install`'s end-of-pass hook: each painted text shape with emoji is taken out of its layer, its emoji glyphs
   collapsed and the images drawn in their place (font size × 1.1, on the text's baseline), same layer, order and clip;
@@ -1214,7 +1218,7 @@ DECO_HOME=1 <live env> cargo run                                # opens on the h
 HOME=$(mktemp -d) VIBEBOOK_HOME=$(mktemp -d) DECO_ORIGIN=http://127.0.0.1:9 DECO_INBOX_DEMO=1 cargo run  # the home with sample Inbox data, no account
 #   + DECO_PROBE=home_inbox_resolve (✓, Desfazer, ✓, sent once after 5 s) | home_inbox_toast | home_inbox_open, + DECO_SCREENSHOT=…
 #   DECO_HOME_VISIT=<minutes ago> (the "new" dots), DECO_HOME_MENU=1 (⋯ held open)
-# DECO_PROBE=steps DECO_PROBE_STEPS=wait:60,tap:<hit>,hover:<hit>,rclick:<hit>,key:<J|K|E|Escape…>,cmd:<K|1…> (with ⌘, Ctrl elsewhere),text:<s>,wait:<n>
+# DECO_PROBE=steps DECO_PROBE_STEPS=wait:60,tap:<hit>,hover:<hit>,rclick:<hit>,key:<J|K|E|Escape…>,cmd:<K|1…> (with ⌘, Ctrl elsewhere),text:<s>,ime:<s>,wait:<n>
 #   + DECO_SCREENSHOT=…: the state as the last step leaves it (taken then: a 2.4 s notice is still up), to compare with the web's (targets are `hits` names, e.g. home_tab_tasks, home_card_0,
 #   rail_room_<title>); DECO_PROBE=write_steps does the same and its writes go out (local DECO_ORIGIN only)
 HOME=$(mktemp -d) VIBEBOOK_HOME=$(mktemp -d) DECO_ORIGIN=http://127.0.0.1:9 DECO_INBOX_DEMO=1 DECO_PROBE=traffic_lights cargo run  # macOS: resize, zoom,

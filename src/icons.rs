@@ -37,6 +37,14 @@ icons! {
     TextQuote,
     Code,
     SquareCode,
+    /// untitled-ui feather, shopping-cart-01, trophy-01, plane, lightbulb-02 and heart: the emoji picker's categories
+    /// (web emojiCatalog.ts EMOJI_CATEGORIES).
+    Feather,
+    ShoppingCart,
+    Trophy,
+    Plane,
+    Lightbulb,
+    Heart,
     Search,
     /// untitled-ui zap: the sidebar's Webhooks (web RoomMenu / ThreadMenu).
     Zap,
@@ -208,6 +216,12 @@ impl Icon {
             Icon::TextQuote => Source::Drawn("text-quote", Drawn::TextQuote),
             Icon::Code => svg!("code-01"),
             Icon::SquareCode => svg!("code-square-01"),
+            Icon::Feather => svg!("feather"),
+            Icon::ShoppingCart => svg!("shopping-cart-01"),
+            Icon::Trophy => svg!("trophy-01"),
+            Icon::Plane => svg!("plane"),
+            Icon::Lightbulb => svg!("lightbulb-02"),
+            Icon::Heart => svg!("heart"),
             Icon::Search => svg!("search-md"),
             Icon::Zap => svg!("zap"),
             Icon::UserPlus => svg!("user-plus-01"),

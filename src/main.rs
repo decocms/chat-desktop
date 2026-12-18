@@ -1261,7 +1261,7 @@ impl App {
             room_views: kept().and_then(|s| eframe::get_value(s, ROOM_VIEWS_KEY)).unwrap_or_default(),
             prod_dismissed: kept().and_then(|s| eframe::get_value(s, PROD_DISMISSED_KEY)).unwrap_or_default(),
             to_bottom: true,
-            focus_composer: false,
+            focus_composer: cache_on(), // as the web: the caret is in the composer of the room it opens on (not in a scripted run)
             msg_at_bottom: true,
             swipe: Default::default(),
             doc_w: saved_doc_w.unwrap_or(0.0),
