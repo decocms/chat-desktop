@@ -150,6 +150,9 @@ pub struct Extra {
     /// The room's newest files, newest first ({id, name, …}: the state's newest 12 and pinned ones, then each
     /// `fileAdd`): a re-uploaded app shows here under a new id (main.rs `reload_changed_apps`).
     pub files: Vec<Value>,
+    /// How many files the room has (state `filesN`), and whether `files` is all of them (`files.get` answered).
+    pub files_n: Option<usize>,
+    pub files_all: bool,
     /// Your "Aprovar sempre" rules in this room ({tool, host?, hits?, last_at?}; state and event `approveRules`, sent to
     /// you alone). None: a server without them.
     pub approve_rules: Option<Vec<Value>>,
@@ -268,6 +271,10 @@ struct Wire {
     pins: Vec<Value>,
     #[serde(default)]
     files: Vec<Value>,
+    #[serde(default, rename = "filesN")]
+    files_n: Option<f64>,
+    #[serde(skip)]
+    files_all: bool,
     #[serde(default)]
     decisions: Vec<Value>,
     #[serde(default)]
@@ -566,6 +573,8 @@ impl Wire {
                 declined: self.declined.iter().filter(|e| !self.pending.contains(e)).cloned().collect(),
                 requests: self.requests.clone(),
                 files: self.files.clone(),
+                files_n: self.files_n.map(|n| n as usize),
+                files_all: self.files_all,
                 approve_rules: self.approve_rules.clone(),
             }),
         }
@@ -670,9 +679,28 @@ impl Wire {
             "requests" => self.requests = get(&p["requests"]).unwrap_or_default(),
             "approveRules" => self.approve_rules = get(&p["rules"]),
             "pins" => self.pins = get(&p["pins"]).unwrap_or_default(),
-            "fileAdd" => self.files.insert(0, p["file"].clone()),
-            // files.get's answer: the whole list, newest first (the Apps pane)
-            "files" => self.files = get(&p["files"]).unwrap_or_default(),
+            // shared/replica/reduce.ts: one per id, and counted once
+            "fileAdd" => {
+                let n = self.files_n.unwrap_or(self.files.len() as f64);
+                let before = self.files.len();
+                self.files.retain(|f| f["id"] != p["file"]["id"]);
+                self.files_n = Some(if self.files.len() == before { n + 1.0 } else { n });
+                self.files.insert(0, p["file"].clone());
+            }
+            // files.get's answer: the whole list, newest first (Arquivos, the Apps pane)
+            "files" => {
+                self.files = get(&p["files"]).unwrap_or_default();
+                (self.files_n, self.files_all) = (Some(self.files.len() as f64), true);
+            }
+            // files changed or gone (a deleted message's): a short list stays short
+            "filesPatch" => {
+                let mut changed: Vec<Value> = get(&p["changed"]).unwrap_or_default();
+                let gone: Vec<Value> = get(&p["removed"]).unwrap_or_default();
+                self.files.retain(|f| !gone.contains(&f["id"]) && !changed.iter().any(|c| c["id"] == f["id"]));
+                self.files.append(&mut changed);
+                self.files.sort_by(|a, b| b["ts"].as_f64().unwrap_or(0.0).total_cmp(&a["ts"].as_f64().unwrap_or(0.0)));
+                self.files_n = p["filesN"].as_f64().or(self.files_n);
+            }
             "decisions" => self.decisions = get(&p["decisions"]).unwrap_or_default(),
             "reminders" => self.reminders = get(&p["reminders"]).unwrap_or_default(),
             "docVersions" => self.doc_versions = Some(p.clone()),
@@ -2629,6 +2657,30 @@ mod tests {
         assert!(w.apply("fileAdd", &json!({"file": {"id": "a2", "name": "apps/x.html"}}), &mut done));
         let files = w.room("r", &done, true, "main").live.unwrap().files;
         assert_eq!(crate::apps::app_file(&files, "x").as_deref(), Some("a2"));
+    }
+
+    /// The room's file index (shared/replica/reduce.ts): the state's short list, the whole one `files.get` answers (a
+    /// reminder's file is in no message), an upload counted once, a deleted file gone.
+    #[test]
+    fn the_rooms_files_are_its_index_not_its_messages() {
+        let mut w: Wire = serde_json::from_value(json!({"me": "ana@x.test", "files": [{"id": "a", "name": "capa.png", "ts": 1}], "filesN": 3})).unwrap();
+        let mut done = HashSet::new();
+        let live = |w: &Wire, done: &HashSet<String>| w.room("r", done, true, "main").live.unwrap();
+        let l = live(&w, &done);
+        assert_eq!((l.files.len(), l.files_n, l.files_all), (1, Some(3), false));
+        w.apply("files", &json!({"files": [{"id": "c", "name": "reminders/resumo.md", "ts": 3}, {"id": "b", "name": "notas.txt", "ts": 2}, {"id": "a", "name": "capa.png", "ts": 1}]}), &mut done);
+        let l = live(&w, &done);
+        assert_eq!((l.files.len(), l.files_n, l.files_all), (3, Some(3), true));
+        assert!(l.files.iter().any(|f| f["name"] == "reminders/resumo.md"));
+        for _ in 0..2 {
+            w.apply("fileAdd", &json!({"file": {"id": "d", "name": "d.pdf", "ts": 4}}), &mut done); // the same upload, told twice
+        }
+        let l = live(&w, &done);
+        assert_eq!((l.files.len(), l.files_n), (4, Some(4)));
+        assert!(w.apply("filesPatch", &json!({"changed": [{"id": "a", "name": "capa-2.png", "ts": 9}], "removed": ["b"], "filesN": 3}), &mut done));
+        let l = live(&w, &done);
+        assert_eq!(l.files.iter().map(|f| f["id"].as_str().unwrap()).collect::<Vec<_>>(), ["a", "d", "c"]);
+        assert_eq!(l.files_n, Some(3));
     }
 
     #[test]

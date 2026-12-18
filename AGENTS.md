@@ -516,6 +516,16 @@ In this repo:
   (`DocEdit::decisions`, kept across the room's threads), the bar showing ← and the doc's name to go back (hits
   `doc_more`, `doc_decisions`, `decisions_back`; `DECO_SIDE=decisions` opens it for screenshots). Divergence: the web keeps a Decisões pane in its top bar; Gui (Dec 2026) wants it with the doc.
   The web has no separate board: a thread's tasks and status are it.
+- Arquivos (`src/files_pane.rs`, web features/files): the room's own file index, not the files under the messages loaded:
+  the state's newest 12 and `filesN`, then `files.get` (asked on opening the pane or a file, once per room state; 10 s
+  without it = "Ainda não recebi a confirmação…" and "Tentar novamente"), `fileAdd` and `filesPatch` (live.rs). That is
+  where a reminder's `reminders/<name>.md` is: no message carries it. Kinds as pills, folders from the names' slashes
+  (inside one, a name shows once, with "{n} versões"), tiles with the picture whole, who sent it and when, the pin
+  (`pin.add`/`pin.del`, a spinner until `pins` has it). A click opens the large viewer, whose bar has the versions of the
+  name. "Enviar" (macOS and Windows) gives the picked files to the open thread's composer (`Composer::add_path`: its
+  limits, progress and errors); the tile comes with the room's `fileAdd`. Pictures are read for the tiles on screen only
+  (`thumb/<id>`, 480 px). `src/pane.rs`: the count pill and the empty tab. `DECO_SIDE=files` opens it, `DECO_PICK=<path>`
+  is what a scripted run picks; screenshots `files*` (session-mock.py `files`).
 - Apps (panels.rs `apps_pane`, web apps/AppsPanel): the top bar's Apps button (after Arquivos). "Esta sala": the room's
   `apps/<name>.html` files (`apps::room_apps`, the web's roomApps: `text/html` only, each name once, newest first), from
   the whole file list (`files.get` on the room socket each time the pane opens; the state has only the newest 12);
@@ -1128,7 +1138,8 @@ In this repo:
 - Not yet: message history (owner), task delete and due
   date, the emoji picker's category jump bar, sticky headers and Recentes, a pending/unconfirmed state on interactive answers.
 - Uploads, new rooms, DMs, invites and pins need the person session on the server (decocms/chat#656), like posts.
-- Arquivos lists the files of the messages read_room gives (newest 40), not the room's whole file list; People without
+- Arquivos without a person session (read_room) lists the files of the messages read, not the room's whole list; no
+  "Enviar" on Linux (no file picker). People without
   a person session has no presence, org switch, agents or row actions (read_room has none). People's writes have no
   "Aguardando confirmação…" / unconfirmed state (the web's 20 s/10 s session timers): an error shows, success is the
   room's next members event.

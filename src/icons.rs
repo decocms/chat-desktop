@@ -163,6 +163,7 @@ icons! {
     AlertTriangle,
     Rocket,
     Phone,
+    Upload,
     /// untitled-ui share-06 (the web's "Encaminhar").
     Forward,
     /// untitled-ui folder-plus and settings-01 (Nova pasta, Configurações da pasta…).
@@ -302,6 +303,7 @@ impl Icon {
             Icon::Play => filled!("play"),
             Icon::Pause => Source::Drawn("pause", Drawn::Pause),
             Icon::AlertTriangle => svg!("alert-triangle"),
+            Icon::Upload => svg!("upload-01"),
             Icon::Rocket => svg!("rocket-01"),
             Icon::Phone => svg!("phone"),
             Icon::Forward => svg!("share-06"),

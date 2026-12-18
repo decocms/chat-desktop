@@ -41,6 +41,8 @@
 # composer-lines (four lines typed: the buttons on the last one), composer-mention and composer-rooms (the @ and #
 # lists; # with the groups), composer-emoji (the picker with its categories), composer-emoji-recent (opened again
 # after a search and Enter: Recentes first) and composer-attach (a file's card after a failed upload).
+# files (a room's Arquivos: kinds, folders, tiles), files-folder (inside reminders/: one name with two versions),
+# files-versions (that file open, its versions' menu) and files-empty (a room with no file yet).
 # Out: <out>/<state>-<theme>.png, and <out>/screenshots.png (all of them on one sheet) when ImageMagick is installed.
 # The side panel (web #1370): panel-card (closed: the card), panel-tabs (open on its tabs), panel-launcher (◫ with no
 # tab: the colored launcher), panel-last-tab (the last tab closed: the launcher), panel-crowded (every pane a tab);
@@ -50,7 +52,7 @@ set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 APP=${DECO_APP:-$ROOT/target/debug/deco-chat-desktop}
 OUT=$(mkdir -p "${1:-$ROOT/bench/out/screenshots}" && cd "${1:-$ROOT/bench/out/screenshots}" && pwd)
-ONLY=${2:-room,agents,cards,inbox,inbox-filter,inbox-done,pins,pins-closed,group,notifications,panel,settings,smart,smart-dms,smart-hint,smart-hint-narrow,smart-agents,smart-usage,search-empty,search-empty-person,search-empty-only-person,search-empty-long,for-you-landing,for-you-3,for-you-1,for-you-0,for-you-hover,team,thread-menu,thread-title-hover,thread-rename,thread-deleted,invite,invite-chips,invite-sent,ask-permission,ask-always,ask-many,ask-review,ask-other,ask-refused,ask-card,ask-done,ask-rules,ask-inbox,palette-recents,palette-link,palette-link-other-room,digits-hover,forward-hover,forward-one,forward-range,forward-picker,forward-search,forward-error,forward-composer,forward-copied,forward-over-ask,thread-dismissed,room-menu,folder-menu,new-room,folder-settings,settings-account,archived,archived-restored,rows,rows-system,thread-files,composer-lines,composer-mention,composer-rooms,composer-emoji,composer-emoji-recent,composer-attach}
+ONLY=${2:-room,agents,cards,inbox,inbox-filter,inbox-done,pins,pins-closed,group,notifications,panel,settings,smart,smart-dms,smart-hint,smart-hint-narrow,smart-agents,smart-usage,search-empty,search-empty-person,search-empty-only-person,search-empty-long,for-you-landing,for-you-3,for-you-1,for-you-0,for-you-hover,team,thread-menu,thread-title-hover,thread-rename,thread-deleted,invite,invite-chips,invite-sent,ask-permission,ask-always,ask-many,ask-review,ask-other,ask-refused,ask-card,ask-done,ask-rules,ask-inbox,palette-recents,palette-link,palette-link-other-room,digits-hover,forward-hover,forward-one,forward-range,forward-picker,forward-search,forward-error,forward-composer,forward-copied,forward-over-ask,thread-dismissed,room-menu,folder-menu,new-room,folder-settings,settings-account,archived,archived-restored,rows,rows-system,thread-files,composer-lines,composer-mention,composer-rooms,composer-emoji,composer-emoji-recent,composer-attach,files,files-folder,files-versions,files-empty}
 SIZE=${DECO_SIZE:-1360x860}
 THEMES=${THEMES:-light dark}
 [ -x "$APP" ] || { echo "no app at $APP (cargo build, or DECO_APP=<binary>)" >&2; exit 2; }
@@ -175,6 +177,13 @@ for state in ${ONLY//,/ }; do
       rows) shot rows "$theme" linhas DECO_ROOM=r-linhas ;;
       rows-system) shot rows-system "$theme" linhas DECO_ROOM=r-linhas DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:system_line,wait:40 ;;
       thread-files) shot thread-files "$theme" linhas DECO_ROOM=r-linhas DECO_EPIC=e1 DECO_PROBE=steps DECO_PROBE_STEPS=wait:90 ;;
+      # the room's files (session-mock.py `files`), the pane at its own side (DECO_SIDE)
+      files) shot files "$theme" files DECO_ROOM=r-arquivos DECO_SIDE=files DECO_PROBE=steps DECO_PROBE_STEPS=wait:150 ;;
+      files-folder) shot files-folder "$theme" files DECO_ROOM=r-arquivos DECO_SIDE=files DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:120,tap:file_dir_reminders,wait:40 ;;
+      files-versions) shot files-versions "$theme" files DECO_ROOM=r-arquivos DECO_SIDE=files DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:120,tap:file_dir_reminders,wait:40,tap:file_tile,wait:60,tap:file_version,wait:40 ;;
+      files-empty) shot files-empty "$theme" files DECO_ROOM=r-vazia DECO_SIDE=files DECO_PROBE=steps DECO_PROBE_STEPS=wait:120 ;;
       # your Claude's requests (src/askbar.rs). Each takes no click in its first 400 ms: the waits are past it
       ask-permission) shot ask-permission "$theme" asks DECO_ROOM=r-ask-bash DECO_PROBE=steps DECO_PROBE_STEPS=wait:120 ;;
       ask-always) shot ask-always "$theme" asks DECO_ROOM=r-ask-site DECO_PROBE=steps DECO_PROBE_STEPS=wait:120 ;;
