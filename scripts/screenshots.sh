@@ -172,6 +172,9 @@ for theme in $THEMES; do
       # chat's summary of the day in the Inbox (src/brief.rs), and its states (DECO_BRIEF)
       brief) shot brief "$theme" smart-off DECO_SMART=1 ;;
       brief-proofs|brief-remind|brief-triage|brief-end) shot "$state" "$theme" smart-off DECO_SMART=1 DECO_BRIEF=${state#brief-} ;;
+      # a broadcast's tracking card in the sender's Inbox (src/broadcast_track.rs), "Ver todos", Dispensar, Encerrar
+      track) shot track "$theme" smart-track DECO_SMART=1 ;;
+      track-panel|track-dismissed|track-close) shot "$state" "$theme" smart-track DECO_SMART=1 DECO_TRACK=${state#track-} ;;
       smart-agents) shot smart-agents "$theme" smart DECO_SMART=agents ;;
       smart-usage) shot smart-usage "$theme" smart DECO_SMART=usage ;;
       smart-search) shot smart-search "$theme" smart DECO_SMART=1 DECO_PROBE=steps \

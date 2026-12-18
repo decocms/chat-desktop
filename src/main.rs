@@ -74,6 +74,7 @@ mod pane;
 mod palette;
 mod blur;
 mod bridge;
+mod broadcast_track;
 mod call;
 mod call_ui;
 mod switcher;
@@ -928,6 +929,8 @@ struct App {
     prod_dismissed: Vec<String>,
     /// chat's summaries of the day in the smart Inbox: their triage, receipts and actions held for "Desfazer" (brief.rs).
     brief: brief::Briefs,
+    /// The tracking cards of your broadcasts in the smart Inbox (broadcast_track.rs).
+    tracks: broadcast_track::Tracks,
     /// A room just opened: its message list goes to the bottom once drawn.
     to_bottom: bool,
     /// A room was just opened: the composer takes the keyboard once it is drawn, so you can type right away.
@@ -1280,6 +1283,7 @@ impl App {
             room_views: kept().and_then(|s| eframe::get_value(s, ROOM_VIEWS_KEY)).unwrap_or_default(),
             prod_dismissed: kept().and_then(|s| eframe::get_value(s, PROD_DISMISSED_KEY)).unwrap_or_default(),
             brief: Default::default(),
+            tracks: Default::default(),
             to_bottom: true,
             focus_composer: cache_on(), // as the web: the caret is in the composer of the room it opens on (not in a scripted run)
             focus_after_close: false,
@@ -8421,6 +8425,8 @@ impl App {
                         // chat's summary of the day in your smart Inbox (brief.rs): it draws its own greeting and rows,
                         // in place of the text and the card (those are for the clients that don't know it)
                         let summary = m.card.as_ref().filter(|_| is_vibe && smart_inbox::is_id(&room.room_id) && !m.deleted).and_then(brief::of);
+                        // a broadcast's tracking card in your smart Inbox (broadcast_track.rs): drawn in place of its card
+                        let track = m.card.as_ref().filter(|_| summary.is_none() && is_vibe && smart_inbox::is_id(&room.room_id) && !m.deleted).and_then(broadcast_track::of);
                         if let Some(b) = &summary {
                             let at = chrono::DateTime::parse_from_rfc3339(&m.at).map_or(b.at, |t| t.timestamp_millis());
                             self.brief_ui(ui, &room.room_id, m.id, at, b, p);
@@ -8441,7 +8447,11 @@ impl App {
                         // the last block above the row under the message: text, or a card, choices, a poll, files
                         let mut under = Under::Text;
                         let (actionable, picked) = (self.can_answer(room, m), actions::answer_of(room, m).map(|a| display_text(&a.text)));
-                        if let Some(card) = m.card.as_ref().filter(|_| summary.is_none()) {
+                        if let Some(t) = &track {
+                            under = Under::Media;
+                            ui.add_space(6.0); // web pt-1.5
+                            self.track_ui(ui, m.id, t, p);
+                        } else if let Some(card) = m.card.as_ref().filter(|_| summary.is_none()) {
                             under = Under::Media;
                             ui.add_space(6.0); // web pt-1.5
                             let out = self.card_ui(ui, m.id, card, native_app::CardCx { actionable, picked: picked.as_deref() }, p);

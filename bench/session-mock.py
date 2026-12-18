@@ -113,6 +113,10 @@ if DISMISSED:
 THREADS_PAUSED = mode == "threads-paused"
 if THREADS_PAUSED:
     mode = "threads"
+# mode smart-track: mode smart where Ana sent a broadcast: its tracking card in her Inbox (src/broadcast_track.rs)
+TRACK = mode == "smart-track"
+if TRACK:
+    mode = "smart"
 AGENTS_OFF = mode == "smart-off"
 if AGENTS_OFF:
     mode = "smart"
@@ -233,6 +237,12 @@ class H(BaseHTTPRequestHandler):
             log(f"POST {self.path} {self.who()} {body}")
             if self.who() != "new":
                 return self.send(401, {"error": "unauthenticated"})
+            return self.send(200, {"ok": True})
+        if mode == "smart" and self.path.startswith("/api/broadcasts/"):
+            # the tracking card's Lembrar, Encerrar and Dispensar (src/broadcast_track.rs): logged, answered ok
+            log(f"POST {self.path} {self.who()} {body}")
+            if self.path.endswith("/nudge"):
+                return self.send(200, {"nudged": 3, "next_at": int(time.time() * 1000) + 86400000})
             return self.send(200, {"ok": True})
         if mode == "smart" and self.path == "/api/smart-inbox":
             log(f"POST /api/smart-inbox {self.who()}")
@@ -460,6 +470,9 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, {"waits": asks_me()["waits"][:1], "mentions": [], "tasks": [], "threads": []})
         if mode == "asks" and self.path.startswith("/api/me") and self.path != "/api/me/logins":
             return self.send(200, asks_me())
+        if mode == "smart" and self.path.startswith("/api/broadcasts/"):
+            log(f"GET {self.path} {self.who()}")
+            return self.send(200, track_detail())
         if mode == "smart" and self.path.startswith("/api/inbox/threads"):
             return self.send(200, {"threads": SMART_THREADS, "next": None})
         if mode == "smart" and self.path.startswith(f"/api/books/{SMART_ID}/search"):
@@ -1263,6 +1276,9 @@ def smart_room():
     msgs = [{"id": 1, "thread": "main", "author": ana, "ts": now - 20 * 60000, "text": "Revisão do dia @ana-claude", "tag": "reminder"},
             {"id": 2, "thread": "main", "author": ana, "kind": "agent", "agent_name": "claude", "ts": now - 19 * 60000, "text": review},
             {"id": 3, "thread": "main", "author": "ai", "ts": now - 60000, "text": brief_text(), "card": json.dumps(brief_card(now))}]
+    if TRACK:
+        msgs.append({"id": 4, "thread": "main", "author": "ai", "ts": now - 30000,
+                     "text": "**Comunicado: Atualizar o cadastro no portal**\n\nEnviado para 6 pessoas.", "card": json.dumps(track_card(now))})
     doc = ("# Hoje\n\n## Andando sem você\n\n- **deco.chat desktop**: o Claude da Bia está no PR do Inbox novo.\n"
            "- **Infra**: deploy de ontem estável, nada a fazer.\n\n## O que eu li\n\n- 14 mensagens em 5 salas desde ontem.\n")
     return {"t": "state", "me": ana, "book": {"title": "Inbox inteligente", "owner": ana}, "messages": msgs, "epics": [],
@@ -1280,6 +1296,36 @@ def smart_search(path):
     return {"messages": [{"id": m["id"], "thread": m["thread"], "topic": None, "author": m["author"], "by_agent": m.get("kind") == "agent",
                           "agent_name": m.get("agent_name"), "via": None, "ts": m["ts"], "files": [], "snippet": m["text"][:160]}
                          for m in sorted(hits, key=lambda m: -m["id"])], "more": False}
+
+
+def track_card(now):
+    """A broadcast's tracking card (decocms/chat shared/broadcast.ts BroadcastTrack), as the server keeps it on its line
+    in the sender's Inbox: a plain card for other clients, the tracking in its state (`broadcast_track`)."""
+    track = {"v": 1, "id": "bc0001", "title": "Atualizar o cadastro no portal", "mode": "done", "due": time.strftime("%Y-%m-%d", time.localtime(time.time() + 2 * 86400)),
+             "total": 6, "created_at": now - 3 * 3600000, "sent_at": now - 3 * 3600000, "closed_at": None, "nudged_at": None,
+             "counts": {"queued": 0, "failed": 0, "pending": 3, "done": 2, "read": 4, "replied": 1, "dismissed": 1},
+             "pending": [{"email": "bia@example.test", "name": "Bia Souza", "avatar": None},
+                         {"email": "caio@example.test", "name": "Caio Lima", "avatar": None},
+                         {"email": "davi@example.test", "name": "Davi Souza", "avatar": None}], "rev": 3}
+    elements = {"card": {"type": "Card", "props": {"title": "Comunicado: Atualizar o cadastro no portal"}, "children": []}}
+    return {"root": "card", "elements": elements, "state": {"broadcast_track": track}}
+
+
+def track_detail():
+    """GET /api/broadcasts/<id> of the tracking card's broadcast: its people (the web's "Ver todos")."""
+    now = int(time.time() * 1000)
+    def r(email, name, status, read=None, replied=None, reply=None, done=None, book=True):
+        return {"email": email, "name": name, "avatar": None, "status": status, "error": None,
+                "book_id": "dm00000000000000000" + email[:3] if book else None, "thread": "e1" if book else None,
+                "read_at": read, "replied_at": replied, "last_reply": reply, "done_at": done, "nudged_at": None}
+    people = [r("bia@example.test", "Bia Souza", "pending", read=now - 2 * 3600000),
+              r("caio@example.test", "Caio Lima", "pending"),
+              r("davi@example.test", "Davi Souza", "pending", read=now - 3600000),
+              r("fabi@example.test", "Fabi Rocha", "done", read=now - 2 * 3600000, replied=now - 90 * 60000, reply="Feito, mandei o comprovante.", done=now - 80 * 60000),
+              r("gui@example.test", "Gui Alves", "done", read=now - 100 * 60000, done=now - 95 * 60000),
+              r("helo@example.test", "Helo Dias", "dismissed")]
+    return {"broadcast": {"id": "bc0001", "title": "Atualizar o cadastro no portal", "closed_at": None, "total": 6},
+            "body": "Atualizem o cadastro no portal até sexta.", "recipients": people}
 
 
 def brief_text():
