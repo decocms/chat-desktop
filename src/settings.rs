@@ -13,7 +13,7 @@
 //!   conta" and "Sair de todos os aparelhos" (`POST /auth/logout-all`, then this app's own sign-out).
 //!
 //! The web's "Exigir Face ID ao abrir" (a browser WebAuthn lock) has no counterpart here and is left out.
-//! `DECO_SETTINGS=1` opens the page at start (screenshots).
+//! `DECO_SETTINGS=1` opens the page at start (screenshots). `DECO_SETTINGS=account` frames the Conta card.
 
 use crate::App;
 use crate::ds::button::{Button, Size as BtnSize, Variant};
@@ -503,7 +503,8 @@ impl App {
         let mut pui = ui.new_child(egui::UiBuilder::new().id_salt("settings_page").max_rect(page));
         pui.set_clip_rect(page);
         let scroll_to = self.settings.scroll_to.take();
-        egui::ScrollArea::vertical().id_salt("settings_scroll").auto_shrink(false).show(&mut pui, |ui| {
+        let account_shot = self.screenshot.is_some() && std::env::var("DECO_SETTINGS").is_ok_and(|value| value == "account");
+        egui::ScrollArea::vertical().id_salt("settings_scroll").auto_shrink(false).stick_to_bottom(account_shot).show(&mut pui, |ui| {
             let col = (ui.available_width() - 64.0).clamp(280.0, 672.0);
             let pad = ((ui.available_width() - col) / 2.0).max(16.0);
             ui.horizontal(|ui| {
@@ -517,7 +518,7 @@ impl App {
                         ui.add_space(40.0);
                         let title = SECTIONS.iter().find(|(s, ..)| *s == sec).map_or("", |(_, l, _)| *l);
                         let h = heading(ui, tr(title), p);
-                        if scroll_to == Some(sec) {
+                        if !account_shot && scroll_to == Some(sec) {
                             h.scroll_to_me(Some(Align::Min));
                         }
                         match sec {
