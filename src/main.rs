@@ -3252,6 +3252,49 @@ fn inbox_order(a: &InboxLine, b: &InboxLine) -> std::cmp::Ordering {
     a.done.cmp(&b.done).then(b.at.cmp(&a.at))
 }
 
+impl App {
+    /// The sidebar bar's search field, over the bar (web InboxSearchField + RoomSearchField, decocms/chat#1402, #1414,
+    /// #1415): the DS Input, 🔍 in front and only the close × at its end (no clear ×: Esc or × closes it). The same
+    /// field in a room's sidebar and in the Inbox's (a DM, a group, the Inbox). False once closed.
+    pub(crate) fn sidebar_search_field(&mut self, ui: &mut egui::Ui, field: egui::Rect, p: &Palette) -> bool {
+        let ptr = egui::CursorIcon::PointingHand;
+        // the DS Input (ds/input.rs): 36 high, radius 10, the input fill with the edge shadow, 14 px text,
+        // the focus ring; 🔍 in front, × at its end
+        let (dc, dark) = (ds::colors(ui.ctx()), ds::is_dark(ui.ctx()));
+        let hovered = ui.rect_contains_pointer(field);
+        ui.painter().extend(ds::elevation::surface(field, radius::CONTROL, ds::input::fill(dc, dark, hovered, false), None, &ds::elevation::edge(dark, dc)));
+        icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(field.left() + 20.0, field.center().y), Vec2::splat(16.0)), Icon::Search, 16.0, p.muted_fg);
+        let close = egui::Rect::from_center_size(pos2(field.right() - 18.0, field.center().y), Vec2::splat(24.0));
+        let text_r = egui::Rect::from_min_max(pos2(field.left() + 36.0, field.top()), pos2(close.left() - 4.0, field.bottom()));
+        let mut field_ui = ui.new_child(egui::UiBuilder::new().id_salt("inbox_search").max_rect(text_r).layout(Layout::left_to_right(Align::Center)));
+        field_ui.visuals_mut().weak_text_color = Some(p.subtle_fg);
+        let edit = field_ui.add(
+            egui::TextEdit::singleline(&mut self.inbox_query)
+                .id(egui::Id::from("search"))
+                .hint_text(RichText::new(i18n::tr("Buscar threads e mensagens")).font(ds::body(ds::weight::REGULAR)).color(p.subtle_fg))
+                .font(ds::body(ds::weight::REGULAR))
+                .frame(Frame::NONE)
+                .margin(Margin::ZERO)
+                .desired_width(text_r.width()),
+        );
+        self.hits.insert("room_search".into(), edit.rect);
+        if edit.has_focus() {
+            ds::elevation::focus_ring(ui.painter(), field, radius::CONTROL, dc.ring);
+        }
+        let x = ui.interact(close, egui::Id::new("inbox_search_close"), Sense::click()).on_hover_cursor(ptr).ds_tooltip(i18n::tr("Fechar busca"));
+        if x.hovered() {
+            ui.painter().circle_filled(close.center(), 12.0, p.sidebar_accent);
+        }
+        icons::paint(ui.painter(), egui::Rect::from_center_size(close.center(), Vec2::splat(14.0)), Icon::X, 14.0, p.muted_fg);
+        let esc = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape));
+        if x.clicked() || esc {
+            self.inbox_query.clear();
+            return false;
+        }
+        true
+    }
+}
+
 /// Which chip shows a row (web inbox.ts `inboxView`): Todas is every thread, done ones too; Done only the done ones.
 fn inbox_passes(r: &InboxLine, filter: &str) -> bool {
     match filter {
@@ -3263,7 +3306,8 @@ fn inbox_passes(r: &InboxLine, filter: &str) -> bool {
 
 /// The room inbox's chips (web inbox.ts `inboxChips`, Pamela 2026-12-16): "Pra você", "Todas" and "Done", always, in
 /// this order, with no count. An empty chip shows its empty state, so the bar keeps its shape from room to room.
-const INBOX_CHIPS: [(&str, &str); 3] = [("you", "Pra você"), ("all", "Todas"), ("done", "Done")];
+/// No "Done" (decocms/chat#1402, Gimenes 2026-12-18): a done thread stays in "Todas", muted. Each with its tooltip.
+const INBOX_CHIPS: [(&str, &str, &str); 2] = [("you", "Pra você", "Threads que esperam por você"), ("all", "Todas", "Todas as threads da sala, feitas também")];
 
 /// The chip a room opens on (web inbox.ts `inboxLanding`): the one you last picked, but "Todas" when "Pra você" has
 /// nothing.
@@ -5636,7 +5680,10 @@ impl App {
                 let n_you = lines.iter().filter(|r| r.for_you).count();
                 // inboxChips: the three, always (INBOX_CHIPS); the room lands on Todas when Pra você is empty
                 // (inbox_landing), once, when its threads are there
-                let chips: Vec<(&'static str, &'static str)> = INBOX_CHIPS.iter().map(|(k, l)| (*k, i18n::tr(l))).collect();
+                let chips: Vec<(&'static str, &'static str, &'static str)> = INBOX_CHIPS.iter().map(|(k, l, t)| (*k, i18n::tr(l), i18n::tr(t))).collect();
+                if self.filter == "done" {
+                    self.filter = "all"; // no Done chip any more (decocms/chat#1402)
+                }
                 self.chip_landing.land(&room.room_id, loading, n_you, &mut self.filter);
                 let landed_on = self.filter;
                 let pins_id = egui::Id::new("inbox_pins_open");
@@ -5648,40 +5695,8 @@ impl App {
                 let (bl, br) = (full.left() + 12.0, full.right() - 12.0);
                 let ptr = egui::CursorIcon::PointingHand;
                 if searching {
-                    // the DS Input (ds/input.rs): 36 high, radius 10, the input fill with the edge shadow, 14 px text,
-                    // the focus ring; 🔍 in front, × at its end
                     let field = egui::Rect::from_min_max(pos2(bl, bar_y + bar_h / 2.0 - 18.0), pos2(br, bar_y + bar_h / 2.0 + 18.0));
-                    let (dc, dark) = (ds::colors(ui.ctx()), ds::is_dark(ui.ctx()));
-                    let hovered = ui.rect_contains_pointer(field);
-                    ui.painter().extend(ds::elevation::surface(field, radius::CONTROL, ds::input::fill(dc, dark, hovered, false), None, &ds::elevation::edge(dark, dc)));
-                    icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(field.left() + 20.0, field.center().y), Vec2::splat(16.0)), Icon::Search, 16.0, p.muted_fg);
-                    let close = egui::Rect::from_center_size(pos2(field.right() - 18.0, field.center().y), Vec2::splat(24.0));
-                    let text_r = egui::Rect::from_min_max(pos2(field.left() + 36.0, field.top()), pos2(close.left() - 4.0, field.bottom()));
-                    let mut field_ui = ui.new_child(egui::UiBuilder::new().id_salt("inbox_search").max_rect(text_r).layout(Layout::left_to_right(Align::Center)));
-                    field_ui.visuals_mut().weak_text_color = Some(p.subtle_fg);
-                    let edit = field_ui.add(
-                        egui::TextEdit::singleline(&mut self.inbox_query)
-                            .id(egui::Id::from("search"))
-                            .hint_text(RichText::new(i18n::tr("Buscar threads e mensagens")).font(ds::body(ds::weight::REGULAR)).color(p.subtle_fg))
-                            .font(ds::body(ds::weight::REGULAR))
-                            .frame(Frame::NONE)
-                            .margin(Margin::ZERO)
-                            .desired_width(text_r.width()),
-                    );
-                    self.hits.insert("room_search".into(), edit.rect);
-                    if edit.has_focus() {
-                        ds::elevation::focus_ring(ui.painter(), field, radius::CONTROL, dc.ring);
-                    }
-                    let x = ui.interact(close, egui::Id::new("inbox_search_close"), Sense::click()).on_hover_cursor(ptr).ds_tooltip(i18n::tr("Fechar busca"));
-                    if x.hovered() {
-                        ui.painter().circle_filled(close.center(), 12.0, p.sidebar_accent);
-                    }
-                    icons::paint(ui.painter(), egui::Rect::from_center_size(close.center(), Vec2::splat(14.0)), Icon::X, 14.0, p.muted_fg);
-                    let esc = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape));
-                    if x.clicked() || esc {
-                        searching = false;
-                        self.inbox_query.clear();
-                    }
+                    searching = self.sidebar_search_field(ui, field, p);
                     // the words also search the room's messages: the Search pane beside the chat (convo_search.rs),
                     // with its person filter; closing the field gives the column back
                     let words = if searching { self.inbox_query.clone() } else { String::new() };
@@ -5697,13 +5712,13 @@ impl App {
                     let font = ds::font(13.0, ds::weight::REGULAR);
                     let mut x = bl;
                     let mut row = egui::Rect::NOTHING;
-                    for (key, label) in &chips {
+                    for (key, label, tip) in &chips {
                         let w = ui.painter().layout_no_wrap(label.to_string(), font.clone(), p.foreground).size().x;
                         let cell = egui::Rect::from_min_size(pos2(x, bar_y), vec2(w + 16.0, bar_h));
                         x = cell.right() + 4.0;
                         row = row.union(cell);
                         let on = self.filter == *key;
-                        let resp = ui.interact(cell, egui::Id::new(("inbox_chip", *key)), Sense::click()).on_hover_cursor(ptr);
+                        let resp = ui.interact(cell, egui::Id::new(("inbox_chip", *key)), Sense::click()).on_hover_cursor(ptr).ds_tooltip(*tip);
                         self.hits.insert(format!("filter_{key}"), cell); // probes: filter_you, filter_all, filter_done
                         let (fill, ink) = if on {
                             (p.foreground, p.background)
@@ -5720,9 +5735,10 @@ impl App {
                     }
                     parity::mark(ui, "sidebar.chips", row); // web [data-sidebar-inbox] [role=tablist]
                     // 🔍 then 📌: as tall as the chips, rounded-lg, muted until hover (the pin's pressed state is inverted)
-                    let pin_r = egui::Rect::from_min_size(pos2(br - bar_h, bar_y), Vec2::splat(bar_h));
-                    let search_r = pin_r.translate(vec2(-(bar_h + 2.0), 0.0));
-                    let s = ui.interact(search_r, egui::Id::new("inbox_search_btn"), Sense::click()).on_hover_cursor(ptr).ds_tooltip(i18n::tr("Buscar"));
+                    // 📌 then 🔍: search is always the bar's last button (decocms/chat#1402)
+                    let search_r = egui::Rect::from_min_size(pos2(br - bar_h, bar_y), Vec2::splat(bar_h));
+                    let pin_r = search_r.translate(vec2(-(bar_h + 2.0), 0.0));
+                    let s = ui.interact(search_r, egui::Id::new("inbox_search_btn"), Sense::click()).on_hover_cursor(ptr).ds_tooltip(i18n::tr("Buscar na sala (/)"));
                     if s.hovered() {
                         ui.painter().rect_filled(search_r, radius::LG, p.sidebar_accent);
                     }
@@ -5738,7 +5754,7 @@ impl App {
                         searching = true;
                         ui.memory_mut(|m| m.request_focus(egui::Id::from("search")));
                     }
-                    let pb = ui.interact(pin_r, egui::Id::new("inbox_pins_btn"), Sense::click()).on_hover_cursor(ptr).ds_tooltip(i18n::tr("Mostrar fixados"));
+                    let pb = ui.interact(pin_r, egui::Id::new("inbox_pins_btn"), Sense::click()).on_hover_cursor(ptr).ds_tooltip(i18n::tr("Fixados"));
                     let (fill, ink) = if pins_open {
                         (p.foreground, p.background)
                     } else if pb.hovered() {
@@ -6004,8 +6020,19 @@ impl App {
         let painter = ui.painter().clone();
         let ptr = egui::CursorIcon::PointingHand;
         let head = egui::Rect::from_min_max(area.min, pos2(area.right(), area.top() + 52.0));
+        // an open DM or group: 🔍 is the bar's last button (decocms/chat#1414), + before it
+        let convo = !self.nav.home && self.room_id.as_deref().is_some_and(|id| self.is_conversation(id));
+        if convo && self.inbox_search {
+            self.sidebar_search_open(ui, area, head, p);
+            painter.hline(area.x_range(), head.bottom() - 0.5, Stroke::new(1.0, p.border));
+            return;
+        }
         painter.text(pos2(area.left() + 16.0, head.center().y), egui::Align2::LEFT_CENTER, i18n::tr("Mensagens diretas"), ds::body(ds::weight::SEMIBOLD), p.foreground);
-        let plus = egui::Rect::from_center_size(pos2(area.right() - 20.0, head.center().y), Vec2::splat(24.0));
+        let search_r = egui::Rect::from_center_size(pos2(area.right() - 12.0 - 15.0, head.center().y), Vec2::splat(30.0));
+        if convo {
+            self.sidebar_search_button(ui, search_r, true, p);
+        }
+        let plus = egui::Rect::from_center_size(pos2(if convo { search_r.left() - 2.0 - 12.0 } else { area.right() - 20.0 }, head.center().y), Vec2::splat(24.0));
         let pr = ui.interact(plus, egui::Id::new("home_new_dm"), Sense::click()).on_hover_cursor(ptr).ds_tooltip_side(i18n::tr("Nova mensagem"), Side::Bottom, 0.0);
         if pr.hovered() {
             painter.rect_filled(plus, 12.0, p.accent);
@@ -6765,7 +6792,8 @@ impl App {
                 window_drag(ui, bar, "top_drag");
                 let browser = self.browser.state().filter(|s| s.open);
                 // the title's pieces after it: the status pill and the link
-                let room_search = !conversation && self.room_id.is_some();
+                // the room's search lives only in its sidebar's bar (decocms/chat#1414)
+                let room_search = false;
                 // a narrow bar (web #1368: under 36rem of the bar itself, a container query) keeps the thread's status
                 // as its icon alone, its name in the tooltip
                 let compact = bar_compact(bar.width());
@@ -6789,9 +6817,7 @@ impl App {
                     }
                     // a DM's or a group's search at the bar's end (web RoomHeader: "a DM (no inbox) keeps it here");
                     // a room's is on the bar's left (below)
-                    if conversation {
-                        self.convo_search_field(ui, p);
-                    }
+                    // a DM's and a group's search is in the sidebar's bar now, not here (decocms/chat#1414)
                     // Browser: only while the agent browser is open on this computer (agent_browser.rs), a green dot
                     // on its globe while an agent drives it.
                     if let Some(st) = browser.filter(|_| !conversation) {

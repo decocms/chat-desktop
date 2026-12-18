@@ -675,8 +675,8 @@ impl App {
             .unwrap_or_default();
         let hits = merge(&local, &self.csearch.remote, self.csearch.more);
         // a room's words come from its sidebar field: the person filter is here, over the results
-        if !self.is_conversation(&room)
-            && let Some(next) = self.room_person_row(ui, &room, &f, p)
+        // every search's words come from its sidebar's field now (web #1414): the person filter is here, over the results
+        if let Some(next) = self.room_person_row(ui, &room, &f, p)
         {
             self.convo_search_set(next);
         }
