@@ -147,6 +147,12 @@ pub fn author(m: &Message) -> String {
     person(&m.from).1
 }
 
+/// Who deletes a message (chat#1446, web Message.svelte `canDelete`): its author, and your own agents' messages are
+/// stored with your email as author, so the same check covers them. The room owner deletes no one else's.
+pub fn can_delete_message(channel: bool, author: &str, me: &str) -> bool {
+    !channel && !me.is_empty() && author == me
+}
+
 /// The web's threadTitle: the first line, no Markdown, at most 60 characters cut at a word.
 fn thread_title(text: &str) -> String {
     let line = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
@@ -264,7 +270,9 @@ impl App {
         let can_thread = !channel && (thread.is_some() || (m.tag.is_none() && m.from != "@vibe"));
         let can_edit = mine && !m.deleted && !m.text.is_empty();
         let owner = !channel && room.live.as_ref().is_some_and(|l| !l.owner.is_empty() && l.owner == me);
-        let can_delete = !m.deleted && thread.is_none() && (mine || owner);
+        // yours or one of your agents' (stored with your email as author): never another person's, owner or not
+        // (web Message.svelte canDelete, chat#1446)
+        let can_delete = !m.deleted && thread.is_none() && can_delete_message(channel, &author(m), &me);
         let can_react = !m.deleted && (channel || m.from != "@vibe") && m.tag.as_deref() != Some("reminder");
         let can_forward = crate::forward::pickable(room, m, &me);
         let mut items: Vec<(Bar, String)> = vec![];

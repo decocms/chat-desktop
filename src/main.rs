@@ -561,6 +561,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                 // not live: `room.command` over /api/rpc on this thread
                 Cmd::RoomCmd { room, cmd } => {
                     let epic = live::epic_answer(&cmd).map(|id| (cmd["t"].as_str().unwrap_or("").to_string(), id));
+                    let method = cmd["t"].as_str().unwrap_or("").to_string();
                     let out = person::with(&origin, |p| p.command(&room, cmd));
                     // a thread's delete, restore or rename: its own answer, never the "Failed" banner
                     if let Some((method, id)) = epic {
@@ -572,7 +573,8 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     }
                     Ok(match out {
                         Ok(_) => Ev::Posted(room),
-                        Err(e) => Ev::Failed(room, format!("{e:#}")),
+                        // a delete or edit the room refused (not yours, gone): a clear line, not the server's words
+                        Err(e) => Ev::Failed(room, person::refusal_text(&method, &e).map_or_else(|| format!("{e:#}"), String::from)),
                     })
                 }
                 // handled above (the fetches on their own thread)

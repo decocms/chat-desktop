@@ -1779,9 +1779,11 @@ impl<F: Fn(Out)> Worker<F> {
                     if !a.report {
                         trace(None, || format!("{} {}: {e:#}", a.method, a.room));
                     } else {
-                        (self.on)(Out::Failed(a.room.clone(), match crate::person::rpc_error(&e) {
-                            Some(r) => format!("sala: {}", r.message),
-                            None => "sem conexão com a sala agora: tente de novo".into(),
+                        (self.on)(Out::Failed(a.room.clone(), match (crate::person::refusal_text(&a.method, &e), crate::person::rpc_error(&e)) {
+                            // a delete or edit the room refused (not yours, gone): a clear line (chat#1446)
+                            (Some(t), _) => t.into(),
+                            (None, Some(r)) => format!("sala: {}", r.message),
+                            (None, None) => "sem conexão com a sala agora: tente de novo".into(),
                         }));
                     }
                 }

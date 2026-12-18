@@ -129,6 +129,10 @@ const TABLE: &[(&str, &str)] = &[
     ("Sem conexão. Seu rascunho foi mantido.", "No connection. Your draft was kept."),
     ("Sem conexão com o servidor. Tente de novo.", "Can't reach the server. Try again."),
     ("Sem conexão com o servidor", "Can't reach the server"),
+    ("Você só pode apagar suas mensagens e as dos seus agents.", "You can only delete your messages and your agents' messages."),
+    ("Você só pode editar suas próprias mensagens.", "You can only edit your own messages."),
+    ("Outras pessoas já escreveram nessa thread: ela não pode ser apagada.", "Other people already wrote in this thread: it can't be deleted."),
+    ("Essa mensagem não existe mais.", "This message no longer exists."),
     ("Não consegui abrir a sala. Tentando de novo…", "Couldn't open the room. Trying again…"),
     ("A mensagem pode ter no máximo 4000 caracteres.", "A message can have at most 4000 characters."),
     // a text over 4000 characters goes as a file (composer::long_text_file): the hint under the box, the file's name
