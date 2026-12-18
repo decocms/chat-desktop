@@ -26,6 +26,7 @@ mode pills  : the person's token is good: room.get answers a room where Ana's Cl
 mode agents : the person's token is good: room.get answers a room where one agent of each kind posts (Claude, Codex, Gemini,
               Cursor, Copilot, OpenCode), one of them with a code block, for scripts/screenshots.sh `agents`.
 mode app-share / app-share-public: a room with a chat-authored app attachment and a private/public share state.
+mode chat-channel: one official receive-only channel with an attached room app and a normal DM in the sidebar.
 mode smart  : the person's token is good: the new Inbox (src/smart_inbox.rs). POST /api/smart-inbox logs and answers the
               Inbox room's id (SMART_ID); room.get of it answers the daily review in its chat and the doc "Hoje";
               /api/me has rooms, DMs and waits (Precisa de você), /api/inbox/threads the threads for Conversas, and
@@ -105,6 +106,9 @@ TEAM = mode == "team"
 if TEAM:
     mode = "groups"
 NEW = "fake-new-access"
+CHAT_CHANNEL_ID = "ch0123456789abcdef0123"
+CHANNEL_HTML = b"<!doctype html><title>Retrospectiva</title><h1>Retrospectiva</h1>"
+CHANNEL_FILE = {"id": "f-channel-app", "name": "apps/retrospectiva.html", "type": "text/html", "author": "ai", "size": len(CHANNEL_HTML)}
 lock = threading.Lock()
 
 
@@ -299,6 +303,8 @@ class H(BaseHTTPRequestHandler):
                     result.update(team_room(now))
             elif method == "room.get" and mode == "smart" and (call.get("params") or {}).get("room") == SMART_ID:
                 result = smart_room()
+            elif method == "room.get" and mode == "chat-channel" and (call.get("params") or {}).get("room") == CHAT_CHANNEL_ID:
+                result = channel_room()
             elif method == "room.get" and mode == "pills":
                 result = pills_room()
             elif method == "room.get" and mode == "agents":
@@ -336,7 +342,10 @@ class H(BaseHTTPRequestHandler):
                     log("command " + json.dumps(cmd, ensure_ascii=False, sort_keys=True))
                     if (call["params"].get("room"), cmd.get("t")) in (("r-ask-norule", "approveRule.add"), ("r-ask-nomsg", "msg")):
                         return self.send(200, {"jsonrpc": "2.0", "id": call.get("id"), "error": {"code": -32000, "message": "refused"}})
-                result = {"events": []}
+                if mode == "chat-channel" and (call.get("params") or {}).get("room") == CHAT_CHANNEL_ID and cmd.get("t") == "files.get":
+                    result = {"events": [{"t": "files", "files": [CHANNEL_FILE]}]}
+                else:
+                    result = {"events": []}
             else:
                 return self.send(200, {"jsonrpc": "2.0", "id": call.get("id"), "error": {"code": -32601, "message": "method not found"}})
             return self.send(200, {"jsonrpc": "2.0", "id": call.get("id"), "result": result})
@@ -383,6 +392,15 @@ class H(BaseHTTPRequestHandler):
             token = "a" * 43
             link = {"url": f"http://{self.headers['host']}/s/{token}", "token": token}
             return self.send(200, {"link": link if mode == "app-share-public" else None})
+        if mode == "chat-channel" and self.path == f"/api/books/{CHAT_CHANNEL_ID}/files/{CHANNEL_FILE['id']}":
+            self.send_response(200)
+            self.send_header("content-type", "text/html")
+            self.send_header("content-length", str(len(CHANNEL_HTML)))
+            self.send_header("connection", "close")
+            self.end_headers()
+            self.wfile.write(CHANNEL_HTML)
+            self.close_connection = True
+            return
         if mode == "forward" and self.path.startswith("/api/search"):
             return self.send(200, forward_search(self.path))
         if mode in ("quote", "linhas", "forward", "files") and self.path.startswith("/api/books/") and "/files/" in self.path:
@@ -457,6 +475,8 @@ class H(BaseHTTPRequestHandler):
                                    "since": now - 90 * day,
                                    "totals": {"tokens": 48_000_000, "messages": 1200, "deploys": 30, "limits": 4}})
         if self.path.startswith("/api/me"):
+            if mode == "chat-channel":
+                return self.send(200, channel_me())
             if mode == "inbox":
                 return self.send(200, {**INBOX_ME, "waits": INBOX["waits"]})
             if mode == "menus":
@@ -480,6 +500,31 @@ def share_room():
                           "text": "A retrospectiva já está pronta.", "files": [file]},
                          {"id": 2, "thread": "main", "author": ana, "ts": now,
                           "text": "Obrigado, @vibe!"}]}
+
+
+def channel_me():
+    ana = "ana@example.test"
+    bia = "bia@example.test"
+    now = int(time.time() * 1000)
+    return {"email": ana, "name": "Ana Teste", "waits": [], "books": [
+        {"id": CHAT_CHANNEL_ID, "title": "chat", "owner": ana, "members": ana,
+         "updated_at": now, "last_human_id": 2, "last_by": "ai", "last_text": "Sua retrospectiva está pronta."},
+        {"id": "dm0123456789abcdef0123", "dm": 1, "owner": ana, "members": f"{ana},{bia}",
+         "peer_name": "Bia Teste", "updated_at": now - 60000, "last_by": bia, "last_text": "Até amanhã."},
+    ]}
+
+
+def channel_room():
+    ana = "ana@example.test"
+    now = int(time.time() * 1000)
+    return {"t": "state", "me": ana, "book": {"title": "chat", "owner": ana}, "members": [ana],
+            "names": {ana: "Ana Teste"}, "files": [CHANNEL_FILE], "epics": [],
+            "messages": [
+                {"id": 1, "thread": "main", "author": "ai", "ts": now - 60000,
+                 "text": "Aqui o chat te conta o que é novo."},
+                {"id": 2, "thread": "main", "author": "ai", "ts": now, "text": "Sua retrospectiva está pronta.",
+                 "files": [CHANNEL_FILE]},
+            ]}
 
 
 def pills_room():

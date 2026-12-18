@@ -122,6 +122,7 @@ pub struct Shown {
 /// someone else made it, Sair, when you made it, Apagar sala (never a DM or a group: those are only archived); a DM
 /// has "Arquivar conversa" unless it is your own ("Você").
 pub fn shown(r: &RoomRef, dm: bool, own_dm: bool, me: &str) -> Shown {
+    let dm = dm || crate::chat_channel::is_id(&r.room_id);
     let conversation = dm || r.group || crate::live::is_dm_id(&r.room_id);
     Shown {
         read: r.unread.is_some() || r.waits > 0 || r.hidden.as_ref().is_some_and(|h| h.any()),
