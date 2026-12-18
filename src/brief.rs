@@ -31,7 +31,7 @@
 //! i18n.rs' table fails its test once both land.
 //!
 //! The pure parts (`of`, `groups`, `triage_rows`, `View`'s transitions, `headline`, `end_line`, the receipts) are
-//! unit-tested below. `DECO_BRIEF=triage|triage-done|end|remind|done` opens the newest summary in that state (screenshots:
+//! unit-tested below. `DECO_BRIEF=triage|triage-done|end|remind|done|gap` opens the newest summary in that state (screenshots:
 //! scripts/screenshots.sh `brief*`).
 
 use crate::App;
@@ -922,6 +922,11 @@ fn preset(v: &mut View, b: &Brief, how: &str, en: bool) {
             }
             hold(v);
         }
+        "gap" => {
+            // no stuck thread left (each one away): the "Parecem concluídas" box and its keys sit right over "Triar
+            // agora", as in a summary with nothing stuck (Pamela, 2026-12-18: the gap was almost 0)
+            v.local.gone.extend(b.stuck.iter().map(|s| s.key.clone()));
+        }
         "remind" => v.asking = b.stuck.iter().find(|s| s.who.is_some()).map(|s| s.key.clone()),
         "done" => {
             // the first row handled in its list ("Concluída · Desfazer"), the focus on the next one (its ✓ and ×)
@@ -1348,8 +1353,9 @@ impl App {
                 }
             }
             boxed(ui, bx, p);
-            // the keys, in a quiet line under the box: E concluir · M manter aberta · ↵ abrir · J K andar
-            ui.add_space(4.0);
+            // the keys, in a quiet line under the box: E concluir · M manter aberta · ↵ abrir · J K andar (web: the
+            // summary's gap-2.5 less the keys' -mt-1, 6 px)
+            ui.add_space(6.0);
             let (hint, _) = ui.allocate_exact_size(vec2(w, 18.0), Sense::hover());
             let mut x = hint.left() + 2.0;
             for (caps, word) in [(&["E"][..], "concluir"), (&["M"][..], "manter aberta"), (&["↵"][..], "abrir"), (&["J", "K"][..], "andar")] {
@@ -1440,6 +1446,8 @@ impl App {
         // Triar agora (T) · N itens · uns M min
         let queue = triage_rows(b, &v.local.gone).len();
         if queue > 0 {
+            // the summary's gap (10, above) and the row's pt-0.5, as the web: never flush against the box over it
+            ui.add_space(2.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 12.0;
                 let label = say(en, "Triar agora");
