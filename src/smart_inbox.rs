@@ -599,7 +599,8 @@ impl App {
             self.nav.dialog = Some(crate::panels::Dialog::NewDm { query: String::new(), to: None, text: String::new(), picked: Default::default() });
         }
         ui.painter().hline(area.x_range(), head.bottom() - 0.5, Stroke::new(1.0, p.border));
-        let mut list = Rect::from_min_max(pos2(area.left(), head.bottom() + 8.0), area.max);
+        let list = Rect::from_min_max(pos2(area.left(), head.bottom() + 8.0), area.max);
+        let mut list = self.welcome_dm_row(ui, list, p); // your DM with @chat, first (welcome.rs)
         // the tab switch: 0.75rem from the tab's side to its place in 200 ms, ease-out, fading in (web #12852)
         let mut lui = ui.new_child(egui::UiBuilder::new().id_salt("smart_list").max_rect(list));
         lui.set_clip_rect(list.intersect(ui.clip_rect()));
