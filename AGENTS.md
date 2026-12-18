@@ -659,8 +659,8 @@ In this repo:
   the pin (an app or file beside the chat, a link in the browser), a right click its menu (open, Copiar link,
   Desafixar; probes `pins_panel`, `pins_unpin`).
   Rows: 66 pt, a 32 pt face, the title 13/500 (600 when unread) with its time, the last line ("Você:" with ✓✓, or
-  "Name:"), at its end an amber dot when something waits on you, a red @ badge for an unread mention, a red dot when
-  unread, ✓ when done; a 2 pt bar in the status color (full without tasks). Pra você = not done and you wrote, were
+  "Name:"), at its end an amber dot when something waits on you, a red @ badge for an unread mention, nothing more
+  when it is only unread (the bold title says it, no dot: web waits/badge.ts), ✓ when done; a 2 pt bar in the status color (full without tasks). Pra você = not done and you wrote, were
   @ed, your agent wrote, or something waits on you there; Todas = every thread, done ones too (the web's inboxView);
   Done = done or dismissed. Order: open threads first, then done ones, each by the latest interaction first
   (inboxOrder; Pamela, Dec 2026: no time of completion on the server, so a done thread goes by its last interaction);
@@ -672,7 +672,7 @@ In this repo:
   "Conversas": one InboxRow per DM you talked in, newest first (/api/me books): 32 pt face with a presence dot (brand
   online, subtle offline, from `/ws-me` `presence`), name, shortAgo time, last line ("✓✓ Você:", "<agent>:", or the
   other person's text alone), one signal (@ badge, amber dot when it waits on you, red unread count), bold with a
-  signal. In a DM the top bar shows the person (face + name) and the pane buttons but Doc and Equipe; no Doc pane. A right click on a row is the
+  signal or unread (only an agent wrote: bold, no mark). In a DM the top bar shows the person (face + name) and the pane buttons but Doc and Equipe; no Doc pane. A right click on a row is the
   room menu's DM form (room_menu.rs). Under the list "Arquivadas" with /api/me `archived_dms` (DMs and groups; a
   click opens the Archive, `src/archived.rs`).
 - Group conversations (`src/groups.rs`, decocms/chat#1094, #1098, #1104): an ordinary room whose /api/me row has
@@ -769,8 +769,8 @@ In this repo:
   DM's, the home's (panels.rs `home_foot`: the card over you, 50 pt more) and the sidebar with no room open (the home's
   foot); same look and same click (the core's update line, tray.rs `update_item`).
 - `src/notify.rs`: native notifications (macOS), fed by what the rail already has, no count of its own. Dock badge
-  (NSDockTile, set only when it changes): the cube's red number (every /api/me wait, the web tab title's `(N)`), else "•"
-  while a rail room has news from people (not the open room, not a muted one). What alerts is the web's
+  (NSDockTile, set only when it changes): the cube's red number (every /api/me wait, the web tab title's `(N)`), nothing
+  at 0 (no "•" for news without a number, as the web's appBadge.ts). What alerts is the web's
   (notifications/policy.ts) and the server's pushes (src/book.ts `notify`): never your own lines, quiet lines or an agent's
   line not for you; in a thread, no line at all that is not for you (it names you or your agent, answers one of you, or
   is your agent's: decocms/chat `shared/threadForYou.ts` `newsFor`; `alerts`). The open room's lines → a banner while the window is not focused; focused, the chime ("Glass" via AudioServicesPlaySystemSound, played out of process: NSSound made macOS ask for the microphone;
@@ -921,8 +921,8 @@ In this repo:
   (`mac::accent`, NSColor.controlAccentColor) with white text. The brand shows once: the lime dot on an update line a
   click acts on. Top to bottom (`blocks`, one height per block): you (photo, /api/me name, Online/Offline) over the core's
   info lines (`menu_rows`: its leading disabled items, the account and the version, joined by ` · `); Esperando você (the
-  3 newest /api/me waits, the count of all); Salas recentes (the 3 most active rooms, their last line, red count / accent
-  dot for news); "N mensagens em 14 dias" with a 14-bar sparkline (your messages counted off the main thread in the rooms
+  3 newest /api/me waits, the count of all); Salas recentes (the 3 most active rooms, their last line, red count, bold
+  title with news); "N mensagens em 14 dias" with a 14-bar sparkline (your messages counted off the main thread in the rooms
   this computer keeps: rooms.rs memory + disk; no server endpoint gives it); one grey line of numbers (rooms you're in,
   online in the rooms shown live (open or warm), agents at work, `+N @<domain>` from `GET /api/org/rooms`, ≤50); Limites when
   your agent reported them; then the menu (the one built here; with `DECO_TRAY_MENU=0` the core's) item by item (`menu_rows`: the core's order, our "Abrir no navegador"

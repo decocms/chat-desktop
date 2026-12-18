@@ -3489,10 +3489,9 @@ enum Signal {
     Need,
     /// An unread @ of you: the red "@" badge.
     Mention,
-    /// Unread: the red count badge.
+    /// Unread: the red count badge. Unread without a number (only an agent wrote) is no signal: the row's title is bold,
+    /// as the web (waits/badge.ts: a red number, bold, or nothing).
     Unread(u64),
-    /// Unread, no count (only an agent wrote): a red dot.
-    Dot,
 }
 
 /// A thread row's tasks under its time (Rafael, 2026-12-07: in place of the web's progress bar).
@@ -3633,8 +3632,8 @@ fn inbox_item(ui: &mut egui::Ui, it: &Item, face: impl FnOnce(&egui::Painter, eg
     };
     match it.signal {
         Signal::None => {}
-        Signal::Need | Signal::Dot => {
-            ui.painter().circle_filled(pos2(pend - 4.0, cy), 4.0, if it.signal == Signal::Need { p.warning } else { p.destructive });
+        Signal::Need => {
+            ui.painter().circle_filled(pos2(pend - 4.0, cy), 4.0, p.warning);
             pend -= 14.0;
         }
         Signal::Mention => pend = badge(ui.painter(), pend, "@".into()),
@@ -3778,7 +3777,7 @@ fn row_check_rect(painter: &egui::Painter, row: egui::Rect, count: &Count) -> eg
 
 /// The one signal at the end of a thread's row: the red number (web InboxList `badge.count`, /api/me counts for the
 /// thread, 1 per conversation unread for you) first, as it is what the room's tile adds up; then what waits on you,
-/// an unread @, news. A done thread: none.
+/// an unread @. News that is not for you has no mark: its title is bold (`inbox_row`). A done thread: none.
 fn row_signal(e: &InboxLine) -> Signal {
     if e.done {
         Signal::None
@@ -3788,10 +3787,18 @@ fn row_signal(e: &InboxLine) -> Signal {
         Signal::Need
     } else if e.mention {
         Signal::Mention
-    } else if e.unread {
-        Signal::Dot
     } else {
         Signal::None
+    }
+}
+
+/// A room's or a DM's row by who wrote since you last looked (/api/me): the signal at its end and whether its title is
+/// bold. People: their new messages' red number. Only agents: bold, with no mark (web waits/badge.ts).
+fn news_signal(r: &RoomRef) -> (Signal, bool) {
+    match r.unread.as_deref() {
+        Some("human") => (Signal::Unread(r.new_messages.max(1)), true),
+        Some(_) => (Signal::None, true),
+        None => (Signal::None, false),
     }
 }
 
@@ -4693,7 +4700,7 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.window_title = title;
         }
-        let Some((room, thread, msg)) = self.notify.tick(ctx, here, self.live, self.waiting, &self.rooms) else { return };
+        let Some((room, thread, msg)) = self.notify.tick(ctx, here, self.live, self.waiting) else { return };
         self.reveal_room(ctx, &room, thread);
         // the banner's message: the list goes to it once it is drawn (looking in older pages when it isn't loaded)
         match msg {
@@ -5919,7 +5926,7 @@ impl App {
     /// what waits on you), "Você" (your own DM), "Conversas" and one InboxRow per DM you talked in, newest first: the
     /// face with its presence dot (online: brand, else subtle), the name, the time (shortAgo), the last line ("✓✓
     /// Você:", "claude:", or the other person's text alone) and one signal (@, waits on you, unread count). Bold while
-    /// it has a signal. A click opens that DM.
+    /// it has a signal or is unread. A click opens that DM.
     pub(crate) fn dm_nav(&mut self, ui: &mut egui::Ui, area: egui::Rect, current: Option<&str>, p: &Palette) {
         let head = egui::Rect::from_min_max(area.min, pos2(area.right(), area.top() + 52.0));
         let list = egui::Rect::from_min_max(pos2(area.left(), head.bottom() + 12.0), area.max);
@@ -6002,18 +6009,13 @@ impl App {
                 // Nada: not even its waits' @ (mute.rs)
                 let waits_here: Vec<&api::Wait> = waits.iter().filter(|w| w.book_id == id && level.alerts_for_you()).collect();
                 let here = current == Some(id);
-                let signal = if waits_here.iter().any(|w| w.r#ref.starts_with('m')) {
-                    Signal::Mention
+                let (signal, strong) = if waits_here.iter().any(|w| w.r#ref.starts_with('m')) {
+                    (Signal::Mention, true)
                 } else if !waits_here.is_empty() {
-                    Signal::Need
-                } else if here {
-                    Signal::None
+                    (Signal::Need, true)
                 } else {
-                    match r.and_then(|r| r.unread.as_deref()) {
-                        Some("human") => Signal::Unread(r.map_or(1, |r| r.new_messages.max(1))),
-                        Some(_) => Signal::Dot,
-                        None => Signal::None,
-                    }
+                    // the open one is being read
+                    r.filter(|_| !here).map_or((Signal::None, false), news_signal)
                 };
                 let who = r.filter(|r| !r.last_text.is_empty()).map(|r| {
                     if r.last_agent {
@@ -6032,7 +6034,7 @@ impl App {
                 let it = Item {
                     title,
                     time,
-                    strong: signal != Signal::None,
+                    strong,
                     muted: level.quiet(),
                     done: false,
                     preview: r.filter(|r| !r.last_text.is_empty()).map(|r| (who.as_ref().and_then(|w| w.as_ref()), r.last_text.as_str())),
@@ -9705,6 +9707,59 @@ mod tests {
         room.epics[1].status = "done".into();
         let rows = super::inbox_lines(&room, "ana@x.test", &[], &Default::default(), &Default::default());
         assert!(rows[1].done && super::inbox_passes(&rows[1], "done") && !super::inbox_passes(&rows[1], "you"));
+    }
+
+    /// Unread without a number (only an agent wrote, or it is not for you): the row says it with a bold title and draws
+    /// no dot (web waits/badge.ts: a red number, bold, or nothing). A thread's row, a DM's and a room's.
+    #[test]
+    fn an_unread_row_without_a_number_is_bold_with_no_dot() {
+        let ctx = egui::Context::default();
+        super::install_fonts(&ctx);
+        let p = &theme::LIGHT;
+        // the red marks and the title's font of what `draw` paints
+        let painted = |draw: &mut dyn FnMut(&mut egui::Ui)| {
+            let mut out = ctx.run_ui(Default::default(), |ui| draw(ui));
+            out.textures_delta.clear();
+            let red = out
+                .shapes
+                .iter()
+                .filter(|c| match &c.shape {
+                    egui::Shape::Circle(c) => c.fill == p.destructive,
+                    egui::Shape::Rect(r) => r.fill == p.destructive,
+                    _ => false,
+                })
+                .count();
+            let title = out.shapes.iter().find_map(|c| match &c.shape {
+                egui::Shape::Text(t) if t.galley.text() == "T" => Some(t.galley.job.sections[0].format.font_id.clone()),
+                _ => None,
+            });
+            (red, title.expect("the row's title"))
+        };
+        let (bold, plain) = (crate::ds::body(crate::ds::weight::BOLD), crate::ds::body(crate::ds::weight::MEDIUM));
+
+        let room: crate::api::Room = serde_json::from_value(json!({"room_id": "r", "title": "R", "epics": [{"id": "a", "title": "T", "status": "doing"}]})).unwrap();
+        let mut e = super::inbox_lines(&room, "ana@x.test", &[], &Default::default(), &Default::default()).remove(0);
+        let mut thread = |unread: bool, needs_you: u32| {
+            (e.unread, e.needs_you) = (unread, needs_you);
+            painted(&mut |ui| {
+                super::inbox_row(ui, &e, false, None, &mut Default::default(), p);
+            })
+        };
+        assert_eq!(thread(false, 0), (0, plain.clone()), "read");
+        assert_eq!(thread(true, 0), (0, bold.clone()), "unread, not for you: bold, no dot");
+        assert_eq!(thread(true, 2), (1, bold.clone()), "unread for you: the red number");
+
+        let place = |unread: Option<&str>| {
+            let r = super::RoomRef { unread: unread.map(Into::into), new_messages: 3, ..Default::default() };
+            let (signal, strong) = super::news_signal(&r);
+            let it = super::Item { title: "T", time: None, strong, muted: false, done: false, preview: None, signal, count: super::Count::None, selected: false, action: false, quiet: false };
+            painted(&mut |ui| {
+                super::inbox_item(ui, &it, |_, _| {}, p);
+            })
+        };
+        assert_eq!(place(None), (0, plain), "read");
+        assert_eq!(place(Some("agent")), (0, bold.clone()), "only agents wrote: bold, no dot");
+        assert_eq!(place(Some("human")), (1, bold), "people wrote: the red number");
     }
 
     #[test]

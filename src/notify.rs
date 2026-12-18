@@ -2,9 +2,8 @@
 //! chime. The outputs are AppKit / UserNotifications calls in mac.rs; this file decides.
 //!
 //! - Badge: the cube's red number, the conversations unread for you (the sum of /api/me `counts`, `tray_count`: the
-//!   web's appBadge.ts / totalNeedsYou, the same number as the window's title `deco.chat (N)`, `window_title`); with
-//!   none, "•" while a rail room has news from people (the rail's foreground pill; not the open room, not one a level
-//!   quiets); else nothing. Set only when it changes. Nada rooms are out of the number (mute.rs `apply`).
+//!   web's appBadge.ts / totalNeedsYou, the same number as the window's title `deco.chat (N)`, `window_title`); at
+//!   0, nothing (no "•" for news without a number, as the web's appBadge.ts). Set only when it changes. Nada rooms are out of the number (mute.rs `apply`).
 //! - What alerts you is the web's (notifications/policy.ts `notificationPolicy`) and the server's pushes (src/book.ts
 //!   `notify`): never your own lines, quiet lines, or an agent's line that is not for you; in a thread, no line at all
 //!   that is not for you. A line is for you when it names you or your agent (by @name or by link; a person's @todos in a
@@ -91,7 +90,7 @@ pub struct Prefs {
     pub banners: bool,
     /// The banners' sound and the in-app chime.
     pub sound: bool,
-    /// The number (or •) on the Dock icon.
+    /// The number on the Dock icon.
     pub badge: bool,
     /// The notification levels per room and rail folder, and "Silenciar tudo" (mute.rs).
     pub levels: Levels,
@@ -390,12 +389,12 @@ impl Notifier {
     }
 
     /// Once a frame: the badge, the alerts whose wait is over, a clicked banner's (room, thread).
-    pub fn tick(&mut self, ctx: &egui::Context, here: &Here, live: bool, waiting: u32, rooms: &[RoomRef]) -> Option<(String, String, Option<i64>)> {
+    pub fn tick(&mut self, ctx: &egui::Context, here: &Here, live: bool, waiting: u32) -> Option<(String, String, Option<i64>)> {
         if !self.on {
             return None;
         }
         let shown = (live || self.demo.is_some()) && self.prefs.badge;
-        let label = badge_label(waiting, rooms, here.room.as_deref()).filter(|_| shown);
+        let label = badge_label(waiting).filter(|_| shown);
         if label != self.badge {
             #[cfg(all(target_os = "macos", not(test)))]
             crate::mac::dock_badge(label.as_deref());
@@ -585,12 +584,9 @@ fn refused() -> bool {
     scripted || refused
 }
 
-/// The Dock's label: what waits on you, else "•" for news from people in a room on the rail, else none. `rooms` with
-/// their levels applied (mute.rs): a quiet room has no news here.
-pub fn badge_label(waiting: u32, rooms: &[RoomRef], open: Option<&str>) -> Option<String> {
-    let news = || rooms.iter().any(|r| r.unread.as_deref() == Some("human") && Some(r.room_id.as_str()) != open);
+/// The Dock's label: the conversations unread for you, none at 0 (web notifications/appBadge.ts).
+pub fn badge_label(waiting: u32) -> Option<String> {
     match waiting {
-        0 if news() => Some("•".into()),
         0 => None,
         1..=99 => Some(waiting.to_string()),
         _ => Some("99+".into()),
@@ -967,7 +963,7 @@ mod tests {
         n.waits(&[], &away);
         n.alert("r3".into(), "Produto".into(), "e5".into(), true, &away);
         n.alerts.iter_mut().for_each(|a| a.2 -= ALERT_WAIT);
-        n.tick(&ctx, &away, true, 0, &[]);
+        n.tick(&ctx, &away, true, 0);
         assert!(matches!(&n.sent[..], [Sent::Banner { id, .. }] if id == "r3\te5\t"), "the alert's conversation: {:?}", n.sent);
         let u = Wait { book_id: "r3".into(), room: "Produto".into(), r#ref: "ue5".into(), thread: "e5".into(), author: "bia@x.test".into(), text: "oi".into(), ..Default::default() };
         n.waits(&[], &away);
@@ -992,13 +988,13 @@ mod tests {
         n.alert("r3".into(), "Produto".into(), String::new(), false, &away);
         n.alert("r1".into(), "Aberta".into(), String::new(), false, &away);
         n.alerts.iter_mut().for_each(|a| a.2 -= ALERT_WAIT);
-        n.tick(&ctx, &away, true, 0, &[]);
+        n.tick(&ctx, &away, true, 0);
         assert_eq!(banners(&n), ["Bia · Produto"], "its words, and no alert for the open room");
         n.alert("r3".into(), "Produto".into(), String::new(), false, &away);
         assert!(n.alerts.is_empty(), "≤1 per room every 20 s");
         n.alert("r4".into(), "Suporte".into(), String::new(), false, &away);
         n.alerts.iter_mut().for_each(|a| a.2 -= ALERT_WAIT);
-        n.tick(&ctx, &away, true, 0, &[]);
+        n.tick(&ctx, &away, true, 0);
         assert_eq!(banners(&n)[1], "Suporte", "no words: the room's name");
     }
 
@@ -1048,17 +1044,10 @@ mod tests {
     }
 
     #[test]
-    fn badge_is_the_rails() {
-        let r = |id: &str, unread: Option<&str>| RoomRef { room_id: id.into(), unread: unread.map(Into::into), ..Default::default() };
-        let rooms = [r("a", Some("agent")), r("b", None)];
-        assert_eq!(badge_label(0, &rooms, None), None);
-        assert_eq!(badge_label(3, &rooms, None), Some("3".into()));
-        assert_eq!(badge_label(140, &rooms, None), Some("99+".into()));
-        let mut rooms = [r("a", Some("human"))];
-        assert_eq!(badge_label(0, &rooms, None), Some("•".into()), "people's news");
-        assert_eq!(badge_label(0, &rooms, Some("a")), None, "the open room has no pill");
-        crate::mute::apply(&mut rooms[0], Level::Mentions, false);
-        assert_eq!(badge_label(0, &rooms, None), None, "a muted room");
+    fn badge_is_the_number_or_nothing() {
+        assert_eq!(badge_label(0), None, "nothing unread for you: no mark, whatever news the rooms have");
+        assert_eq!(badge_label(3), Some("3".into()));
+        assert_eq!(badge_label(140), Some("99+".into()));
     }
 
     #[test]
