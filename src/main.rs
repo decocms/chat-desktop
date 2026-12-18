@@ -6416,7 +6416,14 @@ impl App {
             let tx = tile.right() + 10.0;
             let title = if listening.len() > 1 { i18n::tr("Seus agents") } else { i18n::tr("Seu agent") };
             ui.painter().text(pos2(tx, agent.center().y - 8.0), egui::Align2::LEFT_CENTER, title, ds::body(ds::weight::REGULAR), p.foreground);
-            let sub_c = if out || status == i18n::tr("computador offline") { p.warning } else { p.muted_fg };
+            // red dot (agents.rs foot): its computer does not have its client ("Claude Code não está instalado")
+            let sub_c = if dot == Some(p.destructive) {
+                p.destructive
+            } else if out || status == i18n::tr("computador offline") {
+                p.warning
+            } else {
+                p.muted_fg
+            };
             ui.painter().text(pos2(tx, agent.center().y + 9.0), egui::Align2::LEFT_CENTER, &status, ds::meta(), sub_c);
             if dot.is_none() {
                 // the web's "Conectar": opens the picker on its three ways in
