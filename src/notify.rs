@@ -20,7 +20,7 @@
 //!     Notification Center, as the tag does on the web.
 //!   - Each message once (room + id). A room's notification level (mute.rs) filters it: Só @menções lets only what
 //!     is for you through (a mention, a DM, a wait, the server's alert), Nada nothing at all.
-//! - A click on a banner brings the app forward on that room and thread.
+//! - A click on a banner brings the app forward on that room and thread, at the message the newest banner told.
 //!
 //! Off in scripted runs (bench, screenshots, probes); `DECO_NOTIFY_DEMO=1` runs it there on sample waits.
 
@@ -138,11 +138,12 @@ pub enum Sent {
     Chime,
 }
 
-/// A line to notify: `key` is its room + message (each once), `thread` where a click goes.
+/// A line to notify: `key` is its room + message (each once), `thread` and `msg` where a click goes.
 #[derive(Clone, Debug)]
 pub(crate) struct Line {
     key: String,
     pub(crate) thread: String,
+    pub(crate) msg: Option<i64>,
     pub(crate) title: String,
     pub(crate) body: String,
 }
@@ -164,13 +165,15 @@ pub struct Notifier {
     done: VecDeque<String>,
     /// Per room, its warm state's newest line for you not notified yet (and whether it names you): an alert's words.
     words: HashMap<String, (Line, bool, Instant)>,
-    /// `alert {book}`s waiting for their words: (book, title, when, thread, unread).
-    alerts: Vec<(String, String, Instant, String, bool)>,
+    /// `alert {book}`s waiting for their words: (book, title, when, thread, unread, msg).
+    alerts: Vec<(String, String, Instant, String, bool, Option<i64>)>,
     /// The conversations told as unread and still unread (their `tag`): whether /api/me's `u` wait confirmed it, and
     /// when it was told. None until the first /api/me (what was unread at launch is not news).
     unread: Option<HashMap<String, (bool, Instant)>>,
     /// When each room last bannered.
     recent: HashMap<String, Instant>,
+    /// Per banner id (one per conversation), the message its newest banner told: where its click goes.
+    targets: HashMap<String, i64>,
     chimed: Option<Instant>,
     /// The last few things sent.
     pub sent: Vec<Sent>,
@@ -217,6 +220,7 @@ impl Notifier {
             alerts: vec![],
             unread: None,
             recent: HashMap::new(),
+            targets: HashMap::new(),
             chimed: None,
             sent: vec![],
             folders: HashMap::new(),
@@ -287,7 +291,7 @@ impl Notifier {
         let now = crate::live_ui::now_ms();
         for m in room.messages.iter().filter(|m| m.id > prev && now - ts(m) < FRESH_MS) {
             let Some(names_you) = alerts(m, room, &me, &self.agents) else { continue };
-            let line = Line { key: format!("{} m{}", room.room_id, m.id), thread: m.epic_id.clone().unwrap_or_else(|| "main".into()), title: title(m, room), body: body(&m.text) };
+            let line = Line { key: format!("{} m{}", room.room_id, m.id), thread: m.epic_id.clone().unwrap_or_else(|| "main".into()), msg: Some(m.id), title: title(m, room), body: body(&m.text) };
             if open {
                 self.open_line(&room.room_id, line, names_you, here);
             } else if !self.words.get(&room.room_id).is_some_and(|(_, named, _)| *named && !names_you) {
@@ -342,16 +346,16 @@ impl Notifier {
         }
     }
 
-    /// `/realtime` `alert {book, thread, unread}`: something there is for you; its words come from a wait or the warm
-    /// room, else plain. `unread`: the conversation became unread for you (pingUnread): not when it was told already.
-    pub fn alert(&mut self, book: String, title: String, thread: String, unread: bool, here: &Here) {
+    /// `/realtime` `alert {book, thread, msg, unread}`: something there is for you; its words come from a wait or the
+    /// warm room, else plain. `unread`: the conversation became unread for you (pingUnread): not when it was told already.
+    pub fn alert(&mut self, book: String, title: String, thread: String, unread: bool, msg: Option<i64>, here: &Here) {
         let thread = if thread.is_empty() { "main".to_string() } else { thread };
         let busy = self.recent.get(&book).is_some_and(|t| t.elapsed() < ROOM_QUIET);
         let told = unread && self.unread.as_ref().is_some_and(|u| u.contains_key(&tag(&book, &thread)));
         if !self.on || busy || told || !self.lets(&book, true) || here.room.as_deref() == Some(book.as_str()) || self.alerts.iter().any(|a| a.0 == book) {
             return;
         }
-        self.alerts.push((book, title, Instant::now(), thread, unread));
+        self.alerts.push((book, title, Instant::now(), thread, unread, msg));
     }
 
     /// A DM's call rings you (call_ui.rs): a banner while the window isn't focused (focused, its card says it). The
@@ -364,7 +368,7 @@ impl Notifier {
         self.alerts.retain(|a| a.0 != book);
         self.recent.insert(book.to_string(), Instant::now());
         if !here.focused {
-            self.banner(book, Line { key: format!("{book} ring"), thread: "main".into(), title: name.to_string(), body: tr("Ligando para você…").into() });
+            self.banner(book, Line { key: format!("{book} ring"), thread: "main".into(), msg: None, title: name.to_string(), body: tr("Ligando para você…").into() });
         }
     }
 
@@ -400,8 +404,8 @@ impl Notifier {
             crate::mac::dock_badge(label.as_deref());
             self.badge = label;
         }
-        let due: Vec<(String, String, Instant, String, bool)> = self.alerts.extract_if(.., |a| a.2.elapsed() >= ALERT_WAIT).collect();
-        for (book, title, _, thread, unread) in due {
+        let due: Vec<_> = self.alerts.extract_if(.., |a| a.2.elapsed() >= ALERT_WAIT).collect();
+        for (book, title, _, thread, unread, msg) in due {
             if unread {
                 let told = self.unread.get_or_insert_with(HashMap::new);
                 // its `u` wait came in the meantime and was told
@@ -415,6 +419,7 @@ impl Notifier {
                 _ => Line {
                     key: format!("{book} alert {}", crate::live_ui::now_ms()),
                     thread,
+                    msg,
                     title: if title.is_empty() { "deco.chat".into() } else { title },
                     body: tr("Nova mensagem pra você").into(),
                 },
@@ -434,7 +439,7 @@ impl Notifier {
         clicked.and_then(|id| {
             let mut parts = id.split('\t');
             let (room, thread) = (parts.next()?, parts.next()?);
-            Some((room.to_string(), thread.to_string(), parts.next().and_then(|m| m.parse().ok())))
+            Some((room.to_string(), thread.to_string(), self.targets.get(&id).copied()))
         })
     }
 
@@ -458,6 +463,10 @@ impl Notifier {
         // room and thread (a click opens that conversation): one banner per conversation, a newer one replaces it in
         // Notification Center (the web push's tag vb-<room>-<thread>)
         let id = format!("{room}\t{}\t", line.thread);
+        match line.msg {
+            Some(m) => self.targets.insert(id.clone(), m),
+            None => self.targets.remove(&id),
+        };
         self.record(Sent::Banner { id: id.clone(), title: line.title.clone(), body: line.body.clone(), sound: self.prefs.sound });
         #[cfg(all(target_os = "macos", not(test)))]
         crate::mac::banner(crate::mac::Banner { id, group: room.to_string(), title: line.title, body: line.body, sound: self.prefs.sound });
@@ -754,13 +763,14 @@ pub(crate) fn wait_line(w: &Wait, dm: bool) -> Option<Line> {
                 (false, true) => name,
                 (false, false) => format!("{name} · {place}"),
             };
-            return Some(Line { key, thread, title, body: body(&w.text) });
+            return Some(Line { key, thread, msg: w.msg, title, body: body(&w.text) });
         }
         _ => return None,
     };
     let title = if w.room.is_empty() { what } else { format!("{what} · {}", w.room) };
     let thread = if w.thread.is_empty() { "main".to_string() } else { w.thread.clone() };
-    Some(Line { key, thread, title, body: body(&w.text) })
+    let msg = if matches!(kind, "m" | "a" | "b") { id.parse().ok() } else { None };
+    Some(Line { key, thread, msg, title, body: body(&w.text) })
 }
 
 fn ts(m: &Message) -> i64 {

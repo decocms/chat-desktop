@@ -456,6 +456,10 @@ pub struct Wait {
     /// r<msg>: what you asked from the home's box; a<msg>: the question's choices (`{options, multi}` JSON).
     #[serde(default)]
     pub about: Option<String>,
+    /// u<thread>: the message that made the conversation unread for you (a mention, a reply, @room): where its banner
+    /// and its Inbox row open.
+    #[serde(default)]
+    pub msg: Option<i64>,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug, Default)]

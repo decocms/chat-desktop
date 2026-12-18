@@ -255,7 +255,7 @@ enum Ev {
     /// Room invites waiting for your yes (/api/me invites): invites.rs, in the foot.
     Invites(Vec<invites::Invite>),
     /// Something in a room you don't have open is for you (`/realtime` alert): notify.rs.
-    Alert { book: String, title: String, thread: String, unread: bool },
+    Alert { book: String, title: String, thread: String, unread: bool, msg: Option<i64> },
     /// The home's Inbox (`GET /api/inbox` as the person), and why it could not be read.
     HomeInbox(inbox::InboxResult),
     HomeInboxMore(inbox::ThreadsPage),
@@ -382,7 +382,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     live::Out::Waiting(w) => Ev::Waiting(w),
                     live::Out::Counts(c) => Ev::Counts(c),
                     live::Out::Invites(l) => Ev::Invites(l),
-                    live::Out::Alert { book, title, thread, unread } => Ev::Alert { book, title, thread, unread },
+                    live::Out::Alert { book, title, thread, unread, msg } => Ev::Alert { book, title, thread, unread, msg },
                     live::Out::HomeInbox(Ok(r)) => Ev::HomeInbox(r),
                     live::Out::HomeInbox(Err(e)) => Ev::HomeInboxFailed(e),
                     live::Out::HomeInboxMore(Ok(page)) => Ev::HomeInboxMore(page),
@@ -2071,7 +2071,7 @@ impl App {
                 }
                 Ev::Counts(c) => self.thread_counts = c,
                 Ev::Invites(l) => self.invites.set(l),
-                Ev::Alert { book, title, thread, unread } => self.notify.alert(book, title, thread, unread, here),
+                Ev::Alert { book, title, thread, unread, msg } => self.notify.alert(book, title, thread, unread, msg, here),
                 Ev::HomeInbox(r) if !self.inbox.demo => self.inbox.answered(r, Instant::now()),
                 Ev::HomeInbox(_) => {}
                 Ev::HomeInboxMore(page) => self.inbox.more(page),

@@ -989,7 +989,7 @@ pub enum Out {
     Invites(Vec<crate::invites::Invite>),
     /// `/realtime` `alert {book}`: something in a room you don't have open is for you (a mention, a DM, your agent
     /// asks; sent with the web push, src/book.ts notify). The room's title (DMs too, which the rail leaves out).
-    Alert { book: String, title: String, thread: String, unread: bool },
+    Alert { book: String, title: String, thread: String, unread: bool, msg: Option<i64> },
     /// The person's socket connected (true) or can't (false: no network, the app runs on its cache).
     Online(bool),
     /// The person's session can't be renewed (true: nothing connects until "Entrar de novo"), or is back (false).
@@ -1986,7 +1986,7 @@ impl<F: Fn(Out)> Worker<F> {
                     let title = self.books.iter().find(|b| b["id"] == book.as_str()).and_then(|b| b["title"].as_str()).unwrap_or("").to_string();
                     // `unread`: the conversation became unread for you (src/book.ts pingUnread): the push's signal
                     let (thread, unread) = (p["thread"].as_str().unwrap_or("main").to_string(), p["unread"].as_u64() == Some(1) || p["unread"] == true);
-                    (self.on)(Out::Alert { book, title, thread, unread });
+                    (self.on)(Out::Alert { book, title, thread, unread, msg: p["msg"].as_i64() });
                     self.me_due = Some(Instant::now()); // its wait (an ask), if any, is in /api/me now: the banner's words
                 }
                 "ring" => (self.on)(Out::Ring(p.clone())),
