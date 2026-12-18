@@ -52,6 +52,9 @@
 # The side panel (web #1370): panel-card (closed: the card), panel-tabs (open on its tabs), panel-launcher (◫ with no
 # tab: the colored launcher), panel-last-tab (the last tab closed: the launcher), panel-crowded (every pane a tab);
 # dm and dm-files (a DM's card, and its panel).
+# Every state light first, then every state dark, each pass with mocks of its own. SHOTS_BUDGET (seconds; 780 on GitHub
+# Actions, whose step stops the script at 900; none by default) skips the prints left once it is spent, so the dark
+# pass is cut short rather than the whole run timing out (main's Linux build did, Dec 18, at ~190 prints).
 # Exits 1 when a state gave no PNG or a blank one.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -60,6 +63,8 @@ OUT=$(mkdir -p "${1:-$ROOT/bench/out/screenshots}" && cd "${1:-$ROOT/bench/out/s
 ONLY=${2:-room,agents,cards,inbox,inbox-filter,inbox-done,pins,pins-closed,group,notifications,panel,settings,smart,smart-dms,smart-hint,smart-hint-narrow,smart-agents,smart-usage,search-empty,search-empty-person,search-empty-only-person,search-empty-long,for-you-landing,for-you-3,for-you-1,for-you-0,for-you-hover,team,team-hover,team-you-hover,team-mine,team-wizard,thread-menu,thread-title-hover,thread-rename,thread-deleted,invite,invite-chips,invite-sent,ask-permission,ask-always,ask-many,ask-review,ask-other,ask-refused,ask-card,ask-done,ask-rules,ask-inbox,palette-recents,palette-link,palette-link-other-room,digits-hover,forward-hover,forward-one,forward-range,forward-picker,forward-search,forward-error,forward-composer,forward-copied,forward-over-ask,thread-dismissed,room-menu,folder-menu,new-room,folder-settings,settings-account,archived,archived-restored,rows,rows-system,thread-files,composer-lines,composer-mention,composer-rooms,composer-emoji,composer-emoji-recent,composer-attach,files,files-folder,files-versions,files-empty,reminders,reminders-form,reminders-refused,reminders-delete,reminders-empty,decisions,decisions-empty,doc-versions,doc-version,doc-edit}
 SIZE=${DECO_SIZE:-1360x860}
 THEMES=${THEMES:-light dark}
+BUDGET=${SHOTS_BUDGET:-$([ "${GITHUB_ACTIONS:-}" = true ] && echo 780 || echo 0)}
+skipped=0
 [ -x "$APP" ] || { echo "no app at $APP (cargo build, or DECO_APP=<binary>)" >&2; exit 2; }
 WORK=$(mktemp -d)
 MOCKS=()
@@ -67,7 +72,7 @@ trap 'for p in "${MOCKS[@]}"; do kill "$p" 2>/dev/null; done; rm -rf "$WORK"' EX
 
 # One mock per mode, started on first use (in this shell, not a $(…): its stdout would hold that open); sets ORIGIN.
 mock() {
-  local mode=$1 dir=$WORK/mock-$1
+  local mode=$1 dir=$WORK/mock-$1-${PASS:-}
   if [ ! -s "$dir/port" ]; then
     mkdir -p "$dir"
     python3 -I "$ROOT/bench/session-mock.py" "$dir/port" "$dir/mock.log" "$mode" > "$dir/mock.out" 2>&1 &
@@ -84,6 +89,9 @@ made=()
 shot() {
   local state=$1 theme=$2 mode=$3; shift 3
   local name=$state-$theme d=$WORK/$state-$theme png=$OUT/$state-$theme.png
+  if [ "$BUDGET" -gt 0 ] && [ $SECONDS -ge "$BUDGET" ]; then
+    echo "skip $name: the ${BUDGET}s budget is spent"; skipped=$((skipped + 1)); return
+  fi
   mkdir -p "$d/home" "$d/vb"; rm -f "$png"
   local origin=http://127.0.0.1:9
   if [ "$mode" != - ]; then
@@ -116,8 +124,9 @@ shot() {
   made+=("$png")
 }
 
-for state in ${ONLY//,/ }; do
-  for theme in $THEMES; do
+for theme in $THEMES; do
+  PASS=$theme
+  for state in ${ONLY//,/ }; do
     case $state in
       room) shot room "$theme" rail DECO_ROOM=room-expiry ;;
       agents) shot agents "$theme" agents DECO_ROOM=r-agents ;;
@@ -285,11 +294,20 @@ for state in ${ONLY//,/ }; do
   done
 done
 
+[ $skipped -gt 0 ] && echo "$skipped prints skipped (SHOTS_BUDGET=$BUDGET s; run the rest locally)"
+
 # one sheet with every print, labelled (the PR comment links it)
 if [ ${#made[@]} -gt 0 ] && { command -v montage > /dev/null || command -v magick > /dev/null; }; then
   m=$(command -v magick > /dev/null && echo "magick montage" || echo montage)
   font=(); f=$(fc-match -f '%{file}' sans 2>/dev/null) && [ -f "$f" ] && font=(-font "$f")
-  $m "${made[@]}" -set label '%t' "${font[@]}" -pointsize 18 -depth 8 -geometry 800x506+12+12 -tile 2x -background '#e5e5e5' "$OUT/screenshots.png" \
-    && echo "sheet $OUT/screenshots.png"
+  # ImageMagick's policy caps a picture at 16K pixels a side (Ubuntu's: "width or height exceeds limit"): two columns of
+  # 800 while they fit, else smaller prints in a roughly square sheet
+  n=${#made[@]} geo=800x506 cols=2 pts=18
+  if [ $(( (n + 1) / 2 * 560 )) -gt 15000 ]; then
+    geo=400x253 pts=12 cols=2
+    while [ $(( (n + cols - 1) / cols * 290 )) -gt $(( cols * 424 )) ]; do cols=$((cols + 1)); done
+  fi
+  $m "${made[@]}" -set label '%t' "${font[@]}" -pointsize $pts -depth 8 -geometry $geo+12+12 -tile ${cols}x -background '#e5e5e5' "$OUT/screenshots.png" \
+    && echo "sheet $OUT/screenshots.png ($n prints, $cols columns)"
 fi
 exit $fail

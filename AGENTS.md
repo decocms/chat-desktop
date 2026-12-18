@@ -9,7 +9,9 @@ and Linux with stand-in CLI/hc, and draws the Linux window once under Xvfb (`lin
 Prints for a PR: CI runs `scripts/screenshots.sh` on Linux under Xvfb (room, cards, inbox, group, notifications, the
 menu bar panel; light and dark; sample data from `bench/session-mock.py`, no account) and comments links to them on
 the PR (artifacts `screenshots` and `screenshots.png`). Locally: `cargo build && scripts/screenshots.sh [out] [state,…]`
-(PNGs in `bench/out/screenshots`; Linux without a display: `xvfb-run -a scripts/screenshots.sh`).
+(PNGs in `bench/out/screenshots`; Linux without a display: `xvfb-run -a scripts/screenshots.sh`). CI's step stops at 900 s (ci.yml), so on
+GitHub Actions the script draws every state light, then dark until `SHOTS_BUDGET` (780 s) is spent; the sheet shrinks
+its prints to stay under ImageMagick's 16K-pixel limit.
 Room: https://chat.decocms.com/b/e557920a4fe6 (report progress there). Repo: decocms/chat-desktop (public, MIT).
 
 ## Release / deploy (read this before shipping)
