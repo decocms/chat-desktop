@@ -49,6 +49,8 @@ icons! {
     /// untitled-ui zap: the sidebar's Webhooks (web RoomMenu / ThreadMenu).
     Zap,
     UserPlus,
+    /// untitled-ui user-minus-01: Equipe's remove button on a row's hover (web PeoplePanel, mock "B" v3).
+    UserMinus,
     /// untitled-ui user-01: the conversation search's people filter (web RoomSearchField).
     User,
     Users,
@@ -230,6 +232,7 @@ impl Icon {
             Icon::Search => svg!("search-md"),
             Icon::Zap => svg!("zap"),
             Icon::UserPlus => svg!("user-plus-01"),
+            Icon::UserMinus => svg!("user-minus-01"),
             Icon::User => svg!("user-01"),
             Icon::Users => svg!("users-01"),
             Icon::Doc => svg!("file-02"),

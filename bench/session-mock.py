@@ -39,10 +39,10 @@ mode smart  : the person's token is good: the new Inbox (src/smart_inbox.rs). PO
               done, 1 stuck), for scripts/screenshots.sh `brief*`; POST /api/smart-inbox/snooze and
               /api/books/<id>/threads/<epic>/done log and answer ok.
 mode team   : mode groups, and the room Produto has six people (four online), GET /api/books/r-produto/agents answers
-              everyone's agents (Ana's Claude listening and Codex off, Bia's Claude, Caio's Claude working on a message
-              and his Codex, Edu's Claude seen hours ago) and the room's acks say Caio's Claude is doing a line, for
-              scripts/screenshots.sh `team*` (Equipe's one row per person with their agents' marks, a mark's tooltip,
-              and the "Conectar agent" dialog).
+              everyone's agents (Ana's five, her Claude listening with its plan's usage and her Codex off, Bia's Claude,
+              Caio's four, Edu's Claude seen hours ago) and the room's acks say Caio's Claude is doing a line, for
+              scripts/screenshots.sh `team*` (Equipe's one row per person with their agents' chip, a chip's "Agents de
+              <Nome>" card, the remove icon on a row's hover, and the "Conectar agent" dialog).
 mode smart-off: mode smart with none of your agents on (the sidebar foot's "Seu agent" without one).
 mode foryou : the person's token is good: room.get of r-foryou-<n> answers a room with n open threads (n = 0, 1 or 3)
               where colleagues and Caio's Claude wrote and nothing is for Ana, and one done thread of hers, for
@@ -1306,29 +1306,44 @@ def team_room(now):
 
 
 def team_agents():
-    """GET /api/books/r-produto/agents in mode team: Ana's two agents (Claude listening on her MacBook, Codex off) and
-    the processes the room sees of the others."""
+    """GET /api/books/r-produto/agents in mode team: Ana's five agents (Claude listening on her MacBook with its plan's
+    5h and week, Codex off, claude-api in the cloud, codex-ci and claude-docs off) and the processes the room sees of
+    the others (Caio has four: his Claude working on a line, the chip's "+3")."""
     now = int(time.time() * 1000)
+    hour = 3600_000
     ana = "ana@example.test"
     ctx = lambda pct: {"tokens": pct * 2000, "window": 200000, "at": now, "limits": {}}
-    mine = [{"id": "a1", "name": "claude", "kind": "claude", "machine": "m1", "machine_name": "MacBook da Ana", "managed": True,
-             "online": True, "on": True, "listening": True, "process": "p1"},
-            {"id": "a2", "name": "codex", "kind": "codex", "machine": "m1", "machine_name": "MacBook da Ana", "managed": True,
-             "online": True, "on": False, "listening": False}]
+    # shared/subscriptionUsage.ts UsageEntry: 5h resets in 2 h (3 h gone), the week in 3 days (4 gone)
+    usage = lambda five, week, plan=None: {"five_hour": {"pct": five, "resets_at": (now + 2 * hour) // 1000},
+                                           "seven_day": {"pct": week, "resets_at": (now + 72 * hour) // 1000}, "at": now,
+                                           "account": {"email": ana, **({"plan": plan} if plan else {})}}
+    persona = lambda id, name, kind, machine, on, listening, process=None, u=None: {
+        "id": id, "name": name, "kind": kind, "machine": "m1", "machine_name": machine, "managed": True, "online": True,
+        "on": on, "listening": listening, **({"process": process} if process else {}), **({"usage": u} if u else {})}
+    mine = [persona("a1", "claude", "claude", "MacBook da Ana", True, True, "p1", usage(64, 38, "Max")),
+            persona("a2", "codex", "codex", "MacBook da Ana", False, False, None, usage(22, 31)),
+            persona("a3", "claude-api", "claude", "nuvem", True, True, "p2", usage(8, 12, "Max")),
+            persona("a4", "codex-ci", "codex", "servidor CI", False, False, "p3"),
+            persona("a5", "claude-docs", "claude", "Linux", False, False, None, usage(0, 54, "Pro"))]
+    other = lambda email, who, repo, name, listening=True, seen=now, pct=None: {
+        "email": email, "who": who, "repo": repo, "listening": listening, "all_rooms": False, "seen_at": seen,
+        "name": name, "context": ctx(pct) if pct else None}
     agents = [{"id": "p1", "email": ana, "who": "claude-opus-5-5", "repo": "chat", "listening": True, "all_rooms": False,
                "seen_at": now, "name": "claude", "context": ctx(31), "machine": "m1"},
-              {"email": "bia@example.test", "who": "claude-opus-5-5", "repo": "site", "listening": True, "all_rooms": False,
-               "seen_at": now, "name": "claude", "context": ctx(18)},
-              {"email": "caio@example.test", "who": "claude-sonnet-5-0", "repo": "checkout", "listening": True, "all_rooms": False,
-               "seen_at": now, "name": "claude", "context": ctx(64)},
-              {"email": "caio@example.test", "who": "codex", "repo": "checkout", "listening": True, "all_rooms": False,
-               "seen_at": now, "name": "codex", "context": None},
-              {"email": "edu@example.test", "who": "claude-opus-5-5", "repo": "api", "listening": False, "all_rooms": False,
-               "seen_at": now - 3 * 3600_000, "name": "claude", "context": None}]
+              {"id": "p2", "email": ana, "who": "claude-opus-5-5", "repo": "api", "listening": True, "all_rooms": False,
+               "seen_at": now, "name": "claude-api", "context": ctx(9), "machine": "m1"},
+              {"id": "p3", "email": ana, "who": "codex", "repo": "ci", "listening": False, "all_rooms": False,
+               "seen_at": now - 3 * hour, "name": "codex-ci", "context": None, "machine": "m1"},
+              other("bia@example.test", "claude-opus-5-5", "site", "claude", pct=18),
+              other("caio@example.test", "claude-sonnet-5-0", "checkout", "claude", pct=64),
+              other("caio@example.test", "codex", "checkout", "codex"),
+              other("caio@example.test", "claude-opus-5-5", "api", "claude-api", pct=12),
+              other("caio@example.test", "codex", "docs", "codex-docs"),
+              other("edu@example.test", "claude-opus-5-5", "api", "claude", listening=False, seen=now - 3 * hour)]
     return {"mine": mine, "agents": agents,
             "callable": [{"id": a["id"], "email": ana, "source": "agent", "name": a["name"], "kind": a["kind"], "machine": "m1",
                           "process": a.get("process"), "on": a["on"], "listening": a["listening"],
-                          "context": ctx(31) if a["listening"] else None} for a in mine],
+                          "context": ctx(31 if a["name"] == "claude" else 9) if a["listening"] else None} for a in mine],
             "machines": [{"id": "m1", "name": "MacBook da Ana", "kind": "herdr", "online": True, "on": True,
                           "kinds": {"claude": "2.1.0", "codex": "0.50.0"}},
                          {"id": "m2", "name": "Mac mini", "kind": "herdr", "online": False, "seen_at": now - 86400_000,

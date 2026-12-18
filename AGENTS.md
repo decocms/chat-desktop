@@ -102,10 +102,19 @@ What makes green worth trusting:
    repo").
 2. CI runs on every PR. Never merge red. Never skip, weaken or turn off a check to get green.
 3. `main` is always shippable: a merge to `main` is a release, or goes out with the next one. If `main` breaks, fix
-   forward at once (a revert is a good fix) before other work.
+   forward at once before other work ("After your PR merges").
 4. Risky, large or half-done work goes in behind a feature flag, off by default, so it merges early and in small PRs.
    Remove the flag when the feature is done.
 5. Small PRs: one feature or one epic per PR.
+
+After your PR merges (Gimenes, 2026-12-18). PR CI is fast (lint, compile, quick checks); the long e2e, device and
+loopback tests run only on `main`, so `main` is where a change is verified:
+
+- Watch `main`'s CI run for your merge commit until it completes (`gh run list --branch main --commit <sha>`, then
+  `gh run watch <id>`). Each merge commit gets its own run on `main`; only PR runs cancel each other.
+- If `main` goes red, open a follow-up fix PR at once: fix forward; revert only when a fix is not quick. Link the PR
+  that broke `main` in the fix PR, and say so in the deco.chat thread.
+- Never leave `main` red, and merge nothing on a red `main` except the fix.
 
 Across repos:
 
@@ -499,19 +508,28 @@ In this repo:
   `GET`/`POST /api/books/<id>/org {open}` as the person over HTTP, as the web does: not a socket command; the row shows
   when the GET gives a `domain`, never in a DM), then Online — N / Offline — N (dimmed) / Convidados — N (state
   `pending`/`invited`/`declined`), 40 pt rows: face (28) with its presence dot, the name (the email only in the row's
-  hover tooltip), and on the right the person's agents as 20 pt marks, each 4 over the one before
+  hover tooltip), and on the right one chip of the person's agents (Pamela's design "B", mock `equipe-marcas-v3`,
+  decocms/chat#1374): the lead agent's 20 pt mark with its status dot and a muted "+N" when there are more (bordered
+  then, and on hover; no chip without agents; hits `team_chip_<email>`, also `team_mark_<email>_0`)
   (`GET /api/books/<id>/agents`, refetched on `/realtime` `agents {book}`; yours from its `callable` list, on or off;
   another person's the processes the room sees, `agent_rows`), each with a status dot (`team_row`, `mark_state`): green
   listening, amber working (an ack `doing` from that person's agent on a line of the last 48 h, agents.rs `working`),
-  gray off. No progress bar, no @chip, no model text in the row. Live only.
+  gray off. The lead is the most active (`by_activity`: working, listening, off, else the room's order). No progress
+  bar, no @chip, no model text in the row. Live only.
   Row actions as the web's (people/PeoplePanel.svelte + api.ts), as the person over HTTP: a name opens your DM with them
   (`POST /api/friends`, not for yourself or an invite); on hover an invite shows "copiar" (the web's inviteMessage to
-  the clipboard) and "reenviar" (`POST /members` again); × removes a member or cancels an invite after the web's confirm
+  the clipboard) and "reenviar" (`POST /members` again) and × cancels it; a member's row keeps a 24 pt slot at its
+  right end (so nothing moves on hover) where the row's hover shows a direct user-minus icon, tooltip "Remover da sala"
+  (hit `team_remove_<email>`; no ⋮ menu), both after the web's confirm
   (`DELETE /api/books/<id>/members/<email>`; not the owner, you, or a declined invite); "Pedindo pra entrar" (state and
   `requests`/`members` events) lists access requests with "liberar" and × (confirm; `POST /requests {email, ok}`).
-  Hovering a mark outlines it and draws its card under it (`mark_tip`, 268 wide): the mark, "@claude da Bia" (yours:
-  "@claude") over "Claude Code" / "Codex", then Status, Modelo, Máquina (only yours: another person's processes don't
-  say their computer) and Contexto %; an unknown line is left out (`mark_card`).
+  Hovering the chip opens "Agents de <Nome> · N" on its left (`agents_card`, 320 wide, hits `team_agents_card` /
+  `agent_card`; it stays open while the pointer is on it), as the web's TeamAgentsCard: the lead expanded on a muted
+  block (tile, @name, client · machine, the status at the right: a dot and ouvindo / trabalhando / desligado / offline;
+  then email · plan · model, "Uso" with 5h and Semana bars, the pace tick and the projection sentence, Contexto, and
+  machine · visto), the others compact (head, then one line of 5h / Semana mini bars, or "Sem uso informado" (yours
+  only) · visto). Plan usage (`AgentRow.usage`, the room's `mine[].usage`) shows only on your own agents; the pace is
+  the web's planPace (`plan_pace`, `usage_meters`). No "Fazendo agora": working is the amber dot and "trabalhando".
 - `src/actions.rs`: every write the web makes from a room, as the person, with the web's UI: the hover toolbar (quick
   reactions, emoji picker, reply, edit, thread, ⋯ copy/delete; only while the message's top is inside the list's view,
   never over the top bar: `toolbar_place`, Rafael, Dec 2026), reaction chips, reply bar over the composer, edit in
