@@ -215,7 +215,9 @@ In this repo:
   `@par` and `:sho` suggestions, emoji picker. `@` lists as the web's mentionPicks: the room's people, then every agent
   by its full form `@<handle>-<agent>` (yours "seu agent nesta sala" / "no sandbox", another person's "Ana · claude";
   from People's `/api/books/<id>/agents` read: `callable` rows that are on + the `roster`'s agents of others with an
-  id, no webhook), then @room; a pick inserts the web's mentionInsert (`[@valls-claude](…/a/<id>)`, a person with a
+  id, no webhook), then @room, ranked as the web's mentionRank (`mention_rank`: exact handle, handle start, a name
+  word's start, the email's start, then anywhere from 2 typed characters; ties keep that order, your agents above
+  other people's); a pick inserts the web's mentionInsert (`[@valls-claude](…/a/<id>)`, a person with a
   uid `[@ana](…/u/<uid>)`, else `@handle`), and the field shows a mention link as its purple @name (no mark). Typed
   agent full forms of the roster draw as mentions; a bare `@claude` names no agent (as the server).
   `DECO_AGENTS_FILE=<json>` (scripted runs) gives the open room's agents read from a file (screenshots offline). Drafts per room/thread (text + the reply,
