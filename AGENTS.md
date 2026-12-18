@@ -137,7 +137,7 @@ In this repo:
 - Flags: none at run time. `DECO_TRAY_MENU=0` is an escape hatch (the CLI's menu instead of the one built in Rust,
   `src/tray_menu.rs`, which is the default). For an app the LaunchAgent or Finder opens: `launchctl setenv
   DECO_TRAY_MENU 0`, then quit and reopen it (`launchctl unsetenv DECO_TRAY_MENU` undoes it). Other `DECO_*` variables are for scripted runs only. For a per-person flag, read the
-  server's `flags` from `/api/me` (decocms/chat `src/flags.ts`; adding a flag there is a core change).
+  server's `flags` from `/api/me` (decocms/chat `src/flags.ts`; adding a flag there is a core change). Per-person flags read here: `calls` (call_ui.rs) and `pilot` (pilot.rs: "Deco Pilot (experimental)", macOS only; it opens the installed Deco Pilot.app and stops it with Parar or ⌃⌥⎋).
   No local flags: the pinned rooms (`src/convos.rs`) are on for everyone; `DECO_ACTIVE_CONVOS=0` turns them off for a
   scripted run (the parity benches set it), `=hover` holds the first tile's panel open.
 - Gaps: the parity bench, the probes and the memory bench are not in CI (they need a decocms/chat checkout). `main` has

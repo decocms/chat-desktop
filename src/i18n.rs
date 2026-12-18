@@ -7,6 +7,16 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 /// (pt-BR, English)
 const TABLE: &[(&str, &str)] = &[
+    // Deco Pilot (experimental): the foot's card and the menu bar panel's rows (pilot.rs)
+    ("Deco Pilot (experimental)", "Deco Pilot (experimental)"),
+    ("Deco Pilot no controle", "Deco Pilot is in control"),
+    ("Parar o Deco Pilot", "Stop Deco Pilot"),
+    ("para em qualquer app", "stops it from any app"),
+    ("Instale o Deco Pilot.app em Aplicativos", "Install Deco Pilot.app in Applications"),
+    ("Parado · Abrir de novo", "Stopped · Open again"),
+    ("Não abriu · Tentar de novo", "Didn't open · Try again"),
+    ("Parar", "Stop"),
+    ("Abrindo…", "Opening…"),
     // picking messages, copying and forwarding them (forward.rs, forward_ui.rs; web application/copy.ts)
     ("Encaminhar", "Forward"),
     ("Selecionar mensagem", "Select message"),
