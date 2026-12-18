@@ -143,7 +143,7 @@ impl App {
     fn join_call(&self, room: &str, title: &str, thread: &str) {
         let Some(h) = self.calls.hub.clone().filter(|_| call::NATIVE) else {
             if self.calls.demo.is_none() {
-                let _ = crate::open_url(&format!("{}/b/{room}", crate::jobs::origin()));
+                let _ = crate::open_url(&crate::thread_menu::in_browser(&crate::thread_menu::thread_link(&crate::jobs::origin(), room, "")));
             }
             return;
         };
