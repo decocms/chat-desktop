@@ -17,6 +17,7 @@ mod avatar;
 mod board;
 mod brief;
 mod briefing;
+mod broadcast;
 mod chart;
 mod chat_channel;
 mod company;
@@ -7710,7 +7711,9 @@ impl App {
                         }
                         if self.current_epic().is_some_and(|e| e.done) {
                             // the thread's end (web Chat.svelte `data-chat-end`)
-                            let r = end_card(ui, &format!("✓ {}", i18n::tr("Agent fez")), Some(i18n::tr("Escreva aqui pra continuar: ele reabre.")), 16.0, 0.0, row_w, p);
+                            // a broadcast's names its recipient (web broadcastDoneLine), not the agent
+                            let who = self.current_epic().and_then(|e| broadcast::done_line(e, i18n::english())).unwrap_or_else(|| i18n::tr("Agent fez").into());
+                            let r = end_card(ui, &format!("✓ {who}"), Some(i18n::tr("Escreva aqui pra continuar: ele reabre.")), 16.0, 0.0, row_w, p);
                             self.hits.insert("chat_end".into(), r);
                         }
                         if let Some((status, prod)) =
@@ -8408,6 +8411,10 @@ impl App {
             ui.ctx().request_repaint_after(jump::THREAD_UNDO.saturating_sub(s.at.elapsed()));
         }
         let mut rect = egui::Rect::NOTHING;
+        // a broadcast's thread: what it asks of whom, and its recipient's Feito/Ciente (web BroadcastCard.svelte)
+        let en = i18n::english();
+        let bc = room.epics.iter().find(|e| e.id == thread).and_then(|e| broadcast::card(e, &self.me_email()));
+        let mut mark_done = false;
         let mut status = |ui: &mut egui::Ui, undo: &mut bool| {
             if undoable {
                 ui.horizontal(|ui| {
@@ -8430,6 +8437,33 @@ impl App {
             .show(ui, |ui| {
                 ui.set_width(row_w - 26.0);
                 self.message_row(ui, room, m, Lead::Group, Foot::None, lit, row_w - 26.0, true, p);
+                if let Some(c) = &bc {
+                    let (line, _) = ui.allocate_exact_size(vec2(row_w - 26.0, 1.0), Sense::hover());
+                    ui.painter().rect_filled(line, 0.0, p.border);
+                    let card = Frame::new().inner_margin(Margin { left: 12, right: 12, top: 10, bottom: 10 }).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.set_min_height(32.0);
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                ui.label(RichText::new(broadcast::card_head(c, en)).font(ds::body(ds::weight::MEDIUM)).color(p.foreground));
+                                ui.label(RichText::new(broadcast::state_line(c, en)).size(12.0).color(p.muted_fg));
+                            });
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                if c.done {
+                                    let word = if c.mode == broadcast::Mode::Ack { i18n::tr("Ciente") } else { i18n::tr("Feito") };
+                                    ui.label(RichText::new(word).size(12.0).color(p.muted_fg));
+                                    icons::icon(ui, Icon::CircleCheck, 14.0, p.muted_fg);
+                                } else if c.mine {
+                                    let b = ui.add(ds::button::Button::new(broadcast::done_label(c.mode, en)).leading(Icon::Check).size(ds::button::Size::Sm));
+                                    self.hits.insert("broadcast_done".into(), b.rect);
+                                    mark_done = b.clicked();
+                                }
+                            });
+                        });
+                    });
+                    self.hits.insert("broadcast_card".into(), card.response.rect);
+                }
                 let (line, _) = ui.allocate_exact_size(vec2(row_w - 26.0, 1.0), Sense::hover());
                 ui.painter().rect_filled(line, 0.0, p.border);
                 Frame::new().inner_margin(Margin { left: 12, right: 12, top: 8, bottom: 8 }).show(ui, |ui| {
@@ -8455,6 +8489,14 @@ impl App {
                 });
             });
         ui.add_space(16.0); // mb-4
+        if mark_done {
+            // the recipient's Feito/Ciente: the thread done, as a person (the server refuses it from their agent, so no
+            // /mcp fallback); the card turns to Feito at once
+            if let Some(e) = self.room.as_mut().and_then(|r| r.epics.iter_mut().find(|e| e.id == thread)) {
+                e.status = "done".into();
+            }
+            self.act("epic.status", json!({"id": thread, "status": "done", "via": "broadcast"}), None);
+        }
         if back {
             // to the message where it is, highlighted (Chat.svelte: actions.navigate(origin.id, origin.thread))
             self.go(view_of(from));
@@ -9201,8 +9243,14 @@ fn thread_card(ui: &mut egui::Ui, room: &Room, e: &Epic, p: &Palette) -> egui::R
         ui.fonts_mut(|f| f.layout_job(job))
     };
     let title = line(e.title.clone(), semibold(14.0), 20.0, p.foreground);
-    let small = line(rows::card_line(room, e), ds::meta(), 16.0, p.muted_fg);
-    let text_h = title.size().y + small.size().y;
+    // a broadcast's thread (in a DM, this card is the way into it): "Comunicado · prazo … · pendente" on a line of its
+    // own, and the sender's face (the thread has no owner), as the web's ThreadCards
+    let me = room.live.as_ref().map(|l| l.me.as_str()).unwrap_or("");
+    let bc = broadcast::card(e, me);
+    let bc_line = bc.as_ref().map(|c| line(broadcast::thread_card_line(c, i18n::english()), ds::meta(), 16.0, p.muted_fg));
+    let small = line(if bc.is_some() { rows::replies_line(room, e) } else { rows::card_line(room, e) }, ds::meta(), 16.0, p.muted_fg);
+    let bc_h = bc_line.as_ref().map_or(0.0, |g| g.size().y);
+    let text_h = title.size().y + bc_h + small.size().y;
     let (r, resp) = ui.allocate_exact_size(vec2(w, text_h.max(32.0) + 24.0), Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     let (c, dark) = (ds::colors(ui.ctx()), ds::is_dark(ui.ctx()));
@@ -9210,10 +9258,16 @@ fn thread_card(ui: &mut egui::Ui, room: &Room, e: &Epic, p: &Palette) -> egui::R
     // the hover's fill is see-through in the dark: over the room, as a browser paints it
     ui.painter().extend(ds::elevation::surface(r, radius::XL, look.fill, None, &ds::elevation::edge(dark, c)));
     let owner = egui::Rect::from_center_size(pos2(r.left() + 12.0 + 16.0, r.center().y), Vec2::splat(32.0));
-    avatar::paint(ui.ctx(), ui.painter(), owner, &person(e.owner.as_deref().unwrap_or("")).1);
+    let face = bc.as_ref().map(|c| c.sender.clone()).unwrap_or_else(|| person(e.owner.as_deref().unwrap_or("")).1);
+    avatar::paint(ui.ctx(), ui.painter(), owner, &face);
     let (x, y) = (owner.right() + 12.0, r.center().y - text_h / 2.0);
-    let below = y + title.size().y;
+    let mut below = y + title.size().y;
     ui.painter().galley(pos2(x, y + ds::half_leading(&title)), title, p.foreground);
+    if let Some(g) = bc_line {
+        let h = g.size().y;
+        ui.painter().galley(pos2(x, below + ds::half_leading(&g)), g, p.muted_fg);
+        below += h;
+    }
     ui.painter().galley(pos2(x, below + ds::half_leading(&small)), small, p.muted_fg);
     let arrow = egui::Rect::from_center_size(pos2(r.right() - 12.0 - 8.0, r.center().y), Vec2::splat(16.0));
     icons::paint(ui.painter(), arrow, Icon::ArrowRight, 16.0, p.muted_fg);

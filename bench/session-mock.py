@@ -85,6 +85,10 @@ mode files  : the person's token is good: room.get answers a room with the newes
               never = no list ever comes), pin.add / pin.del keep their pins, POST /api/books/<room>/files takes an
               upload and tells it on the socket (`fileAdd`), GET serves each file. r-vazia has no file. For
               scripts/screenshots.sh `files*` (Arquivos).
+mode broadcast: the person's token is good: Ana got two broadcasts ("Comunicados", decocms/chat#1380/#1381), each a
+              thread in her DM with its sender, with one task she owns and no thread owner: Bia's (Feito, due in two
+              days) is open, with its `c` wait in /api/me and /api/inbox; Caio's (Ciente, no due day) is done. For
+              scripts/screenshots.sh `broadcast*`.
 
 Usage (bench/session-expiry.sh runs it): python3 -I bench/session-mock.py <port-file> <log-file> <mode>
 """
@@ -321,6 +325,8 @@ class H(BaseHTTPRequestHandler):
                 result = quote_room()
             elif method == "room.get" and mode == "linhas":
                 result = rows_room()
+            elif method == "room.get" and mode == "broadcast":
+                result = broadcast_room((call.get("params") or {}).get("room", ""))
             elif method == "room.get" and mode == "foryou":
                 result = foryou_room((call.get("params") or {}).get("room", ""))
             elif method == "room.get":
@@ -451,6 +457,12 @@ class H(BaseHTTPRequestHandler):
         if mode in ("groups", "threads", "forward") and self.path.startswith("/api/me"):
             with lock:
                 return self.send(200, GROUPS_ME)
+        if mode == "broadcast" and self.path.startswith("/api/inbox/threads"):
+            return self.send(200, {"threads": [], "next": None})
+        if mode == "broadcast" and self.path.startswith("/api/inbox"):
+            return self.send(200, {"waits": BROADCAST_ME["waits"], "mentions": [], "tasks": [], "threads": []})
+        if mode == "broadcast" and self.path.startswith("/api/me") and self.path != "/api/me/logins":
+            return self.send(200, BROADCAST_ME)
         if mode == "inbox" and self.path.startswith("/api/inbox/threads"):
             # ?limit=: a page of the open ones; without it the done ones follow (decocms/chat src/rooms.ts inboxThreads)
             return self.send(200, {"threads": INBOX_THREADS[0], "next": None} if "limit=" in self.path else {"threads": INBOX_THREADS[0] + INBOX_THREADS[1]})
@@ -950,6 +962,58 @@ const a = 1; // # não é título
 """
 
 
+BC_BIA, BC_CAIO = "dm0000000000000000bc01", "dm0000000000000000bc02"
+
+
+def broadcast_due():
+    """The open broadcast's due day: two days from today (YYYY-MM-DD)."""
+    return time.strftime("%Y-%m-%d", time.localtime(time.time() + 2 * 86400))
+
+
+def broadcast_me():
+    """/api/me for mode broadcast: Ana's own DM, the two DMs with the senders, and the open broadcast's `c` wait
+    (text `mode|due`, author the sender)."""
+    now = int(time.time() * 1000)
+    me, bia, caio = "ana@example.test", "bia@example.test", "caio@example.test"
+
+    def dm(did, other, ago_min, text):
+        return {"id": did, "title": "", "dm": 1, "members": f"{me},{other}", "updated_at": now - int(ago_min * 60000),
+                "last_human_id": 1, "last_agent_id": 0, "read_id": 1, "last_by": other, "last_by_name": NAMES[other],
+                "last_text": text, "peer_name": NAMES[other]}
+    books = [{"id": "dm0000000000000000self", "title": "", "dm": 1, "members": me, "updated_at": now - 86400000},
+             dm(BC_BIA, bia, 30, "**Comunicado: Atualizar o cadastro no portal**"),
+             dm(BC_CAIO, caio, 26 * 60, "**Comunicado: Nova política de férias**")]
+    waits = [{"book_id": BC_BIA, "room": "", "ref": "cbc1t", "thread": "bc1", "topic": "Atualizar o cadastro no portal",
+              "author": bia, "author_name": NAMES[bia], "text": f"done|{broadcast_due()}", "ts": now - 30 * 60000}]
+    people = [{"email": e, "name": n} for e, n in NAMES.items() if e != me]
+    return {"email": me, "name": "Ana Teste", "dm": "dm0000000000000000self", "books": books, "waits": waits, "counts": {},
+            "people": people, "friends": [], "folders": []}
+
+
+def broadcast_room(room):
+    """room.get of a DM for mode broadcast: the sender's line in main, and its thread with Ana's one task."""
+    now = int(time.time() * 1000)
+    me, bia, caio = "ana@example.test", "bia@example.test", "caio@example.test"
+    if room == BC_CAIO:
+        sender, title, mode_, due, done, ago = caio, "Nova política de férias", "ack", None, True, 26 * 60
+        text = ("**Comunicado: Nova política de férias**\n\nA partir de janeiro, as férias são marcadas no portal com 30 dias"
+                " de antecedência.\n\n_Marque a tarefa desta thread quando tiver lido._")
+    else:
+        sender, title, mode_, due, done, ago = bia, "Atualizar o cadastro no portal", "done", broadcast_due(), False, 30
+        text = (f"**Comunicado: Atualizar o cadastro no portal**\n\nConfira endereço e conta bancária no portal até o"
+                f" prazo.\n\nPrazo: {due}\n\n_Marque a tarefa desta thread como feita quando terminar._")
+    eid = "bc2" if room == BC_CAIO else "bc1"
+    msgs = [{"id": 1, "thread": "main", "author": sender, "ts": now - ago * 60000, "text": text}]
+    if done:
+        msgs.append({"id": 2, "thread": eid, "author": me, "ts": now - (ago - 5) * 60000, "text": "Li, obrigada!"})
+    epic = {"id": eid, "title": title, "owner": None, "status": "done" if done else "doing", "done": done,
+            "created": now - ago * 60000, "last": now - ago * 60000, "from_msg": 1,
+            "tasks": [{"id": f"{eid}t", "title": title, "done": done, "status": "done" if done else "todo", "owner": me}],
+            "broadcast": {"mode": mode_, "due": due, "sender": sender}}
+    return {"t": "state", "me": me, "book": {"title": "", "owner": sender, "dm": 1}, "messages": msgs, "epics": [epic],
+            "members": [me, sender], "names": NAMES, "online": [me], "doc": "", "full": ["main", eid]}
+
+
 def boards_seed():
     """The room's decision log, reminders and doc (test data), oldest decision first as the server keeps it."""
     now, ana, bia = int(time.time() * 1000), "ana@example.test", "bia@example.test"
@@ -1326,6 +1390,7 @@ def team_agents():
             "roster": [], "claude_on": True}
 
 
+BROADCAST_ME = broadcast_me() if mode == "broadcast" else None
 SMART_ME = smart_me() if mode == "smart" else None
 SMART_THREADS = smart_threads() if mode == "smart" else None
 BUSCA_ME = busca_me() if mode == "busca" else None

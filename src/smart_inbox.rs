@@ -303,7 +303,7 @@ fn row_request<'a>(waits: &'a [Wait], book: &str, thread: &str) -> Option<(bool,
     waits.iter().filter(|w| w.book_id == book && w.thread == thread)
         .filter_map(|w| match w.r#ref.as_bytes().first()? {
             b'a' | b'b' => Some((true, w)),
-            b'm' | b't' => Some((false, w)),
+            b'm' | b't' | b'c' => Some((false, w)),
             _ => None,
         })
         .max_by_key(|(high, w)| (*high, w.ts))
@@ -714,8 +714,11 @@ impl App {
                         let resp = if let Some((_, w)) = request {
                             let next = if w.r#ref.starts_with('b') { tr("Responder ao agent no terminal") }
                                 else if w.r#ref.starts_with('t') { tr("Revisar") }
+                                else if let Some((mode, _)) = crate::broadcast::wait(w) { crate::broadcast::done_label(mode, crate::i18n::english()) }
                                 else { tr("Responder") };
-                            resp.on_hover_text(format!("{}\n{}", w.text.trim(), next))
+                            // a broadcast's text is mode|due: its label instead
+                            let said = crate::broadcast::wait_label(w, crate::i18n::english()).unwrap_or_else(|| w.text.trim().to_string());
+                            resp.on_hover_text(format!("{said}\n{next}"))
                         } else { resp };
                         self.hits.insert(format!("smart_row_{i}"), resp.rect);
                         if resp.clicked() {
