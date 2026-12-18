@@ -308,7 +308,16 @@ if [ ${#made[@]} -gt 0 ] && { command -v montage > /dev/null || command -v magic
     geo=400x253 pts=12 cols=2
     while [ $(( (n + cols - 1) / cols * 290 )) -gt $(( cols * 424 )) ]; do cols=$((cols + 1)); done
   fi
-  $m "${made[@]}" -set label '%t' "${font[@]}" -pointsize $pts -depth 8 -geometry $geo+12+12 -tile ${cols}x -background '#e5e5e5' "$OUT/screenshots.png" \
+  # each print shrunk on its own first: montage holds every input in memory, and the policy's cache is small
+  # ("cache resources exhausted" with ~140 full-size prints)
+  conv=$(command -v magick > /dev/null && echo magick || echo convert)
+  thumbs=()
+  mkdir -p "$WORK/thumbs"
+  for f in "${made[@]}"; do
+    t=$WORK/thumbs/$(basename "$f")
+    $conv "$f" -resize "$geo" -depth 8 "$t" && thumbs+=("$t")
+  done
+  $m "${thumbs[@]}" -set label '%t' "${font[@]}" -pointsize $pts -depth 8 -geometry $geo+12+12 -tile ${cols}x -background '#e5e5e5' "$OUT/screenshots.png" \
     && echo "sheet $OUT/screenshots.png ($n prints, $cols columns)"
 fi
 exit $fail
