@@ -20,8 +20,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: calls-${{ github.ref }}
-  cancel-in-progress: true
+  group: calls-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   loopback:
     strategy:
