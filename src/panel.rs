@@ -263,6 +263,11 @@ fn numbers(m: &Model) -> String {
     parts.join(" · ")
 }
 
+/// Nothing to count yet: no room and no message sent here (or not counted yet).
+fn first_run(m: &Model) -> bool {
+    m.rooms.is_empty() && m.busy == 0 && m.sent.as_ref().is_none_or(|d| d.iter().all(|&n| n == 0))
+}
+
 /// One stretch of the panel, top to bottom; `blocks` lays them out, `height` adds them up, `draw` paints them.
 #[derive(Debug, PartialEq)]
 enum Block {
@@ -313,7 +318,10 @@ fn blocks(m: &Model) -> Vec<Block> {
         b.push(Block::Empty("Nenhuma sala ainda"));
     }
     b.extend(rooms.into_iter().map(Block::Room));
-    b.extend([Block::Sep, Block::Activity, Block::Numbers]);
+    // a first run (no room, nothing sent): no "0 mensagens · 0 salas · 0 online" beside a green Online (paper cut 23)
+    if !first_run(m) {
+        b.extend([Block::Sep, Block::Activity, Block::Numbers]);
+    }
     if !m.limits.is_empty() {
         b.push(Block::Title(tr("Limites").into(), m.limits_of.clone()));
         b.extend((0..m.limits.len()).map(Block::Limit));

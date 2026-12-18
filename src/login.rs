@@ -174,7 +174,8 @@ pub fn screen(ui: &mut egui::Ui, p: &Palette, s: &mut State) -> Act {
     let w = 520f32.min(full.width() - 32.0);
     let (pad_x, pad_y, gap) = (40.0, 64.0, 40.0);
     let body = w - 2.0 * pad_x;
-    let card_h = pad_y + 48.0 + gap + 32.0 + 8.0 + 24.0 + gap + 56.0 + pad_y;
+    // the sign-up hint under the button: 12 + its line (20)
+    let card_h = pad_y + 48.0 + gap + 32.0 + 8.0 + 24.0 + gap + 56.0 + 12.0 + 20.0 + pad_y;
     let issue = s.error.as_deref().map(Issue::of);
     let pill = issue.map(|i| pill_layout(ui, i.message(), s.error.as_deref().filter(|_| s.details), w, p));
     let total = card_h + pill.as_ref().map_or(0.0, |(_, _, h)| 8.0 + h);
@@ -193,7 +194,8 @@ pub fn screen(ui: &mut egui::Ui, p: &Palette, s: &mut State) -> Act {
     let line = if s.waiting {
         tr("Continue no navegador para entrar…")
     } else if s.checked {
-        tr("Suas salas e seus amigos te esperando.")
+        // for someone new and someone back alike (Rafael, Dec 2026: "seus amigos te esperando" was wrong for a new account)
+        tr("Converse com seu time e com os agents.")
     } else {
         tr("Carregando…")
     };
@@ -216,6 +218,8 @@ pub fn screen(ui: &mut egui::Ui, p: &Palette, s: &mut State) -> Act {
         r.clone().on_hover_cursor(egui::CursorIcon::PointingHand);
     }
     let mut act = if ready && r.clicked() { Act::Login } else { Act::None };
+    // the same login makes the account: say so to someone new
+    painter.text(pos2(x, btn.bottom() + 12.0 + 10.0), Align2::LEFT_CENTER, tr("Primeira vez? Sua conta é criada nesse mesmo login."), ds::font(13.0, weight::REGULAR), p.muted_fg);
 
     if let Some((msg, raw, h)) = pill {
         let rect = Rect::from_min_size(pos2(card.left(), card.bottom() + 8.0), vec2(w, h));

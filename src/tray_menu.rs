@@ -81,6 +81,19 @@ pub struct Who {
     pub cli: Option<String>,
     /// The CLI's login was refused (its agents are off): "Reconectar".
     pub relogin: Relogin,
+    /// This computer's CLI never had a session (no `session.json`): a first run, not an expired login. Its words say
+    /// "Conecte", not "desconectados… expirou" (onboarding paper cut 1).
+    pub first: bool,
+}
+
+/// The agents' login line and its action: a first run's ("Conecte seus agents a este computador", "Conectar") or a
+/// refused login's ("Os agents desta máquina estão desconectados", "Reconectar").
+pub fn relogin_words(first: bool) -> (&'static str, &'static str) {
+    if first {
+        (tr("Conecte seus agents a este computador"), tr("Conectar"))
+    } else {
+        (tr("Os agents desta máquina estão desconectados"), tr("Reconectar"))
+    }
 }
 
 /// The agents' login, refused by the server (the grant revoked): the person's window still works, every agent of this
@@ -214,11 +227,12 @@ impl Menu {
             Relogin::Fine if who.cli.is_none() => m.push(item("login", tr("Entrar no deco.chat…"))),
             Relogin::Fine => {}
             r => {
-                m.push(off("relogin_line", tr("Os agents desta máquina estão desconectados")));
+                let (line, action) = relogin_words(who.first);
+                m.push(off("relogin_line", line));
                 if r == Relogin::Failed {
-                    m.push(off("relogin_error", tr("Não deu para reconectar")));
+                    m.push(off("relogin_error", if who.first { tr("Não deu para conectar") } else { tr("Não deu para reconectar") }));
                 }
-                m.push(if r == Relogin::Opening { off("login", tr("Abrindo o navegador…")) } else { item("login", tr("Reconectar")) });
+                m.push(if r == Relogin::Opening { off("login", tr("Abrindo o navegador…")) } else { item("login", action) });
                 m.push(sep());
             }
         }

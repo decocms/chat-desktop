@@ -676,6 +676,28 @@ impl App {
         }
     }
 
+    /// "Conectar" for this computer: the CLI's login (the menu's "Entrar no deco.chat…"), which opens the browser.
+    pub(crate) fn connect_this_computer(&mut self) {
+        if let Some(t) = self.tray.as_mut() {
+            t.click("login");
+        }
+    }
+
+    /// "Verificar de novo": this computer's agents checked again here (the doctor, local_agents.rs), and the room's list
+    /// read again. The CLI keeps what is installed for an hour (decocms/chat cli `kindsMemo`): when this computer's card
+    /// says none and the check now finds one, its core starts again, so the CLI reads them anew.
+    pub(crate) fn recheck_agents(&mut self, ctx: &egui::Context, cards: &[Card]) {
+        self.local.recheck(ctx);
+        self.nav.agents_for = None;
+        let here = crate::local_agents::machine_name();
+        let empty_here = cards.iter().any(|c| (c.name == here || cards.len() == 1) && c.state == "empty");
+        let found = crate::local_agents::detect().iter().any(|l| l.installed);
+        if empty_here && found && let Some(t) = self.tray.as_mut() {
+            eprintln!("agents: an agent is installed here now; the core starts again to report it");
+            t.restart_core();
+        }
+    }
+
     /// One of the dialog's ways: copy the setup command, download the Windows installer, open the cloud settings in the
     /// browser, copy the connect prompt.
     fn connect_way(&mut self, ctx: &egui::Context, key: &str, room: &str) {
@@ -734,6 +756,18 @@ impl App {
     }
 }
 
+/// "Entre no Claude Code" and how: the command, then what to type in it.
+pub(crate) fn login_words(kind: &str) -> (String, String) {
+    let name = kind_name(kind);
+    let title = crate::i18n::trf("Entre no {agent}", &[("agent", name)]);
+    let how = if kind == "codex" {
+        tr("Rode no terminal e siga o login. Depois, Verificar de novo.").to_string()
+    } else {
+        tr("Rode no terminal e digite /login. Depois, Verificar de novo.").to_string()
+    };
+    (title, how)
+}
+
 /// The setup command "No seu computador" copies (setup.sh installs the app and its CLI on a Mac or Linux).
 fn setup_command(origin: &str) -> String {
     format!("curl -fsSL {origin}/setup.sh | sh")
@@ -743,7 +777,7 @@ fn setup_command(origin: &str) -> String {
 const MSI: &str = "https://github.com/decocms/chat-desktop/releases/latest/download/deco.chat-windows-x86_64.msi";
 
 /// The web's connectPrompt: what "Numa sessão aberta" copies.
-fn connect_prompt(origin: &str, room: &str) -> String {
+pub(crate) fn connect_prompt(origin: &str, room: &str) -> String {
     format!("Read {origin}/llms.txt and set up deco.chat for this project. Room: {origin}/b/{room}")
 }
 
