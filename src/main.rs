@@ -8774,16 +8774,31 @@ impl App {
     /// was one.
     fn thread_cards(&mut self, ui: &mut egui::Ui, room: &Room, id: i64, p: &Palette) -> bool {
         let mut any = false;
+        let mut mark_done = None;
         for e in room.epics.iter().filter(|e| e.from_message_id == Some(id)) {
             ui.add_space(ds::sp(2.0)); // mt-2
-            let card = thread_card(ui, room, e, p);
+            let (card, done) = thread_card(ui, room, e, p);
             if ui.clip_rect().contains_rect(card.rect) {
                 self.hits.entry("thread_card".into()).or_insert(card.rect); // the first whole one on screen
             }
-            if card.clicked() {
+            if let Some(b) = &done {
+                self.hits.entry("thread_card_done".into()).or_insert(b.rect);
+                if b.clicked() {
+                    mark_done = Some(e.id.clone());
+                }
+            }
+            if card.clicked() && mark_done.is_none() {
                 self.go(View::Epic(e.id.clone()));
             }
             any = true;
+        }
+        if let Some(thread) = mark_done {
+            // a broadcast's Marcar como feito / Ciente from its card in the DM (web ThreadCards, decocms/chat#1449): the
+            // same command as the thread's card, the card done at once; the room's copy confirms it or brings it back
+            if let Some(e) = self.room.as_mut().and_then(|r| r.epics.iter_mut().find(|e| e.id == thread)) {
+                e.status = "done".into();
+            }
+            self.act("epic.status", json!({"id": thread, "status": "done", "via": "broadcast"}), None);
         }
         any
     }
@@ -9633,8 +9648,10 @@ fn continues(a: &Message, b: &Message) -> bool {
 }
 
 /// The card of a thread under the message it came from (web ThreadCards.svelte: a Button variant="outline", the body's
-/// width, p-3 gap-3 rounded-xl): its owner, its title, what `rows::card_line` says and an arrow.
-fn thread_card(ui: &mut egui::Ui, room: &Room, e: &Epic, p: &Palette) -> egui::Response {
+/// width, p-3 gap-3 rounded-xl): its owner, its title, what `rows::card_line` says and an arrow. A pending broadcast's
+/// card for its recipient also has "Marcar como feito" (or "Ciente") at its foot (pb-12, the button bottom-3 left-14,
+/// decocms/chat#1449): its response is the second one. The sender has none.
+fn thread_card(ui: &mut egui::Ui, room: &Room, e: &Epic, p: &Palette) -> (egui::Response, Option<egui::Response>) {
     let w = ui.available_width();
     let text_w = w - 2.0 * 12.0 - 32.0 - 16.0 - 2.0 * 12.0;
     let line = |text: String, font: FontId, height: f32, color: Color32| {
@@ -9651,12 +9668,15 @@ fn thread_card(ui: &mut egui::Ui, room: &Room, e: &Epic, p: &Palette) -> egui::R
     let small = line(if bc.is_some() { rows::replies_line(room, e) } else { rows::card_line(room, e) }, ds::meta(), 16.0, p.muted_fg);
     let bc_h = bc_line.as_ref().map_or(0.0, |g| g.size().y);
     let text_h = title.size().y + bc_h + small.size().y;
-    let (r, resp) = ui.allocate_exact_size(vec2(w, text_h.max(32.0) + 24.0), Sense::click());
+    let done_button = bc.as_ref().filter(|c| c.mine && !c.done);
+    let (full, resp) = ui.allocate_exact_size(vec2(w, text_h.max(32.0) + 24.0 + if done_button.is_some() { 36.0 } else { 0.0 }), Sense::click());
+    // the card's lines, face and arrow sit in its top part; the button takes the 36 added at its foot
+    let r = egui::Rect::from_min_size(full.min, vec2(w, text_h.max(32.0) + 24.0));
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     let (c, dark) = (ds::colors(ui.ctx()), ds::is_dark(ui.ctx()));
     let look = ds::button::look(ds::button::Variant::Outline, resp.hovered(), false, c, dark);
     // the hover's fill is see-through in the dark: over the room, as a browser paints it
-    ui.painter().extend(ds::elevation::surface(r, radius::XL, look.fill, None, &ds::elevation::edge(dark, c)));
+    ui.painter().extend(ds::elevation::surface(full, radius::XL, look.fill, None, &ds::elevation::edge(dark, c)));
     let owner = egui::Rect::from_center_size(pos2(r.left() + 12.0 + 16.0, r.center().y), Vec2::splat(32.0));
     let face = bc.as_ref().map(|c| c.sender.clone()).unwrap_or_else(|| person(e.owner.as_deref().unwrap_or("")).1);
     avatar::paint(ui.ctx(), ui.painter(), owner, &face);
@@ -9671,8 +9691,16 @@ fn thread_card(ui: &mut egui::Ui, room: &Room, e: &Epic, p: &Palette) -> egui::R
     ui.painter().galley(pos2(x, below + ds::half_leading(&small)), small, p.muted_fg);
     let arrow = egui::Rect::from_center_size(pos2(r.right() - 12.0 - 8.0, r.center().y), Vec2::splat(16.0));
     icons::paint(ui.painter(), arrow, Icon::ArrowRight, 16.0, p.muted_fg);
-    parity::mark(ui, "thread.card", r);
-    resp
+    parity::mark(ui, "thread.card", full);
+    // beside the card's button, not in it (added after it, so it takes the click over the card)
+    let done = done_button.map(|c| {
+        let at = egui::Rect::from_min_max(pos2(full.left() + 56.0, full.bottom() - 12.0 - 32.0), pos2(full.right() - 12.0, full.bottom() - 12.0));
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(at).layout(Layout::left_to_right(Align::Center)));
+        let b = child.add(ds::button::Button::new(broadcast::done_label(c.mode, i18n::english())).leading(Icon::Check).size(ds::button::Size::Sm));
+        parity::mark(ui, "thread.card.done", b.rect);
+        b
+    });
+    (resp, done)
 }
 
 /// The side pane as you left it, for the next launch: its dragged width, open or closed, Doc or Pessoas.
