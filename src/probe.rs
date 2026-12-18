@@ -29,6 +29,8 @@ pub struct Probe {
     /// onto it again, wherever it is now (the list moves when the room is read once more after it loads, and a
     /// message posted just before the app opened comes in a beat later: the pointer was left where the row had been).
     hovered: Option<&'static str>,
+    /// Where each ⌘⇧E (or other "done" on the open thread) went, in order: a thread's id, or "main".
+    pub trail: Vec<String>,
 }
 
 /// A file the probe drops on the window, as winit would.
@@ -126,7 +128,17 @@ fn script_steps(spec: &str) -> Vec<Step> {
                 "tap" => vec![Step::Click(name(v))],
                 "hover" => vec![Step::Hover(name(v)), Step::Frame(vec![]), Step::Frame(vec![])],
                 "rclick" => vec![Step::Hover(name(v)), Step::Secondary],
-                "key" => steps(key(Key::from_name(v).unwrap_or(Key::Escape), Modifiers::NONE)),
+                "key" => {
+                    // `key:E`, or with modifiers first: `key:cmd+shift+E` (cmd = ⌘ on macOS, Ctrl elsewhere)
+                    let (mods, k) = v.rsplit_once('+').unwrap_or(("", v));
+                    let m = mods.split('+').fold(Modifiers::NONE, |m, x| match x {
+                        "cmd" => m | command_mods(),
+                        "shift" => m | Modifiers::SHIFT,
+                        "alt" => m | Modifiers::ALT,
+                        _ => m,
+                    });
+                    steps(key(Key::from_name(k).unwrap_or(Key::Escape), m))
+                }
                 "text" => text(v),
                 "wait" => wait(v.parse().unwrap_or(3)),
                 _ => vec![],
@@ -143,7 +155,7 @@ impl Probe {
 
     pub fn from_env() -> Option<Self> {
         let name = std::env::var("DECO_PROBE").ok()?;
-        Some(Self { name, frames: None, drop: None, waited: 0, left: 20, before: f32::NAN, sent: None, missing: None, want: None, pointer: Pos2::ZERO, hovered: None })
+        Some(Self { name, frames: None, drop: None, waited: 0, left: 20, before: f32::NAN, sent: None, missing: None, want: None, pointer: Pos2::ZERO, hovered: None, trail: vec![] })
     }
 
     pub fn started(&self) -> bool {
@@ -248,6 +260,12 @@ impl Probe {
             ),
             "search_palette" => Some([cmd(Key::K), wait(3), text("paridade"), wait(150), enter(), wait(4)].concat()),
             "room_search" => Some([tap("room_search"), text("aquecendo"), wait(4)].concat()),
+            // ⌘⇧E four times on the open thread (DECO_EPIC), on Todas: each moves on to the next open thread, the last
+            // to main (main.rs thread_after_done); `trail` says where each went
+            "thread_done_next" => {
+                let done = || steps(key(Key::E, command_mods() | Modifiers::SHIFT));
+                Some([tap("filter_all"), wait(10), done(), wait(6), done(), wait(6), done(), wait(6), done(), wait(6)].concat())
+            }
             // `DECO_PROBE_STEPS=tap:<hit>,hover:<hit>,rclick:<hit>,key:<J|K|E|…>,text:<s>,wait:<frames>`: a state to look
             // at (with DECO_SCREENSHOT: its picture), as the web's side of the same screen
             "steps" | "write_steps" => Some(script_steps(&std::env::var("DECO_PROBE_STEPS").unwrap_or_default())),
