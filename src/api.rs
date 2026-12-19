@@ -506,6 +506,26 @@ pub struct Room {
     /// What only live gives (receipts, acks, presence, paging); None when read over /mcp.
     #[serde(skip)]
     pub live: Option<crate::live::Extra>,
+    /// The server's state behind this room with its resume point (live.rs `Wire::saved`), kept in rooms.rs's file: a
+    /// room opened from disk sends it to live.rs (`Live::saved`), so its first read resumes (docs/replica.md). None
+    /// over /mcp and in files written before it (they read whole).
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "shared_value")]
+    pub state: Option<std::sync::Arc<Value>>,
+}
+
+/// `Room::state` as plain JSON (serde's `rc` feature, for this one field).
+mod shared_value {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use serde_json::Value;
+    use std::sync::Arc;
+
+    pub fn serialize<S: Serializer>(v: &Option<Arc<Value>>, s: S) -> Result<S::Ok, S::Error> {
+        v.as_deref().serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Arc<Value>>, D::Error> {
+        Ok(Option::<Value>::deserialize(d)?.map(Arc::new))
+    }
 }
 
 impl Room {

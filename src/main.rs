@@ -165,9 +165,18 @@ const SIDEBAR_FADE: egui::style::ScrollFadeStyle = egui::style::ScrollFadeStyle 
 
 // ---- network: one worker thread, one bounded poller ----
 
+/// A cached room's server state with its resume point (`Room::state`, rooms.rs) to the live worker (`Cmd::Saved`).
+fn send_saved(tx: &std::sync::mpsc::Sender<Cmd>, room: &Room) {
+    if let Some(state) = &room.state {
+        tx.send(Cmd::Saved(room.room_id.clone(), state.clone())).ok();
+    }
+}
+
 enum Cmd {
     Inbox,
     Room(String),
+    /// Live only, before its `Room`: the room's copy from disk (`Room::state`), so its first read resumes from it.
+    Saved(String, std::sync::Arc<serde_json::Value>),
     /// A composer send (outbox.rs): the `msg` command with its client_id; its answer comes back as `Ev::Sent`.
     Post { room: String, cmd: serde_json::Value },
     /// A room app (conn None) or a connection's MCP app: its HTML and tool.
@@ -456,6 +465,12 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     }
                     continue;
                 }
+                (Cmd::Saved(id, state), l) => {
+                    if let Some(l) = l {
+                        l.saved(&id, state);
+                    }
+                    continue;
+                }
                 (Cmd::Warm(ids), l) => {
                     if let Some(l) = l {
                         l.warm(ids);
@@ -602,7 +617,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     })
                 }
                 // handled above (the fetches on their own thread)
-                Cmd::Older { .. } | Cmd::Thread(_) | Cmd::Warm(_) | Cmd::Me | Cmd::Home(_) | Cmd::InboxMore(_) | Cmd::InboxDone | Cmd::Pins(_) | Cmd::RoomForYou(_) | Cmd::Work(_) | Cmd::WorkOlder { .. } | Cmd::Forget | Cmd::CallRoom(_) | Cmd::Typing { .. } => continue,
+                Cmd::Older { .. } | Cmd::Thread(_) | Cmd::Warm(_) | Cmd::Saved(..) | Cmd::Me | Cmd::Home(_) | Cmd::InboxMore(_) | Cmd::InboxDone | Cmd::Pins(_) | Cmd::RoomForYou(_) | Cmd::Work(_) | Cmd::WorkOlder { .. } | Cmd::Forget | Cmd::CallRoom(_) | Cmd::Typing { .. } => continue,
                 Cmd::App { .. } | Cmd::DocWeb { .. } | Cmd::Tool(..) | Cmd::Spec { .. } | Cmd::File { .. } | Cmd::Write { .. } => continue,
             };
             send(r.unwrap_or_else(|e| Ev::Error(format!("{e:#}"))));
@@ -1233,11 +1248,15 @@ impl App {
         let resting_people = stored(RESTING_PANE_KEY).is_some_and(|v| v == "people");
         set_theme(&cc.egui_ctx, &theme);
         let room_id = std::env::var("DECO_ROOM").ok().or(cache.room_id);
+        let mut rooms_cache = rooms::Rooms::new(&cache.me, cache_on());
+        let room = room_id.as_deref().and_then(|id| rooms_cache.take(id));
+        // its copy from disk first: the first read resumes from it (only what changed comes)
+        if let Some(r) = &room {
+            send_saved(&tx, r);
+        }
         if let Some(id) = &room_id {
             tx.send(Cmd::Room(id.clone())).ok();
         }
-        let mut rooms_cache = rooms::Rooms::new(&cache.me, cache_on());
-        let room = room_id.as_deref().and_then(|id| rooms_cache.take(id));
         let warm: Vec<String> = kept().and_then(|s| eframe::get_value::<Vec<String>>(s, switcher::MRU_KEY)).unwrap_or_default();
         let warm: Vec<String> = warm.into_iter().filter(|r| Some(r) != room_id.as_ref()).take(live::PEEKS).collect();
         if !warm.is_empty() {
@@ -1634,6 +1653,10 @@ impl App {
             self.cache.put(old, true);
         }
         self.room = self.cache.take(id);
+        // its copy from memory or disk goes first (open_room sends the `Room` after): the first read resumes from it
+        if let Some(r) = &self.room {
+            send_saved(&self.tx, r);
+        }
         // a snapshot, not a connection: nothing is sent on it until the room's socket hands the room back
         if let Some(l) = self.room.as_mut().and_then(|r| r.live.as_mut()) {
             l.connected = false;
@@ -2130,6 +2153,9 @@ impl App {
                         self.cache = rooms::Rooms::new(&e, cache_on());
                         if self.room.is_none() {
                             self.room = self.room_id.as_deref().and_then(|id| self.cache.take(id)); // the account is known now
+                            if let Some(r) = &self.room {
+                                send_saved(&self.tx, r);
+                            }
                         }
                     }
                     if let Some(h) = &self.calls.hub {
