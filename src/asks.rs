@@ -375,6 +375,17 @@ pub struct Thread {
     pub hidden: HashMap<i64, Option<i64>>,
     /// The answered or closed ones, by message id.
     pub done: HashMap<i64, Done>,
+    /// Those of `done` that keep a row of their own (web askLines "alone"): one that started a thread, or has a reply in
+    /// this thread other than its answer. The others fold with the system lines around them.
+    pub alone: std::collections::HashSet<i64>,
+}
+
+impl Thread {
+    /// How an answered question is drawn among the system lines (web askLines), None for any other message.
+    pub fn line(&self, m: &Message) -> Option<crate::notices::AskLine> {
+        use crate::notices::AskLine;
+        self.done.contains_key(&m.id).then(|| if self.alone.contains(&m.id) { AskLine::Alone } else { AskLine::Group })
+    }
 }
 
 /// A question of your Claude, from its message: whether it is still open does not matter here (web ownAsk).
@@ -457,11 +468,16 @@ pub fn thread(room: &Room, thread: &str, now: i64) -> Thread {
             continue;
         }
         match done_of(m, &c, answer, now) {
-            // one that started a thread keeps its message: the thread's card hangs under it
-            Some(d) if !room.epics.iter().any(|e| e.from_message_id == Some(m.id)) => {
+            Some(d) => {
+                // one that started a thread, or has a reply here other than its own answer, keeps its own row (the
+                // thread's card hangs under it); only a reply in the same thread counts
+                let started = room.epics.iter().any(|e| e.from_message_id == Some(m.id));
+                let replied = room.messages.iter().any(|r| r.reply_to == Some(m.id) && Some(r.id) != answer.map(|a| a.id) && here(r));
+                if started || replied {
+                    out.alone.insert(m.id);
+                }
                 out.done.insert(m.id, d);
             }
-            Some(_) => {}
             None if member => {
                 let view = view(&m.text);
                 let rule = rule_of(&view, &c);

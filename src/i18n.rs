@@ -1036,6 +1036,7 @@ const TABLE: &[(&str, &str)] = &[
     // the chat's rows: system lines, quotes, thread cards (web SystemLine.svelte, ThreadCards.svelte, ThreadFiles.svelte)
     ("lembretes", "reminders"),
     ("no ar", "live"),
+    ("perguntas", "questions"),
     ("começaram a ouvir", "started listening"),
     ("pararam de ouvir", "stopped listening"),
     ("entraram na sala", "joined the room"),
