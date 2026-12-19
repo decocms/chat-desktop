@@ -1297,6 +1297,13 @@ fn sender(person: Person) -> (Jobs, Receiver<Answer>, Receiver<String>) {
     (Jobs { commands, sends, beats }, answers, left)
 }
 
+/// web shared/sessionEnd.ts `SESSION_ENDED`: the server closes the app's socket with it once the session is past its end.
+const SESSION_ENDED: u16 = 4401;
+
+fn session_end_close(code: u16) -> bool {
+    code == SESSION_ENDED
+}
+
 /// `/realtime` and its reconnect schedule: backoff 1 s doubling to 30 s, reset by any frame.
 struct Link {
     sock: Option<Socket>,
@@ -1304,11 +1311,13 @@ struct Link {
     backoff: Duration,
     fails: u32,
     pinged: Instant,
+    /// The server closed it with 4401 (shared/sessionEnd.ts `SESSION_ENDED`): the session's 401 gate runs once.
+    ended: bool,
 }
 
 impl Link {
     fn new() -> Self {
-        Self { sock: None, retry_at: Instant::now(), backoff: Duration::from_secs(1), fails: 0, pinged: Instant::now() }
+        Self { sock: None, retry_at: Instant::now(), backoff: Duration::from_secs(1), fails: 0, pinged: Instant::now(), ended: false }
     }
 
     /// Connects to `path` when it is time; Some(error) on the 3rd failure in a row (said once, then it keeps trying).
@@ -1361,7 +1370,10 @@ impl Link {
         while !closed && out.len() < 256 {
             match s.read() {
                 Ok(Frame::Text(t)) => out.extend(serde_json::from_str::<Value>(&t).ok()),
-                Ok(Frame::Close(_)) => closed = true,
+                Ok(Frame::Close(c)) => {
+                    self.ended |= c.is_some_and(|c| session_end_close(u16::from(c.code)));
+                    closed = true;
+                }
                 Ok(_) => {}
                 Err(tungstenite::Error::Io(e)) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => break,
                 Err(_) => closed = true,
@@ -1973,7 +1985,14 @@ impl<F: Fn(Out)> Worker<F> {
             changed = true; // connected again
         }
         let mut ids = vec![];
-        for f in self.rt.read() {
+        let frames = self.rt.read();
+        if std::mem::take(&mut self.rt.ended) {
+            // web's checkSession on a 4401 close: a refresh, then /api/me; off this loop (it waits on the network).
+            // A refused upgrade (401 at the handshake) already goes through the same gate (person.rs Store::call).
+            let p = self.person.clone();
+            std::thread::spawn(move || p.session_ended());
+        }
+        for f in frames {
             let p = &f["params"];
             match f["method"].as_str().unwrap_or("") {
                 "room" => self.notice(p, &mut ids),

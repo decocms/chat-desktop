@@ -180,7 +180,10 @@ In this repo:
   thread looks every 60 s) and after any 401 (HTTP or a socket's upgrade): one refresh at a time under the lock, the
   callers that waited take its token, the call is retried once. Before spending the refresh token it takes the file's
   lock (`person-<host>.json.lock`, across processes) and re-reads the file: a pair another process saved is taken instead. A refresh refused with 400/401 = `Expired` (the file is forgotten
-  while it still holds that pair); no answer or a 5xx = a plain error, retried 5 s later, never expired. Expired, every
+  while it still holds that pair); no answer or a 5xx = a plain error, retried 5 s later, never expired. Every 401 goes
+  through one gate (person.rs `Gate`, web's `checkSession`, decocms/chat#1495): one refresh at most every 30 s; a 401
+  again within that time (or `/realtime` closed with 4401) reads `/api/me` (at most once in 30 s) and only its 401
+  expires the session; its 200, a 5xx or no network fail that call alone. Expired, every
   call fails at once with `Expired` (no browser pops up from a write); `Person::login` installs the new session and
   bumps `logins`. The UI (login.rs `session_bar`): over the composer "Sua sessão expirou · Entre de novo pra enviar e
   receber mensagens" with "Entrar de novo" (the same browser login, on a thread of its own), Enter keeps the draft,
