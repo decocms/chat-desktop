@@ -1360,12 +1360,7 @@ impl App {
             Add(title) => {
                 self.act("task.add", json!({"epic": epic, "title": title}), Some(("add_task", json!({"epic_id": epic, "title": title}))));
             }
-            Status(status) => {
-                if let Some(e) = self.room.as_mut().and_then(|r| r.epics.iter_mut().find(|e| e.id == epic)) {
-                    e.status = status.into();
-                }
-                self.act("epic.status", json!({"id": epic, "status": status}), Some(("update_thread", json!({"epic_id": epic, "status": status}))));
-            }
+            Status(status) => self.thread_status(epic, status, None),
             Rename(id, title) => {
                 self.act("task.rename", json!({"id": id, "title": title}), None);
             }
