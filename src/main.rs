@@ -8079,7 +8079,7 @@ impl App {
                         // the rows the chat draws (notices folded, @vibe's routine lines hidden in them): what the origin
                         // card counts, what a jump lands on, where footers go
                         let day_of = |m: &Message| dayline::day_in(&m.at, &Local);
-                        let rows = notices::fold(&msgs, |a, b| day_of(a) == day_of(b), notices::standalone(&room));
+                        let rows = notices::fold(&msgs, |a, b| day_of(a) == day_of(b), notices::standalone(&room), |m| asks.line(m));
                         // your unsent messages at the end of the thread (outbox.rs, web withOutbox), until the room's copy
                         let unsent = self.unsent_rows(&room, &view_epic);
                         // which rows mention you or wait on you, until you answer (rows.rs)
@@ -8138,7 +8138,7 @@ impl App {
                             }
                             let m = row.m();
                             // approved permissions of one agent in a row are one line too (web AskRun)
-                            let approved = |r: &notices::Row| asks.done.get(&r.m().id).is_some_and(asks::Done::approval) && day_of(r.m()) == day_of(m) && r.m().from == m.from && r.m().via == m.via;
+                            let approved = |r: &notices::Row| !r.system && asks.done.get(&r.m().id).is_some_and(asks::Done::approval) && day_of(r.m()) == day_of(m) && r.m().from == m.from && r.m().via == m.via;
                             let approvals = rows[i..].iter().take_while(|r| approved(r)).count();
                             // the rows this one stands for: an approvals run's all, else its own
                             let span = if approvals > 1 { &rows[i..i + approvals] } else { &rows[i..=i] };
@@ -8179,11 +8179,11 @@ impl App {
                             if prev.is_none() {
                                 first = Some((m.id, top - start));
                             }
-                            let row_kind = if asks.done.contains_key(&m.id) { RowKind::Ask } else if m.tag.as_deref() == Some("call") { RowKind::Call } else if row.system { RowKind::System } else if notices::is_presence(m) { RowKind::Presence } else if notices::kind(m) != notices::Kind::Regular { RowKind::Notice } else { RowKind::Message };
+                            let row_kind = if row.system { RowKind::System } else if asks.done.contains_key(&m.id) { RowKind::Ask } else if m.tag.as_deref() == Some("call") { RowKind::Call } else if notices::is_presence(m) { RowKind::Presence } else if notices::kind(m) != notices::Kind::Regular { RowKind::Notice } else { RowKind::Message };
                             // the message the home's item cites (web [data-inbox-target]: bg-muted), under the row
                             let lit = ui.painter().add(egui::Shape::Noop);
                             // right under another small centred line, none of the 12 px above one
-                            let after_small = prev.is_some_and(|pm| notices::is_presence(pm) || notices::is_system(pm));
+                            let after_small = prev.is_some_and(|pm| notices::is_presence(pm) || notices::is_system(pm) || asks.done.contains_key(&pm.id));
                             // under a call's line or a notice: where a jump's highlight goes
                             let row_bg = ui.painter().add(egui::Shape::Noop);
                             let key = &keys[i];
@@ -8211,10 +8211,11 @@ impl App {
                                             }
                                         }
                                     } else if row_kind == RowKind::System {
-                                        // who joined, whose agent listens, reminders, deploys (web SystemLine.svelte)
+                                        // who joined, whose agent listens, reminders, deploys, your Claude's answered questions
+                                        // (web SystemLine.svelte)
                                         ui.add_space(small_above(new_day, after_small));
                                         let ids: Vec<i64> = row.group.iter().map(|m| m.id).collect();
-                                        let line = system_line::Row { lines: &row.group, footer: live_ui::system_footer(&ids, &footers), works: &works, live: room.live.as_ref() };
+                                        let line = system_line::Row { lines: &row.group, footer: live_ui::system_footer(&ids, &footers), works: &works, live: room.live.as_ref(), asks: &asks.done };
                                         system_line::show(ui, &line, row_w, p, &mut self.hits);
                                         if row.group.len() == 1 {
                                             // a line alone may have started a thread: its card under it
