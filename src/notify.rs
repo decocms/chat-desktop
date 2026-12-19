@@ -399,6 +399,8 @@ impl Notifier {
             crate::mac::dock_badge(label.as_deref());
             #[cfg(all(windows, not(test)))]
             crate::win::taskbar_badge(label.as_deref());
+            #[cfg(all(target_os = "linux", not(test)))]
+            crate::linux::launcher_badge(label.as_deref());
             self.badge = label;
         }
         let due: Vec<(String, String, Instant, String, bool)> = self.alerts.extract_if(.., |a| a.2.elapsed() >= ALERT_WAIT).collect();
@@ -532,7 +534,7 @@ impl Notifier {
         let rows: [(&str, &str, &mut bool); 4] = [
             ("banners", "Banners", &mut self.prefs.banners),
             ("sound", "Som", &mut self.prefs.sound),
-            ("badge", "Número no Dock", &mut self.prefs.badge),
+            ("badge", "Número no ícone do app", &mut self.prefs.badge),
             ("quiet_all", "Silenciar tudo", &mut self.prefs.levels.quiet_all),
         ];
         for (key, label, on) in rows {
@@ -595,7 +597,7 @@ pub fn badge_label(waiting: u32) -> Option<String> {
 }
 
 /// The icon's next label when it differs from the one shown (web appBadge.ts `createAppBadge`: set only on change, 0
-/// clears); None when nothing is to be done. `shown`: signed in (or the demo) and the "Número no Dock" switch on.
+/// clears); None when nothing is to be done. `shown`: signed in (or the demo) and the "Número no ícone do app" switch on.
 pub fn badge_change(current: Option<&str>, waiting: u32, shown: bool) -> Option<Option<String>> {
     let next = badge_label(waiting).filter(|_| shown);
     (next.as_deref() != current).then_some(next)

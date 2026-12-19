@@ -353,7 +353,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Thread", "Thread"),
     ("Banners", "Banners"),
     ("Som", "Sound"),
-    ("Número no Dock", "Number on the Dock"),
+    ("Número no ícone do app", "Number on the app icon"),
     ("Bloqueadas no macOS. Permita as notificações do deco.chat nos Ajustes do Sistema.", "Blocked in macOS. Allow deco.chat's notifications in System Settings."),
     ("Como permitir", "How to allow"),
     ("Notificações silenciadas", "Notifications muted"),
