@@ -58,6 +58,8 @@ thread_local! {
     static FILES: std::cell::RefCell<(u64, Vec<crate::links::RoomFile>)> = Default::default();
     /// A link clicked this frame (`#e<id>`, a URL): main.rs takes it (`take_click`) and goes there.
     static CLICKED: std::cell::RefCell<Option<String>> = Default::default();
+    /// A file chip laid out this frame names a file the room's list does not have (`take_missing_file`).
+    static MISSING_FILE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// An app link's chip in a job: its byte range, its mark's slot, the mark, and whether it is "Sala privada".
@@ -108,6 +110,12 @@ pub fn set_files(key: u64, read: impl FnOnce() -> Vec<crate::links::RoomFile>) {
 /// The open room's id (set_epics): where a bot's picture is asked (its card, the @ list).
 pub fn open_room() -> String {
     EPICS_ROOM.with(|r| r.borrow().clone())
+}
+
+/// A file chip drawn since the last call names a file the open room's list lacks: main.rs then asks for the whole
+/// list (web rich-text/RichNodes.svelte `missingFile` → `ensureFileIndex`).
+pub fn take_missing_file() -> bool {
+    MISSING_FILE.with(|m| m.replace(false))
 }
 
 /// A link clicked elsewhere (a card's button): taken like a message's (`take_click`).
@@ -590,7 +598,16 @@ fn file_chip(job: &mut LayoutJob, label: &str, href: &str, fmt: &TextFormat, p: 
     if room.is_empty() {
         return false;
     }
-    let Some(f) = FILES.with(|f| crate::links::file_ref(href, label, &room, &f.borrow().1, applinks::own_origin())) else { return false };
+    let Some(f) = FILES.with(|f| {
+        let files = &f.borrow().1;
+        let f = crate::links::file_ref(href, label, &room, files, applinks::own_origin())?;
+        if crate::links::missing_file(&f.href, files).is_some() {
+            MISSING_FILE.with(|m| m.set(true));
+        }
+        Some(f)
+    }) else {
+        return false;
+    };
     let words = TextFormat { font_id: semibold(12.0), color: p.foreground, valign: egui::Align::Center, ..fmt.clone() };
     let space = |spacing: f32| TextFormat { extra_letter_spacing: spacing, ..words.clone() };
     let start = job.text.len();

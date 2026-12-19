@@ -949,6 +949,8 @@ struct App {
     history: history::Stack<Place>,
     /// A `#f<id>` link's file, opened in the viewer once the room's messages show it (given up after 10 s).
     link_file: Option<(String, Instant)>,
+    /// The one `files.get` a missing file chip or `link_file` sends per partial read of the room (links.rs FileIndex).
+    file_index: links::FileIndex,
     /// A message to bring into view and highlight (a clicked banner, a `#m<id>` link, a quote), and the search for it.
     jump: Option<jump::Jump>,
     /// The row highlighted after a jump (jump.rs Flash: in, hold, out).
@@ -1349,6 +1351,7 @@ impl App {
             doc_bench: (0, Duration::ZERO),
             history: Default::default(),
             link_file: None,
+            file_index: Default::default(),
             jump: None,
             flash: None,
             landing: None,
@@ -1778,6 +1781,19 @@ impl App {
             self.link_file = None;
         } else if at.elapsed() > Duration::from_secs(10) {
             self.link_file = None;
+        } else {
+            // not in the newest files the room sent: the whole list may have it (web file-viewer/session.ts `loadIndex`)
+            self.ask_file_index();
+        }
+    }
+
+    /// A file chip or a `#f<id>` link names a file the open room's partial list lacks: `files.get` once for this read
+    /// (web rich-text/fileIndex.ts `load`); its answer re-reads the chips' names (`md::set_files`'s key).
+    fn ask_file_index(&mut self) {
+        let Some(room) = self.room.as_ref().filter(|r| self.room_id.as_deref() == Some(r.room_id.as_str())) else { return };
+        let Some(live) = room.live.as_ref().filter(|l| l.connected) else { return };
+        if self.file_index.wants(&room.room_id, live.state_no, live.files_all) {
+            self.room_cmd(serde_json::json!({"t": "files.get"}));
         }
     }
 
@@ -5037,6 +5053,9 @@ impl App {
                 }
                 None => self.card_link(&href),
             }
+        }
+        if md::take_missing_file() {
+            self.ask_file_index();
         }
         self.open_link_file();
         self.switcher_ui(&ctx, &p);
