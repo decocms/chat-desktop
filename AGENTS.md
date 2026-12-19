@@ -270,6 +270,14 @@ In this repo:
   <name> · prazo <day>", its verb "Marcar como feito" (`briefing::DoneKind::C`, before an @mention of the same
   thread), and ✓ resolves it (the server marks the thread done). It is never a banner (its DM line already alerted).
   Screens: `scripts/screenshots.sh broadcast-*` (mock mode `broadcast`).
+- `src/broadcast_compose.rs`: the sender's "Novo comunicado" (web BroadcastComposer.svelte, composer.ts, model.ts):
+  from the + (Nova mensagem's top row) or a room's menu ("Comunicado para a sala", adds its chip). Para: domains
+  (`GET /api/broadcasts/domains[?from=room]`), rooms, people (`GET /api/broadcasts/people?q=`, 250 ms), the server's
+  live list (`POST /api/broadcasts/preview`, 300 ms) with via, Tirar / Desfazer and Excluídos; Mensagem: Título 200,
+  Mensagem 4000, Feito/Ciente, a due day (its own month calendar); "Enviar para N pessoas" waits 5 s with Desfazer,
+  then `POST /api/broadcasts` with the draft's client_id, and opens the tracker thread (`GET /api/broadcasts/<id>`).
+  The draft lives in memory per account until sent. Screens: `broadcast-new`, `broadcast-new-write`,
+  `broadcast-new-undo` (mock mode `smart`, `DECO_BROADCAST=pick|write|undo`).
 - `src/thread_actions.rs`: "Deletar thread" and "Renomear thread" (web threadActions.ts, session.ts, shared/threadKill.ts;
   contract decocms/chat-ux `room-sidebar.kill-thread`, `room-shell.rename-thread`). Deletar: the thread menu's last
   item, after a separator, red, only for who may (`can_kill_thread`: your email in the epic's `can_kill`, or without it

@@ -78,6 +78,7 @@ mod palette;
 mod blur;
 mod bridge;
 mod broadcast_track;
+mod broadcast_compose;
 mod call;
 mod call_ui;
 mod switcher;
@@ -937,6 +938,8 @@ struct App {
     brief: brief::Briefs,
     /// The tracking cards of your broadcasts in the smart Inbox (broadcast_track.rs).
     tracks: broadcast_track::Tracks,
+    /// "Novo comunicado" (broadcast_compose.rs): its dialog and the draft, kept until sent.
+    compose: broadcast_compose::Compose,
     /// A room just opened: its message list goes to the bottom once drawn.
     to_bottom: bool,
     /// A room was just opened: the composer takes the keyboard once it is drawn, so you can type right away.
@@ -1302,6 +1305,7 @@ impl App {
             prod_dismissed: kept().and_then(|s| eframe::get_value(s, PROD_DISMISSED_KEY)).unwrap_or_default(),
             brief: Default::default(),
             tracks: Default::default(),
+            compose: Default::default(),
             to_bottom: true,
             focus_composer: cache_on(), // as the web: the caret is in the composer of the room it opens on (not in a scripted run)
             focus_after_close: false,

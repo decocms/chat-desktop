@@ -491,6 +491,7 @@ impl App {
         self.palette(ctx, p);
         self.forward_picker(ctx, p);
         self.dialogs(ctx, p);
+        self.broadcast_compose_ui(ctx, p);
         crate::native_app::full_table(ctx, p);
         self.invite_dialog(ctx, p);
         self.relogin_dialog(ctx, p);
@@ -2326,6 +2327,7 @@ impl App {
             Dialog::NewDm { .. } => (tr("Nova mensagem"), ""),
             Dialog::Pin { .. } => (tr("Fixar um link"), ""),
         };
+        let mut new_broadcast = false;
         let modal = DsDialog::new("nav_dialog").title(title).description(about).show(ctx, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             match &mut d {
@@ -2366,6 +2368,22 @@ impl App {
                 Dialog::NewDm { query, to, text, picked } => {
                     match to.clone() {
                         None => {
+                            // web NewMessage's "Novo comunicado" row on top (bell-01): one message to many people,
+                            // each in their DM with you (broadcast_compose.rs)
+                            let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
+                            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                            if resp.hovered() {
+                                ui.painter().rect_filled(row, radius::MD, p.accent);
+                            }
+                            icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(row.left() + 18.0, row.center().y), Vec2::splat(20.0)), Icon::Bell, 20.0, p.foreground);
+                            let label = crate::broadcast_compose::say(crate::i18n::english(), "Novo comunicado");
+                            let g = ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(14.0), p.foreground);
+                            ui.painter().galley(pos2(row.left() + 40.0, row.center().y - g.size().y / 2.0), g, p.foreground);
+                            self.hits.insert("new_broadcast".into(), row);
+                            if resp.clicked() && !self.nav.busy {
+                                new_broadcast = true;
+                            }
+                            ui.add_space(8.0);
                             let mut unpick = None;
                             if !picked.is_empty() {
                                 ui.horizontal_wrapped(|ui| {
@@ -2551,6 +2569,10 @@ impl App {
             }
         });
         self.hits.insert("dialog".into(), modal.rect);
+        if new_broadcast {
+            close = true;
+            self.open_broadcast(None);
+        }
         if modal.close {
             close = true;
         }

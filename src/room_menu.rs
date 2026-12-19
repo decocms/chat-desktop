@@ -116,6 +116,9 @@ pub struct Shown {
     /// The star's item and Webhooks: a room or a group conversation, never a DM (the web's `!room.dm`).
     pub star: bool,
     pub hooks: bool,
+    /// "Comunicado para a sala": a room or a group conversation you can name in a broadcast (not a DM, a smart Inbox or
+    /// a chat channel: the web's `closedRoom`).
+    pub broadcast: bool,
 }
 
 /// RoomMenu's rules: "Marcar como lido" only with news or a wait (also when its level hides them); a room has Editar / Mover / Arquivar and, when
@@ -133,6 +136,7 @@ pub fn shown(r: &RoomRef, dm: bool, own_dm: bool, me: &str) -> Shown {
         link: if dm { "Copiar link da conversa" } else { "Copiar link da sala" },
         star: !dm,
         hooks: !dm,
+        broadcast: !dm && !crate::smart_inbox::is_id(&r.room_id) && !crate::live::is_dm_id(&r.room_id),
     }
 }
 
@@ -286,6 +290,16 @@ impl App {
             self.hits.insert("room_menu_hooks".into(), hooks.rect);
             if hooks.clicked() {
                 self.open_thread_hooks(&id, "main");
+            }
+        }
+        // "Comunicado para a sala" (web RoomMenu, `!room.dm && !closedRoom(id)`): "Novo comunicado" with this room's chip
+        if s.broadcast {
+            let en = crate::i18n::english();
+            let b = m.item(MenuItem::new(crate::broadcast_compose::say(en, "Comunicado para a sala")).icon(Icon::Bell));
+            self.hits.insert("room_menu_broadcast".into(), b.rect);
+            if b.clicked() {
+                let title = if r.title.trim().is_empty() { id.clone() } else { r.title.trim().to_string() };
+                self.open_broadcast(Some((id.clone(), title)));
             }
         }
         // the desktop's own: the room's notification level (mute.rs)
