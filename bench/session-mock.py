@@ -251,6 +251,13 @@ class H(BaseHTTPRequestHandler):
             if self.who() != "new":
                 return self.send(401, {"error": "unauthenticated"})
             return self.send(200, {"ok": True})
+        if mode == "smart" and self.path == "/api/broadcasts/preview":
+            # "Novo comunicado"'s live list (src/broadcast_compose.rs): the picks resolved, one left out of reach
+            log(f"POST {self.path} {self.who()} {body}")
+            return self.send(200, compose_preview(body))
+        if mode == "smart" and self.path == "/api/broadcasts":
+            log(f"POST {self.path} {self.who()} {body}")
+            return self.send(200, {"id": "bc-new", "total": 3, "repeat": False})
         if mode == "smart" and self.path.startswith("/api/broadcasts/"):
             # the tracking card's Lembrar, Encerrar and Dispensar (src/broadcast_track.rs): logged, answered ok
             log(f"POST {self.path} {self.who()} {body}")
@@ -493,6 +500,12 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, {"waits": asks_me()["waits"][:1], "mentions": [], "tasks": [], "threads": []})
         if mode == "asks" and self.path.startswith("/api/me") and self.path != "/api/me/logins":
             return self.send(200, asks_me())
+        if mode == "smart" and self.path.startswith("/api/broadcasts/domains"):
+            log(f"GET {self.path} {self.who()}")
+            return self.send(200, {"domains": ["example.test"]})
+        if mode == "smart" and self.path.startswith("/api/broadcasts/people"):
+            log(f"GET {self.path} {self.who()}")
+            return self.send(200, {"people": [{"email": "duda@example.test", "name": "Duda Lima", "avatar": None}]})
         if mode == "smart" and self.path.startswith("/api/broadcasts/"):
             log(f"GET {self.path} {self.who()}")
             return self.send(200, track_detail())
@@ -1440,6 +1453,33 @@ def track_card(now):
                          {"email": "davi@example.test", "name": "Davi Souza", "avatar": None}], "rev": 3}
     elements = {"card": {"type": "Card", "props": {"title": "Comunicado: Atualizar o cadastro no portal"}, "children": []}}
     return {"root": "card", "elements": elements, "state": {"broadcast_track": track}}
+
+
+def compose_preview(body):
+    """POST /api/broadcasts/preview for mode smart: the picked people (manual), three of each picked room's people,
+    one out of reach, you left out (src/broadcast_compose.rs)."""
+    try:
+        audience = json.loads(body).get("audience") or {}
+    except (ValueError, AttributeError):
+        audience = {}
+    exclude = set(audience.get("exclude") or [])
+    people = [{"email": e, "name": NAMES.get(e), "avatar": None, "via": ["manual"]} for e in audience.get("people") or []]
+    for room in audience.get("rooms") or []:
+        for e, n in (("bia@example.test", "Bia Souza"), ("caio@example.test", "Caio Reis"), ("davi@example.test", "Davi Melo")):
+            if not any(p["email"] == e for p in people):
+                people.append({"email": e, "name": n, "avatar": None, "via": [f"room:{room}"]})
+    for d in audience.get("domains") or []:
+        people.append({"email": f"eva@{d}", "name": "Eva Prado", "avatar": None, "via": [f"domain:{d}"]})
+    removed = [p for p in people if p["email"] in exclude]
+    people = [p for p in people if p["email"] not in exclude]
+    excluded = [{"email": "ana@example.test", "name": "Ana", "reason": "self"},
+                {"email": "fora@outra.test", "name": "Fábio", "reason": "out_of_reach"}]
+    excluded += [{"email": p["email"], "name": p["name"], "reason": "removed"} for p in removed]
+    counts = {"self": 1, "out_of_reach": 1}
+    if removed:
+        counts["removed"] = len(removed)
+    return {"count": len(people), "max": 200, "over": False, "recipients": people, "excluded": excluded,
+            "excluded_count": counts}
 
 
 def track_detail():
