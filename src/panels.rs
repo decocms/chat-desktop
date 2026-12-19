@@ -334,6 +334,7 @@ impl App {
                 Job::Write("file_pin") => self.file_pin_answered(r),
                 Job::Write("guide") => self.guide_opened(r),
                 Job::Write("smart_inbox") => self.smart_answered(r),
+                Job::Write("inbox_thread_done") => self.inbox_done_answered(r),
                 Job::Write("invite_answer") => self.invite_answered(r),
                 Job::Write(kind @ ("org_rooms" | "org_join" | "org_seen")) => self.company_answered(kind, r),
                 Job::Write(kind @ ("onb_profile" | "onb_rooms" | "onb_save" | "onb_join" | "onb_create")) => self.onboarding_answered(kind, r),

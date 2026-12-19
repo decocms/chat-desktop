@@ -102,6 +102,7 @@ mod theme;
 mod thread_actions;
 mod thread_files;
 mod thread_menu;
+mod inbox_ask;
 mod tray;
 mod tray_menu;
 mod typing;
@@ -3372,6 +3373,9 @@ enum LastWho {
     /// An unsent draft of the row's thread on this device (web InboxRow `draft`): a pencil and "Rascunho:" in the
     /// warning color take the preview's place, WhatsApp style.
     Draft,
+    /// Why a Pra você row waits on you (web InboxRow `ask.reason`, inbox_ask.rs): in the preview's place, medium, in
+    /// the foreground at 80%.
+    Reason(String),
 }
 
 fn msg_ms(m: &Message) -> i64 {
@@ -3797,10 +3801,10 @@ pub(crate) fn filter_chip(ui: &mut egui::Ui, at: egui::Pos2, h: f32, label: &str
 /// time (12), the last line (14, muted, "Name:" and "✓✓ Você:" at 500 in the same muted ink, as WhatsApp), the signal at its end
 /// and an optional 2 px bar. 14 px where the web has 13/12 (Rafael, desktop's call: the web's read small here). The highlight sits inset 4 × 2, rounded-lg (selected `sidebar-accent`, hover at 70%).
 fn inbox_item(ui: &mut egui::Ui, it: &Item, face: impl FnOnce(&egui::Painter, egui::Rect), p: &Palette) -> egui::Response {
-    inbox_item_at(ui, it, "", None, face, p)
+    inbox_item_at(ui, it, "", face, p)
 }
 
-fn inbox_item_at(ui: &mut egui::Ui, it: &Item, place: &str, priority: Option<(&str, egui::Color32)>, face: impl FnOnce(&egui::Painter, egui::Rect), p: &Palette) -> egui::Response {
+fn inbox_item_at(ui: &mut egui::Ui, it: &Item, place: &str, face: impl FnOnce(&egui::Painter, egui::Rect), p: &Palette) -> egui::Response {
     let w = ui.available_width();
     // 14 px text (Rafael: the web's 13/12 read small here): two 20 pt lines 2 apart, py 10; the bar 6 under
     let h = 62.0;
@@ -3831,16 +3835,6 @@ fn inbox_item_at(ui: &mut egui::Ui, it: &Item, place: &str, priority: Option<(&s
         let at = pos2(x1 - t.size().x, top + 10.0 - t.size().y / 2.0);
         parity::mark(ui, "sidebar.row.time", egui::Rect::from_min_size(at, t.size()));
         ui.painter().galley(at, t, p.foreground);
-    }
-    if let Some((label, color)) = priority {
-        let text = ui.painter().layout_no_wrap(label.into(), ds::meta(), color);
-        let width = text.size().x + 10.0;
-        if tend - tx > width + 24.0 {
-            let badge = egui::Rect::from_min_size(pos2(tend - width, top + 1.0), vec2(width, 18.0));
-            ui.painter().rect_filled(badge, 9.0, color.gamma_multiply(0.12));
-            ui.painter().galley(badge.center() - text.size() / 2.0, text, color);
-            tend = badge.left() - 6.0;
-        }
     }
     let ink = if it.muted { p.muted_fg } else { p.foreground };
     let font = ds::body(if it.strong { ds::weight::BOLD } else { ds::weight::MEDIUM });
@@ -3922,6 +3916,7 @@ fn inbox_item_at(ui: &mut egui::Ui, it: &Item, place: &str, priority: Option<(&s
                 px += 16.0;
                 job.append(&format!("{}: ", i18n::tr("Rascunho")), 0.0, fmt(ds::body(ds::weight::MEDIUM), p.warning));
             }
+            Some(LastWho::Reason(r)) => job.append(r, 0.0, fmt(ds::body(ds::weight::MEDIUM), p.foreground.gamma_multiply(0.8))),
             None => {}
         }
         // one plain line, no Markdown marks (web dmInbox's plainWaitText): a broadcast's line starts "**Comunicado: …**"
