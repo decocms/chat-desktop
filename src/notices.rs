@@ -360,7 +360,7 @@ mod tests {
     }
 
     fn done() -> Done {
-        Done { state: State::Approved, label: String::new(), at: "2026-12-19T14:05:00Z".into(), view: asks::view("⏸ Seu Claude pede permissão\n\n**Bash**") }
+        Done { state: State::Approved, label: String::new(), at: "2026-12-19T14:05:00Z".into(), view: asks::view("⏸ Seu Claude pede permissão: **Bash**\n`ls`") }
     }
 
     fn rows<'a>(list: &[&'a Message], ask: impl Fn(&Message) -> Option<AskLine>) -> Vec<(Vec<i64>, bool)> {
