@@ -287,7 +287,7 @@ pub fn confirm_footer(ui: &mut Ui, action: &str, variant: Variant, busy: bool) -
     })
 }
 
-/// The buttons of the web's simple dialogs (Nova sala, Configurações da pasta: `flex flex-wrap gap-2` in a `space-y-3`
+/// The buttons of the web's simple dialogs (Nova sala: `flex flex-wrap gap-2` in a `space-y-3`
 /// form): a row from the left, 8 apart, 12 under the fields. Cancelar first, then the action.
 pub fn actions<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     ui.add_space(12.0);

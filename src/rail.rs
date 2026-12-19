@@ -186,7 +186,37 @@ pub fn new_folder(shape: &Shape, room: &str, folder_id: &str) -> Shape {
     rest
 }
 
-/// A room out of its folder ("Tirar da pasta"): it stands alone right after the folder.
+/// "Excluir pasta": its rooms stand on the rail where the folder was, in the folder's order. Nothing else moves.
+pub fn drop_folder(shape: &Shape, folder: &str) -> Shape {
+    shape
+        .iter()
+        .flat_map(|i| match i {
+            Item::Folder { id, rooms } if id == folder => rooms.iter().map(|r| Item::Room(r.clone())).collect(),
+            other => vec![other.clone()],
+        })
+        .collect()
+}
+
+/// A folder that `next` has and `before` hasn't: one just made (a drop on a room, "Nova pasta…"), with its rooms.
+pub fn made_folder<'a>(before: &Shape, next: &'a Shape) -> Option<(&'a str, &'a [String])> {
+    next.iter().find_map(|i| match i {
+        Item::Folder { id, rooms } if !before.iter().any(|b| matches!(b, Item::Folder { id: o, .. } if o == id)) => Some((id.as_str(), rooms.as_slice())),
+        _ => None,
+    })
+}
+
+/// A new folder's colour: the first one no folder of yours has, else the next in turn (web railFolders.ts nextTint).
+pub fn next_tint(folders: &[Folder]) -> &'static str {
+    TINTS.iter().find(|t| !folders.iter().any(|f| f.tint.as_deref() == Some(**t))).copied().unwrap_or(TINTS[folders.len() % TINTS.len()])
+}
+
+/// The one name a folder shows everywhere (the tooltip, its menu, "Mover para pasta", the name field): its own, else
+/// its first room's (a folder from before names were asked), else None (the caller says "Pasta"). web folderLabel.
+pub fn label(folder: Option<&Folder>, first_room: Option<&str>) -> Option<String> {
+    folder.and_then(|f| f.name.clone()).filter(|n| !n.is_empty()).or_else(|| first_room.filter(|t| !t.is_empty()).map(Into::into))
+}
+
+/// A room out of its folder ("Remover da pasta"): it stands alone right after the folder.
 pub fn take_out(shape: &Shape, room: &str) -> Shape {
     let Some(folder) = folder_of(shape, room) else { return shape.clone() };
     let mut rest = without(shape, room);

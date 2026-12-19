@@ -5,7 +5,7 @@
 #   scripts/screenshots.sh [out dir] [state,…]     (default bench/out/screenshots; every state; the build in target/debug, or DECO_APP)
 #   Linux without a display: xvfb-run -a -s "-screen 0 1600x1000x24" scripts/screenshots.sh
 # States: room (a room: rail with badges, chat, doc), agents (a room where an agent of each kind posts, with a code block), cards (agent cards, links, buttons and choices), inbox (the home's
-# Inbox, on Pendentes), inbox-dismissed (the same Inbox after "Dispensar notificações" on the thread e4: not in Pra você), inbox-filter (its filter open), inbox-done (on Concluídas), pins (the star under the cube, its folder open with the starred rooms, the first one's hover list open), pins-closed (the folder closed: only the star), group (a group conversation), notifications (a room's Notificações menu), panel (the menu bar panel),
+# Inbox, on Pendentes), inbox-dismissed (the same Inbox after "Dispensar notificações" on the thread e4: not in Pra você), inbox-filter (its filter open), inbox-done (on Concluídas), pins (the star under the cube, its folder open with the starred rooms, the first one's hover list open), pins-closed (the folder closed: only the star), group (a group conversation), notifications (a room's Notificações menu), folder-menu, folder-color, folder-rename, folder-move, folder-move-none, folder-new, folder-drag-combine, folder-drag-into, folder-drag-out, folder-deleted (the rail's folders: the folder's menu, its Cor submenu, its name field, a room's "Mover para pasta", the same with no folder yet, a folder a drop just made, the drag labels, Excluir's notice), panel (the menu bar panel),
 # settings (Configurações, your row's page), smart (the new Inbox the cube opens: Pra você, the doc Hoje), smart-dms (its
 # DMs tab), brief, brief-done, brief-gap (the summary with nothing stuck: "Triar agora" right under the done box), brief-remind, brief-triage, brief-triage-done and brief-end (chat's summary of the day in the
 # Inbox, with no agent of yours on: its groups, "Parecem concluídas" with one row concluded in place and the focus on the
@@ -47,8 +47,7 @@
 # dispensadas" after the row's menu; the mock takes it), for-you-dismiss and for-you-dismissed (the room on Pra você with
 # Ana's thread e1 and its menu on "Dispensar notificações"; then after the click: e1 has left Pra você, as on the web),
 # for-you-paused (the same room opened with e1 already dismissed on another device: not in Pra você), room-menu (a right click on a hovered room of the rail: its menu
-# and no tooltip over it; rooms with a colour on their blocks), folder-menu (a folder's), new-room and folder-settings
-# (the simple dialogs, their buttons at the left), settings-account (Configurações at its end: Conta), archived (the
+# and no tooltip over it; rooms with a colour on their blocks), new-room (the simple dialog, its buttons at the left), settings-account (Configurações at its end: Conta), archived (the
 # Archive: two rooms and a DM) and archived-restored (one restored: it leaves with the list that no longer has it).
 # rows (each kind of row in the chat: system lines, a thread's card, an agent's quote, a mention of you and a question that
 # waits on you), rows-system (the folded system row open: each line with its time), thread-files (a thread's files under its header).
@@ -86,7 +85,7 @@ set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 APP=${DECO_APP:-$ROOT/target/debug/deco-chat-desktop}
 OUT=$(mkdir -p "${1:-$ROOT/bench/out/screenshots}" && cd "${1:-$ROOT/bench/out/screenshots}" && pwd)
-ONLY=${2:-room,agents,cards,inbox,inbox-dismissed,for-you-dismiss,for-you-dismissed,for-you-paused,inbox-filter,inbox-done,pins,pins-closed,group,notifications,panel,settings,smart,smart-dms,chat,chat-dms,brief,brief-done,brief-gap,brief-remind,brief-triage,brief-triage-done,brief-end,smart-agents,smart-usage,smart-search,smart-search-loading,smart-search-error,search-empty,search-empty-person,search-empty-only-person,search-empty-long,for-you-landing,for-you-3,for-you-1,for-you-0,for-you-hover,team,team-hover,team-chip,team-chip-mine,team-remove,team-you-hover,team-mine,team-wizard,thread-menu,thread-title-hover,thread-link,room-link,inbox-thread-link,thread-rename,thread-deleted,invite,invite-chips,invite-sent,ask-permission,ask-always,ask-many,ask-review,ask-other,ask-refused,ask-card,ask-done,ask-rules,ask-inbox,palette-recents,palette-link,palette-link-other-room,digits-hover,forward-hover,forward-one,forward-range,forward-picker,forward-search,forward-error,forward-composer,forward-copied,forward-over-ask,thread-dismissed,room-menu,folder-menu,new-room,folder-settings,settings-account,archived,archived-restored,actions-reactions,actions-chip-picker,actions-menu,actions-menu-agent,actions-reply,actions-poll,actions-poll-voters,actions-choices,actions-edit,actions-edit-failed,actions-delete-failed,actions-keyboard,rows,rows-system,thread-files,composer-lines,composer-mention,composer-rooms,composer-emoji,composer-emoji-recent,composer-attach,files,files-folder,files-versions,files-empty,reminders,reminders-form,reminders-refused,reminders-delete,reminders-empty,decisions,decisions-empty,doc-versions,doc-version,doc-edit,app-share-private,app-share-public,chat-channel,chat-channel-reactions,rich-text,receipts,media,card-form,card-select,card-table-full,card-numbers,broadcast-dm,broadcast-thread,broadcast-done,broadcast-inbox,broadcast-new,broadcast-new-write}
+ONLY=${2:-room,agents,cards,inbox,inbox-dismissed,for-you-dismiss,for-you-dismissed,for-you-paused,inbox-filter,inbox-done,pins,pins-closed,group,notifications,panel,settings,smart,smart-dms,chat,chat-dms,brief,brief-done,brief-gap,brief-remind,brief-triage,brief-triage-done,brief-end,smart-agents,smart-usage,smart-search,smart-search-loading,smart-search-error,search-empty,search-empty-person,search-empty-only-person,search-empty-long,for-you-landing,for-you-3,for-you-1,for-you-0,for-you-hover,team,team-hover,team-chip,team-chip-mine,team-remove,team-you-hover,team-mine,team-wizard,thread-menu,thread-title-hover,thread-link,room-link,inbox-thread-link,thread-rename,thread-deleted,invite,invite-chips,invite-sent,ask-permission,ask-always,ask-many,ask-review,ask-other,ask-refused,ask-card,ask-done,ask-rules,ask-inbox,palette-recents,palette-link,palette-link-other-room,digits-hover,forward-hover,forward-one,forward-range,forward-picker,forward-search,forward-error,forward-composer,forward-copied,forward-over-ask,thread-dismissed,room-menu,folder-menu,folder-color,folder-rename,folder-move,folder-move-none,folder-new,folder-drag-combine,folder-drag-into,folder-drag-out,folder-deleted,new-room,settings-account,archived,archived-restored,actions-reactions,actions-chip-picker,actions-menu,actions-menu-agent,actions-reply,actions-poll,actions-poll-voters,actions-choices,actions-edit,actions-edit-failed,actions-delete-failed,actions-keyboard,rows,rows-system,thread-files,composer-lines,composer-mention,composer-rooms,composer-emoji,composer-emoji-recent,composer-attach,files,files-folder,files-versions,files-empty,reminders,reminders-form,reminders-refused,reminders-delete,reminders-empty,decisions,decisions-empty,doc-versions,doc-version,doc-edit,app-share-private,app-share-public,chat-channel,chat-channel-reactions,rich-text,receipts,media,card-form,card-select,card-table-full,card-numbers,broadcast-dm,broadcast-thread,broadcast-done,broadcast-inbox,broadcast-new,broadcast-new-write}
 SIZE=${DECO_SIZE:-1360x860}
 THEMES=${THEMES:-light dark}
 BUDGET=${SHOTS_BUDGET:-$([ "${GITHUB_ACTIONS:-}" = true ] && echo 780 || echo 0)}
@@ -188,6 +187,17 @@ for theme in $THEMES; do
       broadcast-inbox) shot broadcast-inbox "$theme" broadcast DECO_HOME=1 ;;
       dm-files) shot dm-files "$theme" groups DECO_ROOM=dm000000000000000000b1 DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,cmd-alt:B,wait:60 ;;
       notifications) shot notifications "$theme" rail DECO_ROOM=room-expiry DECO_NAV=menu-notify:r-suporte ;;
+      # rail folders (Pamela's mocks "pastas" and "pastas-descoberta"): Clientes = Acme, Globex, Initech
+      folder-menu) shot folder-menu "$theme" rail DECO_ROOM=room-expiry DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,rclick:rail_folder_Clientes,wait:30 ;;
+      folder-color) shot folder-color "$theme" rail DECO_ROOM=room-expiry DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,rclick:rail_folder_Clientes,wait:20,hover:folder_menu_colors,wait:30 ;;
+      folder-rename) shot folder-rename "$theme" rail DECO_ROOM=room-expiry DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,hover:rail_folder_Clientes,key:F2,wait:30 ;;
+      folder-move) shot folder-move "$theme" rail DECO_ROOM=room-expiry DECO_RAIL_OPEN=all DECO_NAV=menu-move:r-acme ;;
+      folder-move-none) shot folder-move-none "$theme" groups DECO_ROOM=r-produto DECO_NAV=menu-move:room-expiry ;;
+      folder-new) shot folder-new "$theme" rail DECO_ROOM=room-expiry DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,hover:rail_room_Suporte,press,glide:rail_room_Design,wait:10,release,wait:40 ;;
+      folder-drag-combine) shot folder-drag-combine "$theme" rail DECO_ROOM=room-expiry DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,hover:rail_room_Suporte,press,glide:rail_room_Design,wait:20 ;;
+      folder-drag-into) shot folder-drag-into "$theme" rail DECO_ROOM=room-expiry DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,hover:rail_room_Suporte,press,glide:rail_folder_Clientes,wait:20 ;;
+      folder-drag-out) shot folder-drag-out "$theme" rail DECO_ROOM=room-expiry DECO_RAIL_OPEN=all DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,hover:rail_room_Acme,press,glide:rail_room_Ops@0.1,wait:20 ;;
+      folder-deleted) shot folder-deleted "$theme" rail DECO_ROOM=room-expiry DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,rclick:rail_folder_Clientes,wait:20,tap:folder_menu_delete,wait:30 ;;
       panel) shot panel "$theme" - DECO_ROOM=x DECO_SKELETON=1 DECO_TRAY_PANEL=demo ;;
       settings) shot settings "$theme" inbox DECO_HOME=1 DECO_SETTINGS=1 ;;
       smart) shot smart "$theme" smart DECO_SMART=1 ;;
@@ -360,11 +370,7 @@ for theme in $THEMES; do
         DECO_PROBE_STEPS=wait:90,tap:filter_you,wait:30 ;;
       room-menu) shot room-menu "$theme" menus DECO_ROOM=room-expiry DECO_PROBE=steps \
         DECO_PROBE_STEPS=wait:90,hover:rail_room_Suporte,wait:10,rclick:rail_room_Suporte,wait:30 ;;
-      folder-menu) shot folder-menu "$theme" menus DECO_ROOM=room-expiry DECO_PROBE=steps \
-        DECO_PROBE_STEPS=wait:90,rclick:rail_folder,wait:30 ;;
       new-room) shot new-room "$theme" menus DECO_ROOM=room-expiry DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:rail_new,wait:30 ;;
-      folder-settings) shot folder-settings "$theme" menus DECO_ROOM=room-expiry DECO_PROBE=steps \
-        DECO_PROBE_STEPS=wait:90,rclick:rail_folder,wait:20,tap:folder_menu_settings,wait:30 ;;
       settings-account) shot settings-account "$theme" inbox DECO_HOME=1 DECO_SETTINGS=account ;;
       archived) shot archived "$theme" menus DECO_HOME=1 DECO_SETTINGS=archived ;;
       archived-restored) shot archived-restored "$theme" menus DECO_HOME=1 DECO_SETTINGS=archived DECO_PROBE=write_steps \

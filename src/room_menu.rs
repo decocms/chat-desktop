@@ -270,7 +270,8 @@ impl App {
                 if self.room_menu.held_move(&id) {
                     m.open_submenu();
                 }
-                m.submenu(MenuItem::new(tr("Mover")).icon(Icon::SwitchVertical), |m| self.move_menu(m, &id, p));
+                m.submenu(MenuItem::new(tr("Mover para pasta")).icon(Icon::Folder), |m| self.move_menu(m, &id, p));
+                m.submenu(MenuItem::new(tr("Reordenar")).icon(Icon::SwitchVertical), |m| self.reorder_menu(m, &id));
             }
         }
         m.separator();
@@ -440,11 +441,14 @@ impl App {
 
     pub(crate) fn say(&mut self, text: impl Into<String>) {
         self.room_menu.notice = Some((text.into(), Instant::now(), false));
+        self.rail_ui.gone = None;
     }
 
-    /// A notice with "Desfazer" (thread_menu.rs `thread_undo`), for thread_actions.rs UNDO.
+    /// A notice with "Desfazer" (thread_menu.rs `thread_undo`, for thread_actions.rs UNDO; or "Excluir pasta", which
+    /// sets `rail_ui.gone` right after).
     pub(crate) fn say_undo(&mut self, text: impl Into<String>) {
         self.room_menu.notice = Some((text.into(), Instant::now(), true));
+        self.rail_ui.gone = None;
     }
 
     /// A room-menu write answered (panels.rs nav_frame).
@@ -563,6 +567,7 @@ impl App {
         let left = life.saturating_sub(at.elapsed());
         if left.is_zero() && self.screenshot.is_none() {
             self.room_menu.notice = None;
+            self.rail_ui.gone = None;
             return;
         }
         ctx.request_repaint_after(left.max(Duration::from_millis(16)));
@@ -603,7 +608,10 @@ impl App {
         }).inner;
         if clicked {
             self.room_menu.notice = None;
-            self.thread_undo();
+            match self.rail_ui.gone.take() {
+                Some(g) => self.undo_folder_delete(g),
+                None => self.thread_undo(),
+            }
         }
     }
 

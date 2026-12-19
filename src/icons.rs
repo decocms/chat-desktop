@@ -168,7 +168,7 @@ icons! {
     Upload,
     /// untitled-ui share-06 (the web's "Encaminhar").
     Forward,
-    /// untitled-ui folder-plus and settings-01 (Nova pasta, Configurações da pasta…).
+    /// untitled-ui folder-plus and settings-01 (Nova pasta…, Configurações).
     FolderPlus,
     Settings,
     /// untitled-ui home-02, stars-01 and phone-01 (the settings' menu: Início, Agents, Este aparelho).
