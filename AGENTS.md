@@ -467,7 +467,12 @@ In this repo:
   the chosen one inverted), with no number on them (what is unread is on its row and on the rail's cube). Pra você one
   list, newest first, of your open threads (`/api/inbox/threads`, the home's
   read, asked while it shows: `smart_reads`) and your rooms (thread rows: the opener's face with the room's icon in its
-  corner, "Sala · Nome: texto", time, the red number of its waits; room rows: its icon); DMs is in Pra você's pattern: one
+  corner, "Sala · Nome: texto", time, the red number of its waits; a thread that waits on you says why in the
+  preview's place, "Sala · Ana pede algo a você", with “the request” and "Próxima ação: …" in its tooltip and a click
+  that goes to the asking message: `src/inbox_ask.rs`, the web's threadInbox.ts waitAsk/inboxAsk and askView, no
+  priority pill; a right click opens the thread's menu, Copiar link da thread, Não tenho interesse (`epic.dismiss`) and
+  Marcar como feita (`POST /api/books/:id/threads/:epic/done`; the row leaves, the thread open beside it closes), web
+  InboxNav `markDone`; room rows: its icon); DMs is in Pra você's pattern: one
   list of DmNav's rows by time, "Você" among them by its time (always there: the tab is its shortcut; at the bottom before you ever wrote there, as
   the web DmNav `flat`), no "Conversas"
   header and no Caixa de entrada row (`dm_tab`, `dm_nav_in`; the home's DmNav keeps "Você" pinned and the header). No Equipe. The Inbox is the conversation "chat" (next item). The

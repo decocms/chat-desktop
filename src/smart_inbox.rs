@@ -303,18 +303,6 @@ fn thread_speaker<'a>(t: &'a InboxThread, me: &str) -> (Speaker<'a>, Option<Last
     }
 }
 
-/// Web threadInbox.waitAsk: a question or blocker wins over a newer request or review.
-/// Low priority and unread-only rows have no pill.
-fn row_request<'a>(waits: &'a [Wait], book: &str, thread: &str) -> Option<(bool, &'a Wait)> {
-    waits.iter().filter(|w| w.book_id == book && w.thread == thread)
-        .filter_map(|w| match w.r#ref.as_bytes().first()? {
-            b'a' | b'b' => Some((true, w)),
-            b'm' | b't' | b'c' => Some((false, w)),
-            _ => None,
-        })
-        .max_by_key(|(high, w)| (*high, w.ts))
-}
-
 /// Match the room sidebar: counts cover every unread thread, while waits can be capped and include other actions.
 fn thread_unread(counts: &crate::live::ThreadCounts, t: &InboxThread) -> u64 {
     counts.get(&t.book_id).and_then(|room| room.get(&t.thread)).copied().unwrap_or(0).into()
@@ -351,6 +339,14 @@ pub enum Tab {
     Usage,
 }
 
+/// An item of a Pra você thread row's menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MenuPick {
+    Link,
+    Dismiss,
+    Done,
+}
+
 /// The Inbox's state in the app.
 #[derive(Default)]
 pub struct Smart {
@@ -378,6 +374,9 @@ pub struct Smart {
     pub told: bool,
     /// `DECO_SMART` ran.
     pub started: bool,
+    /// Pra você's thread rows marked done or dismissed from their menu ("room/thread"): out of the list at once, as
+    /// the web's `markDone`/dismissals, until the next read no longer has them.
+    pub gone: HashSet<String>,
 }
 
 /// A usage bar (web PaceMeter): a grey track, the used part in ink, a warning mark taller than the track where the
@@ -699,9 +698,12 @@ impl App {
         let now = crate::live_ui::now_ms();
         let me = self.me.clone();
         let current = (self.room_id.clone(), self.view.clone());
-        let mut open: Option<(String, String, String, usize)> = None;
+        let mut open: Option<(String, String, String, usize, Option<i64>)> = None;
+        let mut menu_pick: Option<(MenuPick, String, String, i64)> = None;
+        let en = crate::i18n::english();
         let (dms, groups) = (inbox_dms(&self.dms, self.own_dm_ref.as_ref(), &me), self.groups.clone());
         let mut rows = todas(&threads, &self.waits, crate::groups::conversations(&dms, &groups));
+        rows.retain(|c| !self.smart.gone.contains(&c.key()));
         let unread = |c: &Conv| match c {
             Conv::Thread(t) => thread_unread(&self.thread_counts, t) > 0,
             Conv::Convo(c) => c.room().unread.is_some() && current.0.as_deref() != Some(c.room().room_id.as_str()),
@@ -753,15 +755,20 @@ impl App {
                         let (face, who) = thread_speaker(t, &me);
                         let text = last.map(|l| l.text.as_str()).unwrap_or("");
                         let title = if t.title.is_empty() { tr("Thread sem título") } else { t.title.as_str() };
+                        // web ThreadInbox: a row that waits on you says why in the preview's place (the draft and the
+                        // last message after it), its request and next action in the tooltip; no priority pill
+                        let ask = crate::inbox_ask::inbox_ask(self.waits.iter().filter(|w| w.book_id == t.book_id && w.thread == t.thread));
+                        let reason = ask.as_ref().map(|a| LastWho::Reason(crate::inbox_ask::view(a, en).0));
                         let it = Item {
                             title,
                             time: Some(crate::short_ago(c.at(), now)),
                             strong: n > 0,
                             muted: false,
                             done: false,
-                            preview: Some(match &drafts[i] {
-                                Some(d) => (Some(&draft_who), d.as_str()),
-                                None => (who.as_ref(), text),
+                            preview: Some(match (&reason, &drafts[i]) {
+                                (Some(r), _) => (Some(r), ""),
+                                (None, Some(d)) => (Some(&draft_who), d.as_str()),
+                                (None, None) => (who.as_ref(), text),
                             }),
                             signal,
                             count: crate::Count::None,
@@ -771,15 +778,10 @@ impl App {
                         };
                         let icon = rooms.iter().find(|r| r.room_id == t.book_id).and_then(|r| r.icon);
                         let (book, room_title) = (t.book_id.clone(), t.room.clone());
-                        let request = row_request(&self.waits, &t.book_id, &t.thread);
-                        let priority = request.map(|(high, _)| {
-                            if high { (tr("Alta"), p.destructive) } else { (tr("Média"), p.warning) }
-                        });
                         let resp = crate::inbox_item_at(
                             ui,
                             &it,
                             &room_title,
-                            priority,
                             |painter, rect| {
                                 match face {
                                     Speaker::Agent(via) => crate::agents::logo(painter, rect, via, false, p),
@@ -792,19 +794,33 @@ impl App {
                             },
                             p,
                         );
-                        let resp = if let Some((_, w)) = request {
-                            let next = if w.r#ref.starts_with('b') { tr("Responder ao agent no terminal") }
-                                else if w.r#ref.starts_with('t') { tr("Revisar") }
-                                else if let Some((mode, _)) = crate::broadcast::wait(w) { crate::broadcast::done_label(mode, crate::i18n::english()) }
-                                else { tr("Responder") };
-                            // a broadcast's text is mode|due: its label instead
-                            let said = crate::broadcast::wait_label(w, crate::i18n::english()).unwrap_or_else(|| w.text.trim().to_string());
-                            resp.on_hover_text(format!("{said}\n{next}"))
-                        } else { resp };
+                        let resp = match &ask {
+                            Some(a) => resp.on_hover_text(crate::inbox_ask::tip(title, a, en)),
+                            None => resp,
+                        };
                         self.hits.insert(format!("smart_row_{i}"), resp.rect);
                         if resp.clicked() {
-                            open = Some((t.book_id.clone(), t.thread.clone(), c.key(), i));
+                            // to the message that asks (web inboxTarget `#m<id>`)
+                            open = Some((t.book_id.clone(), t.thread.clone(), c.key(), i, ask.as_ref().and_then(|a| a.message)));
                         }
+                        // a right click: the thread's menu (web ThreadInbox `openMenu` → ThreadMenu): Copiar link da
+                        // thread, Não tenho interesse, Marcar como feita
+                        let seen = crate::inbox_ask::dismiss_seen(ask.as_ref(), drafts[i].is_some(), last.map(|l| l.id));
+                        crate::ds::menu::ContextMenu::new(&resp).kind(crate::ds::menu::Kind::Dropdown).width(crate::thread_menu::WIDTH).show(|m| {
+                            use crate::ds::menu::Item as MItem;
+                            let picks = [
+                                (MenuPick::Link, MItem::new(tr("Copiar link da thread")).icon(Icon::Link), "inbox_menu_link"),
+                                (MenuPick::Dismiss, MItem::new(tr("Não tenho interesse")).icon(Icon::BellOff), "inbox_menu_dismiss"),
+                                (MenuPick::Done, MItem::new(tr("Marcar como feita")).icon(Icon::CircleCheck), "inbox_menu_status"),
+                            ];
+                            for (pick, item, hit) in picks {
+                                let r = m.item(item);
+                                self.hits.insert(hit.into(), r.rect);
+                                if r.clicked() {
+                                    menu_pick = Some((pick, t.book_id.clone(), t.thread.clone(), seen));
+                                }
+                            }
+                        });
                     }
                     Conv::Convo(cv) => {
                         // the DM list's row (DmNav): the face with its presence dot, or a group's two faces
@@ -863,17 +879,67 @@ impl App {
                         };
                         self.hits.insert(format!("smart_row_{i}"), resp.rect);
                         if resp.clicked() {
-                            open = Some((r.room_id.clone(), "main".into(), c.key(), i));
+                            open = Some((r.room_id.clone(), "main".into(), c.key(), i, None));
                         }
                     }
                 }
             }
         });
-        if let Some((room, thread, key, at)) = open {
+        if let Some((room, thread, key, at, message)) = open {
             // it opens beside the list (web `?inbox=1`): the sidebar stays the Inbox's while it is open
             self.smart.beside = (thread != "main").then(|| room.clone());
             self.smart.hold = Some((key, at));
             self.open_room_at(&room, &thread);
+            if let Some(m) = message.filter(|_| self.room_id.as_deref() == Some(room.as_str())) {
+                self.jump_to(m, Some(thread));
+            }
+        }
+        if let Some((pick, room, thread, seen)) = menu_pick {
+            self.inbox_menu(pick, &room, &thread, seen);
+        }
+    }
+
+    /// An item of a Pra você row's menu (web ThreadInbox's ThreadMenu): the link on the clipboard; the thread's
+    /// notifications dismissed in its room (`epic.dismiss`, as the room's own menu) and the row out at once; or the
+    /// thread done (`POST /api/books/:id/threads/:epic/done`, web InboxNav `markDone`).
+    fn inbox_menu(&mut self, pick: MenuPick, room: &str, thread: &str, seen: i64) {
+        match pick {
+            MenuPick::Link => self.copy_thread_link(room, thread),
+            MenuPick::Dismiss => {
+                self.smart.gone.insert(format!("{room}/{thread}"));
+                self.thread_cmd(room, crate::thread_actions::dismiss(thread, seen));
+            }
+            MenuPick::Done => {
+                let path = format!("/api/books/{}/threads/{}/done", crate::person::url_encode(room), crate::person::url_encode(thread));
+                let back = json!({"room": room, "thread": thread});
+                self.person_write("inbox_thread_done", format!("{room} {thread}"), move |pe| {
+                    pe.api_post(&path, json!({}))?;
+                    Ok(back)
+                });
+            }
+        }
+    }
+
+    /// "Marcar como feita" answered: done, the row leaves the list and the thread open beside it closes with it (the
+    /// Inbox again, web `navigate("/?inbox")`); else the web's words to try again.
+    pub(crate) fn inbox_done_answered(&mut self, r: Result<Value, String>) {
+        self.nav.busy = false;
+        match r {
+            Ok(v) => {
+                let (room, thread) = (v["room"].as_str().unwrap_or(""), v["thread"].as_str().unwrap_or(""));
+                self.smart.gone.insert(format!("{room}/{thread}"));
+                let open_here = self.room_id.as_deref() == Some(room) && self.view == View::Epic(thread.to_string());
+                if open_here && self.smart.beside.as_deref() == Some(room) {
+                    if let Some(id) = self.smart.id.clone() {
+                        self.open_smart(&id);
+                    }
+                }
+                self.say(tr("Thread marcada como feita"));
+            }
+            Err(e) => {
+                eprintln!("POST threads/done: {e}");
+                self.say(tr("Não deu pra marcar como feita. Tente de novo."));
+            }
         }
     }
 
