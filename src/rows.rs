@@ -43,10 +43,15 @@ pub struct Reader {
 }
 
 impl Reader {
-    /// `sending`: a message of yours is on its way in this thread (a failed one answers nothing).
-    pub fn new(room: &Room, thread: &str, me: &str, waits: &[Wait], sending: bool) -> Reader {
+    /// `sending`: a message of yours is on its way in this thread (a failed one answers nothing). `reacting`: messages
+    /// with a reaction of yours on its way (actions.rs Acts::reacting_in), answered already.
+    pub fn new(room: &Room, thread: &str, me: &str, waits: &[Wait], sending: bool, reacting: HashSet<i64>) -> Reader {
         let waiting = waits.iter().filter(|w| w.book_id == room.room_id).filter_map(|w| w.r#ref.strip_prefix('m')?.parse().ok()).collect();
-        Reader { me: me.to_string(), waiting, answered: answered(room, thread, me, sending) }
+        let mut answered = answered(room, thread, me, sending);
+        if !me.is_empty() {
+            answered.extend(reacting);
+        }
+        Reader { me: me.to_string(), waiting, answered }
     }
 
     pub fn lit(&self, room: &Room, m: &Message) -> Lit {

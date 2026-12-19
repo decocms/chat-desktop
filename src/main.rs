@@ -7883,7 +7883,7 @@ impl App {
                         let unsent = self.unsent_rows(&room, &view_epic);
                         // which rows mention you or wait on you, until you answer (rows.rs)
                         let sending = unsent.iter().any(|(_, i)| i.status == outbox::Status::Sending);
-                        let reader = rows::Reader::new(&room, &view_epic, &self.me_email(), &self.waits, sending);
+                        let reader = rows::Reader::new(&room, &view_epic, &self.me_email(), &self.waits, sending, self.acts.reacting_in(&room.room_id));
                         if let Some(e) = self.current_epic() {
                             let live_origins = room.live.iter().flat_map(|l| l.origins.iter());
                             let origin = e.from_message_id.and_then(|id| room.messages.iter().chain(live_origins).find(|m| m.id == id));

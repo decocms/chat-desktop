@@ -128,9 +128,20 @@ pub struct Acts {
     pub renaming: Option<(String, String)>,
     /// Writes the room took (the bench waits on it).
     pub done: u32,
+    /// Reactions of yours on their way, by (room, message), since when: the row counts as answered at once, its purple
+    /// mention and its orange wait go before the room's copy comes back (web optimisticReactions in answeredByReader).
+    pub reacting: HashMap<(String, i64), Instant>,
 }
 
+/// How long a reaction on its way counts on its own; by then the room's copy has it (or refused it) and decides.
+pub const REACTING: Duration = Duration::from_secs(10);
+
 impl Acts {
+    /// The messages of `room` with a reaction of yours on its way (rows.rs Reader: answered).
+    pub fn reacting_in(&self, room: &str) -> std::collections::HashSet<i64> {
+        self.reacting.iter().filter(|((r, _), at)| r == room && at.elapsed() < REACTING).map(|((_, id), _)| *id).collect()
+    }
+
     /// The room's answer to a WAITED write on message `id`: the edit box closes, or keeps its text and says why; the
     /// delete dialog too. What to say elsewhere when what asked is no longer on screen.
     pub fn answered(&mut self, method: &str, id: i64, failed: Option<Failure>) -> Option<&'static str> {
@@ -381,6 +392,9 @@ impl App {
             }
         }
         let Some(room) = self.room_id.clone() else { return false };
+        if method == "react" {
+            self.note_reacting(&room, &params);
+        }
         let live = self.room.as_ref().is_some_and(|r| r.live.is_some());
         let cmd = match (live, mcp) {
             (false, Some((tool, mut args))) => {
@@ -394,6 +408,20 @@ impl App {
             }
         };
         self.tx.send(cmd).is_ok()
+    }
+
+    /// A reaction of yours leaves: adding one answers its row at once; taking yours off leaves it to the room's copy.
+    fn note_reacting(&mut self, room: &str, params: &Value) {
+        let (Some(id), Some(emoji)) = (params["id"].as_i64(), params["emoji"].as_str()) else { return };
+        let me = self.me_email();
+        let m = self.room.as_ref().and_then(|r| r.messages.iter().find(|m| m.id == id));
+        let mine = m.and_then(|m| m.reactions.as_ref()).and_then(|r| r.get(emoji)).and_then(Value::as_array).is_some_and(|who| who.iter().any(|w| w == me.as_str()));
+        self.acts.reacting.retain(|_, at| at.elapsed() < REACTING);
+        if mine {
+            self.acts.reacting.remove(&(room.to_string(), id));
+        } else {
+            self.acts.reacting.insert((room.to_string(), id), Instant::now());
+        }
     }
 
     /// Posts `text` as the answer to message `m` (a card button, a permission ask): one click, one answer.
