@@ -1073,6 +1073,11 @@ const TABLE: &[(&str, &str)] = &[
     ("Não deu pra matar a thread. Tente de novo.", "Couldn't kill the thread. Try again."),
     ("Renomear thread", "Rename thread"),
     ("Não deu pra renomear a thread. Tente de novo.", "Couldn't rename the thread. Try again."),
+    // web room-sidebar/MutationStatus.svelte
+    ("Não deu pra enviar agora. Tente de novo.", "Couldn't send it now. Try again."),
+    // web composer/PollCreateDialog.svelte: an unconfirmed poll and its review
+    ("Confira a votação na sala antes de tentar novamente.", "Check the poll in the room before trying again."),
+    ("Conferi a sala; manter rascunho", "I reviewed the room; keep draft"),
     ("1 pedido resolvido", "1 ask resolved"),
     ("{n} pedidos resolvidos", "{n} asks resolved"),
     ("Nada esperando você.", "Nothing waiting on you."),

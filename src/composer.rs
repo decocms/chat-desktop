@@ -24,6 +24,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 use std::path::Path;
 use std::rc::Rc;
+use std::time::Instant;
 
 /// eframe storage: the drafts (text and reply) of every room and thread, as the web's localStorage `vb:draft:*`.
 const DRAFTS_KEY: &str = "composer_drafts";
@@ -128,6 +129,99 @@ pub struct PollForm {
     pub options: Vec<String>,
     pub multi: bool,
     pub error: Option<String>,
+    /// Its room: a form kept while its `poll.create` is busy opens again only there.
+    pub room: String,
+    /// `poll.create` and its phase (web composer/drafts.ts `polling`: createAction with review).
+    pub action: crate::unconfirmed::Action,
+    /// What went, while it is busy (web drafts.ts PollOperation).
+    sent: Option<PollSent>,
+}
+
+/// The poll that went (web drafts.ts PollOperation): the clean form, the room's polls then, and whether the room
+/// answered ok (`ack`).
+struct PollSent {
+    question: String,
+    options: Vec<String>,
+    multi: bool,
+    baseline: std::collections::HashSet<String>,
+    ack: bool,
+}
+
+impl PollForm {
+    pub fn new(room: String) -> Self {
+        PollForm { question: String::new(), options: vec![String::new(); 2], multi: false, error: None, room, action: Default::default(), sent: None }
+    }
+
+    /// `poll.create` leaves with this form, `baseline` the room's polls now: false while another one is busy.
+    fn start(&mut self, question: String, options: Vec<String>, baseline: std::collections::HashSet<String>) -> bool {
+        if !self.action.start() {
+            return false;
+        }
+        self.error = None;
+        self.sent = Some(PollSent { question, options, multi: self.multi, baseline, ack: false });
+        true
+    }
+
+    /// The new poll in the room's copy (web drafts.ts `pollCandidate`): not there when it went, yours, the same
+    /// question, options and multi.
+    fn created(&self, polls: &HashMap<String, serde_json::Value>, me: &str) -> bool {
+        let Some(s) = &self.sent else { return false };
+        polls.iter().any(|(id, poll)| {
+            !s.baseline.contains(id)
+                && poll["author"].as_str() == Some(me)
+                && poll["question"].as_str() == Some(s.question.as_str())
+                && poll["multi"].as_bool().unwrap_or(false) == s.multi
+                && poll["options"].as_array().is_some_and(|o| o.iter().map(|v| v.as_str().unwrap_or("")).eq(s.options.iter().map(String::as_str)))
+        })
+    }
+
+    /// The room's answer to `poll.create` (web drafts.ts `createPoll`): refused says the room's words (it may go
+    /// again); lost is unconfirmed until you review it; ok waits for the room's copy (`settle`). True: the poll is
+    /// in the room, the dialog closes.
+    pub fn answered(&mut self, outcome: crate::unconfirmed::Outcome, error: &str, polls: &HashMap<String, serde_json::Value>, me: &str, now: Instant) -> bool {
+        use crate::unconfirmed::{Outcome, Phase};
+        if self.sent.is_none() || self.action.phase() != Phase::Pending {
+            return false;
+        }
+        let created = outcome == Outcome::Ok && self.created(polls, me);
+        self.action.answered(outcome, created, now);
+        match outcome {
+            Outcome::Refused => {
+                self.sent = None;
+                let words = if error.trim().is_empty() { crate::unconfirmed::poll_text(Phase::Error).unwrap_or_default() } else { error };
+                self.error = Some(words.to_string());
+            }
+            Outcome::Ok => {
+                if let Some(s) = self.sent.as_mut() {
+                    s.ack = true;
+                }
+            }
+            Outcome::Lost => {}
+        }
+        created
+    }
+
+    /// The room's copy, each frame (web drafts.ts `settlePoll` + createAction's timer): an answered poll that shows up
+    /// is done (true: the dialog closes); one the copy never shows within CONFIRM turns unconfirmed.
+    pub fn settle(&mut self, polls: &HashMap<String, serde_json::Value>, me: &str, now: Instant) -> bool {
+        self.action.tick(now);
+        if self.sent.as_ref().is_some_and(|s| s.ack) && self.created(polls, me) {
+            self.action.confirm();
+            self.sent = None;
+            return true;
+        }
+        false
+    }
+
+    /// "Conferi a sala; manter rascunho" (web drafts.ts `reviewPoll`): an unconfirmed poll is let go; the draft stays.
+    pub fn review(&mut self) {
+        if self.action.phase() != crate::unconfirmed::Phase::Unconfirmed {
+            return;
+        }
+        self.action = Default::default();
+        self.sent = None;
+        self.error = None;
+    }
 }
 
 const POLL_MAX_OPTIONS: usize = 10;
@@ -175,6 +269,8 @@ pub struct Composer {
     pub error: Option<String>,
     /// "Criar votação" open.
     pub poll: Option<PollForm>,
+    /// "Criar votação" closed while its `poll.create` is busy (web: the draft keeps it): it opens again with it.
+    pub poll_kept: Option<PollForm>,
     /// The draft and the field's view of it after the last frame: a change from outside the field (a pick, a link's
     /// answer turning it into its chip) puts the caret back where it was in the draft.
     last_draft: String,
@@ -1742,7 +1838,9 @@ impl App {
                         let poll = m.item(Item::new(tr("Criar votação")).icon(Icon::Poll));
                         self.hits.insert("composer_poll".into(), poll.rect);
                         if poll.clicked() {
-                            self.comp.poll = Some(PollForm { question: String::new(), options: vec![String::new(); 2], multi: false, error: None });
+                            let room = self.room_id.clone().unwrap_or_default();
+                            let kept = self.comp.poll_kept.take().filter(|f| f.room == room);
+                            self.comp.poll = Some(kept.unwrap_or_else(|| PollForm::new(room)));
                         }
                     });
                     if shown.close {
@@ -1903,103 +2001,134 @@ impl App {
     /// Enter in the last adds one), "Permitir várias respostas", Cancelar / Criar votação. It sends `poll.create`.
     fn poll_dialog(&mut self, ctx: &egui::Context, p: &Palette) {
         let Some(mut form) = self.comp.poll.take() else { return };
-        let (mut create, mut cancel) = (false, false);
+        let (me, now) = (self.me_email(), Instant::now());
+        let polls = self.poll_copy(&form.room);
+        // the poll answered ok shows up in the room's copy: "Votação criada", the dialog closes (web `poll-created`)
+        if form.settle(&polls, &me, now) {
+            return;
+        }
+        if form.action.waiting() {
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        }
+        // web PollCreateDialog `busy`: pending or unconfirmed, the form and Criar votação take nothing
+        let (busy, phase) = (form.action.busy(), form.action.phase());
+        let (mut create, mut cancel, mut review) = (false, false, false);
         let shown = crate::ds::dialog::Dialog::new("poll_dialog").title(tr("Nova votação")).show(ctx, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let w = ui.available_width();
-            crate::ds::input::label(ui, tr("Pergunta (ex.: Qual cruzeiro?)"));
-            let q = crate::ds::input::Input::new(&mut form.question).id(egui::Id::new("poll_question")).width(w).show(ui).response;
-            if form.question.chars().count() > POLL_QUESTION_LIMIT {
-                form.question = form.question.chars().take(POLL_QUESTION_LIMIT).collect();
-            }
-            if ui.memory(|m| m.focused().is_none()) {
-                q.request_focus();
-            }
-            self.hits.insert("poll_question".into(), q.rect);
-            let rule = |ui: &mut egui::Ui| {
-                ui.add_space(16.0);
-                let (r, _) = ui.allocate_exact_size(vec2(w, 1.0), Sense::hover());
-                ui.painter().rect_filled(r, 0.0, p.border);
-                ui.add_space(16.0);
-            };
-            rule(ui);
-            crate::ds::input::label(ui, tr("Opções"));
-            let n = form.options.len();
-            let mut remove = None;
-            let mut add = false;
-            for i in 0..n {
-                if i > 0 {
-                    ui.add_space(8.0);
+            ui.add_enabled_ui(!busy, |ui| {
+                crate::ds::input::label(ui, tr("Pergunta (ex.: Qual cruzeiro?)"));
+                let q = crate::ds::input::Input::new(&mut form.question).id(egui::Id::new("poll_question")).width(w).show(ui).response;
+                if form.question.chars().count() > POLL_QUESTION_LIMIT {
+                    form.question = form.question.chars().take(POLL_QUESTION_LIMIT).collect();
                 }
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    let hint = crate::i18n::trf("Opção {n}", &[("n", &(i + 1).to_string())]);
-                    let o = crate::ds::input::Input::new(&mut form.options[i]).id(egui::Id::new(("poll_option", i))).hint(hint).width(w - 38.0).show(ui).response;
-                    if o.has_focus() && ui.input(|inp| inp.key_pressed(Key::Enter) && inp.modifiers.is_none()) {
-                        if i + 1 == n {
-                            add = true;
-                        } else {
-                            ui.memory_mut(|m| m.request_focus(egui::Id::new(("poll_option", i + 1))));
+                if ui.memory(|m| m.focused().is_none()) {
+                    q.request_focus();
+                }
+                self.hits.insert("poll_question".into(), q.rect);
+                let rule = |ui: &mut egui::Ui| {
+                    ui.add_space(16.0);
+                    let (r, _) = ui.allocate_exact_size(vec2(w, 1.0), Sense::hover());
+                    ui.painter().rect_filled(r, 0.0, p.border);
+                    ui.add_space(16.0);
+                };
+                rule(ui);
+                crate::ds::input::label(ui, tr("Opções"));
+                let n = form.options.len();
+                let mut remove = None;
+                let mut add = false;
+                for i in 0..n {
+                    if i > 0 {
+                        ui.add_space(8.0);
+                    }
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        let hint = crate::i18n::trf("Opção {n}", &[("n", &(i + 1).to_string())]);
+                        let o = crate::ds::input::Input::new(&mut form.options[i]).id(egui::Id::new(("poll_option", i))).hint(hint).width(w - 38.0).show(ui).response;
+                        if o.has_focus() && ui.input(|inp| inp.key_pressed(Key::Enter) && inp.modifiers.is_none()) {
+                            if i + 1 == n {
+                                add = true;
+                            } else {
+                                ui.memory_mut(|m| m.request_focus(egui::Id::new(("poll_option", i + 1))));
+                            }
                         }
+                        let x = ui.add(
+                            crate::ds::button::Button::icon(Icon::X, tr("Remover opção"))
+                                .variant(crate::ds::button::Variant::Ghost)
+                                .size(crate::ds::button::Size::Icon)
+                                .color(p.muted_fg)
+                                .enabled(n > POLL_MIN_OPTIONS),
+                        );
+                        if x.clicked() {
+                            remove = Some(i);
+                        }
+                    });
+                    if form.options[i].chars().count() > POLL_OPTION_LIMIT {
+                        form.options[i] = form.options[i].chars().take(POLL_OPTION_LIMIT).collect();
                     }
-                    let x = ui.add(
-                        crate::ds::button::Button::icon(Icon::X, tr("Remover opção"))
-                            .variant(crate::ds::button::Variant::Ghost)
-                            .size(crate::ds::button::Size::Icon)
-                            .color(p.muted_fg)
-                            .enabled(n > POLL_MIN_OPTIONS),
-                    );
-                    if x.clicked() {
-                        remove = Some(i);
-                    }
-                });
-                if form.options[i].chars().count() > POLL_OPTION_LIMIT {
-                    form.options[i] = form.options[i].chars().take(POLL_OPTION_LIMIT).collect();
                 }
-            }
-            ui.add_space(8.0);
-            let more = ui.add(
-                crate::ds::button::Button::new(tr("Adicionar opção"))
-                    .leading(Icon::Plus)
-                    .variant(crate::ds::button::Variant::Ghost)
-                    .size(crate::ds::button::Size::Sm)
-                    .color(p.muted_fg)
-                    .enabled(n < POLL_MAX_OPTIONS),
-            );
-            if (more.clicked() || add) && n < POLL_MAX_OPTIONS {
-                form.options.push(String::new());
-                ui.memory_mut(|m| m.request_focus(egui::Id::new(("poll_option", n))));
-            }
-            if let Some(i) = remove {
-                form.options.remove(i);
-            }
-            rule(ui);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(tr("Permitir várias respostas")).size(14.0).color(p.foreground));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let (r, resp) = ui.allocate_exact_size(vec2(32.0, 18.0), Sense::click());
-                    crate::people::switch(ui.painter(), r, form.multi, true, p);
-                    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                        form.multi = !form.multi;
-                    }
+                ui.add_space(8.0);
+                let more = ui.add(
+                    crate::ds::button::Button::new(tr("Adicionar opção"))
+                        .leading(Icon::Plus)
+                        .variant(crate::ds::button::Variant::Ghost)
+                        .size(crate::ds::button::Size::Sm)
+                        .color(p.muted_fg)
+                        .enabled(n < POLL_MAX_OPTIONS),
+                );
+                if (more.clicked() || add) && n < POLL_MAX_OPTIONS {
+                    form.options.push(String::new());
+                    ui.memory_mut(|m| m.request_focus(egui::Id::new(("poll_option", n))));
+                }
+                if let Some(i) = remove {
+                    form.options.remove(i);
+                }
+                rule(ui);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(tr("Permitir várias respostas")).size(14.0).color(p.foreground));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let (r, resp) = ui.allocate_exact_size(vec2(32.0, 18.0), Sense::click());
+                        crate::people::switch(ui.painter(), r, form.multi, true, p);
+                        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                            form.multi = !form.multi;
+                        }
+                    });
                 });
             });
-            if let Some(e) = &form.error {
+            // web: the alert (the unconfirmed one in its words), then the review step
+            let unconfirmed = phase == crate::unconfirmed::Phase::Unconfirmed;
+            let alert = if unconfirmed { crate::unconfirmed::poll_text(phase).map(|t| tr(t).to_string()) } else { form.error.clone() };
+            if let Some(e) = alert {
                 ui.add_space(16.0);
                 ui.label(RichText::new(e).size(14.0).color(p.destructive));
             }
+            if unconfirmed {
+                ui.add_space(16.0);
+                ui.label(RichText::new(tr("Confira a votação na sala antes de tentar novamente.")).size(12.0).color(p.muted_fg));
+                ui.add_space(16.0);
+                let r = ui.add(crate::ds::button::Button::new(tr("Conferi a sala; manter rascunho")).variant(crate::ds::button::Variant::Outline));
+                self.hits.insert("poll_review".into(), r.rect);
+                review |= r.clicked();
+            }
             ui.add_space(16.0);
             crate::ds::dialog::footer(ui, |ui| {
-                let ok = ui.add(crate::ds::button::Button::new(tr("Criar votação")));
+                let ok = ui.add(crate::ds::button::Button::new(tr("Criar votação")).enabled(!busy));
                 self.hits.insert("poll_create".into(), ok.rect);
                 create |= ok.clicked();
                 cancel |= ui.add(crate::ds::button::Button::new(tr("Cancelar")).variant(crate::ds::button::Variant::Outline)).clicked();
             });
         });
+        if review {
+            form.review();
+        }
         if shown.close || cancel {
+            // web: closing keeps the draft; one still busy comes back with its phase
+            if form.action.busy() {
+                self.comp.poll_kept = Some(form);
+            }
             return;
         }
-        if create {
+        if create && !busy {
             let question = form.question.trim().to_string();
             let options: Vec<String> = form.options.iter().map(|o| o.trim().to_string()).filter(|o| !o.is_empty()).collect();
             if question.is_empty() || options.len() < POLL_MIN_OPTIONS {
@@ -2009,11 +2138,39 @@ impl App {
                     View::Main => "main".to_string(),
                     View::Epic(e) => e.clone(),
                 };
-                self.act("poll.create", serde_json::json!({"thread": thread, "question": question, "options": options, "multi": form.multi}), None);
-                return;
+                // it stays open while it goes (web createPoll): refused says why, lost asks for the review, ok
+                // closes once the room's copy shows the poll
+                let params = serde_json::json!({"thread": thread, "question": question, "options": options, "multi": form.multi});
+                if form.start(question, options, polls.keys().cloned().collect()) && !self.act("poll.create", params, None) {
+                    form.answered(crate::unconfirmed::Outcome::Refused, "", &polls, &me, now);
+                }
             }
         }
         self.comp.poll = Some(form);
+    }
+
+    /// The polls of `room` as its live copy has them now (none when it is not the open room).
+    fn poll_copy(&self, room: &str) -> HashMap<String, Value> {
+        self.room.as_ref().filter(|r| r.room_id == room).and_then(|r| r.live.as_ref()).map(|l| l.polls.clone()).unwrap_or_default()
+    }
+
+    /// `poll.create`'s answer (live.rs `epic_answer`: by its thread) for the form open or kept in `room`.
+    pub(crate) fn poll_create_answered(&mut self, room: &str, failed: Option<crate::thread_actions::Failure>, error: &str) {
+        use crate::thread_actions::Failure;
+        let outcome = match failed {
+            None => crate::unconfirmed::Outcome::Ok,
+            Some(Failure::Lost) => crate::unconfirmed::Outcome::Lost,
+            Some(_) => crate::unconfirmed::Outcome::Refused,
+        };
+        let (me, now, polls) = (self.me_email(), Instant::now(), self.poll_copy(room));
+        for slot in [&mut self.comp.poll, &mut self.comp.poll_kept] {
+            if let Some(f) = slot.as_mut().filter(|f| f.room == room)
+                && f.answered(outcome, error, &polls, &me, now)
+            {
+                *slot = None;
+                return;
+            }
+        }
     }
 
     /// OrphanDrafts.svelte: under the composer, when drafts of this room's removed threads are kept —
@@ -2728,4 +2885,65 @@ fn clipboard_png() -> Option<Vec<u8>> {
     let mut out = std::io::Cursor::new(vec![]);
     rgba.write_to(&mut out, image::ImageFormat::Png).ok()?;
     Some(out.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::unconfirmed::{CONFIRM, Outcome, Phase};
+    use serde_json::json;
+
+    const ME: &str = "ana@x.com";
+
+    fn sent() -> PollForm {
+        let mut f = PollForm::new("r1".into());
+        f.question = "Qual?".into();
+        assert!(f.start("Qual?".into(), vec!["a".into(), "b".into()], ["p0".to_string()].into()));
+        assert!(!f.start("Qual?".into(), vec!["a".into(), "b".into()], Default::default()), "one at a time");
+        f
+    }
+
+    fn with_poll() -> HashMap<String, Value> {
+        let mut polls = HashMap::new();
+        polls.insert("p0".to_string(), json!({"author": ME, "question": "Qual?", "options": ["a", "b"], "multi": false}));
+        polls.insert("p1".to_string(), json!({"author": ME, "question": "Qual?", "options": ["a", "b"], "multi": false}));
+        polls
+    }
+
+    #[test]
+    fn lost_asks_for_the_review_and_keeps_the_draft() {
+        let (mut f, now) = (sent(), Instant::now());
+        assert!(!f.answered(Outcome::Lost, "timeout", &HashMap::new(), ME, now));
+        assert_eq!(f.action.phase(), Phase::Unconfirmed);
+        assert!(f.action.busy(), "nothing goes twice before the review");
+        f.review();
+        assert_eq!(f.action.phase(), Phase::Idle);
+        assert_eq!(f.question, "Qual?", "the draft stays");
+        assert!(f.start("Qual?".into(), vec!["a".into(), "b".into()], Default::default()));
+    }
+
+    #[test]
+    fn ok_closes_once_the_copy_shows_it_or_turns_unconfirmed() {
+        let (mut f, now) = (sent(), Instant::now());
+        assert!(!f.answered(Outcome::Ok, "", &HashMap::new(), ME, now), "not in the copy yet");
+        assert_eq!(f.action.phase(), Phase::Pending);
+        assert!(f.settle(&with_poll(), ME, now), "p1 is new, yours, the same");
+        let mut g = sent();
+        g.answered(Outcome::Ok, "", &HashMap::new(), ME, now);
+        assert!(!g.settle(&HashMap::new(), ME, now + CONFIRM));
+        assert_eq!(g.action.phase(), Phase::Unconfirmed);
+        let mut h = sent();
+        assert!(h.answered(Outcome::Ok, "", &with_poll(), ME, now), "already in the copy");
+    }
+
+    #[test]
+    fn refused_says_the_room_words_and_may_go_again() {
+        let (mut f, now) = (sent(), Instant::now());
+        f.answered(Outcome::Refused, "poll invalid", &HashMap::new(), ME, now);
+        assert_eq!(f.action.phase(), Phase::Error);
+        assert_eq!(f.error.as_deref(), Some("poll invalid"));
+        f.review();
+        assert_eq!(f.error.as_deref(), Some("poll invalid"), "review is for unconfirmed only");
+        assert!(f.start("Qual?".into(), vec!["a".into(), "b".into()], Default::default()));
+    }
 }
