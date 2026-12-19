@@ -5939,9 +5939,11 @@ impl App {
                 if self.filter == "done" {
                     self.filter = "all"; // no Done chip any more (decocms/chat#1402)
                 }
-                // the landing waits for the server's first answer while nothing is for you yet (web `scopeLoading`)
+                // the landing waits for the server's first answer while nothing is for you yet (web `scopeLoading`), and
+                // while that read failed (web InboxList `wait = … || scopedForYou?.retry`)
                 let scope_loading = self.room_for_you.loading() && n_you == 0;
-                self.chip_landing.land(&room.room_id, loading || scope_loading, n_you, &mut self.filter);
+                let scope_failed = self.room_for_you.failed();
+                self.chip_landing.land(&room.room_id, loading || scope_loading || scope_failed, n_you, &mut self.filter);
                 let landed_on = self.filter;
                 let pins_id = egui::Id::new("inbox_pins_open");
                 let mut searching = self.inbox_search;
@@ -6202,10 +6204,13 @@ impl App {
                 } else {
                     rows.sort_by(|a, b| inbox_order(a, b));
                 }
+                // Pra você's read failed (web InboxList `scopedForYou?.retry`): with nothing to show, "Não deu para carregar as
+                // threads." instead of the empty state; the foot is "Tentar de novo" instead of the next page
+                let you_failed = filter == "you" && !(searching && !query.is_empty()) && scope_failed;
                 // "Pra você" with nothing in it: the room's open threads and who posted in them last (open_threads)
-                let open_now = (rows.is_empty() && filter == "you" && !(searching && !query.is_empty())).then(|| open_threads(&lines, &room.messages, 3));
+                let open_now = (rows.is_empty() && filter == "you" && !(searching && !query.is_empty()) && !you_failed).then(|| open_threads(&lines, &room.messages, 3));
                 // Pra você's foot (web InboxList `nextPage`): more of the room's preview, then the server's next page
-                let foot_more = filter == "you" && !(searching && !query.is_empty()) && (local_more || self.room_for_you.has_next());
+                let foot_more = filter == "you" && !(searching && !query.is_empty()) && !you_failed && (local_more || self.room_for_you.has_next());
                 let mut to_all = false;
                 egui::ScrollArea::vertical().id_salt("epics").auto_shrink(false).show(&mut mid_ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
@@ -6217,6 +6222,11 @@ impl App {
                             self.hits.insert("for_you_open_threads".into(), pill); // probes: the pill
                         }
                         to_all = clicked;
+                    } else if rows.is_empty() && you_failed {
+                        // px-3 py-6 text-center text-[13px] text-muted-foreground
+                        let (b, _) = ui.allocate_exact_size(vec2(mid.width(), 68.0), Sense::hover());
+                        self.hits.insert("for_you_error".into(), b); // probes: the failure line
+                        ui.painter().text(b.center(), egui::Align2::CENTER_CENTER, i18n::tr("Não deu para carregar as threads."), ds::font(13.0, ds::weight::REGULAR), p.muted_fg);
                     } else if rows.is_empty() {
                         let (b, _) = ui.allocate_exact_size(vec2(mid.width(), 68.0), Sense::hover());
                         let msg = if room.epics.is_empty() { "Nenhuma conversa ainda" } else { "Nenhuma thread aqui." };
@@ -6248,6 +6258,21 @@ impl App {
                         let action = row_action(e);
                         let selected = open.as_deref() == Some(e.id.as_str());
                         ds::menu::ContextMenu::new(&resp).kind(ds::menu::Kind::Dropdown).width(thread_menu::WIDTH).keys(selected).show(|m| self.thread_menu_items(m, &room.room_id, &e.id, action, thread_actions::Via::Menu));
+                    }
+                    // a failed read: a ghost "Tentar de novo" (sm, my-2, centred) reads the first page again (web
+                    // InboxList `scopedForYou.retry` → RoomScene roomInbox.refresh)
+                    if you_failed {
+                        ui.add_space(8.0);
+                        let b = ui
+                            .vertical_centered(|ui| ui.add(ds::button::Button::new(i18n::tr("Tentar de novo")).variant(ds::button::Variant::Ghost).size(ds::button::Size::Sm)))
+                            .inner;
+                        self.hits.insert("for_you_retry".into(), b.rect); // probes: the retry
+                        if b.clicked() {
+                            if let Some(read) = self.room_for_you.refresh() {
+                                self.tx.send(Cmd::RoomForYou(read)).ok();
+                            }
+                        }
+                        ui.add_space(8.0);
                     }
                     // the foot asks when it comes into view (web `data-inbox-more`), a spinner while it reads
                     if foot_more && open_now.is_none() {
