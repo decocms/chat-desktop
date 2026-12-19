@@ -416,6 +416,16 @@ impl App {
                     self.nav.busy = false;
                     self.nav.wrote = Some((kind, r.as_ref().err().cloned()));
                     match r {
+                        // a pin write that didn't go, as the web's Fixados say it (unconfirmed.rs `pin_text`)
+                        // (in "Fixar um link" while it is open, with its draft kept; else the room's notice)
+                        Err(e) if kind == "pin" || kind == "unpin" => {
+                            let text = crate::unconfirmed::pin_text(&e);
+                            if matches!(self.nav.dialog, Some(Dialog::Pin { .. })) {
+                                self.nav.notice = Some(text);
+                            } else {
+                                self.say(text);
+                            }
+                        }
                         // the web's groupFailed (a 400 says fewer than two people, a network error the same)
                         Err(e) if kind == "group" => {
                             eprintln!("POST /api/groups: {e}");
@@ -2559,7 +2569,7 @@ impl App {
                     if pin && !url.trim().is_empty() && !self.nav.busy {
                         if let Some(room) = self.room_id.clone() {
                             let (u, t) = (url.trim().to_string(), title.trim().to_string());
-                            self.person_write("pin", u.clone(), move |pe| pe.command(&room, json!({"t": "pin.add", "kind": "link", "ref": u, "title": t})).map(|_| Value::Null));
+                            self.person_write("pin", u.clone(), move |pe| pe.command(&room, json!({"t": "pin.add", "kind": "link", "ref": u, "title": t})).map(|_| Value::Null).map_err(crate::unconfirmed::pin_error));
                         }
                     }
                 }

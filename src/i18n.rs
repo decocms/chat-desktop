@@ -127,6 +127,8 @@ const TABLE: &[(&str, &str)] = &[
     ("A sala não confirmou o envio.", "The room didn't confirm the message."),
     ("Você não tem acesso a esta sala.", "You don't have access to this room."),
     ("Sem conexão. Seu rascunho foi mantido.", "No connection. Your draft was kept."),
+    ("Não deu pra atualizar os fixados. Tente de novo.", "Couldn't update the pinned items. Try again."),
+    ("Ainda não recebi confirmação. Confira os fixados antes de tentar de novo.", "No confirmation yet. Check the pinned items before trying again."),
     ("Sem conexão com o servidor. Tente de novo.", "Can't reach the server. Try again."),
     ("Sem conexão com o servidor", "Can't reach the server"),
     ("Você só pode apagar suas mensagens e as dos seus agents.", "You can only delete your messages and your agents' messages."),

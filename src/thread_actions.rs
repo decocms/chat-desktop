@@ -331,13 +331,11 @@ impl ThreadActs {
 /// session over) is `refused`; a timeout, a dropped connection or a server error is `lost`, which may have landed and
 /// keeps what is drawn.
 pub fn failure(e: &anyhow::Error) -> Failure {
-    const LOST: [&str; 6] = ["timeout", "disconnected", "server error", "unconfirmed", "network", "failed"];
-    if crate::person::is_expired(e) {
-        return Failure::Refused;
+    if crate::person::rpc_error(e).is_some_and(|r| r.message == "thread changed") && !crate::person::is_expired(e) {
+        return Failure::Changed;
     }
-    match crate::person::rpc_error(e).map(|r| r.message.as_str()) {
-        Some("thread changed") => Failure::Changed,
-        Some(m) if !LOST.contains(&m) => Failure::Refused,
-        _ => Failure::Lost,
+    match crate::unconfirmed::of(e) {
+        crate::unconfirmed::Outcome::Lost => Failure::Lost,
+        _ => Failure::Refused,
     }
 }

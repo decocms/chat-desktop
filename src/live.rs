@@ -1184,10 +1184,13 @@ enum Job {
     Command { room: String, cmd: Value, report: bool },
 }
 
-/// What a command's answer goes back to, for one of thread_actions.rs METHODS (its thread) or actions.rs WAITED (its
-/// message's id).
+/// What a command's answer goes back to, for one of thread_actions.rs METHODS (its thread), actions.rs WAITED (its
+/// message's id) or a `react` (its chip, "<message id> <emoji>": unconfirmed.rs Reactions).
 pub fn epic_answer(cmd: &Value) -> Option<String> {
     let method = cmd["t"].as_str()?;
+    if method == "react" {
+        return Some(format!("{} {}", cmd["id"].as_i64()?, cmd["emoji"].as_str()?));
+    }
     if crate::actions::WAITED.contains(&method) {
         return cmd["id"].as_i64().map(|id| id.to_string());
     }

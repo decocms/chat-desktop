@@ -118,6 +118,21 @@ pub fn leaving(ctx: &Context, id: i64) -> bool {
     ctx.data(|d| d.get_temp::<Seen>(seen_id(id))).is_some_and(|s| s.moves.values().any(|(m, at)| matches!(m, Move::Gone(_)) && now - at < CLOSE))
 }
 
+/// The chips of message `id` that shake now (a refused reaction, unconfirmed.rs), each with its seconds into it.
+pub fn shake(ctx: &Context, id: i64, chips: &[(String, f32)]) {
+    let key = Id::new(("reaction_shake", id));
+    if chips.is_empty() {
+        ctx.data_mut(|d| d.remove::<Vec<(String, f32)>>(key));
+    } else {
+        ctx.data_mut(|d| d.insert_temp(key, chips.to_vec()));
+    }
+}
+
+fn shake_dx(ctx: &Context, id: i64, emoji: &str) -> f32 {
+    let chips = ctx.data(|d| d.get_temp::<Vec<(String, f32)>>(Id::new(("reaction_shake", id))));
+    chips.and_then(|c| c.iter().find(|(e, _)| e == emoji).map(|(_, t)| crate::unconfirmed::shake_dx(*t))).unwrap_or(0.0)
+}
+
 fn seen_id(id: i64) -> Id {
     Id::new(("reaction_chips", id))
 }
@@ -178,7 +193,7 @@ pub fn show(ui: &mut Ui, id: i64, chips: &[Chip], me: &str, add: Option<Add>, st
             let left = matches!(moving, Some((Move::Gone(_), _)));
             let resp = ui.interact(slot, Id::new(("reaction", id, e)), if left { Sense::hover() } else { Sense::click() });
             // it grows from its left edge, its slot clipping it sideways while it opens
-            let r = Rect::from_min_size(pos2(slot.left(), slot.center().y - H * scale / 2.0), vec2(w, H) * scale);
+            let r = Rect::from_min_size(pos2(slot.left() + shake_dx(ui.ctx(), id, e), slot.center().y - H * scale / 2.0), vec2(w, H) * scale);
             let mut painter = ui.painter().clone();
             if open < 1.0 {
                 painter.set_clip_rect(painter.clip_rect().intersect(slot.expand2(vec2(0.0, 4.0))));
