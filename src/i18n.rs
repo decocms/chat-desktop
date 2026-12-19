@@ -686,6 +686,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Apagada por {who}", "Deleted by {who}"),
     ("Enviar", "Send"),
     ("Enviando…", "Sending…"),
+    ("Ainda sem confirmação. Confira a sala antes de enviar novamente.", "Not confirmed yet. Check the room before sending again."),
     ("Remover anexo", "Remove attachment"),
     ("Remover trecho", "Remove passage"),
     ("Pronto", "Ready"),
