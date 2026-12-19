@@ -137,3 +137,67 @@ pub fn href(t: &Target) -> String {
     };
     format!("/b/{}{thread}{hash}", t.room)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SERVER: &str = "https://chat.example.com";
+
+    fn room(room: &str, thread: &str) -> Target {
+        Target { room: room.into(), thread: Some(thread.into()), ..Default::default() }
+    }
+
+    #[test]
+    fn pasted_reads_room_thread_message_file_doc_and_app_links() {
+        assert_eq!(pasted("https://chat.decocms.com/b/e557920a4fe6", SERVER), Some(room("e557920a4fe6", "main")));
+        assert_eq!(pasted("  https://chat.decocms.com/b/e557920a4fe6/  ", SERVER), Some(room("e557920a4fe6", "main")));
+        assert_eq!(pasted("https://chat.decocms.com/b/e557920a4fe6?t=abc-1", SERVER), Some(room("e557920a4fe6", "abc-1")));
+        assert_eq!(pasted("https://chat.decocms.com/b/e557920a4fe6#eabc", SERVER), Some(room("e557920a4fe6", "abc")));
+        assert_eq!(pasted("https://chat.decocms.com/b/e557920a4fe6?t=abc#m42", SERVER), Some(Target { message: Some(42), ..room("e557920a4fe6", "abc") }));
+        assert_eq!(pasted("https://chat.decocms.com/b/e557920a4fe6#f9z", SERVER), Some(Target { file: Some("9z".into()), ..room("e557920a4fe6", "main") }));
+        assert_eq!(pasted("https://chat.decocms.com/b/e557920a4fe6#doc", SERVER), Some(Target { doc: true, ..room("e557920a4fe6", "main") }));
+        assert_eq!(pasted("https://chat.decocms.com/b/e557920a4fe6#doc:abc", SERVER), Some(Target { doc: true, ..room("e557920a4fe6", "abc") }));
+        assert_eq!(
+            pasted("https://chat.decocms.com/b/e557920a4fe6#app:room/board", SERVER),
+            Some(Target { app: Some(("room".into(), Some("board".into()))), ..room("e557920a4fe6", "main") })
+        );
+    }
+
+    #[test]
+    fn pasted_without_scheme_and_on_the_persons_server() {
+        // with or without the scheme (web linkTarget: the page's scheme, then https)
+        assert_eq!(pasted("chat.decocms.com/b/e557920a4fe6?t=abc", SERVER), Some(room("e557920a4fe6", "abc")));
+        assert_eq!(pasted("HTTPS://chat.decocms.com/b/e557920a4fe6", SERVER), Some(room("e557920a4fe6", "main")));
+        // the person's own server is the app's too, also over http (local development)
+        assert_eq!(pasted("https://chat.example.com/b/e557920a4fe6", SERVER), Some(room("e557920a4fe6", "main")));
+        assert_eq!(pasted("localhost:8787/b/e557920a4fe6#m7", "http://localhost:8787"), Some(Target { message: Some(7), ..room("e557920a4fe6", "main") }));
+    }
+
+    #[test]
+    fn pasted_other_text_is_a_search() {
+        for text in [
+            "",
+            "   ",
+            "e557920a4fe6",
+            "reunião de hoje",
+            "https://chat.decocms.com/b/e557920a4fe6 olha",
+            "https://chat.decocms.com/",
+            "https://chat.decocms.com/?inbox",
+            "https://chat.decocms.com/settings",
+            "https://chat.decocms.com/b/AB",
+            "https://evil.example.org/b/e557920a4fe6",
+            "evil.example.org/b/e557920a4fe6",
+            "https://chat.decocms.com.evil.org/b/e557920a4fe6",
+        ] {
+            assert_eq!(pasted(text, SERVER), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn href_is_the_targets_path() {
+        assert_eq!(href(&room("e557920a4fe6", "main")), "/b/e557920a4fe6");
+        assert_eq!(href(&Target { message: Some(42), ..room("e557920a4fe6", "abc") }), "/b/e557920a4fe6?t=abc#m42");
+        assert_eq!(href(&Target { doc: true, ..room("e557920a4fe6", "main") }), "/b/e557920a4fe6#doc");
+    }
+}
