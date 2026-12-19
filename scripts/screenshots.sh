@@ -24,8 +24,8 @@
 # (Bia's row on hover: the remove icon and its tooltip "Remover da sala") and team-wizard (the
 # "Conectar agent" dialog: on your computer, in the cloud, in an open session),
 # thread-link, room-link and inbox-thread-link (the bar's 🔗 under the pointer, the last on a thread the Inbox opened: no ☆; "Copiar link da thread" in a thread, "Copiar link da sala" in main),
-# thread-menu (a thread row's menu with "Deletar thread"), thread-title-hover (the open thread's title under the pointer:
-# accent and the pencil), thread-rename (the title as a field, all selected) and thread-deleted ("Thread deletada · Desfazer" after deleting a row; nothing is sent: a probe's steps), invite (its access card's "Convidar pessoas":
+# thread-menu (a thread row's menu with "Matar thread"), thread-title-hover (the open thread's title under the pointer:
+# accent and the pencil), thread-rename (the title as a field, all selected) and thread-deleted ("Thread morta · Desfazer" after deleting a row; nothing is sent: a probe's steps), invite (its access card's "Convidar pessoas":
 # the invite dialog, empty, with an invite that waits), invite-chips (an email as a chip, "d" typed: the suggestions)
 # and invite-sent (that invite sent: the dialog closed, the pill "Convite enviado para …"),
 # ask-permission (your Claude's permission in the composer's place, the foot's "2 precisam de você"), ask-always (one with

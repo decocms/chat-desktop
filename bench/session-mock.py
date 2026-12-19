@@ -54,7 +54,7 @@ mode threads: like groups (the same /api/me), and room.get of r-produto answers 
               of Bia's and one whose `can_kill` lets Ana and Caio delete it, the first open with two lines; room.command
               answers ok (THREADS_REFUSE=kill|rename refuses those, as a room without the right would; dismiss answers
               "thread changed"), a thread.dismiss with its `threadFollow`, for scripts/screenshots.sh `thread-*`
-              (Deletar thread, Renomear thread, Dispensar notificações).
+              (Matar thread, Renomear thread, Dispensar notificações).
 mode threads-paused: mode threads where Ana dismissed e1's notifications on another device: room.get's state has
               `dismissedThreads: ["e1"]`, for scripts/screenshots.sh `for-you-paused`.
 mode menus  : like rail, some rooms with a colour (neighbours of one colour, one alone), one starred, the folder with a
