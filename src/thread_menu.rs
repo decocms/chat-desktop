@@ -109,8 +109,6 @@ impl App {
         }
     }
 
-    /// One of thread_actions.rs' commands to `room` as the person (as `act`, which writes to the open room). The
-    /// bench's probe records it, and only its `write_*` checks really send it.
     /// A thread's new state from the row's ✓ / reopen, the menu or the status pill (web session.ts `edit`): live, it
     /// is drawn at once and a refusal puts it back with the sidebar's MutationStatus line (thread_actions.rs
     /// `set_status`); `refused`: the notice then. Without a live session, the old /mcp tool as before.
@@ -130,6 +128,8 @@ impl App {
         }
     }
 
+    /// One of thread_actions.rs' commands to `room` as the person (as `act`, which writes to the open room). The
+    /// bench's probe records it, and only its `write_*` checks really send it.
     pub(crate) fn thread_cmd(&mut self, room: &str, c: Command) {
         if let Some(p) = self.probe.as_mut() {
             p.sent = Some(format!("{} {}", c.method, c.params));
