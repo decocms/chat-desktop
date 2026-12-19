@@ -988,8 +988,9 @@ pub enum Out {
     Failed(String, String),
     /// The answer to one of thread_actions.rs METHODS, by its thread: `failed` says why it didn't go (None: it did).
     /// These never come as `Failed`: the app says it in the words of the web, not as a banner.
-    /// `revision`: a `thread.dismiss`'s `dismiss_revision`.
-    Epic { room: String, method: String, id: String, failed: Option<crate::thread_actions::Failure>, revision: Option<i64> },
+    /// `revision`: a `thread.dismiss`'s `dismiss_revision`; `error`: the refusal's words (thread_actions.rs
+    /// `error_text`, empty when it never left).
+    Epic { room: String, method: String, id: String, failed: Option<crate::thread_actions::Failure>, revision: Option<i64>, error: String },
     /// `/realtime` `agents {book}`: that room's agents changed ("*" = all your rooms); People refetches them.
     Agents(String),
     /// /api/me's waits, all rooms: the cube's red number (AppNavigation `waiting`) is how many; notify.rs banners
@@ -1197,6 +1198,10 @@ pub fn epic_answer(cmd: &Value) -> Option<String> {
     }
     if crate::actions::POLL_WRITES.contains(&method) {
         return cmd["id"].as_str().map(String::from);
+    }
+    // a new poll: by its thread (composer.rs `poll_create_answered`)
+    if method == "poll.create" {
+        return cmd["thread"].as_str().map(String::from);
     }
     crate::thread_actions::METHODS.contains(&method).then(|| cmd["id"].as_str().map(String::from)).flatten()
 }
@@ -1644,7 +1649,7 @@ impl<F: Fn(Out)> Worker<F> {
                         (self.on)(Out::Expired(true));
                     }
                     let (method, id) = (cmd["t"].as_str().unwrap_or("").to_string(), epic_answer(&cmd).unwrap_or_default());
-                    (self.on)(Out::Epic { room, method, id, failed: Some(crate::thread_actions::Failure::Refused), revision: None });
+                    (self.on)(Out::Epic { room, method, id, failed: Some(crate::thread_actions::Failure::Refused), revision: None, error: String::new() });
                 }
                 None if self.person.expired() => (self.on)(Out::Expired(true)), // the composer's bar asks to log in
                 // a composer send that never left: the unsent row says "Não enviada" (the web's "offline")
@@ -1792,7 +1797,8 @@ impl<F: Fn(Out)> Worker<F> {
             // one of thread_actions.rs METHODS: its own answer, never the "Failed" banner
             if let Some(id) = a.epic.clone().filter(|_| a.report) {
                 let failed = a.out.as_ref().err().map(crate::thread_actions::failure);
-                (self.on)(Out::Epic { room: a.room.clone(), method: a.method.clone(), id, failed, revision: a.revision });
+                let error = a.out.as_ref().err().map(crate::thread_actions::error_text).unwrap_or_default();
+                (self.on)(Out::Epic { room: a.room.clone(), method: a.method.clone(), id, failed, revision: a.revision, error });
                 if a.out.is_err() {
                     continue;
                 }

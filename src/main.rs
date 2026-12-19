@@ -249,7 +249,7 @@ enum Ev {
     /// A command or post that didn't go (its room, why): that room's composer stops "sending".
     Failed(String, String),
     /// The answer to a thread's delete, restore or rename (live.rs `Out::Epic`).
-    Epic { room: String, method: String, id: String, failed: Option<thread_actions::Failure>, revision: Option<i64> },
+    Epic { room: String, method: String, id: String, failed: Option<thread_actions::Failure>, revision: Option<i64>, error: String },
     /// A room's agents changed ("*" = any): People reads them again.
     Agents(String),
     /// Reading live as the person (true) or polling /mcp as the agent (false).
@@ -387,7 +387,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     live::Out::NoAccess(r) => Ev::NoAccess(r),
                     live::Out::Done(room, m) => Ev::Done(room, m),
                     live::Out::Failed(room, e) => Ev::Failed(room, e),
-                    live::Out::Epic { room, method, id, failed, revision } => Ev::Epic { room, method, id, failed, revision },
+                    live::Out::Epic { room, method, id, failed, revision, error } => Ev::Epic { room, method, id, failed, revision, error },
                     live::Out::Left(c) => Ev::Left(c),
                     live::Out::Sent(c, r) => Ev::Sent(c, r),
                     live::Out::Agents(b) => Ev::Agents(b),
@@ -589,7 +589,8 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     if let Some((method, id)) = epic {
                         let failed = out.as_ref().err().map(thread_actions::failure);
                         let revision = out.as_ref().ok().and_then(|(_, r)| *r);
-                        send(Ev::Epic { room: room.clone(), method, id, failed, revision });
+                        let error = out.as_ref().err().map(thread_actions::error_text).unwrap_or_default();
+                        send(Ev::Epic { room: room.clone(), method, id, failed, revision, error });
                         if out.is_err() {
                             continue;
                         }
@@ -2314,14 +2315,16 @@ impl App {
                 Ev::Epic { room, method, id, failed, .. } if method == "react" => self.react_answered(&room, &id, failed),
                 // a vote's or a poll close's answer, by the poll: its card's phase (unconfirmed.rs Action)
                 Ev::Epic { room, method, id, failed, .. } if actions::POLL_WRITES.contains(&method.as_str()) => self.poll_answered(&room, &id, failed),
-                Ev::Epic { room, method, id, failed, revision } => {
+                // a new poll's answer: its dialog's phase (composer.rs PollForm, web PollCreateDialog)
+                Ev::Epic { room, method, failed, error, .. } if method == "poll.create" => self.poll_create_answered(&room, failed, &error),
+                Ev::Epic { room, method, id, failed, revision, error } => {
                     // a Pra você row's "Não tenho interesse" (web inbox.ts `dismiss`): confirmed, or the row back
                     if method == thread_actions::DISMISS {
                         self.room_for_you.dismissed(&room, failed.is_none(), Instant::now());
                         self.inbox_dismiss_answered(&room, &id, if failed.is_none() { Ok(revision) } else { Err(()) });
                     }
                     let open = self.room.as_mut();
-                    if let Some(text) = self.thread_acts.answered(&room, &method, &id, failed, open, Instant::now()) {
+                    if let Some(text) = self.thread_acts.answered(&room, &method, &id, failed, &error, open, Instant::now()) {
                         self.say(i18n::tr(text));
                     }
                 }
@@ -6175,6 +6178,16 @@ impl App {
                 }
                 // a call on in this room that you are not in: its row over the threads (CallSidebarRow)
                 list_top += self.call_sidebar_row(ui, l, r, list_top, p);
+                // a thread kill or rename the room refused (web room-sidebar/MutationStatus.svelte, under the threads:
+                // `text-sm text-destructive`, the sentence and the room's words), over the foot
+                let mut foot_top = foot_top;
+                if let Some(text) = self.thread_acts.status(Some(&room.room_id)) {
+                    let g = ui.painter().layout(text, ds::body(ds::weight::REGULAR), p.destructive, br - bl);
+                    let top = foot_top - 8.0 - g.size().y;
+                    self.hits.insert("mutation_status".into(), egui::Rect::from_min_size(pos2(bl, top), g.size()));
+                    ui.painter().galley(pos2(bl, top), g, p.destructive);
+                    foot_top = top - 4.0;
+                }
                 let mid = egui::Rect::from_min_max(pos2(full.left(), list_top), pos2(full.right(), foot_top - 8.0));
                 let mut mid_ui = ui.new_child(egui::UiBuilder::new().id_salt("sidebar_mid").max_rect(mid));
                 mid_ui.set_clip_rect(mid);
