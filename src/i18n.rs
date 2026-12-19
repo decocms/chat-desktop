@@ -8,6 +8,14 @@ use std::sync::atomic::{AtomicU8, Ordering};
 /// (pt-BR, English)
 const TABLE: &[(&str, &str)] = &[
     // picking messages, copying and forwarding them (forward.rs, forward_ui.rs; web application/copy.ts)
+    // new messages (unread.rs; web application/copy.ts, decocms/chat#1498)
+    ("1 mensagem nova. Ir para a mais recente", "1 new message. Go to the latest"),
+    ("{n} mensagens novas. Ir para a mais recente", "{n} new messages. Go to the latest"),
+    ("Ir para a mensagem mais recente", "Go to the latest message"),
+    ("1 menção a você. Ir para ela", "1 mention of you. Go to it"),
+    ("{n} menções a você. Ir para a próxima", "{n} mentions of you. Go to the next"),
+    ("1 mensagem não lida", "1 unread message"),
+    ("{n} mensagens não lidas", "{n} unread messages"),
     ("Encaminhar", "Forward"),
     ("Selecionar mensagem", "Select message"),
     ("1 mensagem selecionada", "1 message selected"),

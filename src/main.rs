@@ -108,6 +108,7 @@ mod inbox_ask;
 mod tray;
 mod tray_menu;
 mod typing;
+mod unread;
 mod update_ui;
 mod unconfirmed;
 mod updater;
@@ -756,6 +757,7 @@ pub(crate) struct RoomCtx {
     pub(crate) acts: actions::Acts,
     sending: bool,
     pub(crate) focus_msg: Option<i64>,
+    unread: unread::State,
 }
 
 impl RoomCtx {
@@ -974,6 +976,8 @@ struct App {
     card_beside: bool,
     /// The message list ended last frame at its newest line: a line that comes in keeps it there.
     msg_at_bottom: bool,
+    /// The list's new messages (unread.rs): the "N mensagens não lidas" line it opened at, the ↓ and @ over the composer.
+    unread: unread::State,
     /// Horizontal travel of the current trackpad scroll gesture (NaN once it turned vertical).
     swipe: history::Swipe,
     /// The doc pane's width: half the room beside the sidebar until its left edge is dragged, then what was dragged,
@@ -1335,6 +1339,7 @@ impl App {
             probe_focus_last_x: false,
             card_beside: false,
             msg_at_bottom: true,
+            unread: Default::default(),
             swipe: Default::default(),
             doc_w: saved_doc_w.unwrap_or(0.0),
             doc_dragged: saved_doc_w.is_some(),
@@ -1545,6 +1550,8 @@ impl App {
                 self.stash.insert(old, parked);
             }
             self.room_id = Some(id.to_string());
+            // its read point before this open reads it: the room opens at its first unread line (unread.rs)
+            self.unread.open_room(id, self.read_point(id));
             self.swap_room(id);
             // a new room opens on the pane you rest on (Doc or Pessoas); Arquivos, Apps, Lembretes or a file stay behind
             self.nav.side = resting_side(self.nav.side.take(), self.resting_people);
@@ -1868,6 +1875,7 @@ impl App {
         swap(&mut self.acts, &mut c.acts);
         swap(&mut self.sending, &mut c.sending);
         swap(&mut self.focus_msg, &mut c.focus_msg);
+        swap(&mut self.unread, &mut c.unread);
         self.elsewhere = !self.elsewhere;
     }
 
@@ -1935,6 +1943,12 @@ impl App {
         self.jump = Some(jump::Jump::new(id, thread).in_room(self.room_id.clone()));
     }
 
+    /// The room's read point from /api/me (the rail's rooms, the DMs, the groups): None when not known.
+    fn read_point(&self, room: &str) -> Option<i64> {
+        let rooms = self.rooms.iter().chain(self.dms.iter().map(|(r, _)| r)).chain(self.groups.iter().map(|g| &g.room));
+        rooms.into_iter().find(|r| r.room_id == room).and_then(|r| r.read_id)
+    }
+
     /// Back: the previous place; with no history, a thread goes up to the main room.
     fn back(&mut self) {
         // the home with an item open: back to the briefing first (Pamela's Inbox v2: Esc and ⌘[ go back there)
@@ -1972,6 +1986,7 @@ impl App {
         self.nav.home = false;
         if self.room_id.as_deref() != Some(&room) {
             self.room_id = Some(room.clone());
+            self.unread.open_room(&room, self.read_point(&room));
             self.swap_room(&room);
             self.app = None;
             self.tx.send(Cmd::Room(room)).ok();
@@ -2473,6 +2488,7 @@ impl App {
         self.comp.error = None;
         self.acts.reply = None;
         self.to_bottom = true;
+        self.unread.latest(); // your own message: to the newest, and the list follows again
         self.post(room, cmd);
     }
 
@@ -5019,13 +5035,12 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.window_title = title;
         }
-        let Some((room, thread, msg)) = self.notify.tick(ctx, here, self.live, self.waiting) else { return };
+        let Some((room, thread, _msg)) = self.notify.tick(ctx, here, self.live, self.waiting) else { return };
         self.reveal_room(ctx, &room, thread);
-        // the banner's message: the list goes to it once it is drawn (looking in older pages when it isn't loaded)
-        match msg {
-            Some(m) => self.jump_to(m, None),
-            None => self.jump = None,
-        }
+        // not at the banner's message: a room opens at what you last read, under "N mensagens não lidas", as every
+        // open does (unread.rs; web service-worker/payload.ts drops the push's #m<id>, Gimenes df22340d msg 3648). The
+        // @ over the composer goes to a mention.
+        self.jump = None;
     }
 
     /// The window forward (it may be hidden in the menu bar) on `room` and `thread`: a banner's or the panel's click.
@@ -7904,6 +7919,22 @@ impl App {
             }
         }
         let msgs: Vec<&Message> = room.messages.iter().filter(|m| m.epic_id.as_deref().unwrap_or("main") == view_epic && !asks.hidden.contains_key(&m.id)).collect();
+        // the list's new messages (unread.rs, web chat-viewport/controller.ts): the "N mensagens não lidas" line the
+        // thread opens at, the ↓ and the @ over the composer. Yours: not your agent's (controller.ts `mine`).
+        let me_mark = self.me_email();
+        let marks: Vec<unread::Mark> = msgs
+            .iter()
+            .map(|m| unread::Mark {
+                id: m.id,
+                mine: !m.by_agent && person(&m.from).1 == me_mark,
+                mention: notices::kind(m) == notices::Kind::Regular && rows::mentions_me(m, &room, &me_mark),
+            })
+            .collect();
+        // the thread's live copy is here (or none comes: not reading live): the last chance to find the line
+        let authoritative = !self.live || room.live.as_ref().is_some_and(|l| l.connected && l.thread == view_epic);
+        self.unread.frame(&room.room_id, &view_epic, &marks, authoritative, self.jump.is_some() || reveal.is_some());
+        let unread_line = unread::line(&marks, self.unread.divider);
+        let mention_ids: HashSet<i64> = self.unread.mentions(&marks).into_iter().collect();
         let files = thread_files::list(&room, &view_epic);
         if !files.is_empty() {
             let strip = Frame::new().fill(p.background).inner_margin(Margin::symmetric(16, 0));
@@ -7935,9 +7966,18 @@ impl App {
                 if yours || self.to_bottom || self.landing.as_ref().is_some_and(|l| !l.holds(&anchor_key, Instant::now())) {
                     self.landing = None;
                 }
+                if yours {
+                    // your scroll before the unread line landed: the list doesn't fight you (controller.ts)
+                    (self.unread.to_divider, self.unread.landed) = (false, None);
+                }
                 let landing = self.landing.as_ref().map(|l| l.id).filter(|_| reveal.is_none());
-                let jumping = reveal.is_some() || landing.is_some() || self.to_bottom;
+                let to_line = self.unread.to_divider || self.unread.settling(Instant::now());
+                let jumping = reveal.is_some() || landing.is_some() || self.to_bottom || to_line;
                 let mut revealed = false;
+                // the unread line put on screen this pass; the mentions of you whose rows showed
+                let mut divided = false;
+                let mut line_drawn = false;
+                let mut shown_mentions: Vec<i64> = Vec::new();
                 let mut area = egui::ScrollArea::vertical()
                     .id_salt("messages")
                     .auto_shrink(false)
@@ -8039,6 +8079,20 @@ impl App {
                             let holds = |id: i64| span.iter().any(|r| r.holds(id));
                             let day = day_of(row.group[0]);
                             let new_day = prev.is_none_or(|pm| day_of(pm) != day);
+                            // "N mensagens não lidas" over the row holding the first unread message (Chat.svelte
+                            // `unreadAt`, UnreadDivider.svelte), above its day's line
+                            if let Some(l) = unread_line.filter(|l| !line_drawn && span.iter().any(|r| r.group.iter().any(|x| x.id >= l.id))) {
+                                line_drawn = true;
+                                let r = unread_divider(ui, &unread::line_label(l.count), p);
+                                if to_line && reveal.is_none() && landing.is_none() {
+                                    // the thread opens with the line near the top (controller.ts UNREAD_TOP), at once
+                                    let at = Rect::from_min_size(pos2(r.left(), r.top() - unread::UNREAD_TOP), vec2(r.width(), 1.0));
+                                    ui.scroll_to_rect_animation(at, Some(Align::TOP), egui::style::ScrollAnimation::none());
+                                    if self.unread.to_divider {
+                                        (self.to_bottom, self.msg_at_bottom, divided) = (false, false, true);
+                                    }
+                                }
+                            }
                             if let (true, Some(d)) = (new_day, day) {
                                 dividers.push(day_divider(ui, &dayline::divider_label(d, today, i18n::english()), p));
                             }
@@ -8119,6 +8173,11 @@ impl App {
                                 .inner
                             });
                             self.arrivals.set_height(key, h);
+                            // a mention of you on screen is seen: the @ stops counting it (controller.ts passMentions)
+                            let clip = ui.clip_rect();
+                            if !mention_ids.is_empty() && top >= clip.top() && top < clip.bottom() - unread::SEEN_SLACK {
+                                shown_mentions.extend(span.iter().flat_map(|r| r.group.iter().map(|x| x.id)).filter(|id| mention_ids.contains(id)));
+                            }
                             // the jump's highlight on the row holding its message, when message_row doesn't draw it (a
                             // call's line, a notice, a hidden notice folded under this row)
                             if let Some(f) = self.flash.filter(|f| holds(f.id) && (row_kind != RowKind::Message || f.id != m.id)) {
@@ -8290,6 +8349,16 @@ impl App {
                 if let Some(after) = self.day_pill.next_frame(now, animate) {
                     ui.ctx().request_repaint_after(after);
                 }
+                if !ui.ctx().will_discard() {
+                    if divided {
+                        // landed: it settles there for a moment, and you are away from the newest message
+                        (self.unread.to_divider, self.unread.landed) = (false, Some(Instant::now()));
+                        self.unread.unpin();
+                    }
+                    if !jumping {
+                        self.unread.passed.extend(shown_mentions);
+                    }
+                }
                 if revealed && !ui.ctx().will_discard() {
                     let now = Instant::now();
                     // the edit box (↑ from the composer) is scrolled to, not lit
@@ -8302,7 +8371,18 @@ impl App {
                 // taking their place after the first frame) nor a discarded pass (egui keeps its scroll state): a list
                 // that was at its newest line and isn't now, with no scroll or jump of the person's, goes back there
                 let at_end = out.state.offset.y >= out.content_size.y - out.inner_rect.height() - 4.0;
-                if revealed || self.landing.is_some() {
+                let gap = (out.content_size.y - out.inner_rect.height() - out.state.offset.y).max(0.0);
+                if revealed {
+                    self.unread.unpin(); // a jump: away from the newest message
+                }
+                if !self.to_bottom {
+                    self.unread.scrolled(gap, out.inner_rect.height(), scrolled_by_you);
+                }
+                if divided || self.unread.settling(Instant::now()) {
+                    // the line's landing: the list stays there (it doesn't go back to the newest line)
+                    self.msg_at_bottom = at_end;
+                    ui.ctx().request_repaint();
+                } else if revealed || self.landing.is_some() {
                     // a jump's scroll animates from the newest line over the next frames: this frame's offset is still
                     // the old one, and "it was at the end and isn't now" would send the list back down mid-way
                     self.msg_at_bottom = false;
@@ -8315,7 +8395,36 @@ impl App {
                 } else {
                     self.msg_at_bottom = at_end;
                 }
+                self.below_buttons(ui, out.inner_rect, &marks, p);
             });
+    }
+
+    /// The round buttons over the composer (web JumpToLatest.svelte): ↓ while you are away from the newest message,
+    /// with the count of messages that came below since you left it; @ over it while a mention of you is unread.
+    fn below_buttons(&mut self, ui: &mut egui::Ui, list: Rect, marks: &[unread::Mark], p: &Palette) {
+        let (show, count) = self.unread.below(marks);
+        let mentions = self.unread.mentions(marks);
+        let d = 40.0;
+        let mut at = Rect::from_min_size(pos2(list.right() - CHAT_GUTTER - d, list.bottom() - 12.0 - d), Vec2::splat(d));
+        if show {
+            let label = unread::below_label(count);
+            let badge = (count > 0).then(|| unread::badge(count));
+            if round_button(ui, at, "chat_latest", Ok(Icon::ArrowDown), &label, badge, p).clicked() {
+                // to the newest message, and the list follows it again (controller.ts latest)
+                (self.to_bottom, self.jump, self.landing) = (true, None, None);
+                self.unread.latest();
+            }
+            self.hits.insert("chat_latest".into(), at);
+            at = at.translate(vec2(0.0, -(d + 8.0)));
+        }
+        if let Some(&next) = mentions.first() {
+            if round_button(ui, at, "chat_mention_next", Err("@"), &unread::mention_label(mentions.len()), None, p).clicked() {
+                // the next (oldest) one, centred and lit (jump.rs); it is passed
+                self.unread.passed.insert(next);
+                self.jump_to(next, None);
+            }
+            self.hits.insert("chat_mention_next".into(), at);
+        }
     }
 
     /// A call's line (web chat/CallLine.svelte): a 32 px phone disc (green; muted when missed), then the sentence in
@@ -9670,6 +9779,57 @@ fn day_divider(ui: &mut egui::Ui, label: &str, p: &Palette) -> egui::Rect {
     ui.painter().line_segment([pos2(c.x + half, y), pos2(x1, y)], Stroke::new(1.0, p.border));
     ui.painter().galley(c - text.size() / 2.0, text, p.muted_fg);
     rect
+}
+
+/// "N mensagens não lidas" (web UnreadDivider.svelte): my-3, a brand line each side of a card pill (px-3 py-1, 12 px
+/// semibold, shadow-edge). Its box: where a thread opens.
+fn unread_divider(ui: &mut egui::Ui, label: &str, p: &Palette) -> egui::Rect {
+    ui.add_space(12.0);
+    let w = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
+    ui.add_space(12.0);
+    let text = ui.painter().layout_no_wrap(label.to_string(), semibold(12.0), p.foreground);
+    let pill = Rect::from_center_size(rect.center(), vec2(text.size().x + 24.0, 24.0));
+    let (x0, x1) = (rect.left() + 12.0, rect.right() - 12.0);
+    let y = rect.center().y.round() + 0.5;
+    let dark = ds::is_dark(ui.ctx());
+    let line = if dark { p.brand } else { p.brand.gamma_multiply(0.45) };
+    ui.painter().line_segment([pos2(x0, y), pos2(pill.left() - 12.0, y)], Stroke::new(1.0, line));
+    ui.painter().line_segment([pos2(pill.right() + 12.0, y), pos2(x1, y)], Stroke::new(1.0, line));
+    for s in ds::elevation::surface(pill, 12.0, p.card, None, &ds::elevation::edge(dark, ds::colors(ui.ctx()))) {
+        ui.painter().add(s);
+    }
+    ui.painter().galley(pill.center() - text.size() / 2.0, text, p.foreground);
+    rect
+}
+
+/// A round 40 px button over the chat (web JumpToLatest.svelte ROUND: outline, shadow-md) with an icon or a glyph,
+/// its label as tooltip and accessible name, and a brand count badge at its top right (COUNT).
+fn round_button(ui: &mut egui::Ui, rect: Rect, id: &str, glyph: Result<Icon, &str>, label: &str, badge: Option<String>, p: &Palette) -> egui::Response {
+    let resp = ui.interact(rect, ui.id().with(id), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(label);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    let dark = ds::is_dark(ui.ctx());
+    let colors = ds::colors(ui.ctx());
+    let painter = ui.painter();
+    let fill = if resp.hovered() { p.accent } else { p.background };
+    for s in ds::elevation::surface(rect, rect.width() / 2.0, fill, Some(p.border), &ds::elevation::edge_raised(dark, colors)) {
+        painter.add(s);
+    }
+    match glyph {
+        Ok(icon) => icons::paint(painter, Rect::from_center_size(rect.center(), Vec2::splat(18.0)), icon, 18.0, p.foreground),
+        Err(text) => {
+            painter.text(rect.center(), egui::Align2::CENTER_CENTER, text, semibold(16.0), p.foreground);
+        }
+    }
+    if let Some(b) = badge {
+        let text = painter.layout_no_wrap(b, semibold(11.0), colors.brand_foreground);
+        let w = (text.size().x + 8.0).max(18.0);
+        let r = Rect::from_min_size(pos2(rect.right() + 6.0 - w, rect.top() - 6.0), vec2(w, 18.0));
+        painter.rect_filled(r.expand(2.0), 11.0, p.background); // ring-2 ring-background
+        painter.rect_filled(r, 9.0, p.brand);
+        painter.galley(r.center() - text.size() / 2.0, text, colors.brand_foreground);
+    }
+    resp
 }
 
 /// What a message row follows in the list, which sets the space above it (web Message.svelte, Chat.svelte).
