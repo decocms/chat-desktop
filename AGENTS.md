@@ -256,7 +256,7 @@ In this repo:
 - `src/thread_menu.rs`: also ⌘⇧E (Ctrl+Shift+E off a Mac), the web's RoomHeader key: the open thread is done, or open again
   (the same `row_status` as the menu, its notice). Nothing in the main thread; the composer keeps it for its code block.
   The status pill's tooltip and the menu's status item show the keys.
-- "Dispensar notificações" (`src/thread_actions.rs`, web ThreadMenu, decocms/chat#1363): in the thread menu after Copiar
+- "Não tenho interesse" (the web's words for dismissing a thread's notifications; `src/thread_actions.rs`, web ThreadMenu, decocms/chat#1363): in the thread menu after Copiar
   link, for an open thread you have not dismissed. `thread.dismiss {id, seen_id}`, `seen_id` the last message the menu
   showed when it opened; the thread leaves Pra você and stops counting until someone takes part again (`room.get`
   `dismissedThreads`, the `threadFollow` event). "Notificações dispensadas"; the server's `thread changed` says "A thread
@@ -470,7 +470,10 @@ In this repo:
   corner, "Sala · Nome: texto", time, the red number of its waits; a thread that waits on you says why in the
   preview's place, "Sala · Ana pede algo a você", with “the request” and "Próxima ação: …" in its tooltip and a click
   that goes to the asking message: `src/inbox_ask.rs`, the web's threadInbox.ts waitAsk/inboxAsk and askView, no
-  priority pill; a right click opens the thread's menu, Copiar link da thread, Não tenho interesse (`epic.dismiss`) and
+  priority pill; a right click (or Shift+F10 on the focused row, else the open one, under it: ds/menu.rs `ContextMenu::keys`, web roomMenuTrigger.ts) opens the thread's menu, Copiar link da thread, Não tenho interesse (`thread.dismiss`; the row
+  is out while it is pending, a failure brings it back with "Não deu pra dispensar as notificações. Tente de novo.", and a
+  dismissal confirmed at the server's `dismiss_revision` lets the row back when a later read has it with a higher
+  `follow_revision`: `Dismissals`, web inbox.ts `dismiss`/`confirmFollowing`) and
   Marcar como feita (`POST /api/books/:id/threads/:epic/done`; the row leaves, the thread open beside it closes), web
   InboxNav `markDone`; room rows: its icon); DMs is in Pra você's pattern: one
   list of DmNav's rows by time, "Você" among them by its time (always there: the tab is its shortcut; at the bottom before you ever wrote there, as

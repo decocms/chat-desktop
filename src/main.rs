@@ -243,7 +243,7 @@ enum Ev {
     /// A command or post that didn't go (its room, why): that room's composer stops "sending".
     Failed(String, String),
     /// The answer to a thread's delete, restore or rename (live.rs `Out::Epic`).
-    Epic { room: String, method: String, id: String, failed: Option<thread_actions::Failure> },
+    Epic { room: String, method: String, id: String, failed: Option<thread_actions::Failure>, revision: Option<i64> },
     /// A room's agents changed ("*" = any): People reads them again.
     Agents(String),
     /// Reading live as the person (true) or polling /mcp as the agent (false).
@@ -379,7 +379,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     live::Out::NoAccess(r) => Ev::NoAccess(r),
                     live::Out::Done(room, m) => Ev::Done(room, m),
                     live::Out::Failed(room, e) => Ev::Failed(room, e),
-                    live::Out::Epic { room, method, id, failed } => Ev::Epic { room, method, id, failed },
+                    live::Out::Epic { room, method, id, failed, revision } => Ev::Epic { room, method, id, failed, revision },
                     live::Out::Left(c) => Ev::Left(c),
                     live::Out::Sent(c, r) => Ev::Sent(c, r),
                     live::Out::Agents(b) => Ev::Agents(b),
@@ -567,11 +567,12 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                 Cmd::RoomCmd { room, cmd } => {
                     let epic = live::epic_answer(&cmd).map(|id| (cmd["t"].as_str().unwrap_or("").to_string(), id));
                     let method = cmd["t"].as_str().unwrap_or("").to_string();
-                    let out = person::with(&origin, |p| p.command(&room, cmd));
+                    let out = person::with(&origin, |p| p.command_revision(&room, cmd));
                     // a thread's delete, restore or rename: its own answer, never the "Failed" banner
                     if let Some((method, id)) = epic {
                         let failed = out.as_ref().err().map(thread_actions::failure);
-                        send(Ev::Epic { room: room.clone(), method, id, failed });
+                        let revision = out.as_ref().ok().and_then(|(_, r)| *r);
+                        send(Ev::Epic { room: room.clone(), method, id, failed, revision });
                         if out.is_err() {
                             continue;
                         }
@@ -2117,9 +2118,18 @@ impl App {
                 Ev::Counts(c) => self.thread_counts = c,
                 Ev::Invites(l) => self.invites.set(l),
                 Ev::Alert { book, title, thread, unread } => self.notify.alert(book, title, thread, unread, here),
-                Ev::HomeInbox(r) if !self.inbox.demo => self.inbox.answered(r, Instant::now()),
+                Ev::HomeInbox(r) if !self.inbox.demo => {
+                    // web inbox.ts `confirmFollowing`: a dismissed row back with a newer follow_revision shows again
+                    if let Some(rows) = &r.for_you {
+                        self.smart.dismissals.following(rows);
+                    }
+                    self.inbox.answered(r, Instant::now());
+                }
                 Ev::HomeInbox(_) => {}
-                Ev::HomeInboxMore(page) => self.inbox.more(page),
+                Ev::HomeInboxMore(page) => {
+                    self.smart.dismissals.following(&page.threads);
+                    self.inbox.more(page);
+                }
                 Ev::HomeInboxDone(r) => {
                     if let Err(e) = &r {
                         eprintln!("error: {e}");
@@ -2253,7 +2263,7 @@ impl App {
                 }
                 Ev::Left(client) => self.outbox.left(&client, Instant::now()),
                 // an edit's or a delete's answer, by its message: the box or the dialog that asked hears it
-                Ev::Epic { room, method, id, failed } if actions::WAITED.contains(&method.as_str()) => {
+                Ev::Epic { room, method, id, failed, .. } if actions::WAITED.contains(&method.as_str()) => {
                     let id = id.parse().unwrap_or_default();
                     // a room you left meanwhile keeps no box: the failure is said all the same
                     let mut said = actions::Acts::default().answered(&method, id, failed);
@@ -2262,7 +2272,11 @@ impl App {
                         self.error = Some(i18n::tr(text).into());
                     }
                 }
-                Ev::Epic { room, method, id, failed } => {
+                Ev::Epic { room, method, id, failed, revision } => {
+                    // a Pra você row's "Não tenho interesse" (web inbox.ts `dismiss`): confirmed, or the row back
+                    if method == thread_actions::DISMISS {
+                        self.inbox_dismiss_answered(&room, &id, if failed.is_none() { Ok(revision) } else { Err(()) });
+                    }
                     let open = self.room.as_mut();
                     if let Some(text) = self.thread_acts.answered(&room, &method, &id, failed, open, Instant::now()) {
                         self.say(i18n::tr(text));
@@ -6135,9 +6149,11 @@ impl App {
                             RowHit::Open(id) => self.go(View::Epic(id)),
                             RowHit::Status(id, action) => self.row_status(&id, action),
                         }
-                        // a right click: the thread's menu at the pointer (web ThreadMenu)
+                        // a right click: the thread's menu at the pointer (web ThreadMenu); Shift+F10 on the focused row,
+                        // or on the open one, under it (web roomMenuTrigger)
                         let action = row_action(e);
-                        ds::menu::ContextMenu::new(&resp).kind(ds::menu::Kind::Dropdown).width(thread_menu::WIDTH).show(|m| self.thread_menu_items(m, &room.room_id, &e.id, action, thread_actions::Via::Menu));
+                        let selected = open.as_deref() == Some(e.id.as_str());
+                        ds::menu::ContextMenu::new(&resp).kind(ds::menu::Kind::Dropdown).width(thread_menu::WIDTH).keys(selected).show(|m| self.thread_menu_items(m, &room.room_id, &e.id, action, thread_actions::Via::Menu));
                     }
                 });
                 // the pill opens Todas, as a click on its chip

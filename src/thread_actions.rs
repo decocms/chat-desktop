@@ -25,8 +25,8 @@ const CALL_THREAD: &str = "call";
 
 /// The commands these send: their answers come back as `Ev::Epic` (live.rs `Out::Epic`), not as a banner.
 pub const METHODS: [&str; 4] = ["epic.kill", "epic.restore", "epic.rename", DISMISS];
-/// "Dispensar notificações" (web threadActions.ts dismissThreadNotification).
-const DISMISS: &str = "thread.dismiss";
+/// "Não tenho interesse": the thread's notifications dismissed (web threadActions.ts dismissThreadNotification).
+pub const DISMISS: &str = "thread.dismiss";
 
 /// Why one of METHODS didn't go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,12 +119,12 @@ pub fn can_dismiss(room: &Room, thread: &str, me: &str) -> bool {
         && !room.dismissed(thread)
 }
 
-/// The newest message of `thread` this app has (0: none): what "Dispensar notificações" says you saw.
+/// The newest message of `thread` this app has (0: none): what "Não tenho interesse" says you saw.
 pub fn last_seen(room: &Room, thread: &str) -> i64 {
     room.messages.iter().filter(|m| m.epic_id.as_deref() == Some(thread)).map(|m| m.id).max().unwrap_or(0)
 }
 
-/// "Dispensar notificações": nothing is drawn at once (the room's `threadFollow` takes the thread out of "Pra você").
+/// "Não tenho interesse" (the room sidebar's menu): nothing is drawn at once (the room's `threadFollow` takes the thread out of "Pra você").
 pub fn dismiss(id: &str, seen: i64) -> Command {
     Command { method: DISMISS, params: json!({"id": id, "client_id": crate::actions::client_id(), "seen_id": seen}) }
 }
