@@ -1765,7 +1765,9 @@ impl App {
     fn open_link_file(&mut self) {
         let Some((id, at)) = self.link_file.clone() else { return };
         let room = self.room.as_ref().filter(|r| self.room_id.as_deref() == Some(r.room_id.as_str()));
-        if let Some(f) = room.and_then(|r| panels::room_files(r).into_iter().find(|f| f["id"].as_str() == Some(id.as_str()))) {
+        // the messages' files, else the room's list (a file chip names either: web roomFiles.ts `collectRoomFiles`)
+        let listed = || self.live_files().and_then(|l| l.iter().find(|f| f["id"].as_str() == Some(id.as_str())).cloned());
+        if let Some(f) = room.and_then(|r| panels::room_files(r).into_iter().find(|f| f["id"].as_str() == Some(id.as_str()))).or_else(listed) {
             self.nav.side = Some(panels::Side::File(f));
             self.show_doc = true;
             self.link_file = None;
@@ -7955,6 +7957,24 @@ impl App {
         // whom a link to an agent (`/a/<id>`) names: the room's agents by id, as People reads them
         md::set_agents(self.nav.agents.as_ref().filter(|(r, _)| *r == room.room_id).map(|(_, v)| v));
         md::set_epics(&room.room_id, room.epics.iter().map(|e| (e.id.clone(), e.title.clone()))); // `#e<id>` links
+        // a link to one of the room's files is its chip with the file's name (web rich-text/links.ts `fileTarget`, over
+        // roomFiles.ts `collectRoomFiles`: the room's list, then the messages'); read again when either changes
+        let live_files = room.live.as_ref().filter(|l| l.connected).map(|l| l.files.as_slice()).unwrap_or(&[]);
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (&room.room_id, room.messages.len(), room.messages.last().map(|m| m.id), live_files.len()).hash(&mut h);
+            h.finish() | 1
+        };
+        md::set_files(key, || {
+            let (mut seen, shown) = (HashSet::new(), panels::room_files(&room));
+            live_files
+                .iter()
+                .chain(shown.iter().rev())
+                .filter_map(|f| Some((f["id"].as_str()?.to_string(), f["name"].as_str().unwrap_or("").to_string(), f["ts"].as_f64().unwrap_or(0.0) as i64)))
+                .filter(|f| seen.insert(f.0.clone()))
+                .collect()
+        });
         // links to your rooms and this room's threads draw their chip at once (applinks.rs)
         applinks::set_local(
             ui.ctx(),

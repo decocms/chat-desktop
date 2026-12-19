@@ -138,9 +138,111 @@ pub fn href(t: &Target) -> String {
     format!("/b/{}{thread}{hash}", t.room)
 }
 
+/// A file of the open room the file chips know: (id, name, upload time in ms).
+pub type RoomFile = (String, String, i64);
+
+/// A link to a file of the open room, as its chip (web rich-text/links.ts `fileTarget`): where a click goes (the room
+/// with the file open, `/b/<room>#f<id>`, which `route` opens in the viewer), the file's name and its version among the
+/// room's files of that name (the newest is the highest; None when the name is the only one).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileRef {
+    pub href: String,
+    pub name: String,
+    pub version: Option<usize>,
+}
+
+/// `href` (with its words `label`) as a link to a file of `room`, the open room: the file's address
+/// (`/api/books/<room>/files/<id>`) or the room's address with the file open (`/b/<room>#f<id>`, a bare `#f<id>` being
+/// the open room's), on this server (`server`) or the app's. Its name is the file's when `files` has it, else the
+/// link's words when they are not a URL, else "arquivo" (web Message.svelte `fileLabel`). None: not such a link.
+pub fn file_ref(href: &str, label: &str, room: &str, files: &[RoomFile], server: &str) -> Option<FileRef> {
+    let hex = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    let href = href.trim();
+    let url = if href.starts_with('#') {
+        Url::parse(&format!("https://here/b/{room}{href}")).ok()?
+    } else {
+        let base = Url::parse(&format!("{}/", server.trim_end_matches('/'))).ok()?;
+        let url = if href.starts_with('/') && !href.starts_with("//") { base.join(href).ok()? } else { Url::parse(href).ok()? };
+        let ours = std::iter::once(base).chain(crate::applinks::APP_ORIGINS.iter().filter_map(|o| Url::parse(o).ok())).any(|o| o.origin() == url.origin());
+        if !ours {
+            return None;
+        }
+        url
+    };
+    let path = url.path();
+    let api = path.strip_prefix("/api/books/").and_then(|r| r.split_once("/files/")).filter(|(r, f)| hex(r) && hex(f));
+    let page = path.strip_prefix("/b/").map(|r| r.strip_suffix('/').unwrap_or(r)).filter(|r| hex(r));
+    let open = url.fragment().and_then(|f| f.strip_prefix('f')).filter(|f| hex(f));
+    let (at, id) = match (api, page, open) {
+        (Some((r, f)), ..) => (r, f),
+        (None, Some(r), Some(f)) => (r, f),
+        _ => return None,
+    };
+    if at != room {
+        return None;
+    }
+    let file = files.iter().find(|f| f.0 == id);
+    let name = match file {
+        Some(f) if !f.1.is_empty() => f.1.clone(),
+        _ if !label.is_empty() && !label.starts_with("http://") && !label.starts_with("https://") => label.to_string(),
+        _ => crate::i18n::tr("arquivo").to_string(),
+    };
+    // the newest of the files of its name first: v1 is the oldest
+    let version = file.and_then(|f| {
+        let mut same: Vec<&RoomFile> = files.iter().filter(|o| o.1 == f.1).collect();
+        same.sort_by_key(|o| std::cmp::Reverse(o.2));
+        (same.len() > 1).then(|| same.len() - same.iter().position(|o| o.0 == id).unwrap_or(0))
+    });
+    Some(FileRef { href: format!("/b/{room}#f{id}"), name, version })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn files() -> Vec<RoomFile> {
+        vec![("a1".into(), "plano.pdf".into(), 100), ("b2".into(), "plano.pdf".into(), 300), ("c3".into(), "foto.png".into(), 200), ("d4".into(), "".into(), 50)]
+    }
+
+    #[test]
+    fn file_ref_reads_the_files_address_and_the_room_with_the_file_open() {
+        let (room, fs) = ("e557920a4fe6", files());
+        let want = |name: &str, id: &str, version| Some(FileRef { href: format!("/b/{room}#f{id}"), name: name.into(), version });
+        // the file's address, on this server or the app's, absolute or not
+        assert_eq!(file_ref("https://chat.example.com/api/books/e557920a4fe6/files/c3", "", room, &fs, SERVER), want("foto.png", "c3", None));
+        assert_eq!(file_ref("https://chat.decocms.com/api/books/e557920a4fe6/files/c3", "", room, &fs, SERVER), want("foto.png", "c3", None));
+        assert_eq!(file_ref("/api/books/e557920a4fe6/files/c3", "", room, &fs, SERVER), want("foto.png", "c3", None));
+        // the room with the file open, and a bare #f of the open room
+        assert_eq!(file_ref("https://chat.example.com/b/e557920a4fe6/#fc3", "", room, &fs, SERVER), want("foto.png", "c3", None));
+        assert_eq!(file_ref("#fc3", "", room, &fs, SERVER), want("foto.png", "c3", None));
+        // versions: among the files of the same name, the newest is the highest
+        assert_eq!(file_ref("#fb2", "", room, &fs, SERVER), want("plano.pdf", "b2", Some(2)));
+        assert_eq!(file_ref("#fa1", "", room, &fs, SERVER), want("plano.pdf", "a1", Some(1)));
+    }
+
+    #[test]
+    fn file_ref_names_an_unknown_file_by_its_words_else_arquivo() {
+        let (room, fs) = ("e557920a4fe6", files());
+        let name = |href: &str, label: &str| file_ref(href, label, room, &fs, SERVER).map(|f| f.name);
+        assert_eq!(name("#f99", "o contrato"), Some("o contrato".into()));
+        assert_eq!(name("https://chat.example.com/b/e557920a4fe6#f99", "https://chat.example.com/b/e557920a4fe6#f99"), Some(crate::i18n::tr("arquivo").into()));
+        assert_eq!(name("#f99", ""), Some(crate::i18n::tr("arquivo").into()));
+        // a known file without a name is named as an unknown one
+        assert_eq!(name("#fd4", "nota"), Some("nota".into()));
+    }
+
+    #[test]
+    fn file_ref_leaves_other_links_alone() {
+        let (room, fs) = ("e557920a4fe6", files());
+        let none = |href: &str| assert_eq!(file_ref(href, "", room, &fs, SERVER), None, "{href}");
+        none("https://elsewhere.com/api/books/e557920a4fe6/files/c3"); // another site
+        none("https://chat.example.com/api/books/aaaaaaaaaaaa/files/c3"); // another room's file
+        none("https://chat.example.com/b/e557920a4fe6"); // the room, no file
+        none("https://chat.example.com/b/e557920a4fe6#m12"); // a message
+        none("https://chat.example.com/b/e557920a4fe6#fZZ"); // not an id
+        none("https://chat.example.com/api/books/e557920a4fe6/files/c3/x");
+        none("#e12");
+    }
 
     const SERVER: &str = "https://chat.example.com";
 

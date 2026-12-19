@@ -54,6 +54,8 @@ thread_local! {
     static UNDERLINES: std::cell::RefCell<Vec<(std::ops::Range<usize>, Color32)>> = Default::default();
     /// GitHub chips laid out in the job being built, taken by `label`, which draws their pill, mark and underline.
     static GITHUB: std::cell::RefCell<Vec<GhChip>> = Default::default();
+    /// The open room's files a file link names (`set_files`), with the key they were read for.
+    static FILES: std::cell::RefCell<(u64, Vec<crate::links::RoomFile>)> = Default::default();
     /// A link clicked this frame (`#e<id>`, a URL): main.rs takes it (`take_click`) and goes there.
     static CLICKED: std::cell::RefCell<Option<String>> = Default::default();
 }
@@ -67,7 +69,8 @@ pub struct AppChip {
     private: bool,
 }
 
-/// A GitHub link's chip in a job: its byte range, its mark's slot, its words' range (underlined), and its colours.
+/// A GitHub link's chip in a job (or a room file's, `file`: the file icon for GitHub's mark, its name as the title):
+/// its byte range, its mark's slot, its words' range (underlined), and its colours.
 #[derive(Clone)]
 pub struct GhChip {
     range: std::ops::Range<usize>,
@@ -76,6 +79,7 @@ pub struct GhChip {
     fill: Color32,
     border: Color32,
     ink: Color32,
+    file: Option<String>,
 }
 
 /// The web's `bg-brand-purple` (#a595ff in both themes).
@@ -88,6 +92,17 @@ pub const DM_HREF: &str = "\u{1}dm:";
 pub fn set_epics(room: &str, epics: impl Iterator<Item = (String, String)>) {
     EPICS_ROOM.with(|r| *r.borrow_mut() = room.to_string());
     EPICS.with(|e| *e.borrow_mut() = epics.collect());
+}
+
+/// The open room's files, for its file links' chips (`file_chip`): `read` runs only when `key` changed (the room, its
+/// messages or its file list did).
+pub fn set_files(key: u64, read: impl FnOnce() -> Vec<crate::links::RoomFile>) {
+    FILES.with(|f| {
+        let mut f = f.borrow_mut();
+        if f.0 != key || key == 0 {
+            *f = (key, read());
+        }
+    });
 }
 
 /// The open room's id (set_epics): where a bot's picture is asked (its card, the @ list).
@@ -212,7 +227,11 @@ pub fn label(ui: &mut Ui, job: LayoutJob) -> egui::Response {
     // a GitHub chip: its mark, and its words underlined (decoration-current/35, the whole colour under the pointer)
     for gh in &github {
         if let Some(rect) = chip_rects(&galley, gh.slot.clone(), r.rect.min).first() {
-            github::paint_mark(ui.ctx(), ui.painter(), egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(16.0)), gh.ink);
+            let r16 = egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(16.0));
+            match gh.file {
+                Some(_) => crate::icons::paint(ui.painter(), r16, crate::icons::Icon::File, 16.0, gh.ink),
+                None => github::paint_mark(ui.ctx(), ui.painter(), r16, gh.ink),
+            }
         }
         let hovered = hit.as_ref().is_some_and(|(h, ..)| **h == gh.range);
         let ink = if hovered { gh.ink } else { gh.ink.gamma_multiply(0.35) };
@@ -236,7 +255,9 @@ pub fn label(ui: &mut Ui, job: LayoutJob) -> egui::Response {
     // a thread's title, or where a URL really goes (`[deco.cx](https://elsewhere)` shows elsewhere)
     let title = EPICS.with(|e| href.strip_prefix("#e").and_then(|id| e.borrow().get(id).cloned())).filter(|t| !t.is_empty());
     let shown = href.strip_prefix(applinks::HREF).or_else(|| href.strip_prefix(PRIVATE_HREF)).unwrap_or(href);
-    let title = title.or_else(|| (!href.starts_with('#')).then(|| shown.to_string()));
+    // a file's chip: its name (web RichNodes `title={file.name}`)
+    let file = github.iter().find(|g| g.range == *range).and_then(|g| g.file.clone());
+    let title = file.or(title).or_else(|| (!href.starts_with('#')).then(|| shown.to_string()));
     if private {
         // the web's private chip is a span: its link as the title, nothing to open
         return r.ds_tooltip(shown);
@@ -522,9 +543,10 @@ fn chip_url(label: &str, href: &str) -> Option<String> {
 }
 
 /// `[label](href)`: its chip when it names one (`chip_url`) and the answer is known, a GitHub link's chip, else the
-/// link.
+/// link. A room file's link is its file chip first (web rich-text/links.ts `linkTarget` reads `fileTarget` before
+/// `appLink`: `/b/<room>#f<id>` is a file, not the room).
 fn labeled_link(job: &mut LayoutJob, label: &str, href: &str, fmt: &TextFormat, p: &Palette) {
-    if chip_url(label, href).is_some_and(|url| app_chip(job, &url, fmt, p)) || github_chip(job, label, href, fmt, p) {
+    if file_chip(job, label, href, fmt, p) || chip_url(label, href).is_some_and(|url| app_chip(job, &url, fmt, p)) || github_chip(job, label, href, fmt, p) {
         return;
     }
     link(job, label, href, fmt, p);
@@ -554,8 +576,40 @@ fn github_chip(job: &mut LayoutJob, label: &str, href: &str, fmt: &TextFormat, p
     let to = job.text.len();
     job.append("\u{a0}", 0.0, space(5.0));
     let range = start..job.text.len();
-    GITHUB.with(|g| g.borrow_mut().push(GhChip { range: range.clone(), slot, words: from..to, fill: p.muted, border: p.border, ink: p.foreground }));
+    GITHUB.with(|g| g.borrow_mut().push(GhChip { range: range.clone(), slot, words: from..to, fill: p.muted, border: p.border, ink: p.foreground, file: None }));
     LINKS.with(|l| l.borrow_mut().push((range, href.to_string())));
+    true
+}
+
+/// A link to a file of the open room as the web's file chip (rich-text/RichNodes.svelte, links.ts `fileTarget`): the
+/// GitHub chip's pill (`rounded-full border bg-muted px-2 py-0.5 text-xs font-medium`) with the 16 px `file-02` icon,
+/// the file's name and, when the room has other files of that name, its muted `v2`. A click opens it in the viewer
+/// (`/b/<room>#f<id>`, links.rs `route`); the pointer on it shows the name. Not such a link: false.
+fn file_chip(job: &mut LayoutJob, label: &str, href: &str, fmt: &TextFormat, p: &Palette) -> bool {
+    let room = EPICS_ROOM.with(|r| r.borrow().clone());
+    if room.is_empty() {
+        return false;
+    }
+    let Some(f) = FILES.with(|f| crate::links::file_ref(href, label, &room, &f.borrow().1, applinks::own_origin())) else { return false };
+    let words = TextFormat { font_id: semibold(12.0), color: p.foreground, valign: egui::Align::Center, ..fmt.clone() };
+    let space = |spacing: f32| TextFormat { extra_letter_spacing: spacing, ..words.clone() };
+    let start = job.text.len();
+    job.append("\u{a0}", 0.0, space(5.0));
+    let slot = job.text.len();
+    job.append("\u{a0}\u{a0}", 0.0, space(5.0));
+    let slot = slot..job.text.len();
+    job.append("\u{a0}", 0.0, space(1.0));
+    let from = job.text.len();
+    job.append(&f.name.replace(' ', "\u{a0}"), 0.0, words.clone());
+    let to = job.text.len();
+    if let Some(v) = f.version {
+        // <small class="text-muted-foreground">v2</small>
+        job.append(&format!("\u{a0}v{v}"), 0.0, TextFormat { font_id: ds::font(10.0, weight::MEDIUM), color: p.muted_fg, ..words.clone() });
+    }
+    job.append("\u{a0}", 0.0, space(5.0));
+    let range = start..job.text.len();
+    GITHUB.with(|g| g.borrow_mut().push(GhChip { range: range.clone(), slot, words: from..to, fill: p.muted, border: p.border, ink: p.foreground, file: Some(f.name) }));
+    LINKS.with(|l| l.borrow_mut().push((range, f.href)));
     true
 }
 
@@ -792,7 +846,7 @@ fn plain(job: &mut LayoutJob, text: &str, fmt: &TextFormat, p: &Palette, www: bo
             let end = i + url_len(&text[i..]);
             if !text[i..end].trim_end_matches('/').ends_with(':') {
                 job.append(&text[at..i], 0.0, fmt.clone());
-                if !app_chip(job, &text[i..end], fmt, p) && !github_chip(job, "", &text[i..end], fmt, p) {
+                if !file_chip(job, &text[i..end], &text[i..end], fmt, p) && !app_chip(job, &text[i..end], fmt, p) && !github_chip(job, "", &text[i..end], fmt, p) {
                     link(job, &text[i..end], &text[i..end], fmt, p);
                 }
                 at = end;
