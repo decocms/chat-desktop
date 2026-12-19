@@ -264,8 +264,9 @@ fn with_own_dm(talked: &[(RoomRef, String)], own: Option<&RoomRef>, me: &str) ->
 /// group conversations) in one list was Conversas. Todas now (web InboxNav, Gimenes #12773, #12814): the open threads
 /// you follow and your DMs and group conversations, the newest first. No rooms: being in a room is not following its
 /// threads.
-pub fn todas<'a>(threads: &'a [InboxThread], convos: Vec<crate::groups::Convo<'a>>) -> Vec<Conv<'a>> {
-    let mut out: Vec<Conv> = threads.iter().filter(|t| !crate::inbox::is_done(t)).map(Conv::Thread).collect();
+pub fn todas<'a>(threads: &'a [InboxThread], waits: &[Wait], convos: Vec<crate::groups::Convo<'a>>) -> Vec<Conv<'a>> {
+    // the Inbox's rule for its threads (inbox.rs `followed_threads`): no done thread, none you dismissed
+    let mut out: Vec<Conv> = crate::inbox::followed_threads(threads, waits).into_iter().map(Conv::Thread).collect();
     // the Inbox is the pinned "chat" on top (inbox_chat.rs), not a row here
     out.extend(convos.into_iter().filter(|c| !crate::inbox_chat::is_owner_only(&c.room().room_id)).map(Conv::Convo));
     out.sort_by_key(|c| std::cmp::Reverse(c.at()));
@@ -700,7 +701,7 @@ impl App {
         let current = (self.room_id.clone(), self.view.clone());
         let mut open: Option<(String, String, String, usize)> = None;
         let (dms, groups) = (inbox_dms(&self.dms, self.own_dm_ref.as_ref(), &me), self.groups.clone());
-        let mut rows = todas(&threads, crate::groups::conversations(&dms, &groups));
+        let mut rows = todas(&threads, &self.waits, crate::groups::conversations(&dms, &groups));
         let unread = |c: &Conv| match c {
             Conv::Thread(t) => thread_unread(&self.thread_counts, t) > 0,
             Conv::Convo(c) => c.room().unread.is_some() && current.0.as_deref() != Some(c.room().room_id.as_str()),

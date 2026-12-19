@@ -1137,24 +1137,37 @@ pub fn is_done(item: &InboxThread) -> bool {
     item.done || matches!(item.status.as_str(), "done" | "dismissed")
 }
 
+/// The threads whose notifications you dismissed (a wait with `thread_dismissed`): no row, from a page or a wait,
+/// until you write there or are mentioned and the server drops the flag (web threadInboxRows `dismissed`).
+fn dismissed_threads(waits: &[Wait]) -> HashSet<String> {
+    waits.iter().filter(|w| w.thread_dismissed.is_some()).map(|w| format!("{}/{}", w.book_id, w.thread)).collect()
+}
+
+/// The threads you follow as every list of them shows them (web followedThreadRows, decocms/chat #1493): the open ones,
+/// not one whose notifications you dismissed, each once. The Inbox's list (`thread_rows_of`) and the sidebar's Todas
+/// (smart_inbox.rs `todas`) take their threads from here, so one cannot show a thread the other drops.
+pub fn followed_threads<'a>(threads: &'a [InboxThread], waits: &[Wait]) -> Vec<&'a InboxThread> {
+    let dismissed = dismissed_threads(waits);
+    let mut seen: HashSet<String> = HashSet::new();
+    threads
+        .iter()
+        .filter(|t| {
+            let key = format!("{}/{}", t.book_id, t.thread);
+            !is_done(t) && !dismissed.contains(&key) && seen.insert(key)
+        })
+        .collect()
+}
+
 /// The thread rows of `/api/inbox/threads` (web threadInboxRows + waitingThreadRows): every open thread for you, one
 /// row each; then the requests whose thread is not on a loaded page yet (a message for you, a thread to close), drawn
 /// from the wait, so every request has its row from the start. Not a room's main thread nor a conversation's: their
 /// rows are the conversation's.
 pub fn thread_rows_of(threads: &[InboxThread], waits: &[Wait], who: &Who) -> Vec<Card> {
     let here = |book: &str, thread: &str| -> Vec<Wait> { waits.iter().filter(|w| w.book_id == book && w.thread == thread).cloned().collect() };
-    // the threads whose notifications you dismissed (a wait with `thread_dismissed`): no row, from a page or a wait,
-    // until you write there or are mentioned and the server drops the flag (web threadInboxRows `dismissed`)
-    let dismissed: HashSet<String> = waits.iter().filter(|w| w.thread_dismissed.is_some()).map(|w| format!("{}/{}", w.book_id, w.thread)).collect();
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut out = vec![];
-    for item in threads {
-        let key = format!("{}/{}", item.book_id, item.thread);
-        if is_done(item) || dismissed.contains(&key) || !seen.insert(key) {
-            continue;
-        }
-        out.push(thread_card(item.clone(), here(&item.book_id, &item.thread), who));
-    }
+    let dismissed = dismissed_threads(waits);
+    let followed = followed_threads(threads, waits);
+    let mut seen: HashSet<String> = followed.iter().map(|t| format!("{}/{}", t.book_id, t.thread)).collect();
+    let mut out: Vec<Card> = followed.into_iter().map(|item| thread_card(item.clone(), here(&item.book_id, &item.thread), who)).collect();
     for w in waits {
         let key = format!("{}/{}", w.book_id, w.thread);
         if w.thread.is_empty() || w.thread == "main" || who.is_conversation(&w.book_id) || seen.contains(&key) || dismissed.contains(&key) {
