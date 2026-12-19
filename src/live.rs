@@ -1018,6 +1018,8 @@ pub enum Out {
     HomeInboxDone(Result<Vec<crate::inbox::InboxThread>, String>),
     /// Your open threads of every room, for the pinned rooms' hover list (`pins`, convos.rs), or why they could not be read.
     Pins(Result<Vec<crate::inbox::InboxThread>, String>),
+    /// A room's Pra você from the server (`room_for_you`, room_for_you.rs), or why it could not be read.
+    RoomForYou(crate::room_for_you::Read, Result<crate::inbox::ThreadsPage, String>),
     /// The home's open item: its room at its thread, a look of its own (`In::Work`).
     Work(Room),
     /// A room's call (call/mod.rs): its `call` event (`/realtime` live, for the rooms shown and the call you are in),
@@ -1055,6 +1057,8 @@ enum In {
     InboxDone,
     /// The pinned rooms' hover list opened (convos.rs): your threads, once.
     Pins(&'static str),
+    /// A room's Pra você: this page of `/api/inbox/threads?room=` (room_for_you.rs).
+    RoomForYou(crate::room_for_you::Read),
     /// The home's open item: look at this room on this thread (None: stop).
     Work(Option<(String, String)>),
     /// "Sair da conta": the open, warm and home rooms go (the session is over: nothing to tell the server), so a next
@@ -1128,6 +1132,11 @@ impl Live {
     /// Your threads of every room, for the pinned rooms' hover list (convos.rs throttles it).
     pub fn pins(&self, via: &'static str) {
         let _ = self.tx.send(In::Pins(via));
+    }
+
+    /// A room's Pra você: a page of its threads for you (room_for_you.rs).
+    pub fn room_for_you(&self, read: crate::room_for_you::Read) {
+        let _ = self.tx.send(In::RoomForYou(read));
     }
 
     /// The home's open item (room, thread), looked at as a peek of its own (web TaskWorkspace's `peekRoom`: live
@@ -1510,6 +1519,8 @@ struct Worker<F> {
     inbox_done: bool,
     /// A pins read is asked for, with its `via` ("pins" or "folder").
     pins: Option<&'static str>,
+    /// The room Pra você reads asked for (room_for_you.rs).
+    room_for_you: Vec<crate::room_for_you::Read>,
     inbox_at: Option<Instant>,
     /// When the open room was opened: warm rooms wait for its state, at most PEEK_HOLD after this.
     opened: Instant,
@@ -1527,7 +1538,7 @@ const CALL_EVERY: Duration = Duration::from_secs(30);
 impl<F: Fn(Out)> Worker<F> {
     fn new(person: Person, on: F, jobs: Jobs, answers: Receiver<Answer>, left: Receiver<String>) -> Self {
         let logins = person.logins();
-        Self { person, logins, expired: false, renew_at: Instant::now() + RENEW_EVERY, on, rt: Link::new(), seq: None, jobs, answers, left, room: None, books: vec![], seen: HashMap::new(), waits: vec![], needs: HashMap::new(), me_due: Some(Instant::now()), me_retry: Retry::default(), asked: HashSet::new(), peeks: vec![], online: None, me_raw: Value::Null, home: false, inbox_due: None, inbox_more: None, inbox_done: false, pins: None, inbox_at: None, opened: Instant::now(), work: None, call_room: None, call_due: None }
+        Self { person, logins, expired: false, renew_at: Instant::now() + RENEW_EVERY, on, rt: Link::new(), seq: None, jobs, answers, left, room: None, books: vec![], seen: HashMap::new(), waits: vec![], needs: HashMap::new(), me_due: Some(Instant::now()), me_retry: Retry::default(), asked: HashSet::new(), peeks: vec![], online: None, me_raw: Value::Null, home: false, inbox_due: None, inbox_more: None, inbox_done: false, pins: None, room_for_you: vec![], inbox_at: None, opened: Instant::now(), work: None, call_room: None, call_due: None }
     }
 
     fn job(&self, j: Job) {
@@ -1660,6 +1671,7 @@ impl<F: Fn(Out)> Worker<F> {
             In::InboxMore(cursor) => self.inbox_more = Some(cursor),
             In::InboxDone => self.inbox_done = true,
             In::Pins(via) => self.pins = Some(via),
+            In::RoomForYou(read) => self.room_for_you.push(read),
             In::Home(open) => {
                 self.home = open;
                 self.inbox_due = open.then(Instant::now);
@@ -2208,6 +2220,23 @@ impl<F: Fn(Out)> Worker<F> {
             self.pins = None;
             let r = self.person.get(&format!("/api/inbox/threads?via={via}")).and_then(|v| Ok(serde_json::from_value::<crate::inbox::ThreadsPage>(v)?.threads.into_iter().filter(|t| !crate::inbox::is_done(t)).collect()));
             (self.on)(Out::Pins(r.map_err(|e| format!("/api/inbox/threads (pins): {e:#}"))));
+        }
+        // a room's Pra você (web application/inbox.ts with a room): its page of the threads for you there (the cursor
+        // is base64url: nothing to escape)
+        for read in std::mem::take(&mut self.room_for_you) {
+            let cursor = read.cursor.as_deref().filter(|c| c.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'));
+            let r = if self.expired {
+                Err("session expired".to_string())
+            } else if read.cursor.is_some() && cursor.is_none() {
+                Err("bad cursor".to_string())
+            } else {
+                let mut path = format!("/api/inbox/threads?limit={}&room={}", read.limit, crate::person::url_encode(&read.room));
+                if let Some(c) = cursor {
+                    path.push_str(&format!("&cursor={c}"));
+                }
+                self.person.get(&path).and_then(|v| Ok(serde_json::from_value::<crate::inbox::ThreadsPage>(v)?)).map_err(|e| format!("/api/inbox/threads (room): {e:#}"))
+            };
+            (self.on)(Out::RoomForYou(read, r));
         }
         if self.rt.sock.is_none() {
             std::thread::sleep(Duration::from_millis(50)); // the socket's read timeout paces the loop; without it, don't spin

@@ -143,6 +143,9 @@ pub struct ThreadsPage {
     #[serde(deserialize_with = "rows")]
     pub threads: Vec<InboxThread>,
     pub next: Option<String>,
+    /// With `room=`: the server has projected every thread you follow there (shared/schemas.ts
+    /// `InboxThreadsResult.scope_complete`; room_for_you.rs).
+    pub scope_complete: Option<bool>,
 }
 
 /// The threads a page asks for at first and on each refresh (web: min(50, max(10, shown))); the next pages as you
