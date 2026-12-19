@@ -1,6 +1,7 @@
 //! A thread's menu, as the web's (room-sidebar/ThreadMenu.svelte, Sidebar.svelte): a right click on a thread's row in
-//! the sidebar (or on the open thread's title in the top bar) opens it at the pointer. Copiar link da thread, then
-//! Dispensar notificações (an open thread of a room you are in, not dismissed yet), Marcar como feita (Reabrir thread when it is done), then Webhooks, each with the web's icon; then, after a
+//! the sidebar (or on the open thread's title in the top bar) opens it at the pointer; Shift+F10 on the focused row, else
+//! the open one, opens it under the row (web roomMenuTrigger.ts). Copiar link da thread, then
+//! Não tenho interesse (web's words; it dismisses the thread's notifications: an open thread of a room you are in, not dismissed yet), Marcar como feita (Reabrir thread when it is done), then Webhooks, each with the web's icon; then, after a
 //! separator and only for who may (thread_actions.rs `can_kill_thread`), "Deletar thread" in red. Here too: deleting
 //! (the row gone at once, "Thread deletada · Desfazer" for 5 s) and the open thread's title as a field (Renomear).
 //!
@@ -58,7 +59,7 @@ impl App {
         let mine = self.room.as_ref().filter(|r| r.room_id == room);
         if let Some(r) = mine.filter(|r| can_dismiss(r, epic, &me)) {
             let seen = self.thread_acts.seen_at_open(room, epic, m.ui.ctx().cumulative_pass_nr(), last_seen(r, epic));
-            let dismiss = m.item(Item::new(tr("Dispensar notificações")).icon(Icon::BellOff));
+            let dismiss = m.item(Item::new(tr("Não tenho interesse")).icon(Icon::BellOff));
             self.hits.insert("thread_menu_dismiss".into(), dismiss.rect);
             if dismiss.clicked() {
                 self.thread_cmd(room, thread_actions::dismiss(epic, seen));

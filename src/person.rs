@@ -557,12 +557,17 @@ impl Person {
     /// `POST /api/rpc`, as the web sends it. Returns the events the room sent this app alone (`{t, …}`: files, doc,
     /// versions, an `older` page); the change itself comes to everyone as room events. A refusal is an `RpcError`.
     pub fn command(&mut self, room: &str, cmd: Value) -> Result<Vec<Value>> {
+        self.command_revision(room, cmd).map(|(events, _)| events)
+    }
+
+    /// `command`, with the `dismiss_revision` a `thread.dismiss` answers (shared/commands.ts; None for the others).
+    pub fn command_revision(&mut self, room: &str, cmd: Value) -> Result<(Vec<Value>, Option<i64>)> {
         let method = cmd["t"].as_str().unwrap_or("").to_string();
         if !crate::chat_channel::allows_command(room, &method) {
             return Err(RpcError { code: -32001, message: "this conversation is receive-only".into() }.into());
         }
         let out = self.rpc("room.command", json!({"room": room, "command": cmd})).with_context(|| method)?;
-        Ok(out["events"].as_array().cloned().unwrap_or_default())
+        Ok((out["events"].as_array().cloned().unwrap_or_default(), out["dismiss_revision"].as_i64()))
     }
 
     /// One call of the content API (`POST /api/rpc`, JSON-RPC 2.0, docs/content-rpc.md) as the person: its result, a

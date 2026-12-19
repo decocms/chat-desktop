@@ -987,7 +987,8 @@ pub enum Out {
     Failed(String, String),
     /// The answer to one of thread_actions.rs METHODS, by its thread: `failed` says why it didn't go (None: it did).
     /// These never come as `Failed`: the app says it in the words of the web, not as a banner.
-    Epic { room: String, method: String, id: String, failed: Option<crate::thread_actions::Failure> },
+    /// `revision`: a `thread.dismiss`'s `dismiss_revision`.
+    Epic { room: String, method: String, id: String, failed: Option<crate::thread_actions::Failure>, revision: Option<i64> },
     /// `/realtime` `agents {book}`: that room's agents changed ("*" = all your rooms); People refetches them.
     Agents(String),
     /// /api/me's waits, all rooms: the cube's red number (AppNavigation `waiting`) is how many; notify.rs banners
@@ -1194,6 +1195,8 @@ struct Answer {
     /// One of thread_actions.rs METHODS: its thread; the UI hears it as `Out::Epic`.
     epic: Option<String>,
     out: anyhow::Result<Vec<Value>>,
+    /// A `thread.dismiss`'s `dismiss_revision`.
+    revision: Option<i64>,
 }
 
 /// Where commands and heartbeats go: three threads, each sending one after the other in the order asked (the web's
@@ -1235,7 +1238,10 @@ fn lane(rx: Receiver<Job>, mut p: Person, tx: Sender<Answer>, left: Sender<Strin
                 let _ = left.send(c.clone());
             }
             let t = Instant::now();
-            let out = p.command(&room, cmd);
+            let (out, revision) = match p.command_revision(&room, cmd) {
+                Ok((events, revision)) => (Ok(events), revision),
+                Err(e) => (Err(e), None),
+            };
             if let Some(c) = &client_id {
                 let ms = t.elapsed().as_millis();
                 match &out {
@@ -1244,7 +1250,7 @@ fn lane(rx: Receiver<Job>, mut p: Person, tx: Sender<Answer>, left: Sender<Strin
                     Ok(_) => {}
                 }
             }
-            if tx.send(Answer { room, method, report, client_id, epic, out }).is_err() {
+            if tx.send(Answer { room, method, report, client_id, epic, out, revision }).is_err() {
                 return;
             }
         }
@@ -1608,7 +1614,7 @@ impl<F: Fn(Out)> Worker<F> {
                         (self.on)(Out::Expired(true));
                     }
                     let (method, id) = (cmd["t"].as_str().unwrap_or("").to_string(), epic_answer(&cmd).unwrap_or_default());
-                    (self.on)(Out::Epic { room, method, id, failed: Some(crate::thread_actions::Failure::Refused) });
+                    (self.on)(Out::Epic { room, method, id, failed: Some(crate::thread_actions::Failure::Refused), revision: None });
                 }
                 None if self.person.expired() => (self.on)(Out::Expired(true)), // the composer's bar asks to log in
                 // a composer send that never left: the unsent row says "Não enviada" (the web's "offline")
@@ -1755,7 +1761,7 @@ impl<F: Fn(Out)> Worker<F> {
             // one of thread_actions.rs METHODS: its own answer, never the "Failed" banner
             if let Some(id) = a.epic.clone().filter(|_| a.report) {
                 let failed = a.out.as_ref().err().map(crate::thread_actions::failure);
-                (self.on)(Out::Epic { room: a.room.clone(), method: a.method.clone(), id, failed });
+                (self.on)(Out::Epic { room: a.room.clone(), method: a.method.clone(), id, failed, revision: a.revision });
                 if a.out.is_err() {
                     continue;
                 }

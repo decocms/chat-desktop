@@ -42,7 +42,7 @@ use crate::{App, Cmd, Item, LastWho, Signal, View};
 use chrono::{Datelike, Local, TimeZone, Timelike};
 use egui::{Align2, Rect, Sense, Stroke, Vec2, pos2, vec2};
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// The web's isSmartInboxId: "si" + 20 hex.
 pub fn is_id(id: &str) -> bool {
@@ -347,6 +347,62 @@ enum MenuPick {
     Done,
 }
 
+/// A Pra você row's "Não tenho interesse" (web inbox.ts `ThreadDismissal`): pending until the room answers
+/// `thread.dismiss`, then confirmed at the server's `dismiss_revision` (None: the server named none).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Dismissal {
+    pub confirmed: bool,
+    pub revision: Option<i64>,
+}
+
+/// The rows dismissed here ("room/thread"), as the web's `dismissals` (inbox.ts `dismiss`, `confirmFollowing`): out of
+/// the list while pending or confirmed; a failed dismissal lets its row back at once; a confirmed one lets it back
+/// when a later read shows the row with `follow_revision` above the dismissal's revision.
+#[derive(Default)]
+pub struct Dismissals(HashMap<String, Dismissal>);
+
+impl Dismissals {
+    pub fn hides(&self, key: &str) -> bool {
+        self.0.contains_key(key)
+    }
+
+    /// The menu's choice: pending now. False when that row has one already (nothing is sent again).
+    pub fn start(&mut self, key: &str) -> bool {
+        if self.0.contains_key(key) {
+            return false;
+        }
+        self.0.insert(key.into(), Dismissal { confirmed: false, revision: None });
+        true
+    }
+
+    /// The room's answer for a pending one: `Ok(revision)` confirms it at the server's `dismiss_revision`, `Err` drops
+    /// it (the row comes back). A confirmed one stays as it is.
+    pub fn answered(&mut self, key: &str, answer: Result<Option<i64>, ()>) {
+        if self.0.get(key).is_none_or(|d| d.confirmed) {
+            return;
+        }
+        match answer {
+            Ok(revision) => {
+                self.0.insert(key.into(), Dismissal { confirmed: true, revision });
+            }
+            Err(()) => {
+                self.0.remove(key);
+            }
+        }
+    }
+
+    /// web `confirmFollowing`: an Inbox read's rows; a confirmed dismissal whose row came back with a newer
+    /// `follow_revision` is dropped (the row shows again).
+    pub fn following(&mut self, rows: &[InboxThread]) {
+        for row in rows {
+            let key = format!("{}/{}", row.book_id, row.thread);
+            if self.0.get(&key).is_some_and(|d| d.confirmed && d.revision.is_some_and(|r| row.follow_revision.unwrap_or(0) > r)) {
+                self.0.remove(&key);
+            }
+        }
+    }
+}
+
 /// The Inbox's state in the app.
 #[derive(Default)]
 pub struct Smart {
@@ -374,9 +430,10 @@ pub struct Smart {
     pub told: bool,
     /// `DECO_SMART` ran.
     pub started: bool,
-    /// Pra você's thread rows marked done or dismissed from their menu ("room/thread"): out of the list at once, as
-    /// the web's `markDone`/dismissals, until the next read no longer has them.
+    /// Pra você's thread rows marked done from their menu ("room/thread"): out of the list, as the web's `markDone`.
     pub gone: HashSet<String>,
+    /// Pra você's thread rows dismissed from their menu (web inbox.ts `dismissals`).
+    pub dismissals: Dismissals,
 }
 
 /// A usage bar (web PaceMeter): a grey track, the used part in ink, a warning mark taller than the track where the
@@ -703,7 +760,7 @@ impl App {
         let en = crate::i18n::english();
         let (dms, groups) = (inbox_dms(&self.dms, self.own_dm_ref.as_ref(), &me), self.groups.clone());
         let mut rows = todas(&threads, &self.waits, crate::groups::conversations(&dms, &groups));
-        rows.retain(|c| !self.smart.gone.contains(&c.key()));
+        rows.retain(|c| !self.smart.gone.contains(&c.key()) && !self.smart.dismissals.hides(&c.key()));
         let unread = |c: &Conv| match c {
             Conv::Thread(t) => thread_unread(&self.thread_counts, t) > 0,
             Conv::Convo(c) => c.room().unread.is_some() && current.0.as_deref() != Some(c.room().room_id.as_str()),
@@ -806,7 +863,9 @@ impl App {
                         // a right click: the thread's menu (web ThreadInbox `openMenu` → ThreadMenu): Copiar link da
                         // thread, Não tenho interesse, Marcar como feita
                         let seen = crate::inbox_ask::dismiss_seen(ask.as_ref(), drafts[i].is_some(), last.map(|l| l.id));
-                        crate::ds::menu::ContextMenu::new(&resp).kind(crate::ds::menu::Kind::Dropdown).width(crate::thread_menu::WIDTH).show(|m| {
+                        // Shift+F10 on the focused row, or on the open one (web roomMenuTrigger): the same menu, under it
+                        let selected = it.selected;
+                        crate::ds::menu::ContextMenu::new(&resp).kind(crate::ds::menu::Kind::Dropdown).width(crate::thread_menu::WIDTH).keys(selected).show(|m| {
                             use crate::ds::menu::Item as MItem;
                             let picks = [
                                 (MenuPick::Link, MItem::new(tr("Copiar link da thread")).icon(Icon::Link), "inbox_menu_link"),
@@ -905,9 +964,11 @@ impl App {
     fn inbox_menu(&mut self, pick: MenuPick, room: &str, thread: &str, seen: i64) {
         match pick {
             MenuPick::Link => self.copy_thread_link(room, thread),
+            // pending until the room answers (`inbox_dismiss_answered`); one at a time per row, as the web's
             MenuPick::Dismiss => {
-                self.smart.gone.insert(format!("{room}/{thread}"));
-                self.thread_cmd(room, crate::thread_actions::dismiss(thread, seen));
+                if self.smart.dismissals.start(&format!("{room}/{thread}")) {
+                    self.thread_cmd(room, crate::thread_actions::dismiss(thread, seen));
+                }
             }
             MenuPick::Done => {
                 let path = format!("/api/books/{}/threads/{}/done", crate::person::url_encode(room), crate::person::url_encode(thread));
@@ -917,6 +978,17 @@ impl App {
                     Ok(back)
                 });
             }
+        }
+    }
+
+    /// `thread.dismiss` answered (web inbox.ts `dismiss`): done, the row's dismissal is confirmed at the server's
+    /// `dismiss_revision` and the rows read so far are checked against it (`confirmFollowing`); not done, the row comes
+    /// back at once. What the notice says is thread_actions.rs `answered`'s.
+    pub(crate) fn inbox_dismiss_answered(&mut self, room: &str, thread: &str, ok: Result<Option<i64>, ()>) {
+        let done = ok.is_ok();
+        self.smart.dismissals.answered(&format!("{room}/{thread}"), ok);
+        if done && let Some(rows) = self.inbox.data.as_ref().and_then(|d| d.for_you.as_ref()) {
+            self.smart.dismissals.following(rows);
         }
     }
 
@@ -1153,5 +1225,37 @@ impl App {
         } else {
             self.smart.modal = Some(tab_now);
         }
+    }
+}
+
+#[cfg(test)]
+mod dismissal_tests {
+    use super::*;
+
+    fn row(follow: Option<i64>) -> InboxThread {
+        InboxThread { book_id: "r1".into(), thread: "e1".into(), follow_revision: follow, ..Default::default() }
+    }
+
+    #[test]
+    fn a_dismissal_is_the_webs() {
+        let mut d = Dismissals::default();
+        assert!(d.start("r1/e1") && d.hides("r1/e1"), "pending: out at once");
+        assert!(!d.start("r1/e1"), "one at a time");
+        d.following(&[row(Some(9))]);
+        assert!(d.hides("r1/e1"), "a pending one waits for its answer");
+        d.answered("r1/e1", Ok(Some(5)));
+        d.following(&[row(Some(5))]);
+        assert!(d.hides("r1/e1"), "not newer than the dismissal");
+        d.following(&[row(Some(6))]);
+        assert!(!d.hides("r1/e1"), "followed again after it: back");
+        // a failure lets the row back at once; a confirmed one ignores a late answer
+        assert!(d.start("r1/e1"));
+        d.answered("r1/e1", Err(()));
+        assert!(!d.hides("r1/e1"));
+        assert!(d.start("r1/e1"));
+        d.answered("r1/e1", Ok(None));
+        d.answered("r1/e1", Err(()));
+        d.following(&[row(Some(100))]);
+        assert!(d.hides("r1/e1"), "no revision from the server: hidden for the session, as the web's");
     }
 }

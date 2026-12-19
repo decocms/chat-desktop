@@ -131,6 +131,9 @@ pub struct InboxThread {
     pub done: bool,
     pub status: String,
     pub tasks: ThreadTasks,
+    /// The last reentry after a dismissal, once the room's revision reached the Inbox (web `follow_revision`): a
+    /// dismissal confirmed at a lower revision lets the row back (smart_inbox.rs `Dismissals::following`).
+    pub follow_revision: Option<i64>,
 }
 
 /// `GET /api/inbox/threads`: a page of threads and the next one's cursor (null at the end).
@@ -2002,6 +2005,7 @@ pub fn demo(now: f64) -> InboxResult {
         done: false,
         status: status.into(),
         tasks: ThreadTasks { done: tasks.0, total: tasks.1 },
+        follow_revision: None,
     };
     let for_you = vec![
         t("r1", "Lançamento", "be7c4b3e", "Paridade do desktop", &["agent", "need"], me, "Ana", "Rodando os testes do inbox…", 12.0, "doing", (1, 3)),
