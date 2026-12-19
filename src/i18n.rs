@@ -310,6 +310,8 @@ const TABLE: &[(&str, &str)] = &[
     ("Fixar um link", "Pin a link"),
     ("Ao vivo", "Live"),
     ("Arquivo", "File"),
+    // a file link's chip with no name to show (web Message.svelte `fileLabel`)
+    ("arquivo", "file"),
     ("Nenhuma conversa ainda", "No conversations yet"),
     // the empty "Pra você" of a room (main.rs for_you_empty)
     ("1 thread aberta", "1 open thread"),
