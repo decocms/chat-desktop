@@ -131,6 +131,27 @@ pub struct Acts {
     /// Reactions of yours on their way, by (room, message), since when: the row counts as answered at once, its purple
     /// mention and its orange wait go before the room's copy comes back (web optimisticReactions in answeredByReader).
     pub reacting: HashMap<(String, i64), Instant>,
+    /// Each poll card's vote or close, by (room, poll id) (web chat-interactive/session.ts: one per card, with its phase).
+    polls: HashMap<(String, String), PollAct>,
+}
+
+/// The poll writes: their answers come back as `Ev::Epic` by the poll's id (live.rs `epic_answer`).
+pub const POLL_WRITES: [&str; 2] = ["vote", "poll.close"];
+
+/// A poll card's write and its phase (web chat-interactive/session.ts `Operation` + `createAction`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct PollAct {
+    action: crate::unconfirmed::Action,
+    /// The vote that went (its option and whether you wanted to be on it); None: closing it.
+    vote: Option<(usize, bool)>,
+}
+
+impl PollAct {
+    /// The room's copy shows it (web session.ts `settled`): the poll gone or closed, or your vote where you wanted it.
+    fn settled(&self, poll: Option<&Value>, me: &str) -> bool {
+        let Some(poll) = poll.filter(|p| !p["closed"].as_bool().unwrap_or(false)) else { return true };
+        self.vote.is_some_and(|(i, want)| poll["votes"][i].as_array().is_some_and(|v| v.iter().any(|x| x == me)) == want)
+    }
 }
 
 /// How long a reaction on its way counts on its own; by then the room's copy has it (or refused it) and decides.
@@ -1240,6 +1261,10 @@ impl App {
         let v = crate::poll_card::Poll::read(&poll, &me);
         let can_vote = !v.closed && room.live.as_ref().is_some_and(|l| l.members.iter().any(|x| x == &me));
         let can_close = can_vote && (v.author == me || v.author == "ai");
+        // while its write goes or is unconfirmed the card takes no other (web PollView.svelte `waiting`)
+        let phase = self.poll_phase(ui.ctx(), room, id);
+        let waiting = matches!(phase, crate::unconfirmed::Phase::Pending | crate::unconfirmed::Phase::Unconfirmed);
+        let (can_vote, can_close) = (can_vote && !waiting, can_close && !waiting);
         ui.add_space(if first { 8.0 } else { 8.0 - 4.0 }); // mt-2 (under something, the body's 4 px spacing is in it)
         let out = crate::poll_card::show(ui, id, &v, can_vote, can_close, |e| room.live.as_ref().map_or_else(|| e.to_string(), |l| l.name(e)), p);
         for (i, r) in out.rows.iter().enumerate() {
@@ -1252,11 +1277,71 @@ impl App {
             self.hits.insert("poll_close".into(), r);
         }
         if let Some(i) = out.vote {
-            self.act("vote", json!({"id": id, "opt": i}), None);
+            let want = !v.rows.get(i).is_some_and(|r| r.mine);
+            self.poll_write(id, Some((i, want)), json!({"id": id, "opt": i}));
         }
         if out.close {
             self.acts.confirm = Some(Confirm::ClosePoll(id.to_string()));
         }
+        if let Some(text) = crate::unconfirmed::poll_text(phase) {
+            // web PollView.svelte: under the card, text-xs muted
+            ui.add_space(4.0);
+            let l = ui.label(RichText::new(tr(text)).size(12.0).color(p.muted_fg));
+            self.hits.insert("poll_status".into(), l.rect);
+        }
+    }
+
+    /// The phase of poll `id`'s write in `room` as the room's copy has it now: settled ones go, an ok answer the copy
+    /// never shows turns unconfirmed after CONFIRM (web session.ts `sync` + createAction's timer). A card in another
+    /// room is gone, as the web's unmounted card's session.
+    fn poll_phase(&mut self, ctx: &egui::Context, room: &Room, id: &str) -> crate::unconfirmed::Phase {
+        use crate::unconfirmed::Phase;
+        let me = self.me_email();
+        self.acts.polls.retain(|(r, _), _| *r == room.room_id);
+        let poll = room.live.as_ref().and_then(|l| l.polls.get(id));
+        let Some(pa) = self.acts.polls.get_mut(&(room.room_id.clone(), id.to_string())) else { return Phase::Idle };
+        pa.action.tick(std::time::Instant::now());
+        if pa.settled(poll, &me) {
+            pa.action.confirm();
+        }
+        if pa.action.waiting() {
+            ctx.request_repaint_after(Duration::from_secs(1));
+        }
+        pa.action.phase()
+    }
+
+    /// A vote (`vote`: its option and whether you want to be on it) or closing the poll `id`: one at a time per card;
+    /// while one goes or is unconfirmed the card takes no other (web session.ts `run`).
+    fn poll_write(&mut self, id: &str, vote: Option<(usize, bool)>, params: Value) {
+        let Some(room) = self.room_id.clone() else { return };
+        let key = (room, id.to_string());
+        let pa = self.acts.polls.entry(key.clone()).or_default();
+        if !pa.action.start() {
+            return;
+        }
+        pa.vote = vote;
+        let method = if vote.is_some() { "vote" } else { "poll.close" };
+        if !self.act(method, params, None) {
+            // it never left: refused at once
+            if let Some(pa) = self.acts.polls.get_mut(&key) {
+                pa.action.answered(crate::unconfirmed::Outcome::Refused, false, Instant::now());
+            }
+        }
+    }
+
+    /// A poll write's answer (live.rs `epic_answer`: the poll's id): refused an error, lost unconfirmed, ok waits for
+    /// the room's copy (CONFIRM at most).
+    pub(crate) fn poll_answered(&mut self, room: &str, id: &str, failed: Option<Failure>) {
+        let me = self.me_email();
+        let poll = self.room.as_ref().filter(|r| r.room_id == room).and_then(|r| r.live.as_ref()).and_then(|l| l.polls.get(id)).cloned();
+        let Some(pa) = self.acts.polls.get_mut(&(room.to_string(), id.to_string())) else { return };
+        let outcome = match failed {
+            None => crate::unconfirmed::Outcome::Ok,
+            Some(Failure::Lost) => crate::unconfirmed::Outcome::Lost,
+            Some(_) => crate::unconfirmed::Outcome::Refused,
+        };
+        let settled = pa.settled(poll.as_ref(), &me);
+        pa.action.answered(outcome, settled, Instant::now());
     }
 
     // ---- tasks and the thread status (tasks/TaskList.svelte, room-sidebar/EpicActions.svelte) ----
@@ -1409,9 +1494,7 @@ impl App {
                         (self.acts.confirm, self.acts.deleting) = (Some(Confirm::Delete(id)), Some(Ok(())));
                     }
                 }
-                Some(Confirm::ClosePoll(id)) => {
-                    self.act("poll.close", json!({"id": id}), None);
-                }
+                Some(Confirm::ClosePoll(id)) => self.poll_write(&id, None, json!({"id": id})),
                 Some(Confirm::People { email, deny, .. }) => self.people_write(if deny { "deny" } else { "remove" }, &email),
                 None => {}
             }

@@ -1,7 +1,8 @@
 //! system.unconfirmed: what a write's answer means for what is already drawn (web features/optimistic/index.ts
 //! `classify`). An answer is `ok` (done), `refused` (surely not done: roll back at once) or `lost` (maybe done: a
 //! timeout, a dropped connection, a server error; what is drawn stays until the room's copy confirms it, with
-//! CONFIRM as the backstop). Reactions (web chat/optimisticReactions.ts) and pins (web pins/session.ts) use it.
+//! CONFIRM as the backstop). Reactions (web chat/optimisticReactions.ts) and pins (web pins/session.ts) use it; poll
+//! votes and closes go through `Action` (web `createAction` with review: unconfirmed stays busy until it is settled).
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -210,6 +211,92 @@ pub fn shake_dx(t: f32) -> f32 {
     at[k] + (at[k + 1] - at[k]) * (1.0 - (1.0 - f) * (1.0 - f))
 }
 
+// ---- one action at a time with its phase on screen (web optimistic/index.ts `createAction`) ----
+
+/// An action's phase (web `Phase`): `Pending` while it goes (and, answered ok, until the room's copy shows it);
+/// `Error` refused (surely not done: it may go again); `Unconfirmed` lost, or answered ok without the room's copy
+/// showing it within CONFIRM: it may have run, so it stays busy until the copy shows it or you reviewed it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Phase {
+    #[default]
+    Idle,
+    Pending,
+    Error,
+    Unconfirmed,
+}
+
+/// The web's `createAction` with `review` (its default): one action at a time; while it is busy (pending or
+/// unconfirmed) another one doesn't go, so nothing is done twice. It ends when the room's copy shows it (`confirm`);
+/// a poll card also ends with its room's view, as the web's session with its card.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Action {
+    phase: Phase,
+    /// Answered ok at: waiting for the room's copy (CONFIRM at most).
+    acked: Option<Instant>,
+}
+
+impl Action {
+    pub fn phase(&self) -> Phase {
+        self.phase
+    }
+
+    /// Going, answered and not confirmed yet, or unconfirmed: another one must not go (web `busy`).
+    pub fn busy(&self) -> bool {
+        matches!(self.phase, Phase::Pending | Phase::Unconfirmed)
+    }
+
+    /// It leaves: false (and nothing changes) while another one is busy.
+    pub fn start(&mut self) -> bool {
+        if self.busy() {
+            return false;
+        }
+        *self = Action { phase: Phase::Pending, acked: None };
+        true
+    }
+
+    /// Its answer, `confirmed`: the room's copy already shows it (web `run`).
+    pub fn answered(&mut self, outcome: Outcome, confirmed: bool, now: Instant) {
+        if self.phase != Phase::Pending || self.acked.is_some() {
+            return;
+        }
+        *self = match outcome {
+            Outcome::Refused => Action { phase: Phase::Error, acked: None },
+            Outcome::Lost => Action { phase: Phase::Unconfirmed, acked: None },
+            Outcome::Ok if confirmed => Action::default(),
+            Outcome::Ok => Action { phase: Phase::Pending, acked: Some(now) },
+        };
+    }
+
+    /// CONFIRM passed since an ok answer the room's copy never showed: unconfirmed (web's backstop timer).
+    pub fn tick(&mut self, now: Instant) {
+        if self.acked.is_some_and(|at| now.duration_since(at) >= CONFIRM) {
+            *self = Action { phase: Phase::Unconfirmed, acked: None };
+        }
+    }
+
+    /// The room's copy shows it: done (web `confirm`).
+    pub fn confirm(&mut self) {
+        if self.busy() {
+            *self = Action::default();
+        }
+    }
+
+    /// Something still to wait for (the UI repaints until CONFIRM passes).
+    pub fn waiting(&self) -> bool {
+        self.acked.is_some()
+    }
+}
+
+/// What a poll card says under it for its action (web PollView.svelte, chat-interactive): None when idle.
+pub fn poll_text(phase: Phase) -> Option<&'static str> {
+    match phase {
+        Phase::Idle => None,
+        Phase::Pending => Some("Enviando…"),
+        Phase::Unconfirmed => Some("Ainda sem confirmação. Confira a sala antes de enviar novamente."),
+        Phase::Error => Some("Não foi possível concluir. Tente novamente."),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -299,6 +386,62 @@ mod tests {
         assert!(!r.drawn(&k, true, now)); // drawn off while the room still has it
         assert!(!r.answered(&k, Outcome::Ok, now));
         assert!(!r.drawn(&k, false, now));
+    }
+
+    #[test]
+    fn action_refused_is_an_error_and_may_go_again() {
+        let (mut a, now) = (Action::default(), Instant::now());
+        assert!(a.start());
+        assert!(!a.start(), "one at a time");
+        a.answered(Outcome::Refused, false, now);
+        assert_eq!(a.phase(), Phase::Error);
+        assert!(!a.busy());
+        assert!(a.start());
+    }
+
+    #[test]
+    fn action_lost_stays_busy_until_the_copy_shows_it() {
+        let (mut a, now) = (Action::default(), Instant::now());
+        a.start();
+        a.answered(Outcome::Lost, false, now);
+        assert_eq!(a.phase(), Phase::Unconfirmed);
+        assert!(a.busy());
+        assert!(!a.start(), "can't go again before it is settled");
+        a.tick(now + CONFIRM * 3);
+        assert_eq!(a.phase(), Phase::Unconfirmed);
+        a.confirm();
+        assert_eq!(a.phase(), Phase::Idle);
+        assert!(a.start());
+    }
+
+    #[test]
+    fn action_ok_waits_for_the_copy_then_becomes_unconfirmed() {
+        let (mut a, now) = (Action::default(), Instant::now());
+        a.start();
+        a.answered(Outcome::Ok, true, now);
+        assert_eq!(a.phase(), Phase::Idle, "the copy already shows it");
+        a.start();
+        a.answered(Outcome::Ok, false, now);
+        assert_eq!(a.phase(), Phase::Pending);
+        assert!(a.waiting());
+        a.tick(now + Duration::from_secs(9));
+        assert_eq!(a.phase(), Phase::Pending);
+        a.tick(now + CONFIRM);
+        assert_eq!(a.phase(), Phase::Unconfirmed);
+        // the copy shows it at last: done
+        a.confirm();
+        assert_eq!(a.phase(), Phase::Idle);
+        // a confirm while pending ends it too; a late answer then changes nothing
+        a.start();
+        a.confirm();
+        a.answered(Outcome::Refused, false, now);
+        assert_eq!(a.phase(), Phase::Idle);
+    }
+
+    #[test]
+    fn poll_texts_as_the_web() {
+        assert_eq!(poll_text(Phase::Idle), None);
+        assert_eq!(poll_text(Phase::Unconfirmed), Some("Ainda sem confirmação. Confira a sala antes de enviar novamente."));
     }
 
     #[test]

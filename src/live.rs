@@ -1194,6 +1194,9 @@ pub fn epic_answer(cmd: &Value) -> Option<String> {
     if crate::actions::WAITED.contains(&method) {
         return cmd["id"].as_i64().map(|id| id.to_string());
     }
+    if crate::actions::POLL_WRITES.contains(&method) {
+        return cmd["id"].as_str().map(String::from);
+    }
     crate::thread_actions::METHODS.contains(&method).then(|| cmd["id"].as_str().map(String::from)).flatten()
 }
 

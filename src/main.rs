@@ -2297,6 +2297,8 @@ impl App {
                 }
                 // a reaction's answer, by its chip: refused rolls back (and shakes), ok / lost wait for the room's copy
                 Ev::Epic { room, method, id, failed, .. } if method == "react" => self.react_answered(&room, &id, failed),
+                // a vote's or a poll close's answer, by the poll: its card's phase (unconfirmed.rs Action)
+                Ev::Epic { room, method, id, failed, .. } if actions::POLL_WRITES.contains(&method.as_str()) => self.poll_answered(&room, &id, failed),
                 Ev::Epic { room, method, id, failed, revision } => {
                     // a Pra você row's "Não tenho interesse" (web inbox.ts `dismiss`): confirmed, or the row back
                     if method == thread_actions::DISMISS {
