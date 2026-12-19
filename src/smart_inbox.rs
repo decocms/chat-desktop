@@ -14,7 +14,8 @@
 //!   new DM. A thread's row has the face
 //!   of who opened it with its room's icon in the corner, and its unsent draft ("Rascunho: …") over the last line. A
 //!   row opens beside the list (the sidebar stays: `beside`), and keeps its place while open (`hold_open`). The list
-//!   slides in from the side of the tab you went to (200 ms, fading; still with reduced motion).
+//!   slides in from the side of the tab you went to (200 ms, fading; still with reduced motion). The tab picked is kept
+//!   for the next launch (`TAB_KEY`, web AppShell `SMART_SIDEBAR_KEY`).
 //! - no Equipe (a room of one person); the Inbox is the conversation "chat" (inbox_chat.rs, decocms/chat#1379): its
 //!   top bar, "chat" pinned on top of both tabs (not a row of either), chat's pills in the chat and the composer
 //!   without an agent.
@@ -369,6 +370,20 @@ enum MenuPick {
 pub struct Dismissal {
     pub confirmed: bool,
     pub revision: Option<i64>,
+}
+
+/// eframe storage: the sidebar's tab last picked, "dms" or "all" (web AppShell.svelte `SMART_SIDEBAR_KEY`
+/// "vb:smart-sidebar", localStorage: this device's, every account, kept through a sign-out).
+pub const TAB_KEY: &str = "smart_sidebar";
+
+/// The kept tab (web AppShell `smartPick`): DMs only when "dms" was saved; nothing saved or anything else is Pra você.
+pub fn kept_dms(v: Option<&str>) -> bool {
+    v == Some("dms")
+}
+
+/// What `TAB_KEY` keeps for the tab shown (web `pickSmart`).
+pub fn tab_value(dms: bool) -> &'static str {
+    if dms { "dms" } else { "all" }
 }
 
 /// The rows dismissed here ("room/thread"), as the web's `dismissals` (inbox.ts `dismiss`, `confirmFollowing`): out of
@@ -1303,6 +1318,20 @@ mod sent_tests {
 
     fn row(thread: &str, ts: f64) -> InboxThread {
         InboxThread { book_id: "r1".into(), thread: thread.into(), ts, ..Default::default() }
+    }
+
+    #[test]
+    fn the_tab_is_kept_as_the_webs() {
+        // web AppShell `smartPick`: "dms" is DMs, nothing or anything else Pra você
+        assert!(!kept_dms(None));
+        assert!(!kept_dms(Some("all")));
+        assert!(!kept_dms(Some("unread")));
+        assert!(kept_dms(Some("dms")));
+        for dms in [false, true] {
+            assert_eq!(kept_dms(Some(tab_value(dms))), dms);
+        }
+        assert_eq!(tab_value(true), "dms");
+        assert_eq!(tab_value(false), "all");
     }
 
     #[test]
