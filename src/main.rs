@@ -4394,6 +4394,11 @@ impl eframe::App for App {
         if here.focused && !was {
             self.tx.send(Cmd::Me).ok();
         }
+        // what comes while the window is in the background gets the unread line when you come back (unread.rs; web
+        // controller.ts `visibility`, the tab hidden and shown)
+        if here.focused != was {
+            self.unread.visibility(here.focused);
+        }
         self.drain(&here);
         // an answered send whose copy never came: "Não enviada" (unconfirmed) after CONFIRM
         self.outbox.expire(Instant::now());
@@ -7972,9 +7977,20 @@ impl App {
                     // your scroll before the unread line landed: the list doesn't fight you (controller.ts)
                     (self.unread.to_divider, self.unread.landed) = (false, None);
                 }
+                // the ↓'s glide (unread.rs, web controller.ts `glide`): its offset this frame, aimed at the end as it is
+                // now; your scroll, a jump or another way to the end takes over
+                if yours || reveal.is_some() || self.to_bottom {
+                    self.unread.stop_glide();
+                }
+                let glide = self.unread.glide_step(Instant::now());
+                if let Some((_, last)) = glide {
+                    // its last frame: at the newest message, and the list sticks there again (controller.ts `bottom`)
+                    self.to_bottom |= last;
+                    ui.ctx().request_repaint();
+                }
                 let landing = self.landing.as_ref().map(|l| l.id).filter(|_| reveal.is_none());
                 let to_line = self.unread.to_divider || self.unread.settling(Instant::now());
-                let jumping = reveal.is_some() || landing.is_some() || self.to_bottom || to_line;
+                let jumping = reveal.is_some() || landing.is_some() || self.to_bottom || to_line || glide.is_some();
                 let mut revealed = false;
                 // the unread line put on screen this pass; the mentions of you whose rows showed
                 let mut divided = false;
@@ -7986,6 +8002,9 @@ impl App {
                     .stick_to_bottom(true)
                     .content_margin(Margin::symmetric(CHAT_GUTTER as i8, 0));
                 if let Some(y) = self.msg_offset.take() {
+                    area = area.vertical_scroll_offset(y);
+                }
+                if let Some((y, _)) = glide {
                     area = area.vertical_scroll_offset(y);
                 }
                 let out = area
@@ -8294,7 +8313,10 @@ impl App {
                         // a room just opened (or a thread from the rail): the newest messages, as the web's
                         // (not in a pass about to be discarded: its scroll request goes with it)
                         if self.to_bottom && !msgs.is_empty() && !ui.ctx().will_discard() {
-                            ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
+                            // at once with reduced motion (the ↓ too: surface.ts `end`)
+                            let still = ds::motion::reduce_motion();
+                            let animation = if still { egui::style::ScrollAnimation::none() } else { ui.style().scroll_animation };
+                            ui.scroll_to_cursor_animation(Some(egui::Align::BOTTOM), animation);
                             self.to_bottom = false;
                         }
                     });
@@ -8372,8 +8394,10 @@ impl App {
                 // stick_to_bottom follows content that grows, not a viewport that shrinks (the doc pane and the composer
                 // taking their place after the first frame) nor a discarded pass (egui keeps its scroll state): a list
                 // that was at its newest line and isn't now, with no scroll or jump of the person's, goes back there
-                let at_end = out.state.offset.y >= out.content_size.y - out.inner_rect.height() - 4.0;
+                // within AT_BOTTOM (80 px) of it counts as there, the ↓'s rule (web controller.ts `atBottom`)
+                let at_end = out.state.offset.y >= out.content_size.y - out.inner_rect.height() - unread::AT_BOTTOM;
                 let gap = (out.content_size.y - out.inner_rect.height() - out.state.offset.y).max(0.0);
+                self.unread.measure(out.state.offset.y, out.content_size.y - out.inner_rect.height(), out.inner_rect.height());
                 if revealed {
                     self.unread.unpin(); // a jump: away from the newest message
                 }
@@ -8384,7 +8408,7 @@ impl App {
                     // the line's landing: the list stays there (it doesn't go back to the newest line)
                     self.msg_at_bottom = at_end;
                     ui.ctx().request_repaint();
-                } else if revealed || self.landing.is_some() {
+                } else if revealed || self.landing.is_some() || self.unread.gliding() {
                     // a jump's scroll animates from the newest line over the next frames: this frame's offset is still
                     // the old one, and "it was at the end and isn't now" would send the list back down mid-way
                     self.msg_at_bottom = false;
@@ -8412,9 +8436,16 @@ impl App {
             let label = unread::below_label(count);
             let badge = (count > 0).then(|| unread::badge(count));
             if round_button(ui, at, "chat_latest", Ok(Icon::ArrowDown), &label, badge, p).clicked() {
-                // to the newest message, and the list follows it again (controller.ts latest)
-                (self.to_bottom, self.jump, self.landing) = (true, None, None);
-                self.unread.latest();
+                // to the newest message, and the list follows it again (controller.ts latest): it glides there, at
+                // once with reduced motion (surface.ts `end`)
+                (self.jump, self.landing) = (None, None);
+                if ds::motion::reduce_motion() {
+                    self.to_bottom = true;
+                    self.unread.latest();
+                } else {
+                    self.unread.glide(Instant::now());
+                }
+                ui.ctx().request_repaint();
             }
             self.hits.insert("chat_latest".into(), at);
             at = at.translate(vec2(0.0, -(d + 8.0)));

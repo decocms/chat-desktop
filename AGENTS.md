@@ -376,8 +376,11 @@ In this repo:
   raised by what you saw of the thread in this run); all read or not known: at the newest, as before. A banner or an
   Inbox row opens the same way, never at its message (Gimenes df22340d msg 3648). ↓ over the composer while you are away
   (your scroll, a jump, the line) and new lines came (not yours; "99+") or you are a chat height above the newest; @
-  over it while a mention of you after the read point is not seen: a tap jumps to the next (jump.rs). Not ported: what
-  came while the window was in the background gets no new line (the web's `visibility`).
+  over it while a mention of you after the read point is not seen: a tap jumps to the next (jump.rs). A tap on ↓ glides
+  to the newest (300 ms, CSS ease; chat#1500): from more than two chat heights up it jumps at once to one chat height
+  above the end first; a list that grows meanwhile is aimed at its new end; with reduced motion it jumps. Within 80 px
+  of the newest counts as there (the list follows new lines; controller.ts `atBottom`). What came while the window was
+  in the background (unfocused, minimized) gets the line when you come back, where the list is (web `visibility`).
 - `src/palette.rs`: ⌘K and the rail's 🔍, the web's SearchPalette: Salas and Mensagens diretas from /api/me at once (the
   query inside a title or folder, lower case, accents off, punctuation as spaces, every word in any order or the query
   without separators, so "deco chat", "decochat" and "desktop deco" find "deco.chat desktop"; 12 at most, the same name

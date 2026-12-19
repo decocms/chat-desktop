@@ -23,6 +23,8 @@ pub const FAR_SCREENS: f32 = 1.0;
 pub const AT_BOTTOM: f32 = 80.0;
 /// How long the list keeps the line where it landed while it settles (jump.rs JUMP_SETTLE, the web's JUMP_SETTLE_MS).
 pub const SETTLE: Duration = crate::jump::JUMP_SETTLE;
+/// How long the ↓'s glide to the newest message takes (the browser's smooth scroll in surface.ts `end`), CSS `ease`.
+pub const GLIDE: Duration = Duration::from_millis(300);
 /// A mention counts as seen once its row's top is on screen, this far above the chat's foot (controller.ts
 /// passMentions `client - 40`).
 pub const SEEN_SLACK: f32 = 40.0;
@@ -78,6 +80,26 @@ pub fn mentions(marks: &[Mark], from: Option<i64>, passed: &HashSet<i64>) -> Vec
     marks.iter().filter(|m| m.mention && m.id > from && !passed.contains(&m.id)).map(|m| m.id).collect()
 }
 
+/// Where the ↓'s glide starts, `top` being the list's offset, `end` its offset at the newest message and `view` its
+/// height: from more than two chat heights up, one chat height above the end (the jump first, as WhatsApp; surface.ts
+/// `end`).
+pub fn glide_from(top: f32, end: f32, view: f32) -> f32 {
+    if end - top > view * 2.0 { (end - view).max(top) } else { top }
+}
+
+/// The glide's offset `t` (0..1) into it, towards `end` as it is now: a list that grows under it is aimed at its new
+/// end, not snapped to (controller.ts `bottom` while `gliding`).
+pub fn glide_at(from: f32, end: f32, t: f32) -> f32 {
+    from + (end - from) * crate::ds::motion::bezier(crate::ds::motion::EASE, t.clamp(0.0, 1.0))
+}
+
+/// The ↓'s glide under way: where it started and when.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Glide {
+    from: f32,
+    start: Instant,
+}
+
 /// The badge: "99+" past 99 (JumpToLatest.svelte).
 pub fn badge(n: usize) -> String {
     if n > 99 { "99+".into() } else { n.to_string() }
@@ -127,6 +149,16 @@ pub struct State {
     /// The @: mentions after this point, less `passed`.
     from: Option<i64>,
     pub passed: HashSet<i64>,
+    /// The newest message when the window went to the background (unfocused, minimized): what comes after it gets the
+    /// line when you come back (controller.ts `hiddenAt`, `visibility`). `back`: you came back, the line is looked for.
+    hidden_at: Option<i64>,
+    back: Option<i64>,
+    /// The ↓'s glide to the newest message (controller.ts `glide`).
+    glide: Option<Glide>,
+    /// The list last frame: its offset, its offset at the newest message, its height.
+    top: f32,
+    end: f32,
+    view: f32,
 }
 
 impl State {
@@ -155,6 +187,7 @@ impl State {
             self.far = false;
             self.from = None;
             self.passed.clear();
+            (self.hidden_at, self.back, self.glide) = (None, None, None);
         }
         self.newest = marks.iter().map(|m| m.id).max().unwrap_or(self.newest);
         // not once a jump or your scroll took you away from the newest message (controller.ts `pinned`)
@@ -171,6 +204,57 @@ impl State {
         if jumping {
             self.to_divider = false;
         }
+        // back from the background: the first message that came meanwhile (not yours) gets the line, where the list is
+        // (no scroll to it; controller.ts `visibility` renders "stay"); a line already there stays
+        if let Some(since) = self.back.take()
+            && self.divider.is_none()
+        {
+            self.divider = first_unread(marks, Some(since));
+        }
+    }
+
+    /// The window went to the background (`false`) or came back (`true`): web `visibility`, the tab hidden or shown.
+    pub fn visibility(&mut self, visible: bool) {
+        if self.key.is_none() {
+            return;
+        }
+        if !visible {
+            self.hidden_at = Some(self.newest).filter(|n| *n > 0);
+            return;
+        }
+        self.back = self.hidden_at.take();
+    }
+
+    /// The list after this frame: its offset, its offset at the newest message, its height.
+    pub fn measure(&mut self, top: f32, end: f32, view: f32) {
+        (self.top, self.end, self.view) = (top, end.max(0.0), view);
+    }
+
+    /// ↓ with motion: the list glides to the newest message (from far up, after a jump to one chat height above it),
+    /// and follows it again.
+    pub fn glide(&mut self, now: Instant) {
+        self.latest();
+        self.glide = Some(Glide { from: glide_from(self.top, self.end, self.view), start: now });
+    }
+
+    /// The glide's offset for this frame, and whether it is the last one (the list is then at its newest message and
+    /// sticks there). None: no glide.
+    pub fn glide_step(&mut self, now: Instant) -> Option<(f32, bool)> {
+        let g = self.glide?;
+        let t = now.saturating_duration_since(g.start).as_secs_f32() / GLIDE.as_secs_f32();
+        if t >= 1.0 {
+            self.glide = None;
+        }
+        Some((glide_at(g.from, self.end, t), t >= 1.0))
+    }
+
+    /// A scroll of yours, a jump or another way to the end takes over from the glide.
+    pub fn stop_glide(&mut self) {
+        self.glide = None;
+    }
+
+    pub fn gliding(&self) -> bool {
+        self.glide.is_some()
     }
 
     /// Where the list is after this frame: `gap` px above its newest line, `view` px tall, `by_you`: your scroll. Only
@@ -321,6 +405,59 @@ mod tests {
         k.unpin();
         k.frame("r", "main", &[m(1, false), m(2, false), m(3, false)], true, false);
         assert_eq!(k.divider, None);
+    }
+
+    #[test]
+    fn the_glide_jumps_first_from_far_up_and_aims_at_the_new_end() {
+        // within two chat heights: from where you are
+        assert_eq!(glide_from(1000.0, 2000.0, 600.0), 1000.0);
+        // further up: one chat height above the end first
+        assert_eq!(glide_from(0.0, 2000.0, 600.0), 1400.0);
+        assert_eq!(glide_at(1400.0, 2000.0, 0.0), 1400.0);
+        assert_eq!(glide_at(1400.0, 2000.0, 1.0), 2000.0);
+        let mid = glide_at(1400.0, 2000.0, 0.5);
+        assert!(mid > 1400.0 && mid < 2000.0, "it passes between: {mid}");
+        // the list grew under it: the end it aims at is the new one
+        assert_eq!(glide_at(1400.0, 2300.0, 1.0), 2300.0);
+        let mut s = State::default();
+        s.frame("r", "main", &[m(1, false)], true, false);
+        s.measure(0.0, 2000.0, 600.0);
+        s.unpin();
+        let t0 = Instant::now();
+        s.glide(t0);
+        assert_eq!(s.left_at, None, "it follows the newest again");
+        assert_eq!(s.glide_step(t0), Some((1400.0, false)));
+        s.measure(1500.0, 2300.0, 600.0);
+        assert_eq!(s.glide_step(t0 + GLIDE), Some((2300.0, true)));
+        assert!(!s.gliding());
+        assert_eq!(s.glide_step(t0 + GLIDE), None);
+    }
+
+    #[test]
+    fn what_came_in_the_background_gets_the_line() {
+        let mut s = State::default();
+        s.frame("r", "main", &[m(1, false), m(2, false)], true, false);
+        assert_eq!(s.divider, None);
+        s.visibility(false);
+        // nothing came: no line
+        s.visibility(true);
+        s.frame("r", "main", &[m(1, false), m(2, false)], true, false);
+        assert_eq!(s.divider, None);
+        s.visibility(false);
+        // yours doesn't count; the first one not yours does
+        let marks = [m(1, false), m(2, false), m(3, true), m(4, false), m(5, false)];
+        s.frame("r", "main", &marks, true, false);
+        assert_eq!(s.divider, None, "not while in the background");
+        s.visibility(true);
+        s.frame("r", "main", &marks, true, false);
+        assert_eq!((s.divider, s.to_divider), (Some(4), false), "the line, where the list is");
+        assert_eq!(line(&marks, s.divider), Some(Line { id: 4, count: 2 }));
+        // a line already there stays
+        s.visibility(false);
+        let more = [m(1, false), m(2, false), m(3, true), m(4, false), m(5, false), m(6, false)];
+        s.visibility(true);
+        s.frame("r", "main", &more, true, false);
+        assert_eq!(s.divider, Some(4));
     }
 
     #[test]
