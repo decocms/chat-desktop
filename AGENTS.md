@@ -292,6 +292,9 @@ In this repo:
   by thread (live.rs `Out::Epic`), never as the error banner; a lost answer (timeout, network) keeps what is drawn.
   Someone else's delete or rename arrives as `epicsPatch` (no notice). Prints: screenshots.sh `thread-*` (session-mock.py
   `threads`; `THREADS_REFUSE=kill|rename` makes the mock refuse them).
+- `src/flip.rs`: the room sidebar's rows slide to their new places when the order changes (web lib/components/flipList.ts,
+  220 ms): a thread that goes to the top on a new message is seen moving there; not on another room, chip or search,
+  nor with reduced motion.
 - `src/forward.rs` (rules, no egui) and `src/forward_ui.rs` (drawing, files): picking messages to copy or forward (web
   features/forward). "Encaminhar" in a message's bar (after Editar on yours, after Responder on others') starts it with
   that message picked: rows step 32 px aside for a checkbox, a click anywhere on a row toggles it, Shift+click gives the
