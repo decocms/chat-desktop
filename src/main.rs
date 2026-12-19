@@ -1320,7 +1320,12 @@ impl App {
             waits: vec![],
             contacts: vec![],
             spin: Default::default(),
-            smart: smart_inbox::Smart { id: cache.smart_id.clone().filter(|id| smart_inbox::is_id(id)), ..Default::default() },
+            smart: smart_inbox::Smart {
+                id: cache.smart_id.clone().filter(|id| smart_inbox::is_id(id)),
+                // the tab last picked, this computer's (web AppShell `smartPick`)
+                dms: smart_inbox::kept_dms(stored(smart_inbox::TAB_KEY).as_deref()),
+                ..Default::default()
+            },
             theme,
             sidebar_open: !sidebar_closed,
             view,
@@ -4523,6 +4528,7 @@ impl eframe::App for App {
             // the device's, not the account's (a sign-out keeps it, as the theme)
             storage.set_string(folders::WIDE_KEY, if self.rail_ui.wide { "1" } else { "0" }.into());
             storage.set_string(LANG_KEY, i18n::chosen().into());
+            storage.set_string(smart_inbox::TAB_KEY, smart_inbox::tab_value(self.smart.dms).into());
         }
         // `logout` ran (now, or before this launch): its account's rail, order and rooms go and aren't written back
         if let Some(who) = rooms::signed_out() {
