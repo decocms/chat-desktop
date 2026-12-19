@@ -543,9 +543,10 @@ fn chip_url(label: &str, href: &str) -> Option<String> {
 }
 
 /// `[label](href)`: its chip when it names one (`chip_url`) and the answer is known, a GitHub link's chip, else the
-/// link.
+/// link. A room file's link is its file chip first (web rich-text/links.ts `linkTarget` reads `fileTarget` before
+/// `appLink`: `/b/<room>#f<id>` is a file, not the room).
 fn labeled_link(job: &mut LayoutJob, label: &str, href: &str, fmt: &TextFormat, p: &Palette) {
-    if chip_url(label, href).is_some_and(|url| app_chip(job, &url, fmt, p)) || file_chip(job, label, href, fmt, p) || github_chip(job, label, href, fmt, p) {
+    if file_chip(job, label, href, fmt, p) || chip_url(label, href).is_some_and(|url| app_chip(job, &url, fmt, p)) || github_chip(job, label, href, fmt, p) {
         return;
     }
     link(job, label, href, fmt, p);
@@ -845,7 +846,7 @@ fn plain(job: &mut LayoutJob, text: &str, fmt: &TextFormat, p: &Palette, www: bo
             let end = i + url_len(&text[i..]);
             if !text[i..end].trim_end_matches('/').ends_with(':') {
                 job.append(&text[at..i], 0.0, fmt.clone());
-                if !app_chip(job, &text[i..end], fmt, p) && !file_chip(job, &text[i..end], &text[i..end], fmt, p) && !github_chip(job, "", &text[i..end], fmt, p) {
+                if !file_chip(job, &text[i..end], &text[i..end], fmt, p) && !app_chip(job, &text[i..end], fmt, p) && !github_chip(job, "", &text[i..end], fmt, p) {
                     link(job, &text[i..end], &text[i..end], fmt, p);
                 }
                 at = end;
