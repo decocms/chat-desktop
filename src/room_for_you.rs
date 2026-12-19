@@ -130,6 +130,12 @@ impl Scope {
         self.phase == Phase::Idle || (self.phase == Phase::Loading && self.ids.is_empty())
     }
 
+    /// The first read failed (web ScopedForYou `retry` is set: phase "error"): the list says so when nothing shows,
+    /// its foot offers "Tentar de novo" (`refresh`) and the landing chip waits (InboxList).
+    pub fn failed(&self) -> bool {
+        self.phase == Phase::Error
+    }
+
     /// The server has a next page.
     pub fn has_next(&self) -> bool {
         self.next.is_some()
@@ -300,7 +306,13 @@ mod tests {
         assert!(s.ids.is_empty() && s.loading());
         s.landed(&other, Err("down".into()));
         assert_eq!(s.phase, Phase::Error);
-        assert!(!s.loading());
+        assert!(!s.loading() && s.failed());
+        // "Tentar de novo" (web `retry` → roomInbox.refresh) reads the first page again
+        let again = s.refresh().expect("retry read");
+        assert_eq!((again.room.as_str(), again.cursor.as_deref()), ("r2", None));
+        assert!(!s.failed() && s.loading());
+        s.landed(&again, Ok(page("r2", &["y"], None, true)));
+        assert!(!s.failed() && s.ids.contains("y"));
     }
 
     #[test]

@@ -1083,6 +1083,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Não foi possível carregar a caixa de entrada.", "Could not load your inbox."),
     ("Não deu pra resolver agora. Tente de novo.", "Could not resolve it now. Try again."),
     ("Tentar de novo", "Try again"),
+    ("Não deu para carregar as threads.", "Couldn’t load threads."),
     ("Entrar para ver sua Inbox", "Sign in to see your Inbox"),
     ("Você pediu", "You asked"),
     ("Na tarefa", "In the task"),
