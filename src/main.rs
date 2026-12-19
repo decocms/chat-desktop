@@ -92,6 +92,7 @@ mod person;
 mod probe;
 mod rail;
 mod reaction_chips;
+mod room_for_you;
 mod recent;
 mod room_menu;
 mod rooms;
@@ -201,6 +202,8 @@ enum Cmd {
     /// The pinned rooms' hover list opened (convos.rs): your threads of every room.
     /// `via`: "pins" (a hover list) or "folder" (the star opened the folder), counted apart by the server.
     Pins(&'static str),
+    /// A room's Pra você: a page of `/api/inbox/threads?room=` (room_for_you.rs).
+    RoomForYou(room_for_you::Read),
     /// Live only: peek at the home's open item's room and thread (None: stop).
     Work(Option<(String, String)>),
     /// Live only: the home's item's page of `thread` before message `before` (its conversation scrolled to the top).
@@ -270,6 +273,8 @@ enum Ev {
     HomeInboxDone(Result<Vec<inbox::InboxThread>, String>),
     /// Your open threads of every room, for the pinned rooms' hover list (convos.rs).
     Pins(Result<Vec<inbox::InboxThread>, String>),
+    /// A room's Pra você page (room_for_you.rs), or why it could not be read.
+    RoomForYou(room_for_you::Read, Result<inbox::ThreadsPage, String>),
     HomeInboxFailed(String),
     /// Who you can DM at once (/api/me people + friends): the new-message search.
     Contacts(Vec<(String, String)>),
@@ -297,7 +302,7 @@ fn stale_after_sign_out(ev: &Ev, signed_out: bool, expired: bool) -> bool {
         && matches!(
             ev,
             Ev::Me(_) | Ev::Name(_) | Ev::Inbox(_) | Ev::Dms(..) | Ev::Presence(..) | Ev::Room(_) | Ev::Work(_) | Ev::Waiting(_) | Ev::Counts(_) | Ev::Invites(_)
-                | Ev::Alert { .. } | Ev::HomeInbox(_) | Ev::HomeInboxMore(_) | Ev::HomeInboxDone(_) | Ev::Pins(_) | Ev::Contacts(_) | Ev::Folders(_) | Ev::Agents(_) | Ev::Ring(_)
+                | Ev::Alert { .. } | Ev::HomeInbox(_) | Ev::HomeInboxMore(_) | Ev::HomeInboxDone(_) | Ev::Pins(_) | Ev::RoomForYou(..) | Ev::Contacts(_) | Ev::Folders(_) | Ev::Agents(_) | Ev::Ring(_)
         )
 }
 
@@ -396,6 +401,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     live::Out::HomeInboxMore(Ok(page)) => Ev::HomeInboxMore(page),
                     live::Out::HomeInboxDone(r) => Ev::HomeInboxDone(r),
                     live::Out::Pins(r) => Ev::Pins(r),
+                    live::Out::RoomForYou(read, r) => Ev::RoomForYou(read, r),
                     // a page that did not come: the foot asks again when it comes into view
                     live::Out::HomeInboxMore(Err(e)) => {
                         eprintln!("{e}");
@@ -492,6 +498,14 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     }
                     continue;
                 }
+                (Cmd::RoomForYou(read), l) => {
+                    match l {
+                        Some(l) => l.room_for_you(read),
+                        // no person session: the room's own copy draws Pra você (its preview)
+                        None => send(Ev::RoomForYou(read, Err("no person session".into()))),
+                    }
+                    continue;
+                }
                 (Cmd::Work(at), l) => {
                     if let Some(l) = l {
                         l.work(at);
@@ -585,7 +599,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     })
                 }
                 // handled above (the fetches on their own thread)
-                Cmd::Older { .. } | Cmd::Thread(_) | Cmd::Warm(_) | Cmd::Me | Cmd::Home(_) | Cmd::InboxMore(_) | Cmd::InboxDone | Cmd::Pins(_) | Cmd::Work(_) | Cmd::WorkOlder { .. } | Cmd::Forget | Cmd::CallRoom(_) | Cmd::Typing { .. } => continue,
+                Cmd::Older { .. } | Cmd::Thread(_) | Cmd::Warm(_) | Cmd::Me | Cmd::Home(_) | Cmd::InboxMore(_) | Cmd::InboxDone | Cmd::Pins(_) | Cmd::RoomForYou(_) | Cmd::Work(_) | Cmd::WorkOlder { .. } | Cmd::Forget | Cmd::CallRoom(_) | Cmd::Typing { .. } => continue,
                 Cmd::App { .. } | Cmd::DocWeb { .. } | Cmd::Tool(..) | Cmd::Spec { .. } | Cmd::File { .. } | Cmd::Write { .. } => continue,
             };
             send(r.unwrap_or_else(|e| Ev::Error(format!("{e:#}"))));
@@ -1013,6 +1027,8 @@ struct App {
     filter: &'static str,
     /// The chip you last picked and the room whose landing chip is decided (ChipLanding).
     chip_landing: ChipLanding,
+    /// The open room's Pra você from the server (room_for_you.rs, web RoomScene `scopedForYou`).
+    room_for_you: room_for_you::Scope,
     /// DECO_FRAMES: the UI's time per frame.
     frame_times: Vec<Duration>,
     born: Instant,
@@ -1342,6 +1358,7 @@ impl App {
             toolbar: None,
             filter: "you",
             chip_landing: ChipLanding::default(),
+            room_for_you: room_for_you::Scope::default(),
             frame_times: vec![],
             born: Instant::now(),
             acts: actions::Acts::default(),
@@ -2138,6 +2155,7 @@ impl App {
                     self.inbox.done_answered(r);
                 }
                 Ev::Pins(r) => self.convos.answered(r),
+                Ev::RoomForYou(read, r) => self.room_for_you.landed(&read, r),
                 Ev::HomeInboxFailed(e) => {
                     eprintln!("error: {e}");
                     self.inbox.error = Some(outbox::readable(e));
@@ -2276,6 +2294,7 @@ impl App {
                 Ev::Epic { room, method, id, failed, revision } => {
                     // a Pra você row's "Não tenho interesse" (web inbox.ts `dismiss`): confirmed, or the row back
                     if method == thread_actions::DISMISS {
+                        self.room_for_you.dismissed(&room, failed.is_none(), Instant::now());
                         self.inbox_dismiss_answered(&room, &id, if failed.is_none() { Ok(revision) } else { Err(()) });
                     }
                     let open = self.room.as_mut();
@@ -5849,6 +5868,42 @@ impl App {
                 for l in lines.iter_mut() {
                     l.mention |= !l.done && self.waits.iter().any(|w| w.book_id == room.room_id && w.thread == l.id && w.r#ref.starts_with('m'));
                 }
+                // Pra você follows the server (room_for_you.rs, web RoomScene `scopedForYou` + InboxList `whole`): a row is
+                // in when it is open, not dismissed, and the server lists it, it waits on you, or it is in the room's own
+                // bounded preview (while the server's scope is incomplete, before its answer and when it failed)
+                let now = Instant::now();
+                if let Some(read) = self.room_for_you.open(&room.room_id) {
+                    self.tx.send(Cmd::RoomForYou(read)).ok();
+                }
+                self.room_for_you.waits(room_for_you::waits_signature(&self.waits, &room.room_id), now);
+                match self.room_for_you.tick(now) {
+                    (Some(read), _) => _ = self.tx.send(Cmd::RoomForYou(read)),
+                    (None, Some(wait)) => ui.ctx().request_repaint_after(wait),
+                    (None, None) => {}
+                }
+                let (scoped, preview, local_more) = {
+                    let mut order: Vec<&InboxLine> = lines.iter().collect();
+                    order.sort_by(|a, b| inbox_order(a, b));
+                    let rows: Vec<room_for_you::Row> = order
+                        .iter()
+                        .map(|l| room_for_you::Row {
+                            id: &l.id,
+                            local: l.for_you,
+                            need: l.need,
+                            done: l.done,
+                            dismissed: room.dismissed(&l.id) || self.smart.dismissals.hides(&format!("{}/{}", room.room_id, l.id)),
+                        })
+                        .collect();
+                    let scope = &self.room_for_you;
+                    let preview = room_for_you::preview(&rows, scope.complete, room_for_you::preview_limit(scope));
+                    let more = room_for_you::local_more(&rows, scope.complete, &preview);
+                    let scoped: HashSet<String> = rows.iter().filter(|r| room_for_you::in_scope(r, &scope.ids, &preview)).map(|r| r.id.to_string()).collect();
+                    (scoped, preview, more)
+                };
+                self.room_for_you.preview_changed(&preview, now);
+                for l in lines.iter_mut() {
+                    l.for_you = scoped.contains(&l.id);
+                }
                 let n_you = lines.iter().filter(|r| r.for_you).count();
                 // inboxChips: the three, always (INBOX_CHIPS); the room lands on Todas when Pra você is empty
                 // (inbox_landing), once, when its threads are there
@@ -5856,7 +5911,9 @@ impl App {
                 if self.filter == "done" {
                     self.filter = "all"; // no Done chip any more (decocms/chat#1402)
                 }
-                self.chip_landing.land(&room.room_id, loading, n_you, &mut self.filter);
+                // the landing waits for the server's first answer while nothing is for you yet (web `scopeLoading`)
+                let scope_loading = self.room_for_you.loading() && n_you == 0;
+                self.chip_landing.land(&room.room_id, loading || scope_loading, n_you, &mut self.filter);
                 let landed_on = self.filter;
                 let pins_id = egui::Id::new("inbox_pins_open");
                 let mut searching = self.inbox_search;
@@ -6119,6 +6176,8 @@ impl App {
                 }
                 // "Pra você" with nothing in it: the room's open threads and who posted in them last (open_threads)
                 let open_now = (rows.is_empty() && filter == "you" && !(searching && !query.is_empty())).then(|| open_threads(&lines, &room.messages, 3));
+                // Pra você's foot (web InboxList `nextPage`): more of the room's preview, then the server's next page
+                let foot_more = filter == "you" && !(searching && !query.is_empty()) && (local_more || self.room_for_you.has_next());
                 let mut to_all = false;
                 egui::ScrollArea::vertical().id_salt("epics").auto_shrink(false).show(&mut mid_ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
@@ -6161,6 +6220,16 @@ impl App {
                         let action = row_action(e);
                         let selected = open.as_deref() == Some(e.id.as_str());
                         ds::menu::ContextMenu::new(&resp).kind(ds::menu::Kind::Dropdown).width(thread_menu::WIDTH).keys(selected).show(|m| self.thread_menu_items(m, &room.room_id, &e.id, action, thread_actions::Via::Menu));
+                    }
+                    // the foot asks when it comes into view (web `data-inbox-more`), a spinner while it reads
+                    if foot_more && open_now.is_none() {
+                        let (b, _) = ui.allocate_exact_size(vec2(mid.width(), 32.0), Sense::hover());
+                        if ui.is_rect_visible(b) {
+                            if let Some(read) = self.room_for_you.foot(local_more) {
+                                self.tx.send(Cmd::RoomForYou(read)).ok();
+                            }
+                            ui.put(egui::Rect::from_center_size(b.center(), Vec2::splat(16.0)), egui::Spinner::new().size(16.0).color(p.muted_fg));
+                        }
                     }
                 });
                 // the pill opens Todas, as a click on its chip

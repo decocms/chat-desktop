@@ -295,6 +295,11 @@ In this repo:
 - `src/flip.rs`: the room sidebar's rows slide to their new places when the order changes (web lib/components/flipList.ts,
   220 ms): a thread that goes to the top on a new message is seen moving there; not on another room, chip or search,
   nor with reduced motion.
+- `src/room_for_you.rs` (state, no egui): the room's "Pra você" chip follows the server, as the web's (RoomScene
+  `scopedForYou`, room-sidebar/inbox.ts `scopedForYou` / `scopedForYouPreview`): `GET /api/inbox/threads?room=`
+  (paged, `scope_complete`); a row is in when open, not dismissed, and the server lists it, it waits on you, or it is in
+  the room's own 10-row preview while the scope is incomplete. Read again 2 s after the room's waits change, a dismiss
+  the room took or a new preview thread; the list's foot grows the preview a page, then reads the next page.
 - `src/forward.rs` (rules, no egui) and `src/forward_ui.rs` (drawing, files): picking messages to copy or forward (web
   features/forward). "Encaminhar" in a message's bar (after Editar on yours, after Responder on others') starts it with
   that message picked: rows step 32 px aside for a checkbox, a click anywhere on a row toggles it, Shift+click gives the
