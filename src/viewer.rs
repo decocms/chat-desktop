@@ -400,7 +400,7 @@ impl App {
             None => json!({"t": "pin.add", "kind": "file", "ref": f["id"]}),
         };
         let what = cmd["t"].as_str().unwrap_or("").to_string();
-        self.person_write("pin", what, move |pe| pe.command(&room, cmd).map(|_| Value::Null));
+        self.person_write("pin", what, move |pe| pe.command(&room, cmd).map(|_| Value::Null).map_err(crate::unconfirmed::pin_error));
     }
 
     /// The large viewer (an image: the stage). Call once a frame, after the room.

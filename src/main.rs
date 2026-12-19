@@ -109,6 +109,7 @@ mod tray;
 mod tray_menu;
 mod typing;
 mod update_ui;
+mod unconfirmed;
 mod updater;
 mod smart_inbox;
 mod viewer;
@@ -1034,6 +1035,8 @@ struct App {
     born: Instant,
     /// Room writes in flight and their UI state (reply, edit, popups, confirms): src/actions.rs.
     acts: actions::Acts,
+    /// Your reactions drawn before the room has them, every room's (web optimisticReactions.ts): unconfirmed.rs.
+    reacts: unconfirmed::Reactions,
     /// The composer's files, suggestions, emoji picker and per-thread drafts (composer.rs).
     comp: composer::Composer,
     /// Who types in the open room (the line over the composer) and your own typing: typing.rs.
@@ -1362,6 +1365,7 @@ impl App {
             frame_times: vec![],
             born: Instant::now(),
             acts: actions::Acts::default(),
+            reacts: Default::default(),
             comp: composer::Composer::load(cc.storage),
             typers: Default::default(),
             typing: Default::default(),
@@ -2291,6 +2295,8 @@ impl App {
                         self.error = Some(i18n::tr(text).into());
                     }
                 }
+                // a reaction's answer, by its chip: refused rolls back (and shakes), ok / lost wait for the room's copy
+                Ev::Epic { room, method, id, failed, .. } if method == "react" => self.react_answered(&room, &id, failed),
                 Ev::Epic { room, method, id, failed, revision } => {
                     // a Pra você row's "Não tenho interesse" (web inbox.ts `dismiss`): confirmed, or the row back
                     if method == thread_actions::DISMISS {
@@ -6142,7 +6148,7 @@ impl App {
                         self.show_doc = true;
                     }
                     if let (Some(id), Some(room)) = (unpin, self.room_id.clone()) {
-                        self.person_write("unpin", id.clone(), move |pe| pe.command(&room, json!({"t": "pin.del", "id": id})).map(|_| serde_json::Value::Null));
+                        self.person_write("unpin", id.clone(), move |pe| pe.command(&room, json!({"t": "pin.del", "id": id})).map(|_| serde_json::Value::Null).map_err(unconfirmed::pin_error));
                     }
                 }
                 // a call on in this room that you are not in: its row over the threads (CallSidebarRow)
@@ -8837,6 +8843,9 @@ impl App {
     /// a thread card (mt-1.5). Faces alone take the same line, right-aligned: they never sit on the next message.
     #[allow(clippy::too_many_arguments)]
     fn reaction_row(&mut self, ui: &mut egui::Ui, m: &Message, foot: Foot, origin: bool, under: Under, body_w: f32, p: &Palette) {
+        // your reactions on their way, drawn over the room's copy (unconfirmed.rs, web optimisticReactions.ts `apply`)
+        let over = self.reactions_over(m);
+        let m = over.as_ref().unwrap_or(m);
         let reacted = m.reactions.as_ref().is_some_and(|rx| rx.values().any(|w| w.as_array().is_some_and(|a| !a.is_empty())));
         let foot = if origin || self.editing(m.id) { Foot::None } else { foot };
         let body = ui.max_rect();

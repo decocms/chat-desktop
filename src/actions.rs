@@ -180,6 +180,11 @@ pub(crate) enum Confirm {
     ClosePoll(String),
 }
 
+/// Whether `me` is on `m`'s `emoji` in the room's copy.
+fn has_reaction(m: &Message, emoji: &str, me: &str) -> bool {
+    m.reactions.as_ref().and_then(|r| r.get(emoji)).and_then(Value::as_array).is_some_and(|who| who.iter().any(|w| w == me))
+}
+
 /// A message's link, as the web's MessageActions copies it: `<origin>/b/<room>[?t=<thread>]#m<id>`.
 pub fn message_link(origin: &str, room: &str, thread: Option<&str>, id: i64) -> String {
     let t = thread.filter(|t| !t.is_empty() && *t != "main").map(|t| format!("?t={}", crate::person::url_encode(t))).unwrap_or_default();
@@ -410,6 +415,65 @@ impl App {
         self.tx.send(cmd).is_ok()
     }
 
+    /// A click on your `emoji` of message `m` (web optimisticReactions.ts `toggle`): the chip changes at once; one toggle
+    /// per chip goes at a time, and a click while it goes is folded into it (the last click wins).
+    pub(crate) fn react(&mut self, m: &Message, emoji: &str) {
+        let me = self.me_email();
+        let Some(room) = self.room_id.clone().filter(|_| m.id > 0 && !me.is_empty()) else {
+            self.act("react", json!({"id": m.id, "emoji": emoji}), None);
+            return;
+        };
+        let key = (room, m.id, emoji.to_string());
+        let has = self.reacts.drawn(&key, has_reaction(m, emoji, &me), Instant::now());
+        if self.reacts.toggle(key.clone(), has) && !self.act("react", json!({"id": m.id, "emoji": emoji}), None) {
+            // it never left: refused at once
+            self.reacts.answered(&key, crate::unconfirmed::Outcome::Refused, Instant::now());
+        }
+    }
+
+    /// A `react`'s answer (live.rs `epic_answer`: "<message id> <emoji>"). The room said ok, or it was lost: the chip
+    /// stays until the room's copy agrees (unconfirmed::CONFIRM at most); refused: back at once, shaking. Ok while you
+    /// changed your mind: one more toggle.
+    pub(crate) fn react_answered(&mut self, room: &str, chip: &str, failed: Option<Failure>) {
+        let Some((id, emoji)) = chip.split_once(' ').and_then(|(id, e)| Some((id.parse::<i64>().ok()?, e.to_string()))) else { return };
+        let outcome = match failed {
+            None => crate::unconfirmed::Outcome::Ok,
+            Some(Failure::Lost) => crate::unconfirmed::Outcome::Lost,
+            Some(_) => crate::unconfirmed::Outcome::Refused,
+        };
+        let key = (room.to_string(), id, emoji.clone());
+        if self.reacts.answered(&key, outcome, Instant::now()) {
+            let _ = self.tx.send(Cmd::RoomCmd { room: room.to_string(), cmd: json!({"t": "react", "id": id, "emoji": emoji}) });
+        }
+    }
+
+    /// `m` with your reactions on their way drawn over the room's copy (web optimisticReactions.ts `apply`); None when
+    /// there are none.
+    pub(crate) fn reactions_over(&mut self, m: &Message) -> Option<Message> {
+        let room = self.room_id.clone()?;
+        let chips = self.reacts.over(&room, m.id);
+        if chips.is_empty() {
+            return None;
+        }
+        let me = self.me_email();
+        let mut out = m.clone();
+        let rx = out.reactions.get_or_insert_with(Default::default);
+        for e in chips {
+            let has = has_reaction(m, &e, &me);
+            if self.reacts.drawn(&(room.clone(), m.id, e.clone()), has, Instant::now()) == has {
+                continue;
+            }
+            let mut who: Vec<Value> = rx.get(&e).and_then(Value::as_array).cloned().unwrap_or_default();
+            if has {
+                who.retain(|w| w != me.as_str());
+            } else {
+                who.push(json!(me));
+            }
+            rx.insert(e, Value::Array(who));
+        }
+        Some(out)
+    }
+
     /// A reaction of yours leaves: adding one answers its row at once; taking yours off leaves it to the room's copy.
     fn note_reacting(&mut self, room: &str, params: &Value) {
         let (Some(id), Some(emoji)) = (params["id"].as_i64(), params["emoji"].as_str()) else { return };
@@ -599,7 +663,7 @@ impl App {
             covered = covered.union(pr);
             if let Some(e) = picked {
                 self.acts.picker = None;
-                self.act("react", json!({"id": m.id, "emoji": e}), None);
+                self.react(m, &e);
             } else if dismissed {
                 self.acts.picker = None;
             } else {
@@ -680,7 +744,7 @@ impl App {
         match act.map(|i| &items[i].0) {
             Some(Bar::React(e)) => {
                 let e = e.clone();
-                self.act("react", json!({"id": m.id, "emoji": e}), None);
+                self.react(m, &e);
             }
             Some(Bar::Picker) => {
                 self.acts.picker = if self.acts.picker.is_some() { None } else { Some((m.id, Rect::NOTHING)) };
@@ -764,6 +828,18 @@ impl App {
         let me = self.me_email();
         let chips = crate::reaction_chips::chips(m.reactions.as_ref());
         let open = self.acts.chip_picker.as_ref().is_some_and(|x| x.0 == m.id);
+        // a chip whose toggle the room refused shakes (web MessageReactions.svelte `animate-reaction-shake`)
+        let room = self.room_id.clone().unwrap_or_default();
+        let now = Instant::now();
+        let shakes: Vec<(String, f32)> = if motion::reduce_motion() {
+            vec![]
+        } else {
+            chips.iter().filter_map(|(e, _)| Some((e.clone(), self.reacts.shaking(&(room.clone(), m.id, e.clone()), now)?.elapsed().as_secs_f32()))).collect()
+        };
+        crate::reaction_chips::shake(ui.ctx(), m.id, &shakes);
+        if self.reacts.busy() {
+            ui.ctx().request_repaint_after(Duration::from_millis(if shakes.is_empty() { 500 } else { 16 }));
+        }
         let out = crate::reaction_chips::show(ui, m.id, &chips, &me, can_react.then_some(Add { shown: hovered, open }), motion::reduce_motion(), |(e, who)| {
             let names: Vec<String> = who.iter().map(|w| self.name_of(w)).collect();
             let people = match names.len() {
@@ -793,7 +869,7 @@ impl App {
             }
         }
         if let Some(e) = picked {
-            self.act("react", json!({"id": m.id, "emoji": e}), None);
+            self.react(m, &e);
         }
     }
 
