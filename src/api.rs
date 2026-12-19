@@ -416,12 +416,14 @@ pub fn sent_via_label(v: &str) -> Option<&'static str> {
         "ios" => "Decochat for iOS",
         "android" => "Decochat for Android",
         "android-auto" => "Decochat for Android Auto",
+        "carplay" => "Decochat for CarPlay",
         "mac" => "Decochat for Mac",
         "windows" => "Decochat for Windows",
         "linux" => "Decochat for Linux",
         "cli" => "Decochat CLI",
         "mcp" => "Decochat MCP",
         "studio" => "Decochat Studio",
+        "pager" => "Decochat Pager",
         _ => return None,
     })
 }
