@@ -1026,6 +1026,9 @@ struct App {
     toolbar: Option<(i64, egui::Rect)>,
     /// The sidebar inbox's chip: "you" (Pra você), "all" (Todas) or "done".
     filter: &'static str,
+    /// The room sidebar's thread rows as last drawn: (room, ids in order). Marking the open thread done here opens the
+    /// next one of this list (`thread_after_done`).
+    thread_rows: (String, Vec<String>),
     /// The chip you last picked and the room whose landing chip is decided (ChipLanding).
     chip_landing: ChipLanding,
     /// The open room's Pra você from the server (room_for_you.rs, web RoomScene `scopedForYou`).
@@ -1360,6 +1363,7 @@ impl App {
             new_task: String::new(),
             toolbar: None,
             filter: "you",
+            thread_rows: Default::default(),
             chip_landing: ChipLanding::default(),
             room_for_you: room_for_you::Scope::default(),
             frame_times: vec![],
@@ -2701,6 +2705,20 @@ impl App {
         self.say(i18n::tr(action.notice()));
     }
 
+    /// The open thread was marked done here (its status pill, ⌘⇧E, its row's ✓ or menu; never a sync, which does
+    /// not come through `task_write`): the next open thread of the room's list opens in its place, or the one above
+    /// when it was the last (web decocms/chat#1457, as the Inbox's #1173); none left, the room's main conversation.
+    /// Not when the list is not on screen (sidebar closed, the Inbox beside it): nothing to go next in.
+    pub(crate) fn open_after_done(&mut self, epic: &str) {
+        let Some(room) = self.room.as_ref() else { return };
+        if !self.sidebar_open || self.smart.beside.as_deref() == Some(room.room_id.as_str()) || self.thread_rows.0 != room.room_id {
+            return;
+        }
+        let open = |id: &str| room.epics.iter().any(|e| e.id == id && !e.archived && !matches!(e.status.as_str(), "done" | "dismissed"));
+        let Some(next) = thread_after_done(&self.thread_rows.1, epic, open) else { return };
+        self.go(next.map_or(View::Main, View::Epic));
+    }
+
     /// Applies a tasks-block action: at once on screen, then on the server (src/actions.rs).
     fn task_act(&mut self, act: TaskAct) {
         let View::Epic(epic) = self.view.clone() else { return };
@@ -3967,6 +3985,29 @@ fn inbox_item_at(ui: &mut egui::Ui, it: &Item, place: &str, face: impl FnOnce(&e
         ui.painter().galley(pos2(px, cy - g.size().y / 2.0), g, p.muted_fg);
     }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// The thread that opens when `id` is marked done (web inbox.ts `threadAfterDone`): the next open row of `rows` (the
+/// list as drawn), else the nearest open one above. None: `id` is not in the list; Some(None): no open thread left.
+fn thread_after_done(rows: &[String], id: &str, open: impl Fn(&str) -> bool) -> Option<Option<String>> {
+    let at = rows.iter().position(|r| r == id)?;
+    let open = |r: &&String| r.as_str() != id && open(r);
+    Some(rows[at + 1..].iter().find(open).or_else(|| rows[..at].iter().rev().find(open)).cloned())
+}
+
+#[cfg(test)]
+mod thread_after_done_tests {
+    use super::thread_after_done;
+
+    #[test]
+    fn next_below_else_above_else_main() {
+        let rows: Vec<String> = ["a", "b", "c", "d"].map(String::from).to_vec();
+        let open = |done: &'static [&'static str]| move |id: &str| !done.contains(&id);
+        assert_eq!(thread_after_done(&rows, "b", open(&["b", "c"])), Some(Some("d".into()))); // a done row is skipped
+        assert_eq!(thread_after_done(&rows, "d", open(&["d", "c"])), Some(Some("b".into()))); // the last: the one above
+        assert_eq!(thread_after_done(&rows, "a", open(&["a", "b", "c", "d"])), Some(None)); // none left: main
+        assert_eq!(thread_after_done(&rows, "x", open(&[])), None); // not in the list: stay
+    }
 }
 
 /// What a click on a thread's row asks for.
@@ -6210,6 +6251,7 @@ impl App {
                     // a row whose place changed slides there (web InboxList's flipList); another room, chip or search does not
                     let (flip, origin, layer) = (egui::Id::new("sidebar_flip"), ui.min_rect().top(), ui.layer_id());
                     flip::Flip::begin(ui.ctx(), flip, &format!("{}\n{filter}\n{searching}\n{query}", room.room_id));
+                    self.thread_rows = (room.room_id.clone(), rows.iter().map(|e| e.id.clone()).collect());
                     for (n, e) in rows.into_iter().enumerate() {
                         let digit = (!searching && n < digits::ROWS).then_some(n);
                         let dy = flip::Flip::row(ui.ctx(), flip, &e.id, ui.cursor().top() - origin);

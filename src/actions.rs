@@ -1276,10 +1276,15 @@ impl App {
                 self.act("task.add", json!({"epic": epic, "title": title}), Some(("add_task", json!({"epic_id": epic, "title": title}))));
             }
             Status(status) => {
+                let mut was_done = true;
                 if let Some(e) = self.room.as_mut().and_then(|r| r.epics.iter_mut().find(|e| e.id == epic)) {
+                    was_done = e.archived || matches!(e.status.as_str(), "done" | "dismissed");
                     e.status = status.into();
                 }
                 self.act("epic.status", json!({"id": epic, "status": status}), Some(("update_thread", json!({"epic_id": epic, "status": status}))));
+                if status == "done" && !was_done && self.view == crate::View::Epic(epic.to_string()) {
+                    self.open_after_done(epic);
+                }
             }
             Rename(id, title) => {
                 self.act("task.rename", json!({"id": id, "title": title}), None);
