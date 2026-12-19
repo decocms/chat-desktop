@@ -166,6 +166,10 @@ pub struct RoomRef {
     pub unread: Option<String>,
     #[serde(default)]
     pub fresh: u32,
+    /// Live (/api/me `read_id`, human_reads, raised by what this run saw open): the newest message you read there. None:
+    /// not known. A room opens at the first message after it, under "N mensagens não lidas" (unread.rs).
+    #[serde(default)]
+    pub read_id: Option<i64>,
     /// Live (/api/me): the room icon's version (`/api/books/<id>/icon?v=<icon>`); None draws the marble.
     #[serde(default)]
     pub icon: Option<u64>,

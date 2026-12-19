@@ -1,0 +1,337 @@
+//! New messages as in WhatsApp (decocms/chat#1498, web/features/chat-viewport/controller.ts, JumpToLatest.svelte,
+//! UnreadDivider.svelte; decision `wa-new-messages`, Gimenes df22340d msgs 3639, 3648):
+//! - a room or a thread opens at its first unread message, under "N mensagens não lidas", near the top; everything
+//!   read (or a read point not known) opens at the newest message, as before. A notification opens the same way.
+//! - ↓ over the composer while you are away from the newest message, with the number of messages that came below
+//!   since you left it (not yours);
+//! - @ over it while a mention of you after the read point is unread: a tap goes to the next one (jump.rs, lit).
+//!
+//! The read point is the room's `read_id` in /api/me (human_reads) when the room opened, raised per thread by the
+//! newest message you saw there earlier in this run. main.rs `messages` draws the line and the buttons.
+
+use crate::i18n::{tr, trf};
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
+
+/// Where the "N mensagens não lidas" line lands when a thread opens at it, from the chat's top (controller.ts
+/// UNREAD_TOP).
+pub const UNREAD_TOP: f32 = 48.0;
+/// How far from the newest message the reader is "far", in chat heights: the ↓ shows with no new message
+/// (controller.ts FAR_SCREENS).
+pub const FAR_SCREENS: f32 = 1.0;
+/// Within this of the newest message counts as at the bottom: the ↓ goes and its count starts again (controller.ts).
+pub const AT_BOTTOM: f32 = 80.0;
+/// How long the list keeps the line where it landed while it settles (jump.rs JUMP_SETTLE, the web's JUMP_SETTLE_MS).
+pub const SETTLE: Duration = crate::jump::JUMP_SETTLE;
+/// A mention counts as seen once its row's top is on screen, this far above the chat's foot (controller.ts
+/// passMentions `client - 40`).
+pub const SEEN_SLACK: f32 = 40.0;
+
+/// One message of the thread on screen, as these rules read it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mark {
+    pub id: i64,
+    /// Yours: you wrote it, not your agent (controller.ts `mine`).
+    pub mine: bool,
+    /// It mentions you (rows.rs mentions_me, the web's mentionsReader).
+    pub mention: bool,
+}
+
+/// The line: over message `id`, `count` messages from there on are not yours (controller.ts ChatUnread).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Line {
+    pub id: i64,
+    pub count: usize,
+}
+
+/// The read point: the room's when it opened, raised by what you saw of this thread in this run. None: not known.
+pub fn read_point(room: Option<i64>, seen: Option<i64>) -> Option<i64> {
+    room.map(|r| r.max(seen.unwrap_or(0)))
+}
+
+/// The first message after `point` that is not yours (controller.ts firstUnread).
+pub fn first_unread(marks: &[Mark], point: Option<i64>) -> Option<i64> {
+    let point = point?;
+    marks.iter().find(|m| m.id > point && !m.mine).map(|m| m.id)
+}
+
+/// The line over `divider`: how many messages from there on are not yours (controller.ts unreadLine).
+pub fn line(marks: &[Mark], divider: Option<i64>) -> Option<Line> {
+    let id = divider?;
+    let at = marks.iter().position(|m| m.id == id)?;
+    Some(Line { id, count: marks[at..].iter().filter(|m| !m.mine).count() })
+}
+
+/// The ↓'s count: messages after `left_at` (the newest when you left the bottom) that are not yours.
+pub fn count_below(marks: &[Mark], left_at: Option<i64>) -> usize {
+    left_at.map_or(0, |at| marks.iter().filter(|m| m.id > at && !m.mine).count())
+}
+
+/// Whether the ↓ shows: away from the newest message, and new messages came or you are far above it.
+pub fn show_below(away: bool, count: usize, far: bool) -> bool {
+    away && (count > 0 || far)
+}
+
+/// Your unread mentions after `from`, oldest first, less those seen or jumped to.
+pub fn mentions(marks: &[Mark], from: Option<i64>, passed: &HashSet<i64>) -> Vec<i64> {
+    let Some(from) = from else { return vec![] };
+    marks.iter().filter(|m| m.mention && m.id > from && !passed.contains(&m.id)).map(|m| m.id).collect()
+}
+
+/// The badge: "99+" past 99 (JumpToLatest.svelte).
+pub fn badge(n: usize) -> String {
+    if n > 99 { "99+".into() } else { n.to_string() }
+}
+
+/// The ↓'s label (its tooltip and accessible name).
+pub fn below_label(n: usize) -> String {
+    match n {
+        0 => tr("Ir para a mensagem mais recente").into(),
+        1 => tr("1 mensagem nova. Ir para a mais recente").into(),
+        n => trf("{n} mensagens novas. Ir para a mais recente", &[("n", &n.to_string())]),
+    }
+}
+
+/// The @'s label.
+pub fn mention_label(n: usize) -> String {
+    if n == 1 { tr("1 menção a você. Ir para ela").into() } else { trf("{n} menções a você. Ir para a próxima", &[("n", &n.to_string())]) }
+}
+
+/// The line's words (UnreadDivider.svelte).
+pub fn line_label(n: usize) -> String {
+    if n == 1 { tr("1 mensagem não lida").into() } else { trf("{n} mensagens não lidas", &[("n", &n.to_string())]) }
+}
+
+/// The list's new-message state, per conversation view (the open room's, the home item's: main.rs RoomCtx).
+#[derive(Default)]
+pub struct State {
+    /// The room's read point from /api/me when it opened (room id, read_id), read before this open marks it read.
+    pub room_read: Option<(String, Option<i64>)>,
+    /// Per (room, thread), the newest message on screen when you left it in this run.
+    seen: HashMap<(String, String), i64>,
+    /// The thread on screen and its newest message.
+    key: Option<(String, String)>,
+    newest: i64,
+    /// The first unread message when the thread opened: the line goes over it while the thread stays open.
+    pub divider: Option<i64>,
+    /// The thread opened and its live copy has not come yet: the line may still be found.
+    opening: bool,
+    /// The thread opens at its line and the line has not been put on screen yet.
+    pub to_divider: bool,
+    /// The line was put on screen then: the list keeps it there while it settles.
+    pub landed: Option<Instant>,
+    /// The newest message when you left the bottom: the ↓ counts the ones after it.
+    pub left_at: Option<i64>,
+    /// More than FAR_SCREENS chat heights above the newest message.
+    pub far: bool,
+    /// The @: mentions after this point, less `passed`.
+    from: Option<i64>,
+    pub passed: HashSet<i64>,
+}
+
+impl State {
+    /// The room opens: its read point now, before the open reads it.
+    pub fn open_room(&mut self, room: &str, read: Option<i64>) {
+        self.room_read = Some((room.to_string(), read));
+    }
+
+    /// Once a frame, before the list draws: a thread that just opened starts over (and what you saw of the one you
+    /// left is kept); while it is opening, its line is looked for. `live`: the room's live copy is here (the last
+    /// chance to find the line); `jumping`: a jump owns the list (it doesn't land on the line).
+    pub fn frame(&mut self, room: &str, thread: &str, marks: &[Mark], live: bool, jumping: bool) {
+        let key = (room.to_string(), thread.to_string());
+        if self.key.as_ref() != Some(&key) {
+            if let Some(old) = self.key.take() {
+                let s = self.seen.entry(old).or_default();
+                *s = (*s).max(self.newest);
+            }
+            self.key = Some(key.clone());
+            self.newest = 0;
+            self.divider = None;
+            self.opening = true;
+            self.to_divider = false;
+            self.landed = None;
+            self.left_at = None;
+            self.far = false;
+            self.from = None;
+            self.passed.clear();
+        }
+        self.newest = marks.iter().map(|m| m.id).max().unwrap_or(self.newest);
+        // not once a jump or your scroll took you away from the newest message (controller.ts `pinned`)
+        if self.opening && self.divider.is_none() && !marks.is_empty() && !jumping && self.left_at.is_none() {
+            let read = self.room_read.as_ref().filter(|(r, _)| r == room).and_then(|(_, read)| *read);
+            let point = read_point(read, self.seen.get(&key).copied());
+            self.divider = first_unread(marks, point);
+            self.to_divider = self.divider.is_some();
+            self.from = Some(point.unwrap_or(self.newest));
+        }
+        if live || self.divider.is_some() {
+            self.opening = false;
+        }
+        if jumping {
+            self.to_divider = false;
+        }
+    }
+
+    /// Where the list is after this frame: `gap` px above its newest line, `view` px tall, `by_you`: your scroll. Only
+    /// your scroll (or `unpin`: a jump, the line landing) leaves the bottom; anything that reaches it comes back.
+    pub fn scrolled(&mut self, gap: f32, view: f32, by_you: bool) {
+        if by_you {
+            // your own scroll: the list doesn't land on the line any more
+            self.to_divider = false;
+            self.landed = None;
+        }
+        if gap <= AT_BOTTOM {
+            self.left_at = None;
+            self.far = false;
+            return;
+        }
+        if by_you {
+            self.unpin();
+        }
+        self.far = self.left_at.is_some() && gap > view * FAR_SCREENS;
+    }
+
+    /// Away from the newest message: the ↓ counts what comes after the newest now.
+    pub fn unpin(&mut self) {
+        if self.left_at.is_none() {
+            self.left_at = Some(self.newest);
+        }
+    }
+
+    /// The ↓ shows (and its count).
+    pub fn below(&self, marks: &[Mark]) -> (bool, usize) {
+        let n = count_below(marks, self.left_at);
+        (show_below(self.left_at.is_some(), n, self.far), n)
+    }
+
+    /// The line is settling where it landed.
+    pub fn settling(&self, now: Instant) -> bool {
+        self.landed.is_some_and(|t| now.saturating_duration_since(t) < SETTLE)
+    }
+
+    /// ↓, or a message of yours sent: to the newest, and the list follows again.
+    pub fn latest(&mut self) {
+        self.to_divider = false;
+        self.landed = None;
+        self.left_at = None;
+        self.far = false;
+    }
+
+    /// The @'s unread mentions, oldest first.
+    pub fn mentions(&self, marks: &[Mark]) -> Vec<i64> {
+        mentions(marks, self.from, &self.passed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn m(id: i64, mine: bool) -> Mark {
+        Mark { id, mine, mention: false }
+    }
+
+    #[test]
+    fn read_point_is_the_rooms_raised_by_what_you_saw() {
+        assert_eq!(read_point(None, Some(9)), None);
+        assert_eq!(read_point(Some(5), None), Some(5));
+        assert_eq!(read_point(Some(5), Some(9)), Some(9));
+        assert_eq!(read_point(Some(12), Some(9)), Some(12));
+    }
+
+    #[test]
+    fn the_line_goes_over_the_first_unread_that_is_not_yours() {
+        let marks = [m(1, false), m(2, false), m(3, true), m(4, false), m(5, true), m(6, false)];
+        assert_eq!(first_unread(&marks, Some(2)), Some(4));
+        assert_eq!(line(&marks, Some(4)), Some(Line { id: 4, count: 2 }));
+        assert_eq!(first_unread(&marks, Some(6)), None, "everything read: opens at the newest");
+        assert_eq!(first_unread(&marks, None), None, "no read point: opens at the newest");
+        assert_eq!(line(&marks, None), None);
+        assert_eq!(line(&marks, Some(99)), None);
+    }
+
+    #[test]
+    fn below_counts_what_came_since_you_left_less_yours() {
+        let marks = [m(1, false), m(2, false), m(3, true), m(4, false)];
+        assert_eq!(count_below(&marks, Some(1)), 2);
+        assert_eq!(count_below(&marks, None), 0);
+        assert!(!show_below(false, 3, true), "at the bottom: never");
+        assert!(show_below(true, 1, false));
+        assert!(show_below(true, 0, true));
+        assert!(!show_below(true, 0, false));
+        assert_eq!(badge(7), "7");
+        assert_eq!(badge(100), "99+");
+    }
+
+    #[test]
+    fn mentions_after_the_read_point_less_the_passed() {
+        let mut marks = vec![m(1, false), m(2, false), m(3, false), m(4, false)];
+        marks[0].mention = true;
+        marks[2].mention = true;
+        marks[3].mention = true;
+        let mut passed = HashSet::new();
+        assert_eq!(mentions(&marks, Some(1), &passed), vec![3, 4]);
+        passed.insert(3);
+        assert_eq!(mentions(&marks, Some(1), &passed), vec![4]);
+        assert!(mentions(&marks, None, &passed).is_empty());
+    }
+
+    #[test]
+    fn a_thread_opens_at_its_line_and_keeps_it() {
+        let mut s = State::default();
+        s.open_room("r", Some(2));
+        let marks = [m(1, false), m(2, false), m(3, false), m(4, false)];
+        s.frame("r", "main", &marks, true, false);
+        assert_eq!((s.divider, s.to_divider), (Some(3), true));
+        // new lines don't move it
+        let more = [m(1, false), m(2, false), m(3, false), m(4, false), m(5, false)];
+        s.frame("r", "main", &more, true, false);
+        assert_eq!(s.divider, Some(3));
+        // a thread you leave and open again starts after what you saw there
+        s.frame("r", "t1", &[m(10, false)], true, false);
+        s.frame("r", "main", &more, true, false);
+        assert_eq!(s.divider, None, "seen up to 5 in this run");
+    }
+
+    #[test]
+    fn a_cached_copy_without_the_unread_waits_for_the_live_one() {
+        let mut s = State::default();
+        s.open_room("r", Some(4));
+        s.frame("r", "main", &[m(3, false), m(4, false)], false, false);
+        assert_eq!(s.divider, None);
+        s.frame("r", "main", &[m(3, false), m(4, false), m(5, false)], true, false);
+        assert_eq!(s.divider, Some(5));
+    }
+
+    #[test]
+    fn no_read_point_or_a_jump_opens_without_a_line() {
+        let marks = [m(1, false), m(2, false)];
+        let mut s = State::default();
+        s.frame("r", "main", &marks, true, false);
+        assert_eq!(s.divider, None);
+        let mut j = State::default();
+        j.open_room("r", Some(1));
+        j.frame("r", "main", &marks, true, true);
+        assert!(!j.to_divider);
+        // a jump took the list away while the live copy was on its way: no line lands later
+        let mut k = State::default();
+        k.open_room("r", Some(2));
+        k.frame("r", "main", &marks, false, false);
+        k.unpin();
+        k.frame("r", "main", &[m(1, false), m(2, false), m(3, false)], true, false);
+        assert_eq!(k.divider, None);
+    }
+
+    #[test]
+    fn leaving_the_bottom_keeps_the_newest_then_and_coming_back_resets() {
+        let mut s = State::default();
+        s.frame("r", "main", &[m(1, false), m(2, false)], true, false);
+        s.scrolled(200.0, 600.0, true);
+        assert_eq!((s.left_at, s.far), (Some(2), false));
+        s.scrolled(700.0, 600.0, true);
+        assert!(s.far);
+        s.scrolled(40.0, 600.0, false);
+        assert_eq!((s.left_at, s.far), (None, false));
+    }
+}

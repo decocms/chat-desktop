@@ -364,12 +364,20 @@ In this repo:
   unless U+FE0F follows, as in a browser. Layout stays the font's: the glyphs underneath are the full Noto Emoji
   (`assets/NotoEmoji.ttf`, OFL, after Inter and Menlo), also the fallback for an emoji Twemoji lacks.
 - `src/jump.rs`: going to a message as the web's chat viewport (chat-viewport/controller.ts): a `#m<id>` link, a link
-  to this app (`<origin>/b/<room>?t=…#m<id>`, appLinks.ts), a reply's quote, "ver na sala principal" and a banner put the
-  message in the middle and highlight it 1.8 s (`bg-accent`); not loaded, its thread's older pages are read for it (15 at
+  to this app (`<origin>/b/<room>?t=…#m<id>`, appLinks.ts), a reply's quote, "ver na sala principal" and the @ over the
+  composer put the message in the middle and highlight it 1.8 s (`bg-accent`); not loaded, its thread's older pages are read for it (15 at
   most, "Buscando a mensagem…", then "Não achei essa mensagem nesta sala."). The "Carregando…" line over a thread with
   older messages loads the page before (once you scrolled up, within 150 px, or a click) and the list keeps your place
   (`Anchor`). "Criar thread" on a main-room message offers "Thread criada · Desfazer" for 5 s (`epic.del`, then back to
   the message). Probes: `quote_jump`, `message_link_jump` (DECO_PROBE_MSG), `older_keeps_place`, `write_thread_undo`.
+- `src/unread.rs`: new messages as in WhatsApp (decocms/chat#1498, chat-viewport/controller.ts, JumpToLatest.svelte,
+  UnreadDivider.svelte; decision `wa-new-messages`). A room or thread opens at its first unread message under "N
+  mensagens não lidas", 48 px from the top (read point: /api/me `read_id` when the room opened, `RoomRef::read_id`,
+  raised by what you saw of the thread in this run); all read or not known: at the newest, as before. A banner or an
+  Inbox row opens the same way, never at its message (Gimenes df22340d msg 3648). ↓ over the composer while you are away
+  (your scroll, a jump, the line) and new lines came (not yours; "99+") or you are a chat height above the newest; @
+  over it while a mention of you after the read point is not seen: a tap jumps to the next (jump.rs). Not ported: what
+  came while the window was in the background gets no new line (the web's `visibility`).
 - `src/palette.rs`: ⌘K and the rail's 🔍, the web's SearchPalette: Salas and Mensagens diretas from /api/me at once (the
   query inside a title or folder, lower case, accents off, punctuation as spaces, every word in any order or the query
   without separators, so "deco chat", "decochat" and "desktop deco" find "deco.chat desktop"; 12 at most, the same name

@@ -931,6 +931,7 @@ fn room_ref(b: &Value, seen: &HashMap<String, i64>, needs: &HashMap<String, u32>
         opened_at: b["opened_at"].as_f64().map(|t| t as i64),
         unread: unread.map(Into::into),
         fresh: if unread == Some("human") { (human.max(agent) - read).max(1) as u32 } else { 0 },
+        read_id: b["read_id"].as_f64().map(|r| r as i64).or(seen.get(&id).copied()).map(|r| r.max(seen.get(&id).copied().unwrap_or(0))),
         new_messages: if unread.is_some() { (human.max(agent) - read).max(1) as u64 } else { 0 },
         icon: b["icon"].as_f64().filter(|v| *v > 0.0).map(|v| v as u64),
         waits: needs.get(&id).copied().unwrap_or(0),
