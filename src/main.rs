@@ -2518,6 +2518,7 @@ impl App {
         let item = outbox::Item::new(&thread, &text, files, reply);
         let cmd = item.command();
         self.outbox.push(&room, item);
+        self.sent_to(&room, &thread); // Pra você's row to the top at once (smart_inbox.rs, web personal.ts `sent`)
         self.draft.clear();
         self.comp.quotes.clear();
         self.comp.files.retain(|f| matches!(f.state, composer::Up::Failed(_))); // a failed upload stays to retry or remove
@@ -2741,6 +2742,10 @@ impl App {
 
     pub(crate) fn outbox_retry(&mut self, client: &str) {
         if let Some((room, cmd)) = self.outbox.retry(client) {
+            // a retry moves the row up again (web drafts.ts `retry` → `sent`)
+            if let Some(thread) = cmd["thread"].as_str() {
+                self.sent_to(&room, thread);
+            }
             self.post(room, cmd);
         }
     }
