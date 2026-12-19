@@ -1260,7 +1260,12 @@ impl App {
         let warm: Vec<String> = kept().and_then(|s| eframe::get_value::<Vec<String>>(s, switcher::MRU_KEY)).unwrap_or_default();
         let warm: Vec<String> = warm.into_iter().filter(|r| Some(r) != room_id.as_ref()).take(live::PEEKS).collect();
         if !warm.is_empty() {
+            // their copies from disk after them: each one's first read resumes too (only what changed comes)
+            let saved: Vec<_> = warm.iter().filter_map(|id| Some(Cmd::Saved(id.clone(), rooms_cache.state(id)?))).collect();
             tx.send(Cmd::Warm(warm)).ok();
+            for c in saved {
+                tx.send(c).ok();
+            }
         }
         let view = std::env::var("DECO_EPIC").map(View::Epic).unwrap_or(View::Main);
         let mut app = Self {

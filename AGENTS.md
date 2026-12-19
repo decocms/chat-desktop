@@ -733,7 +733,7 @@ In this repo:
   resync, a warm room reopened) resumes (`resume: {since, at, eh, rev}`, only what changed, merged as the web's
   shared/replica/reduce.ts: live.rs `Wire::resumed`); so does one opened from disk (its file keeps the server's state
   with at/eh/rev, `Room::state` = live.rs `Wire::saved`, as shared/replica/storage.ts savedRoom; main.rs sends it as
-  `Cmd::Saved` before the room's `Cmd::Room`; a file from before reads whole). On disk: `~/Library/Caches/deco-chat-desktop/rooms/<email>/<room>.json`
+  `Cmd::Saved` before the room's `Cmd::Room`, and the launch's warm rooms' after their `Cmd::Warm`, `Rooms::state`; a file from before reads whole). On disk: `~/Library/Caches/deco-chat-desktop/rooms/<email>/<room>.json`
   (messages, threads, docs; newest 400 messages; newest 30 files per account, older ones deleted), written on eframe's
   save (every 30 s, quit). The rail and which room was open stay in eframe storage (`cache`, with your full name).
   Another account's email = another directory; scripted runs (`cache_on()` false) never read or write it unless
@@ -1297,7 +1297,7 @@ In this repo:
   the data flow off (`DATAFLOW_WSME=off`: `/api/rpc` answers 404): the open room is not read, says so after 3 tries and
   keeps retrying; `/realtime` still brings `me`, so the rail stays live. No `events.since` when the app comes back to
   the screen (the socket's `?since=` covers a drop), the seq is not kept across launches (each launch reads its rooms
-  whole), the room's first read resumes only from a copy in memory or its file (warm rooms at launch read whole), a room that is
+  whole), the room's first read resumes only from a copy in memory or its file (warm rooms at launch too), a room that is
   not open or warm is not updated in the disk cache (the web's background prefetch), a doc over 64 KB can't be saved
   (the content API's body limit; the web's plain-text path has the same), quitting sends no `here: false` (the room
   counts you online up to 75 s more, as a closed web tab), and after a `resync` older pages already loaded keep what
