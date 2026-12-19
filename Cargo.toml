@@ -71,7 +71,8 @@ objc2-core-text = { version = "0.3", default-features = false, features = ["std"
 wry = { version = "0.58", default-features = false }
 
 # Windows (src/win.rs): the open dialog, the Ctrl+V watch, the one-app event and the chime (MessageBeep); already in
-# the tree (winit's). Globalization: the display languages (i18n.rs `system_languages`).
+# the tree (winit's). Globalization: the display languages (i18n.rs `system_languages`). Gdi + Com: the taskbar's number
+# (win.rs `taskbar_badge`, ITaskbarList3::SetOverlayIcon).
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
@@ -85,7 +86,7 @@ FileDescription = "deco.chat"
 ProductName = "deco.chat"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Security", "Win32_System_Diagnostics_Debug", "Win32_System_Threading", "Win32_UI_Controls_Dialogs", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_Security", "Win32_System_Com", "Win32_System_Diagnostics_Debug", "Win32_System_Threading", "Win32_UI_Controls_Dialogs", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 
 # Linux: X11 and Wayland windows (eframe's own defaults, off above with its other defaults); the tray over D-Bus
 # StatusNotifierItem (ksni: its own thread, no gtk loop, no libappindicator).

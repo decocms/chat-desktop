@@ -1380,8 +1380,10 @@ In this repo:
 - Windows and Linux (what works: rooms, live, posting, cards, native apps, the tray with its core, close-to-tray,
   `--menu-bar`; verified by CI builds/tests, packaging, and on Linux one Xvfb frame; the GUI was never run by hand there):
   - Without a menu bar icon (the tray refused it) closing the window quits and `--menu-bar` shows the window.
-  - No-ops: notifications (no banners or taskbar badge: notify.rs decides, nothing draws; the chime plays, in a banner's
-    place too), the window's titlebar
+  - No-ops: notifications (no banners: notify.rs decides, nothing draws; the chime plays, in a banner's place too;
+    the number is in the window's title, and on Windows also on the taskbar button: win.rs `taskbar_badge`,
+    ITaskbarList3::SetOverlayIcon with notify.rs `overlay_pixels`, a red circle with the white number, the web's
+    Badging API there; Linux has no icon number), the window's titlebar
     is the system's (no full-size content view). Agent marks/arrows come from the system's symbols font
     (`install_fonts`: Segoe UI Symbol, DejaVu Sans). The tray icon is the app icon, grey when signed out (the macOS
     template PNGs are black and nothing tints them).

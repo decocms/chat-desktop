@@ -4452,6 +4452,8 @@ impl eframe::App for App {
         }
         ds::elevation::track_keyboard_focus(ui.ctx()); // :focus-visible, read by every DS button this pass
         md::clear_on_click(ui.ctx()); // a click clears the text selected in messages, as on any desktop app
+        #[cfg(windows)]
+        win::remember_window(frame); // the taskbar's number goes on this window (notify.rs → win.rs `taskbar_badge`)
         self.frame(ui, frame);
         ds::motion::paint_exits(ui.ctx()); // menus, popovers and dialogs closed this pass leave in their own time
         self.sweep_doc_apps(ui.ctx().cumulative_frame_nr());
