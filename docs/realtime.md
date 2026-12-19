@@ -49,7 +49,7 @@ from the desktop (as on the web's plain-text path). 600 calls a minute per perso
 | method | when | params |
 |---|---|---|
 | `room.get` | a room opened (a warm one too: its copy draws meanwhile), a `state` notice with no live event, a resync, a reconnect, a failed read (backoff 1 s doubling to 30 s) | `room, thread` (the thread on screen; no `resume`: the whole state) |
-| `room.here` | every 30 s per shown room while online (`here: true`, + `peek: true` for a warm room); `here: false` when the room is left (then it turns into a peek) or a warm room is dropped | `room, thread, here, peek?` |
+| `room.here` | every 30 s per shown room while online (`here: true`, + `peek: true` for a warm room); `here: false` when the room is left (then it turns into a peek) or a warm room is dropped; at once for every shown room when the window is seen again or stops being seen (focused and not minimized: `Live::visible`) | `room, thread, here, peek?, reads?, visible?` (only `false`, while the window is not seen) |
 | `room.command` | every command (`Live::send`, `thread.open`, `older`, `doc.get`; person.rs `command`: pins, posts and writes without the live thread, the room apps' bridge, `files.get`) | `room, command` |
 | `messages.getMany` | a `room` notice with ids for a shown room | `room, ids` |
 
@@ -61,6 +61,9 @@ call badge is `/api/me` `in_call`).
 its thread for you, and its first beat marks it read (`members.opened_at`, read cursor = newest id). A peek gets the
 live events and is not online, reads nothing, and never replaces a non-peek here (yours in a browser tab). Taking a
 warm room sends `here: false, peek: true` first, so the open that follows is an open (it marks the room read).
+With `visible: false` (the window unfocused or minimized; decocms/chat#1502, Gimenes df22340d msg 3748) you stay online
+but the room reads nothing for you (no read point, no thread read, the `u` wait comes); the beat with the window seen
+again counts as an open (the room is read then), and the unread line (unread.rs `visibility`) shows what came meanwhile.
 `room.get` on your DM the first time makes it (`openDm`).
 
 ## The room state
