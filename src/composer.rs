@@ -435,6 +435,9 @@ pub struct MentionAgent {
     pub kind: String,
     /// Its `a_` id: a pick inserts the link to it. A sandbox has none.
     pub agent_id: Option<String>,
+    /// The tag that names it, from the server's roster (`handle`, optional; web composer/types.ts ComposerAgent.handle):
+    /// the @ list shows and inserts it instead of building one (`agent_tag`).
+    pub handle: Option<String>,
 }
 
 /// The webhook bot's kind (shared/webhookBot.ts WEBHOOK_KIND): never offered nor tinted as a callable agent.
@@ -452,7 +455,7 @@ pub fn mention_agents(data: &Value, me: &str) -> Vec<MentionAgent> {
         .filter(|r| r["on"].as_bool() == Some(true))
         .map(|r| {
             let sandbox = r["source"] == "sandbox";
-            MentionAgent { name: s(&r["name"]), email: s(&r["email"]), sandbox, kind: s(&r["kind"]), agent_id: (r["source"] == "agent").then(|| s(&r["id"])).filter(|id| !id.is_empty()) }
+            MentionAgent { name: s(&r["name"]), email: s(&r["email"]), sandbox, kind: s(&r["kind"]), agent_id: (r["source"] == "agent").then(|| s(&r["id"])).filter(|id| !id.is_empty()), handle: None }
         })
         .collect();
     out.extend(data["roster"].as_array().into_iter().flatten().filter(|r| r["email"] != me && r["agent_id"].as_str().is_some_and(|id| !id.is_empty()) && r["kind"] != WEBHOOK_KIND).map(|r| MentionAgent {
@@ -461,6 +464,7 @@ pub fn mention_agents(data: &Value, me: &str) -> Vec<MentionAgent> {
         sandbox: false,
         kind: s(&r["kind"]),
         agent_id: Some(s(&r["agent_id"])),
+        handle: r["handle"].as_str().filter(|h| !h.is_empty()).map(String::from),
     }));
     out
 }
@@ -566,8 +570,9 @@ pub fn mention_picks(text: &str, caret: usize, who: &Mentionable) -> Option<(usi
         if a.name.trim().is_empty() || (!mine && a.agent_id.is_none()) {
             continue;
         }
-        let handle = agent_tag(&a.name, &a.email, who.handles);
-        if seen.contains(&handle) {
+        // the server's tag for it (web composer/model.ts `agent.handle ??`), else its full form
+        let handle = a.handle.clone().unwrap_or_else(|| agent_tag(&a.name, &a.email, who.handles));
+        if handle.is_empty() || seen.contains(&handle) {
             continue;
         }
         seen.push(handle.clone());
@@ -2892,6 +2897,26 @@ mod tests {
     use super::*;
     use crate::unconfirmed::{CONFIRM, Outcome, Phase};
     use serde_json::json;
+
+    #[test]
+    fn mention_list_shows_and_inserts_the_rosters_handle() {
+        let data = serde_json::json!({"roster": [
+            {"email": "bot-1@bots.deco.chat", "name": "HubSpot", "agent_id": "a_1", "kind": "channel", "handle": "hubspot-bot"},
+            {"email": "ana@x.com", "name": "claude", "agent_id": "a_2", "kind": "claude"},
+        ]});
+        let agents = mention_agents(&data, "me@x.com");
+        assert_eq!(agents[0].handle.as_deref(), Some("hubspot-bot"));
+        assert_eq!(agents[1].handle, None);
+        let (members, names, handles, uids) = (vec![], HashMap::new(), HashMap::new(), HashMap::new());
+        let who = Mentionable { members: &members, names: &names, me: "me@x.com", agents: &agents, handles: &handles, uids: &uids };
+        let (_, picks) = mention_picks("@hubspot-b", 10, &who).unwrap();
+        let bot = picks.iter().find(|p| p.email == "bot-1@bots.deco.chat").unwrap();
+        assert_eq!(bot.detail, "@hubspot-bot");
+        assert_eq!(bot.insert, format!("{} ", mention_link(true, "a_1", "hubspot-bot")));
+        // without a handle: the full form, as before
+        let (_, picks) = mention_picks("@ana-cl", 7, &who).unwrap();
+        assert!(picks.iter().any(|p| p.detail == "@ana-claude"));
+    }
 
     const ME: &str = "ana@x.com";
 
