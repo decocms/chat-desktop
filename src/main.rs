@@ -3387,12 +3387,32 @@ fn row_at(last_loaded: Option<i64>, last: Option<f64>, created: Option<f64>, sen
     [last_loaded, last.map(ms), created.map(ms), sending].into_iter().flatten().max().unwrap_or(0)
 }
 
-/// inboxOrder (#961, Pamela): open threads first, then the done ones; in each part the latest interaction first, like
-/// a messenger. The server keeps no time of completion, so a done thread goes by its last interaction too (mostly the
-/// message that closed it). Nothing pins a row (what waits on you shows in its badge). Stable: equal times keep the
-/// room's order.
+/// The room's list order (web room-sidebar/inbox.ts `inboxView` with lib/conversationOrder.ts, decocms/chat#1359): the
+/// unread threads first, then the latest interaction first in each part, like a messenger. In Todas the open and the
+/// done threads are mixed in that one order; the server keeps no time of completion, so a done thread goes by its last
+/// interaction (mostly the message that closed it). Nothing pins a row (what waits on you shows in its badge). Stable:
+/// equal times keep the room's order.
 fn inbox_order(a: &InboxLine, b: &InboxLine) -> std::cmp::Ordering {
-    a.done.cmp(&b.done).then(b.at.cmp(&a.at))
+    conversation_order((a.unread, a.at), (b.unread, b.at))
+}
+
+/// web lib/conversationOrder.ts: unread first, then newest activity within each group.
+fn conversation_order((a_unread, a_at): (bool, i64), (b_unread, b_at): (bool, i64)) -> std::cmp::Ordering {
+    b_unread.cmp(&a_unread).then(b_at.cmp(&a_at))
+}
+
+#[cfg(test)]
+mod inbox_order_tests {
+    use super::conversation_order;
+
+    #[test]
+    fn unread_first_then_newest_open_and_done_mixed() {
+        // (id, unread, at, done): done plays no part in the order
+        let mut rows = [("old-open", false, 10, false), ("new-done", false, 30, true), ("unread-old", true, 5, false), ("unread-new", true, 20, true), ("mid-open", false, 20, false)];
+        rows.sort_by(|a, b| conversation_order((a.1, a.2), (b.1, b.2)));
+        let ids: Vec<&str> = rows.iter().map(|r| r.0).collect();
+        assert_eq!(ids, ["unread-new", "unread-old", "new-done", "mid-open", "old-open"]);
+    }
 }
 
 impl App {
@@ -6077,8 +6097,8 @@ impl App {
                         inbox_passes(r, filter)
                     })
                     .collect();
-                // inboxOrder (#961): open threads first, then done; the latest interaction first in each; nothing pins
-                // a row (what waits on you shows in its badge). The search's hits go by time alone, as the web's
+                // inbox_order (web conversationOrder): unread first, then the latest interaction; open and done mixed;
+                // nothing pins a row (what waits on you shows in its badge). The search's hits go by time alone, as the web's
                 // threadHits.
                 if searching && !query.is_empty() {
                     rows.sort_by(|a, b| b.at.cmp(&a.at));
