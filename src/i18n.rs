@@ -1065,12 +1065,12 @@ const TABLE: &[(&str, &str)] = &[
     ("Webhooks abrem no navegador", "Webhooks open in the browser"),
     ("Não deu pra abrir o navegador.", "Couldn't open the browser."),
     ("Não consegui copiar o link.", "Couldn't copy the link."),
-    // "Deletar thread" and "Renomear thread" (thread_actions.rs, web application/copy.ts)
-    ("Deletar thread", "Delete thread"),
-    ("Thread deletada", "Thread deleted"),
+    // "Matar thread" and "Renomear thread" (thread_actions.rs, web application/copy.ts)
+    ("Matar thread", "Kill thread"),
+    ("Thread morta", "Thread killed"),
     ("Thread de volta", "Thread restored"),
     ("Não deu pra desfazer. Tente de novo.", "Couldn't undo. Try again."),
-    ("Não deu pra deletar a thread. Tente de novo.", "Couldn't delete the thread. Try again."),
+    ("Não deu pra matar a thread. Tente de novo.", "Couldn't kill the thread. Try again."),
     ("Renomear thread", "Rename thread"),
     ("Não deu pra renomear a thread. Tente de novo.", "Couldn't rename the thread. Try again."),
     ("1 pedido resolvido", "1 ask resolved"),

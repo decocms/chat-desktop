@@ -845,7 +845,7 @@ struct App {
     /// The guided onboarding after a login (onboarding.rs).
     onb: onboarding::Onboarding,
     room_menu: room_menu::RoomMenuUi,
-    /// "Deletar thread" and "Renomear thread" (thread_actions.rs): what is drawn before the room takes it, the
+    /// "Matar thread" and "Renomear thread" (thread_actions.rs): what is drawn before the room takes it, the
     /// notice's Desfazer, the title being edited.
     thread_acts: thread_actions::ThreadActs,
     /// Picking messages to copy or forward, and a forward on its way to a composer (forward.rs).

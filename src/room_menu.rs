@@ -36,7 +36,7 @@ const NOTICE: Duration = Duration::from_millis(2500);
 pub struct RoomMenuUi {
     pub dialog: Option<RoomDialog>,
     /// "Copiado", or why a change didn't go through, with when it was said, and whether it offers "Desfazer"
-    /// ("Thread deletada", thread_actions.rs: 5 s instead of NOTICE).
+    /// ("Thread morta", thread_actions.rs: 5 s instead of NOTICE).
     notice: Option<(String, Instant, bool)>,
     /// "Editar sala…" on a room that wasn't open: its dialog opens once the room is.
     edit_after_open: Option<String>,

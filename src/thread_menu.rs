@@ -2,8 +2,8 @@
 //! the sidebar (or on the open thread's title in the top bar) opens it at the pointer; Shift+F10 on the focused row, else
 //! the open one, opens it under the row (web roomMenuTrigger.ts). Copiar link da thread, then
 //! Não tenho interesse (web's words; it dismisses the thread's notifications: an open thread of a room you are in, not dismissed yet), Marcar como feita (Reabrir thread when it is done), then Webhooks, each with the web's icon; then, after a
-//! separator and only for who may (thread_actions.rs `can_kill_thread`), "Deletar thread" in red. Here too: deleting
-//! (the row gone at once, "Thread deletada · Desfazer" for 5 s) and the open thread's title as a field (Renomear).
+//! separator and only for who may (thread_actions.rs `can_kill_thread`), "Matar thread" in red. Here too: deleting
+//! (the row gone at once, "Thread morta · Desfazer" for 5 s) and the open thread's title as a field (Renomear).
 //!
 //! The link is the web's `threadLink`: `<origin>/b/<room>?t=<thread>` (targetHref). The status item sends the same
 //! `epic.status` as the row's ✓ (`RowAction`). Webhooks: the web opens its HooksDialog over the thread; the desktop has
@@ -77,11 +77,11 @@ impl App {
         if hooks.clicked() {
             self.open_thread_hooks(room, epic);
         }
-        // "Deletar thread": last, after a separator, only for who may (no item rather than a disabled one)
+        // "Matar thread": last, after a separator, only for who may (no item rather than a disabled one)
         let killable = self.room.as_ref().filter(|r| r.room_id == room).and_then(|r| r.epics.iter().find(|e| e.id == epic)).is_some_and(|e| can_kill_thread(e, &me));
         if killable {
             m.separator();
-            let kill = m.item(Item::new(tr("Deletar thread")).icon(Icon::Trash).destructive());
+            let kill = m.item(Item::new(tr("Matar thread")).icon(Icon::Trash).destructive());
             self.hits.insert("thread_menu_kill".into(), kill.rect);
             if kill.clicked() {
                 self.kill_thread(room, epic, via);
@@ -89,7 +89,7 @@ impl App {
         }
     }
 
-    /// "Deletar thread" (web threadActions.ts killThread): no confirmation; the row leaves at once, `epic.kill` goes,
+    /// "Matar thread" (web threadActions.ts killThread): no confirmation; the row leaves at once, `epic.kill` goes,
     /// the open thread goes back to the room's main conversation, and the notice offers "Desfazer" for 5 s.
     pub(crate) fn kill_thread(&mut self, room: &str, id: &str, via: Via) {
         let Some(r) = self.room.as_mut().filter(|r| r.room_id == room) else { return };
@@ -98,7 +98,7 @@ impl App {
         if self.room_id.as_deref() == Some(room) && self.view == View::Epic(id.to_string()) {
             self.go(View::Main);
         }
-        self.say_undo(tr("Thread deletada"));
+        self.say_undo(tr("Thread morta"));
     }
 
     /// The notice's "Desfazer": `epic.restore` goes (within 5 s of the kill); its answer says "Thread de volta" or why
