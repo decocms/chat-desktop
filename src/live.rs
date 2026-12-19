@@ -10,9 +10,10 @@
 
 use crate::api::{Epic, Message, Prod, Room, RoomRef, Task};
 use crate::person::{Person, Socket};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant};
 use tungstenite::Message as Frame;
@@ -30,6 +31,8 @@ const REREAD_AFTER: Duration = Duration::from_millis(500);
 /// look (`room.here` with `peek`: the room's live events come, but looking is not reading and not being online), so
 /// the next switch draws them at once.
 pub const PEEKS: usize = 3;
+/// The newest messages a room's saved copy keeps (shared/replica/storage.ts REPLICA_MAX_MESSAGES).
+const SAVED_MESSAGES: usize = crate::rooms::MAX_MESSAGES;
 /// How long warm rooms wait to be read while the room just opened has no state yet.
 const PEEK_HOLD: Duration = Duration::from_secs(3);
 /// The home's Inbox (`/api/inbox`, a fan-out over your 30 newest rooms): read again on a `me` change at most this
@@ -166,7 +169,7 @@ impl Extra {
 }
 
 /// An agent's read cursor in the room ("visto por"): `who` is the agent (model or client), `email` its person.
-#[derive(Deserialize, Clone, Debug, Default)]
+#[derive(Deserialize, Serialize, Clone, Debug, Default)]
 pub struct Receipt {
     #[serde(default)]
     pub email: String,
@@ -187,7 +190,7 @@ pub struct Receipt {
 }
 
 /// An agent on a message: doing / done / idle / blocked / dismissed.
-#[derive(Deserialize, Clone, Debug, Default)]
+#[derive(Deserialize, Serialize, Clone, Debug, Default)]
 pub struct Ack {
     pub msg_id: i64,
     #[serde(default)]
@@ -215,7 +218,7 @@ pub fn agent_of(name: &Option<String>, who: &str) -> String {
 
 // ---- the socket's shapes (shared/room.ts), only the fields drawn ----
 
-#[derive(Deserialize, Clone, Default)]
+#[derive(Deserialize, Serialize, Clone, Default)]
 struct Wire {
     /// Which room state this is for the open room (a reconnect's state is a new one): the UI's "older page asked"
     /// marks are for one state, as the worker's `asked`.
@@ -316,7 +319,7 @@ struct Wire {
     approve_rules: Option<Vec<Value>>,
 }
 
-#[derive(Deserialize, Clone, Default)]
+#[derive(Deserialize, Serialize, Clone, Default)]
 struct Book {
     #[serde(default)]
     title: String,
@@ -324,7 +327,7 @@ struct Book {
     owner: String,
 }
 
-#[derive(Deserialize, Clone)]
+#[derive(Deserialize, Serialize, Clone)]
 struct WMsg {
     id: i64,
     #[serde(default)]
@@ -380,7 +383,7 @@ struct WMsg {
     answers_ask: Option<bool>,
 }
 
-#[derive(Deserialize, Clone)]
+#[derive(Deserialize, Serialize, Clone)]
 struct WEpic {
     id: String,
     #[serde(default)]
@@ -420,7 +423,7 @@ fn lenient<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(d: 
     Ok(serde_json::from_value(Value::deserialize(d)?).ok())
 }
 
-#[derive(Deserialize, Clone)]
+#[derive(Deserialize, Serialize, Clone)]
 struct WTask {
     #[serde(default)]
     id: String,
@@ -594,6 +597,7 @@ impl Wire {
                 files_all: self.files_all,
                 approve_rules: self.approve_rules.clone(),
             }),
+            state: None,
         }
     }
 
@@ -771,6 +775,29 @@ impl Wire {
         let at = self.messages.partition_point(|o| o.id < m.id);
         self.messages.insert(at, m);
         true
+    }
+
+    /// The copy as this device keeps it between runs (shared/replica/storage.ts savedRoom, docs/replica.md "What is
+    /// saved"): the server's state with its resume point (at/eh/rev), its newest `SAVED_MESSAGES` messages, and `full`
+    /// without a thread that lost a message to the cut (its first open reads it again). `history` is not saved.
+    fn saved(&self) -> Value {
+        let mut w = self.clone();
+        w.history.clear();
+        w.messages.sort_by_key(|m| m.id);
+        let n = w.messages.len();
+        if n > SAVED_MESSAGES {
+            let cut: HashSet<String> = w.messages.drain(..n - SAVED_MESSAGES).map(|m| m.thread).collect();
+            w.full.retain(|t| !cut.contains(t));
+        }
+        serde_json::to_value(&w).unwrap_or(Value::Null)
+    }
+
+    /// A copy `saved` wrote (rooms.rs keeps it in the room's file): None when it isn't one (an older file, another
+    /// shape), and the room reads whole.
+    fn from_saved(v: &Value) -> Option<Wire> {
+        let mut w: Wire = serde_json::from_value(v.clone()).ok()?;
+        w.epics_live = v.get("epics").is_some();
+        Some(w)
     }
 
     /// room.get's `resume` for this copy (shared/replica/sync.ts resumeOf): its newest message id, the state's clock,
@@ -1134,6 +1161,8 @@ pub enum Out {
 
 enum In {
     Open(String),
+    /// The room's copy kept on this device (`Room::state`), sent before its `Open`: the first read resumes from it.
+    Saved(String, Arc<Value>),
     /// The thread on screen: `thread.open` (the server reads it for you; it leaves the unread ones).
     Thread(String),
     Older { thread: String, before: Option<i64> },
@@ -1176,6 +1205,11 @@ impl Live {
     /// Show this room (reads it, or hands back what is already here).
     pub fn open(&self, room: &str) {
         let _ = self.tx.send(In::Open(room.into()));
+    }
+
+    /// The room's copy this device kept (rooms.rs, `Room::state`), before its `open`: its first read resumes from it.
+    pub fn saved(&self, room: &str, state: Arc<Value>) {
+        let _ = self.tx.send(In::Saved(room.into(), state));
     }
 
     pub fn thread(&self, thread: &str) {
@@ -1521,6 +1555,11 @@ struct View {
     /// The thread on screen (`room.get`'s and `room.here`'s), "main" for a peek.
     thread: String,
     wire: Option<Wire>,
+    /// The copy this device kept of it (a room opened from rooms.rs's disk, `In::Saved`): the first read resumes from
+    /// it, and only a resumed answer is merged into it (a whole one replaces it).
+    base: Option<Wire>,
+    /// `wire` as the last read left it, ready for the disk (`Wire::saved`): each `Room` carries it (`Room::state`).
+    saved: Option<Arc<Value>>,
     complete: HashSet<String>,
     /// When `room.get` runs (None: not due).
     read_at: Option<Instant>,
@@ -1538,11 +1577,11 @@ struct View {
 
 impl View {
     fn new(id: String, peek: bool) -> Self {
-        Self { id, peek, thread: "main".into(), wire: None, complete: HashSet::new(), read_at: Some(Instant::now()), tries: 0, here_at: Instant::now(), work: false, pending: HashSet::new(), reads: 0 }
+        Self { id, peek, thread: "main".into(), wire: None, base: None, saved: None, complete: HashSet::new(), read_at: Some(Instant::now()), tries: 0, here_at: Instant::now(), work: false, pending: HashSet::new(), reads: 0 }
     }
 
     fn room(&self, online: bool) -> Option<Room> {
-        self.wire.as_ref().map(|w| w.room(&self.id, &self.complete, online, &self.thread))
+        self.wire.as_ref().map(|w| Room { state: self.saved.clone(), ..w.room(&self.id, &self.complete, online, &self.thread) })
     }
 
     /// Read it again from now (a reconnect, a new login, a resync): the backoff starts over.
@@ -1559,9 +1598,12 @@ impl View {
         let keys = if resumed { state.as_object().cloned() } else { None };
         let mut w: Wire = serde_json::from_value(state)?;
         w.epics_live = epics;
+        let base = self.base.take();
         let mut w = match (self.wire.take(), keys) {
-            // only what changed since `resume_of` (docs/replica.md, "How the replica stays fresh", step 2)
+            // only what changed since `resume_of` (docs/replica.md, "How the replica stays fresh", step 2), also from
+            // the copy kept on disk
             (Some(old), Some(keys)) => w.resumed(old, &keys),
+            (None, Some(keys)) if base.is_some() => w.resumed(base.unwrap_or_default(), &keys),
             (Some(old), None) => {
                 self.complete.extend(w.full.iter().cloned());
                 w.merged(old)
@@ -1576,6 +1618,7 @@ impl View {
         }
         self.reads += 1;
         w.state_no = self.reads;
+        self.saved = Some(Arc::new(w.saved()));
         self.wire = Some(w);
         self.read_shown();
         (self.read_at, self.tries) = (None, 0);
@@ -1609,6 +1652,8 @@ impl View {
 
 struct Worker<F> {
     person: Person,
+    /// A room's copy from disk waiting for its `In::Open` (`In::Saved`).
+    saved: Option<(String, Wire)>,
     /// `person.logins()` last seen: when it moves (Entrar de novo), everything connects and reads again at once.
     logins: u64,
     /// The session can't be renewed (told to the UI as `Out::Expired`): nothing connects or reads until a login.
@@ -1670,7 +1715,7 @@ const CALL_EVERY: Duration = Duration::from_secs(30);
 impl<F: Fn(Out)> Worker<F> {
     fn new(person: Person, on: F, jobs: Jobs, answers: Receiver<Answer>, left: Receiver<String>) -> Self {
         let logins = person.logins();
-        Self { person, logins, expired: false, renew_at: Instant::now() + RENEW_EVERY, on, rt: Link::new(), seq: None, jobs, answers, left, room: None, books: vec![], seen: HashMap::new(), waits: vec![], needs: HashMap::new(), me_due: Some(Instant::now()), me_retry: Retry::default(), asked: HashSet::new(), peeks: vec![], online: None, me_raw: Value::Null, home: false, inbox_due: None, inbox_more: None, inbox_done: false, pins: None, room_for_you: vec![], inbox_at: None, opened: Instant::now(), work: None, call_room: None, call_due: None }
+        Self { person, saved: None, logins, expired: false, renew_at: Instant::now() + RENEW_EVERY, on, rt: Link::new(), seq: None, jobs, answers, left, room: None, books: vec![], seen: HashMap::new(), waits: vec![], needs: HashMap::new(), me_due: Some(Instant::now()), me_retry: Retry::default(), asked: HashSet::new(), peeks: vec![], online: None, me_raw: Value::Null, home: false, inbox_due: None, inbox_more: None, inbox_done: false, pins: None, room_for_you: vec![], inbox_at: None, opened: Instant::now(), work: None, call_room: None, call_due: None }
     }
 
     fn job(&self, j: Job) {
@@ -1720,8 +1765,13 @@ impl<F: Fn(Out)> Worker<F> {
                         v.reread();
                         v
                     }
-                    None => View::new(id, false),
+                    None => {
+                        let mut v = View::new(id.clone(), false);
+                        v.base = self.saved.take().filter(|(s, _)| *s == id).map(|(_, w)| w);
+                        v
+                    }
                 };
+                self.saved = None;
                 if let Some(mut old) = self.room.replace(view) {
                     // the room you leave stays warm: left, then looked at
                     self.job(Job::Here { room: old.id.clone(), thread: old.thread.clone(), here: false, peek: false, reads: false });
@@ -1732,6 +1782,15 @@ impl<F: Fn(Out)> Worker<F> {
                 self.emit_room(); // a warm room draws at once, live
                 if !self.books.is_empty() {
                     (self.on)(Out::Rooms(rooms(&self.books, &self.seen, &self.needs)));
+                }
+            }
+            // a copy from disk: for the room about to open, or the open one not read yet (its account came later)
+            In::Saved(id, state) => {
+                let Some(w) = Wire::from_saved(&state) else { return };
+                match self.room.as_mut().filter(|v| v.id == id) {
+                    Some(v) if v.wire.is_none() && v.base.is_none() => v.base = Some(w),
+                    Some(_) => {}
+                    None => self.saved = Some((id, w)),
                 }
             }
             In::Thread(t) if self.room.as_ref().is_none_or(|v| v.thread == t) => self.emit_room(),
@@ -1780,7 +1839,7 @@ impl<F: Fn(Out)> Worker<F> {
             In::Typing(..) => {}
             In::Warm(ids) => self.warm(ids),
             In::Forget => {
-                (self.room, self.work) = (None, None);
+                (self.room, self.work, self.saved) = (None, None, None);
                 self.peeks.clear();
                 (self.books, self.waits, self.needs) = (vec![], vec![], HashMap::new());
             }
@@ -2203,7 +2262,7 @@ impl<F: Fn(Out)> Worker<F> {
             let t = Instant::now();
             // a read again resumes from the copy here: only what changed comes (shared/replica/sync.ts readRoomState)
             let mut params = json!({"room": v.id, "thread": v.thread});
-            if let Some(r) = v.wire.as_ref().and_then(Wire::resume_of) {
+            if let Some(r) = v.wire.as_ref().or(v.base.as_ref()).and_then(Wire::resume_of) {
                 params["resume"] = r;
             }
             let got = self.person.rpc("room.get", params);
@@ -2233,7 +2292,7 @@ impl<F: Fn(Out)> Worker<F> {
                     // failed on the network must not leave the skeleton up for good
                     if !v.peek && refused {
                         // its last state goes here too, or a reopen, a post or a reconnect hands the stale room back
-                        v.wire = None;
+                        (v.wire, v.base, v.saved) = (None, None, None);
                         (self.on)(Out::NoAccess(v.id.clone()));
                     } else if !v.peek && v.tries == 3 && !offline {
                         (self.on)(Out::Error(match crate::person::rpc_error(&e) {
@@ -2525,6 +2584,55 @@ mod tests {
         });
         let w = resumed(old, state);
         assert_eq!(w.full, vec!["t1"]);
+    }
+
+    #[test]
+    fn a_saved_copy_keeps_the_resume_point_and_the_newest_messages() {
+        // shared/replica/storage.ts savedRoom: the newest 400, `full` without a thread cut, no history
+        let mut msgs: Vec<Value> = (1..=SAVED_MESSAGES as i64 + 2).map(|i| msg(i, if i <= 2 { "old" } else { "main" }, "x")).collect();
+        msgs.reverse();
+        let mut w = wire(json!({"me": "a@x", "messages": msgs, "epics": [{"id": "e1", "title": "Uma"}], "full": ["old", "main"],
+            "forYou": {"e1": ["wrote"]}, "at": 100, "eh": "h", "rev": 7}));
+        w.history.insert(1, (1, vec![json!("v0")]));
+        let saved = w.saved();
+        assert!(saved.get("history").is_none());
+        let back = Wire::from_saved(&saved).unwrap();
+        assert_eq!(back.messages.len(), SAVED_MESSAGES);
+        assert_eq!(back.messages.first().map(|m| m.id), Some(3));
+        assert_eq!(back.full, vec!["main"]);
+        assert_eq!((back.me.as_str(), back.epics.len(), back.for_you.len()), ("a@x", 1, 1));
+        assert!(back.epics_live);
+        // the same resume as the copy it was saved from
+        assert_eq!(back.resume_of(), w.resume_of());
+        assert_eq!(back.resume_of(), Some(json!({"since": SAVED_MESSAGES as i64 + 2, "at": 100.0, "eh": "h", "rev": 7.0})));
+        // an older file's shape, or none: no copy (the room reads whole)
+        assert!(Wire::from_saved(&json!("x")).is_none());
+        assert!(Wire::from_saved(&json!({"messages": [msg(1, "main", "a")]})).unwrap().resume_of().is_none());
+    }
+
+    #[test]
+    fn a_room_opened_from_disk_resumes_from_its_saved_copy() {
+        let old = wire(json!({"messages": [msg(1, "main", "um"), msg(2, "main", "dois")], "members": ["a@x"], "at": 1, "eh": "h", "rev": 3}));
+        let mut v = View::new("r".into(), false);
+        v.base = Wire::from_saved(&old.saved());
+        // the read it sends resumes from the copy
+        let resume = v.wire.as_ref().or(v.base.as_ref()).and_then(Wire::resume_of);
+        assert_eq!(resume, Some(json!({"since": 2, "at": 1.0, "eh": "h", "rev": 3.0})));
+        // a resumed answer is merged into it
+        v.read(json!({"t": "state", "resume": true, "epicsSame": true, "messages": [msg(3, "main", "três")], "at": 2, "rev": 4})).unwrap();
+        let w = v.wire.as_ref().unwrap();
+        assert_eq!(w.messages.iter().map(|m| m.id).collect::<Vec<_>>(), vec![1, 2, 3]);
+        assert_eq!(w.members, vec!["a@x"]);
+        assert!(v.base.is_none());
+        // and the room it draws carries the copy to save next
+        let saved = v.room(true).unwrap().state.unwrap();
+        assert_eq!(saved["rev"], json!(4.0));
+        assert_eq!(saved["messages"].as_array().map(Vec::len), Some(3));
+        // a whole answer (the server could not resume) replaces the copy
+        let mut v = View::new("r".into(), false);
+        v.base = Wire::from_saved(&old.saved());
+        v.read(json!({"t": "state", "messages": [msg(5, "main", "cinco")], "at": 9, "rev": 9})).unwrap();
+        assert_eq!(v.wire.as_ref().unwrap().messages.iter().map(|m| m.id).collect::<Vec<_>>(), vec![5]);
     }
 
     #[test]

@@ -411,7 +411,7 @@ In this repo:
   updates your "deco.chat docs" room and redirects to it; the landing `/b/<id>` opens like a link. Room cache
   (rooms.rs): every visited room on disk for 7 days (the web replica's expiry, 300 at most), `logout` deletes that account's and leaves `signed_out`, so the app (open or next launch) drops its rail, order
   and rooms and doesn't write them back;
-  no resume yet (the replica's `room.get` with since/at/eh/rev needs `/realtime` + `/api/rpc`).
+  each file keeps the server's state with its resume point (`Room::state`), so a room opened from it resumes too.
 - `src/inbox.rs`: the web's Inbox (application/homeInboxLists.ts + roomInboxModel.ts, shared/threadWait.ts), no egui:
   `GET /api/inbox` read leniently (`#[serde(default)]`, unknown fields ignored, a row that doesn't read is dropped) with
   the /api/me it came after (`Who`: names, DMs, your handles), made into the web's three lists (its old tabs, still
@@ -731,7 +731,9 @@ In this repo:
   draws it on the click's frame (a cached room is marked not `connected` until the server's state is read, so nothing is
   sent on a snapshot); that state (`room.get`) replaces it. A room read again with its copy in live.rs (a reconnect, a
   resync, a warm room reopened) resumes (`resume: {since, at, eh, rev}`, only what changed, merged as the web's
-  shared/replica/reduce.ts: live.rs `Wire::resumed`); one opened from disk still reads whole. On disk: `~/Library/Caches/deco-chat-desktop/rooms/<email>/<room>.json`
+  shared/replica/reduce.ts: live.rs `Wire::resumed`); so does one opened from disk (its file keeps the server's state
+  with at/eh/rev, `Room::state` = live.rs `Wire::saved`, as shared/replica/storage.ts savedRoom; main.rs sends it as
+  `Cmd::Saved` before the room's `Cmd::Room`; a file from before reads whole). On disk: `~/Library/Caches/deco-chat-desktop/rooms/<email>/<room>.json`
   (messages, threads, docs; newest 400 messages; newest 30 files per account, older ones deleted), written on eframe's
   save (every 30 s, quit). The rail and which room was open stay in eframe storage (`cache`, with your full name).
   Another account's email = another directory; scripted runs (`cache_on()` false) never read or write it unless
@@ -1295,7 +1297,7 @@ In this repo:
   the data flow off (`DATAFLOW_WSME=off`: `/api/rpc` answers 404): the open room is not read, says so after 3 tries and
   keeps retrying; `/realtime` still brings `me`, so the rail stays live. No `events.since` when the app comes back to
   the screen (the socket's `?since=` covers a drop), the seq is not kept across launches (each launch reads its rooms
-  whole), `room.get` never resumes (always the whole state; older pages and docs this app had are kept), a room that is
+  whole), the room's first read resumes only from a copy in memory or its file (warm rooms at launch read whole), a room that is
   not open or warm is not updated in the disk cache (the web's background prefetch), a doc over 64 KB can't be saved
   (the content API's body limit; the web's plain-text path has the same), quitting sends no `here: false` (the room
   counts you online up to 75 s more, as a closed web tab), and after a `resync` older pages already loaded keep what
