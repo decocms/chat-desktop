@@ -94,6 +94,8 @@ pub struct Nav {
     pub org_err: Option<String>,
     pub agents: Option<(String, Value)>,
     pub agents_for: Option<String>,
+    /// When `agents` is read again: the debounced `agents` notice, the read in flight, the failed reads' backoff.
+    pub(crate) agents_reads: crate::people::AgentsReads,
     /// Apps: the room's `/api/books/<id>/connections` ({connections}) and the room its reads were asked for.
     pub connections: Option<(String, Value)>,
     pub apps_for: Option<String>,
@@ -158,6 +160,7 @@ impl Nav {
             org_err: None,
             agents: None,
             agents_for: None,
+            agents_reads: Default::default(),
             connections: None,
             apps_for: None,
             app_shares: HashMap::new(),
@@ -368,16 +371,39 @@ impl App {
                     }
                 }
                 Job::Read(kind) => {
+                    if kind == "agents" {
+                        self.nav.agents_reads.flight = false;
+                    }
                     let Ok(v) = r else {
                         eprintln!("error: read {kind}: {}", r.err().map(|e| format!("{e:#}")).unwrap_or_default());
-                        match kind {
-                            "org" => self.nav.org_for = None,
-                            "connections" => self.nav.apps_for = None,
-                            _ => self.nav.agents_for = None,
+                        let wait = match kind {
+                            "org" => {
+                                self.nav.org_for = None;
+                                Some(std::time::Duration::from_secs(10))
+                            }
+                            "connections" => {
+                                self.nav.apps_for = None;
+                                Some(std::time::Duration::from_secs(10))
+                            }
+                            // the agents' read: again after 10, 20, 40 s, then only on a notice or the room's next opening
+                            // (the web reads none again by itself: agents/room.ts refresh's error)
+                            _ => {
+                                let room = self.nav.agents_for.clone().unwrap_or_default();
+                                let wait = self.nav.agents_reads.failed(&room);
+                                if wait.is_some() {
+                                    self.nav.agents_for = None;
+                                }
+                                wait
+                            }
+                        };
+                        if let Some(wait) = wait {
+                            self.nav.read_after = Some(std::time::Instant::now() + wait);
                         }
-                        self.nav.read_after = Some(std::time::Instant::now() + std::time::Duration::from_secs(10));
                         continue;
                     };
+                    if kind == "agents" {
+                        self.nav.agents_reads.fails = None;
+                    }
                     let got = Some((v["room"].as_str().unwrap_or("").to_string(), v["v"].clone()));
                     match kind {
                         "org" => self.nav.org = got,

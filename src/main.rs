@@ -2407,9 +2407,10 @@ impl App {
                         a.file_loaded(r);
                     }
                 }
+                // web personal-channel.ts onAgents: read after 600 ms (people.rs people_reads), a burst is one read
                 Ev::Agents(book) => {
-                    if book == "*" || self.nav.agents_for.as_ref() == Some(&book) {
-                        self.nav.agents_for = None;
+                    if self.nav.agents_reads.notice(&book, self.nav.agents_for.as_deref(), std::time::Instant::now()) {
+                        self.nav.jobs.repaint_after(people::AGENTS_NOTICE_WAIT);
                     }
                 }
                 Ev::Done(room, method) => {
