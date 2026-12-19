@@ -35,6 +35,7 @@ mod emoji_apple;
 mod files;
 mod files_pane;
 mod fileview;
+mod flip;
 mod folders;
 mod forward;
 mod forward_ui;
@@ -6141,9 +6142,15 @@ impl App {
                         }
                     }
                     let level = self.notify.level(&room.room_id);
+                    // a row whose place changed slides there (web InboxList's flipList); another room, chip or search does not
+                    let (flip, origin, layer) = (egui::Id::new("sidebar_flip"), ui.min_rect().top(), ui.layer_id());
+                    flip::Flip::begin(ui.ctx(), flip, &format!("{}\n{filter}\n{searching}\n{query}", room.room_id));
                     for (n, e) in rows.into_iter().enumerate() {
                         let digit = (!searching && n < digits::ROWS).then_some(n);
+                        let dy = flip::Flip::row(ui.ctx(), flip, &e.id, ui.cursor().top() - origin);
+                        let mark = flip::Flip::mark(ui.ctx(), layer);
                         let (hit, resp) = inbox_row(ui, e, open.as_deref() == Some(e.id.as_str()), digit, level, &mut self.hits, p);
+                        flip::Flip::shift(ui.ctx(), layer, mark, dy);
                         match hit {
                             RowHit::None => {}
                             RowHit::Open(id) => self.go(View::Epic(id)),
