@@ -62,7 +62,7 @@ impl App {
         if self.work.at.as_ref() != Some(&at) || self.work.key != c.key {
             // another item at the same room and thread: no skeleton (another thread waits for its own read)
             let room = self.work.ctx.room.take().filter(|r| r.room_id == at.0 && r.live.as_ref().is_some_and(|l| l.thread == at.1));
-            self.work.ctx = RoomCtx::at(&at.0, &at.1, c.message_id);
+            self.work.ctx = RoomCtx::at(&at.0, &at.1, self.read_point(&at.0));
             self.work.ctx.room = room;
             self.work.key = c.key.clone();
             if self.work.at.as_ref() != Some(&at) {

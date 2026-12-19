@@ -376,7 +376,9 @@ In this repo:
   UnreadDivider.svelte; decision `wa-new-messages`). A room or thread opens at its first unread message under "N
   mensagens não lidas", 48 px from the top (read point: /api/me `read_id` when the room opened, `RoomRef::read_id`,
   raised by what you saw of the thread in this run); all read or not known: at the newest, as before. A banner or an
-  Inbox row opens the same way, never at its message (Gimenes df22340d msg 3648). ↓ over the composer while you are away
+  Inbox row, a "Pra você" row, the home's item and a brief's "needs" row open the same way, never at their message
+  (Gimenes df22340d msgs 3648 and 3748, decocms/chat#1502 `one-open-rule`); quotes, search hits and `#m` links still
+  go to theirs. ↓ over the composer while you are away
   (your scroll, a jump, the line) and new lines came (not yours; "99+") or you are a chat height above the newest; @
   over it while a mention of you after the read point is not seen: a tap jumps to the next (jump.rs). A tap on ↓ glides
   to the newest (300 ms, CSS ease; chat#1500): from more than two chat heights up it jumps at once to one chat height
@@ -439,7 +441,8 @@ In this repo:
   into `Work::ctx`, a `RoomCtx` (main.rs: room id, Room, thread, cards, scroll, toolbar, `acts`, the post on its way).
   The pane swaps it in (`swap_room_ctx`, `elsewhere` set) and draws the room's own `composer` + `messages`: the same
   rows, reactions, hover/pinned toolbar, quote, edit, delete, cards, polls, attachments, @ / # / emoji, the whole
-  thread, scrolled to the asked message on a muted fill (`focus_msg`). Every write goes to the ctx's room: `Cmd::Post` /
+  thread, opened by the one open rule (`RoomCtx::at`: the room's read point under the unread line, else the end; never
+  at the asked message, decocms/chat#1502). Every write goes to the ctx's room: `Cmd::Post` /
   `Cmd::RoomCmd` carry it and live.rs `In::Send(room, cmd)` sends on the open room's or the work view's connection;
   `Ev::Done(room, m)` / `Ev::Failed(room, e)` land on that room's ctx (`in_room`). Under `elsewhere`, navigation
   (`go`, `open_room`, `open_room_at`: a thread card, ↩, a DM) is queued in `later` and runs after the swap back, and a
@@ -493,7 +496,8 @@ In this repo:
   read, asked while it shows: `smart_reads`) and your rooms (thread rows: the opener's face with the room's icon in its
   corner, "Sala · Nome: texto", time, the red number of its waits; a thread that waits on you says why in the
   preview's place, "Sala · Ana pede algo a você", with “the request” and "Próxima ação: …" in its tooltip and a click
-  that goes to the asking message: `src/inbox_ask.rs`, the web's threadInbox.ts waitAsk/inboxAsk and askView, no
+  that opens the thread by the one open rule (its read point under the unread line, else the end; not the asking
+  message, decocms/chat#1502): `src/inbox_ask.rs`, the web's threadInbox.ts waitAsk/inboxAsk and askView, no
   priority pill; a right click (or Shift+F10 on the focused row, else the open one, under it: ds/menu.rs `ContextMenu::keys`, web roomMenuTrigger.ts) opens the thread's menu, Copiar link da thread, Não tenho interesse (`thread.dismiss`; the row
   is out while it is pending, a failure brings it back with "Não deu pra dispensar as notificações. Tente de novo.", and a
   dismissal confirmed at the server's `dismiss_revision` lets the row back when a later read has it with a higher

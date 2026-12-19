@@ -208,6 +208,8 @@ enum Cmd {
     Me,
     /// Live only: the home opened (read its Inbox now and on each change) or closed.
     Home(bool),
+    /// Live only: the window is seen (focused, not minimized) or not: `room.here`'s `visible` (live.rs).
+    Visible(bool),
     /// Live only: the Inbox's next page after this cursor.
     InboxMore(String),
     /// Live only: the threads for you that are done (the Inbox's Concluídas).
@@ -497,6 +499,12 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     }
                     continue;
                 }
+                (Cmd::Visible(seen), l) => {
+                    if let Some(l) = l {
+                        l.visible(seen);
+                    }
+                    continue;
+                }
                 (Cmd::InboxMore(cursor), l) => {
                     if let Some(l) = l {
                         l.inbox_more(cursor);
@@ -619,7 +627,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     })
                 }
                 // handled above (the fetches on their own thread)
-                Cmd::Older { .. } | Cmd::Thread(_) | Cmd::Warm(_) | Cmd::Saved(..) | Cmd::Me | Cmd::Home(_) | Cmd::InboxMore(_) | Cmd::InboxDone | Cmd::Pins(_) | Cmd::RoomForYou(_) | Cmd::Work(_) | Cmd::WorkOlder { .. } | Cmd::Forget | Cmd::CallRoom(_) | Cmd::Typing { .. } => continue,
+                Cmd::Older { .. } | Cmd::Thread(_) | Cmd::Warm(_) | Cmd::Saved(..) | Cmd::Me | Cmd::Home(_) | Cmd::Visible(_) | Cmd::InboxMore(_) | Cmd::InboxDone | Cmd::Pins(_) | Cmd::RoomForYou(_) | Cmd::Work(_) | Cmd::WorkOlder { .. } | Cmd::Forget | Cmd::CallRoom(_) | Cmd::Typing { .. } => continue,
                 Cmd::App { .. } | Cmd::DocWeb { .. } | Cmd::Tool(..) | Cmd::Spec { .. } | Cmd::File { .. } | Cmd::Write { .. } => continue,
             };
             send(r.unwrap_or_else(|e| Ev::Error(format!("{e:#}"))));
@@ -774,21 +782,17 @@ pub(crate) struct RoomCtx {
     toolbar: Option<(i64, egui::Rect)>,
     pub(crate) acts: actions::Acts,
     sending: bool,
-    pub(crate) focus_msg: Option<i64>,
-    unread: unread::State,
+    pub(crate) unread: unread::State,
 }
 
 impl RoomCtx {
-    /// `room` at `thread` ("main" or an epic id), brought to `msg` (the item's message) on a muted fill.
-    pub(crate) fn at(room: &str, thread: &str, msg: Option<i64>) -> Self {
-        RoomCtx {
-            room_id: Some(room.to_string()),
-            view: view_of(thread.to_string()),
-            jump: msg.map(|m| jump::Jump::new(m, Some(thread.to_string())).in_room(Some(room.to_string()))),
-            to_bottom: msg.is_none(),
-            focus_msg: msg,
-            ..Default::default()
-        }
+    /// `room` at `thread` ("main" or an epic id), opened as every row opens one (web #1502 `one-open-rule`, Gimenes
+    /// msg 3748): at its read point `read` under the unread line (unread.rs), else at the end. Never at the item's
+    /// message: quotes, search hits and `#m` links are the ones that go to a message.
+    pub(crate) fn at(room: &str, thread: &str, read: Option<i64>) -> Self {
+        let mut ctx = RoomCtx { room_id: Some(room.to_string()), view: view_of(thread.to_string()), to_bottom: true, ..Default::default() };
+        ctx.unread.open_room(room, read);
+        ctx
     }
 }
 
@@ -966,8 +970,6 @@ struct App {
     undo_to: Option<(i64, Instant)>,
     /// The chat's notice over the composer ("Buscando a mensagem…"), until when.
     notice: Option<(String, Instant)>,
-    /// The message the home's item cites, on a muted fill (set in its workspace's RoomCtx; None for the open room).
-    focus_msg: Option<i64>,
     /// The thread last open in each room ("main" or an epic id), as the web's: a room opens where you left it.
     room_views: HashMap<String, String>,
     /// The places you had on screen last, for ⌘K (recent.rs).
@@ -1361,7 +1363,6 @@ impl App {
             notice: None,
             older_armed: false,
             msg_offset: None,
-            focus_msg: None,
             room_views: kept().and_then(|s| eframe::get_value(s, ROOM_VIEWS_KEY)).unwrap_or_default(),
             prod_dismissed: kept().and_then(|s| eframe::get_value(s, PROD_DISMISSED_KEY)).unwrap_or_default(),
             brief: Default::default(),
@@ -1928,7 +1929,6 @@ impl App {
         swap(&mut self.toolbar, &mut c.toolbar);
         swap(&mut self.acts, &mut c.acts);
         swap(&mut self.sending, &mut c.sending);
-        swap(&mut self.focus_msg, &mut c.focus_msg);
         swap(&mut self.unread, &mut c.unread);
         self.elsewhere = !self.elsewhere;
     }
@@ -4470,6 +4470,12 @@ impl eframe::App for App {
         // controller.ts `visibility`, the tab hidden and shown)
         if here.focused != was {
             self.unread.visibility(here.focused);
+        }
+        // not seen, the rooms read nothing for you; seen again, they read at once (web #1502, room.here `visible`).
+        // Its own mark: a launch in the background says so too (`was_focused` starts false).
+        let told = ctx.data_mut(|d| d.get_temp_mut_or(egui::Id::new("visible_told"), None::<bool>).replace(here.focused));
+        if told != Some(here.focused) {
+            self.tx.send(Cmd::Visible(here.focused)).ok();
         }
         self.drain(&here);
         // an answered send whose copy never came: "Não enviada" (unconfirmed) after CONFIRM
@@ -8266,8 +8272,6 @@ impl App {
                                 first = Some((m.id, top - start));
                             }
                             let row_kind = if row.system { RowKind::System } else if asks.done.contains_key(&m.id) { RowKind::Ask } else if m.tag.as_deref() == Some("call") { RowKind::Call } else if notices::is_presence(m) { RowKind::Presence } else if notices::kind(m) != notices::Kind::Regular { RowKind::Notice } else { RowKind::Message };
-                            // the message the home's item cites (web [data-inbox-target]: bg-muted), under the row
-                            let lit = ui.painter().add(egui::Shape::Noop);
                             // right under another small centred line, none of the 12 px above one
                             let after_small = prev.is_some_and(|pm| notices::is_presence(pm) || notices::is_system(pm) || asks.done.contains_key(&pm.id));
                             // under a call's line or a notice: where a jump's highlight goes
@@ -8337,9 +8341,6 @@ impl App {
                                 self.row_flash(ui, row_bg, f.id, top);
                             }
                             let r = egui::Rect::from_min_max(pos2(ui.max_rect().left(), top), pos2(ui.max_rect().right(), ui.cursor().top()));
-                            if self.focus_msg.is_some_and(&holds) {
-                                ui.painter().set(lit, egui::epaint::RectShape::filled(r, 10.0, p.muted));
-                            }
                             if target.is_some_and(|t| (i..i + span.len()).contains(&t)) {
                                 // the middle of the chat (surface.ts reveal); the jump ends, and the highlight starts,
                                 // once a pass that scrolled is shown (a discarded pass drops its scroll)

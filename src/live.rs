@@ -1177,6 +1177,8 @@ enum In {
     Me,
     /// The home opened (read the Inbox now, and again on each change) or closed (stop).
     Home(bool),
+    /// The window is seen (focused, not minimized) or not: `room.here`'s `visible`, sent at once when it changes.
+    Visible(bool),
     /// The Inbox's next page, from this cursor (its list's foot came into view).
     InboxMore(String),
     /// The done threads (the Inbox's filter on Concluídas).
@@ -1250,6 +1252,13 @@ impl Live {
         let _ = self.tx.send(In::Home(open));
     }
 
+    /// The window is seen (focused, not minimized) or not (web application/seen.ts `pageSeen`): not seen, the shown
+    /// rooms say `room.here {visible: false}` (online, but nothing is read for you); seen again, they say it at once,
+    /// and the room counts it as an open (decocms/chat#1502, Gimenes df22340d msg 3748).
+    pub fn visible(&self, seen: bool) {
+        let _ = self.tx.send(In::Visible(seen));
+    }
+
     /// The Inbox's next page after `cursor` (web inbox.ts loadMore).
     pub fn inbox_more(&self, cursor: String) {
         let _ = self.tx.send(In::InboxMore(cursor));
@@ -1309,8 +1318,9 @@ pub fn spawn(person: Person, on: impl Fn(Out) + Send + 'static) -> Live {
 /// What goes out over `POST /api/rpc` without an answer the live thread waits on.
 enum Job {
     /// `room.here`: this app shows the room (on `thread`), or left it; `peek`: only a look (a warm room); `reads`: a
-    /// look that reads its thread (the Inbox's open thread, web `?peek=1&reads=1`: opening it reads it).
-    Here { room: String, thread: String, here: bool, peek: bool, reads: bool },
+    /// look that reads its thread (the Inbox's open thread, web `?peek=1&reads=1`: opening it reads it); `visible`
+    /// false: the window is not seen (unfocused, minimized), so the room keeps you online and reads nothing.
+    Here { room: String, thread: String, here: bool, peek: bool, reads: bool, visible: bool },
     /// `room.command`; `report`: the UI hears it was taken (`Out::Done`).
     Command { room: String, cmd: Value, report: bool },
 }
@@ -1420,7 +1430,7 @@ fn sender(person: Person) -> (Jobs, Receiver<Answer>, Receiver<String>) {
     let mut p = person.clone();
     std::thread::spawn(move || {
         for job in beat_rx {
-            let Job::Here { room, thread, here, peek, reads } = job else { continue };
+            let Job::Here { room, thread, here, peek, reads, visible } = job else { continue };
             if p.expired() {
                 continue;
             }
@@ -1430,6 +1440,10 @@ fn sender(person: Person) -> (Jobs, Receiver<Answer>, Receiver<String>) {
                 if reads {
                     params["reads"] = json!(true);
                 }
+            }
+            // only when false, as the web's dataflow.ts: an old server ignores it, no field means seen
+            if !visible {
+                params["visible"] = json!(false);
             }
             // best effort, as the web's: the next beat says it again
             if let Err(e) = p.rpc("room.here", params) {
@@ -1718,6 +1732,8 @@ struct Worker<F> {
     /// The call this app is in, and when its `call.get` is due.
     call_room: Option<String>,
     call_due: Option<Instant>,
+    /// The window is seen (`In::Visible`): the beats' `visible`.
+    visible: bool,
 }
 
 /// The web's CALL_SYNC_MS: the call you are in is read again this often (the room's events may have been missed).
@@ -1726,7 +1742,7 @@ const CALL_EVERY: Duration = Duration::from_secs(30);
 impl<F: Fn(Out)> Worker<F> {
     fn new(person: Person, on: F, jobs: Jobs, answers: Receiver<Answer>, left: Receiver<String>) -> Self {
         let logins = person.logins();
-        Self { person, saved: None, logins, expired: false, renew_at: Instant::now() + RENEW_EVERY, on, rt: Link::new(), seq: None, jobs, answers, left, room: None, books: vec![], seen: HashMap::new(), waits: vec![], needs: HashMap::new(), me_due: Some(Instant::now()), me_retry: Retry::default(), asked: HashSet::new(), peeks: vec![], online: None, me_raw: Value::Null, home: false, inbox_due: None, inbox_more: None, inbox_done: false, pins: None, room_for_you: vec![], inbox_at: None, opened: Instant::now(), work: None, call_room: None, call_due: None }
+        Self { person, saved: None, logins, expired: false, renew_at: Instant::now() + RENEW_EVERY, on, rt: Link::new(), seq: None, jobs, answers, left, room: None, books: vec![], seen: HashMap::new(), waits: vec![], needs: HashMap::new(), me_due: Some(Instant::now()), me_retry: Retry::default(), asked: HashSet::new(), peeks: vec![], online: None, me_raw: Value::Null, home: false, inbox_due: None, inbox_more: None, inbox_done: false, pins: None, room_for_you: vec![], inbox_at: None, opened: Instant::now(), work: None, call_room: None, call_due: None, visible: true }
     }
 
     fn job(&self, j: Job) {
@@ -1769,7 +1785,7 @@ impl<F: Fn(Out)> Worker<F> {
                     Some(i) => {
                         // a look is not an open: it goes first, so this open reads the room for you
                         let mut v = self.peeks.remove(i);
-                        self.job(Job::Here { room: id.clone(), thread: "main".into(), here: false, peek: true, reads: false });
+                        self.job(Job::Here { room: id.clone(), thread: "main".into(), here: false, peek: true, reads: false, visible: true });
                         // read again (what only came live while it was warm: acks, receipts, who is online); its copy
                         // draws meanwhile
                         v.peek = false;
@@ -1785,7 +1801,7 @@ impl<F: Fn(Out)> Worker<F> {
                 self.saved = None;
                 if let Some(mut old) = self.room.replace(view) {
                     // the room you leave stays warm: left, then looked at
-                    self.job(Job::Here { room: old.id.clone(), thread: old.thread.clone(), here: false, peek: false, reads: false });
+                    self.job(Job::Here { room: old.id.clone(), thread: old.thread.clone(), here: false, peek: false, reads: false, visible: true });
                     (old.peek, old.thread, old.here_at) = (true, "main".into(), Instant::now());
                     self.peeks.insert(0, old);
                     self.trim_peeks();
@@ -1851,7 +1867,7 @@ impl<F: Fn(Out)> Worker<F> {
             In::Work(at) if at.as_ref().is_some_and(|(id, t)| self.work.as_ref().is_some_and(|v| &v.id == id && &v.thread == t)) => self.emit_work(),
             In::Work(at) => {
                 if let Some(old) = self.work.take() {
-                    self.job(Job::Here { room: old.id, thread: old.thread, here: false, peek: true, reads: false });
+                    self.job(Job::Here { room: old.id, thread: old.thread, here: false, peek: true, reads: false, visible: true });
                 }
                 if let Some((id, thread)) = at {
                     let mut v = View::new(id, true);
@@ -1871,6 +1887,15 @@ impl<F: Fn(Out)> Worker<F> {
             In::Home(open) => {
                 self.home = open;
                 self.inbox_due = open.then(Instant::now);
+            }
+            In::Visible(seen) => {
+                if self.visible != seen {
+                    self.visible = seen;
+                    // at once, not on the next beat: seen again is an open (the room reads then)
+                    for v in self.shown() {
+                        v.here_at = Instant::now();
+                    }
+                }
             }
             In::Older { thread, before } => {
                 let key = (thread.clone(), before.unwrap_or(0));
@@ -1913,7 +1938,7 @@ impl<F: Fn(Out)> Worker<F> {
     /// At most PEEKS warm rooms: the others stop being looked at.
     fn trim_peeks(&mut self) {
         for p in self.peeks.split_off(PEEKS.min(self.peeks.len())) {
-            self.job(Job::Here { room: p.id, thread: "main".into(), here: false, peek: true, reads: false });
+            self.job(Job::Here { room: p.id, thread: "main".into(), here: false, peek: true, reads: false, visible: true });
         }
     }
 
@@ -2261,13 +2286,14 @@ impl<F: Fn(Out)> Worker<F> {
         let now = Instant::now();
         let loading = self.room.as_ref().is_some_and(|v| v.wire.is_none()) && self.opened.elapsed() < PEEK_HOLD;
         let offline = self.online == Some(false);
+        let visible = self.visible;
         let mut changed = false;
         let mut shown: Vec<&mut View> = self.room.iter_mut().chain(self.peeks.iter_mut()).chain(self.work.iter_mut()).collect();
         for v in shown.iter_mut() {
             // offline, no beats piling up: the socket coming back beats again (reread)
             if now >= v.here_at && !offline {
                 v.here_at = now + HERE_EVERY;
-                let _ = self.jobs.send(Job::Here { room: v.id.clone(), thread: v.thread.clone(), here: true, peek: v.peek, reads: v.work });
+                let _ = self.jobs.send(Job::Here { room: v.id.clone(), thread: v.thread.clone(), here: true, peek: v.peek, reads: v.work, visible });
             }
             // warm rooms wait for the open room's first state, and for the network
             if v.read_at.is_none_or(|at| now < at) || (v.peek && (loading || offline)) {

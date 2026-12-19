@@ -799,7 +799,7 @@ impl App {
         let now = crate::live_ui::now_ms();
         let me = self.me.clone();
         let current = (self.room_id.clone(), self.view.clone());
-        let mut open: Option<(String, String, String, usize, Option<i64>)> = None;
+        let mut open: Option<(String, String, String, usize)> = None;
         let mut menu_pick: Option<(MenuPick, String, String, i64)> = None;
         let en = crate::i18n::english();
         let (dms, groups) = (inbox_dms(&self.dms, self.own_dm_ref.as_ref(), &me), self.groups.clone());
@@ -908,8 +908,9 @@ impl App {
                         };
                         self.hits.insert(format!("smart_row_{i}"), resp.rect);
                         if resp.clicked() {
-                            // to the message that asks (web inboxTarget `#m<id>`)
-                            open = Some((t.book_id.clone(), t.thread.clone(), c.key(), i, ask.as_ref().and_then(|a| a.message)));
+                            // the one open rule (web #1502 inboxTarget, no `#m`): its read point under the unread
+                            // line, else the end, not the asking message
+                            open = Some((t.book_id.clone(), t.thread.clone(), c.key(), i));
                         }
                         // a right click: the thread's menu (web ThreadInbox `openMenu` → ThreadMenu): Copiar link da
                         // thread, Não tenho interesse, Marcar como feita
@@ -989,21 +990,18 @@ impl App {
                         };
                         self.hits.insert(format!("smart_row_{i}"), resp.rect);
                         if resp.clicked() {
-                            open = Some((r.room_id.clone(), "main".into(), c.key(), i, None));
+                            open = Some((r.room_id.clone(), "main".into(), c.key(), i));
                         }
                     }
                 }
                 crate::flip::Flip::shift(ui.ctx(), layer, mark, dy);
             }
         });
-        if let Some((room, thread, key, at, message)) = open {
+        if let Some((room, thread, key, at)) = open {
             // it opens beside the list (web `?inbox=1`): the sidebar stays the Inbox's while it is open
             self.smart.beside = (thread != "main").then(|| room.clone());
             self.smart.hold = Some((key, at));
             self.open_room_at(&room, &thread);
-            if let Some(m) = message.filter(|_| self.room_id.as_deref() == Some(room.as_str())) {
-                self.jump_to(m, Some(thread));
-            }
         }
         if let Some((pick, room, thread, seen)) = menu_pick {
             self.inbox_menu(pick, &room, &thread, seen);
