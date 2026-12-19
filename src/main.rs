@@ -3673,7 +3673,9 @@ fn inbox_lines(room: &Room, me: &str, handles: &[String], waiting: &std::collect
             let told = room.live.as_ref().and_then(|l| l.for_you.get(&e.id)).map(Vec::as_slice).unwrap_or_default();
             let said = |why: &str| told.iter().any(|t| t == why);
             (wrote, mentioned, agent_wrote) = (wrote || said("wrote"), mentioned || said("mentioned"), agent_wrote || said("agent"));
-            let is_unread = unread.is_some_and(|u| u.contains(&e.id));
+            // a thread whose notifications you dismissed is not unread (web inbox.ts `isUnread`: !dismissed): no bold
+            // title and no place on top
+            let is_unread = !room.dismissed(&e.id) && unread.is_some_and(|u| u.contains(&e.id));
             let done = e.archived || e.status == "done" || e.status == "dismissed";
             let need = waiting.contains(e.id.as_str());
             let last = msgs.last().map(|m| {
