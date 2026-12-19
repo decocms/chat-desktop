@@ -1387,7 +1387,8 @@ In this repo:
   - No-ops: notifications (no banners: notify.rs decides, nothing draws; the chime plays, in a banner's place too;
     the number is in the window's title, and on Windows also on the taskbar button: win.rs `taskbar_badge`,
     ITaskbarList3::SetOverlayIcon with notify.rs `overlay_pixels`, a red circle with the white number, the web's
-    Badging API there; Linux has no icon number), the window's titlebar
+    Badging API there; on Linux the launcher's count: linux.rs `launcher_badge`, the Unity LauncherEntry
+    D-Bus signal for `deco.chat.desktop`, which Plasma, Dash to Dock and Plank read), the window's titlebar
     is the system's (no full-size content view). Agent marks/arrows come from the system's symbols font
     (`install_fonts`: Segoe UI Symbol, DejaVu Sans). The tray icon is the app icon, grey when signed out (the macOS
     template PNGs are black and nothing tints them).

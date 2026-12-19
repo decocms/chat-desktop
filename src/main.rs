@@ -54,6 +54,8 @@ mod jump;
 mod mac;
 #[cfg(windows)]
 mod win;
+#[cfg(target_os = "linux")]
+mod linux;
 // The open dialog and the paste watch, one name on both systems that have them (composer.rs).
 #[cfg(target_os = "macos")]
 use mac as os;
