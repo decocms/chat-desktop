@@ -97,6 +97,20 @@ impl Rooms {
         if let Some(i) = self.list.iter().position(|r| r.room_id == id) {
             return Some(self.list.remove(i));
         }
+        self.read(id)
+    }
+
+    /// The server's state kept with a room (`Room::state`, memory else disk) without taking it out: a warm room's
+    /// first read resumes from it (main.rs sends it as `Cmd::Saved`, as the open room's).
+    pub fn state(&self, id: &str) -> Option<std::sync::Arc<serde_json::Value>> {
+        match self.list.iter().find(|r| r.room_id == id) {
+            Some(r) => r.state.clone(),
+            None => self.read(id)?.state,
+        }
+    }
+
+    /// The room's file, unless it is past `EXPIRY` (then it goes).
+    fn read(&self, id: &str) -> Option<Room> {
         let f = self.file(id)?;
         if expired(&f) {
             let _ = std::fs::remove_file(f);
@@ -207,6 +221,12 @@ mod tests {
         rooms.save(Some(&room));
         let got = Rooms::at(Some(d.clone())).take("r1").unwrap();
         assert_eq!((got.title.as_str(), got.state.as_deref()), ("Sala", Some(&state)));
+        // a warm room's state, read without taking the room (memory first, else its file)
+        let mut rooms = Rooms::at(Some(d.clone()));
+        assert_eq!(rooms.state("r1").as_deref(), Some(&state));
+        assert!(rooms.state("r2").is_none());
+        rooms.put(Room { room_id: "r1".into(), ..Default::default() }, false);
+        assert!(rooms.state("r1").is_none());
         let _ = std::fs::remove_dir_all(d);
     }
 

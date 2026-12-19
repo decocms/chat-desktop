@@ -1650,6 +1650,17 @@ impl View {
     }
 }
 
+/// A copy from disk to the shown room `id` (the open one or a warm one) as its `base`, when nothing is read into it yet;
+/// the copy back when no shown room is `id`.
+fn give_base<'a>(views: impl IntoIterator<Item = &'a mut View>, id: &str, w: Wire) -> Option<Wire> {
+    match views.into_iter().find(|v| v.id == id) {
+        Some(v) if v.wire.is_none() && v.base.is_none() => v.base = Some(w),
+        Some(_) => {}
+        None => return Some(w),
+    }
+    None
+}
+
 struct Worker<F> {
     person: Person,
     /// A room's copy from disk waiting for its `In::Open` (`In::Saved`).
@@ -1784,15 +1795,9 @@ impl<F: Fn(Out)> Worker<F> {
                     (self.on)(Out::Rooms(rooms(&self.books, &self.seen, &self.needs)));
                 }
             }
-            // a copy from disk: for the room about to open, or the open one not read yet (its account came later)
-            In::Saved(id, state) => {
-                let Some(w) = Wire::from_saved(&state) else { return };
-                match self.room.as_mut().filter(|v| v.id == id) {
-                    Some(v) if v.wire.is_none() && v.base.is_none() => v.base = Some(w),
-                    Some(_) => {}
-                    None => self.saved = Some((id, w)),
-                }
-            }
+            // a copy from disk: for the room about to open, the open one or a warm one not read yet (its account came
+            // later; warm rooms at launch, sent after `In::Warm`)
+            In::Saved(id, state) => self.saved(id, &state),
             In::Thread(t) if self.room.as_ref().is_none_or(|v| v.thread == t) => self.emit_room(),
             In::Thread(t) => {
                 // room.here's beat carries the thread from now on; thread.open reads it for you now
@@ -1878,6 +1883,15 @@ impl<F: Fn(Out)> Worker<F> {
                 }
                 self.quiet(cmd);
             }
+        }
+    }
+
+    /// A room's copy from disk (`In::Saved`): the base its first `room.get` resumes from (shared/replica/sync.ts
+    /// resumeOf on storage.ts savedRoom), for the open room or a warm one not read yet; else kept for its `In::Open`.
+    fn saved(&mut self, id: String, state: &Value) {
+        let Some(w) = Wire::from_saved(state) else { return };
+        if let Some(w) = give_base(self.room.iter_mut().chain(self.peeks.iter_mut()), &id, w) {
+            self.saved = Some((id, w));
         }
     }
 
@@ -2633,6 +2647,23 @@ mod tests {
         v.base = Wire::from_saved(&old.saved());
         v.read(json!({"t": "state", "messages": [msg(5, "main", "cinco")], "at": 9, "rev": 9})).unwrap();
         assert_eq!(v.wire.as_ref().unwrap().messages.iter().map(|m| m.id).collect::<Vec<_>>(), vec![5]);
+    }
+
+    #[test]
+    fn a_warm_room_at_launch_resumes_from_its_saved_copy() {
+        let old = wire(json!({"messages": [msg(1, "main", "um"), msg(2, "main", "dois")], "at": 1, "eh": "h", "rev": 3}));
+        let (mut open, mut peeks) = (View::new("a".into(), false), vec![View::new("w1".into(), true), View::new("w2".into(), true)]);
+        // the copy goes to its warm room, not the open one
+        assert!(give_base(std::iter::once(&mut open).chain(peeks.iter_mut()), "w2", Wire::from_saved(&old.saved()).unwrap()).is_none());
+        assert!(open.base.is_none() && peeks[0].base.is_none());
+        let resume = peeks[1].wire.as_ref().or(peeks[1].base.as_ref()).and_then(Wire::resume_of);
+        assert_eq!(resume, Some(json!({"since": 2, "at": 1.0, "eh": "h", "rev": 3.0})));
+        peeks[1].read(json!({"t": "state", "resume": true, "epicsSame": true, "messages": [msg(3, "main", "três")], "at": 2, "rev": 4})).unwrap();
+        assert_eq!(peeks[1].wire.as_ref().unwrap().messages.iter().map(|m| m.id).collect::<Vec<_>>(), vec![1, 2, 3]);
+        // a room already read keeps its own copy; one not shown gets it back (kept for its open)
+        assert!(give_base(peeks.iter_mut(), "w2", Wire::from_saved(&old.saved()).unwrap()).is_none());
+        assert!(peeks[1].base.is_none());
+        assert!(give_base(peeks.iter_mut(), "x", Wire::from_saved(&old.saved()).unwrap()).is_some());
     }
 
     #[test]
