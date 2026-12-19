@@ -297,7 +297,9 @@ In this repo:
   `threads`; `THREADS_REFUSE=kill|rename` makes the mock refuse them).
 - `src/flip.rs`: the room sidebar's rows slide to their new places when the order changes (web lib/components/flipList.ts,
   220 ms): a thread that goes to the top on a new message is seen moving there; not on another room, chip or search,
-  nor with reduced motion.
+  nor with reduced motion. The Inbox's Pra você list slides the same way (smart_inbox.rs `conversas_list`), and your
+  send puts its thread row on top of the read ones at once for 30 s (`App::sent_to`/`sent_at`, web home/personal.ts
+  `sent`/`bump`, ACTIVITY_MS; max only, the unread stay above).
 - `src/room_for_you.rs` (state, no egui): the room's "Pra você" chip follows the server, as the web's (RoomScene
   `scopedForYou`, room-sidebar/inbox.ts `scopedForYou` / `scopedForYouPreview`): `GET /api/inbox/threads?room=`
   (paged, `scope_complete`); a row is in when open, not dismissed, and the server lists it, it waits on you, or it is in

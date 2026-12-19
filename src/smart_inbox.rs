@@ -223,6 +223,12 @@ impl Conv<'_> {
         }
     }
 
+    /// Its time with your send over it (`sent`, by key): the newer of the two, so a read without the send yet cannot
+    /// move it back down (web threadInbox.ts threadInboxRows `activity`, max only).
+    pub fn at_sent(&self, sent: &HashMap<String, i64>) -> i64 {
+        sent.get(&self.key()).map_or(self.at(), |&s| s.max(self.at()))
+    }
+
     /// The row's key: "room/thread" for a thread, "dm:room" for a DM or group (web ThreadInbox's keys).
     pub fn key(&self) -> String {
         match self {
@@ -230,6 +236,16 @@ impl Conv<'_> {
             Conv::Convo(c) => format!("dm:{}", c.room().room_id),
         }
     }
+}
+
+/// web home/personal.ts ACTIVITY_MS: how long your send's time stays drawn over the server's (by then the Inbox's
+/// read has it).
+pub const SENT_SECS: u64 = 30;
+
+/// web personal.ts `bump`: when you sent in a thread, newer than every row drawn (`rows`, ms) and every other send,
+/// so it goes to the top of the read rows at once, even when this clock is behind the server's.
+pub fn sent_at(now: i64, rows: impl IntoIterator<Item = i64>, sent: impl IntoIterator<Item = i64>) -> i64 {
+    rows.into_iter().chain(sent).map(|t| t + 1).fold(now, i64::max)
 }
 
 /// Web inboxDms: the dedicated DM tab has a shortcut even before you write to yourself.
@@ -263,13 +279,13 @@ fn with_own_dm(talked: &[(RoomRef, String)], own: Option<&RoomRef>, me: &str) ->
 /// Conversas (web SmartSidebar `chats`): the open threads for you (the Inbox's own too) and your rooms (not DMs, not
 /// group conversations) in one list was Conversas. Todas now (web InboxNav, Gimenes #12773, #12814): the open threads
 /// you follow and your DMs and group conversations, the newest first. No rooms: being in a room is not following its
-/// threads.
-pub fn todas<'a>(threads: &'a [InboxThread], waits: &[Wait], convos: Vec<crate::groups::Convo<'a>>) -> Vec<Conv<'a>> {
+/// threads. `sent`: your sends of the last SENT_SECS by row key (`sent_at`), over the server's times.
+pub fn todas<'a>(threads: &'a [InboxThread], waits: &[Wait], convos: Vec<crate::groups::Convo<'a>>, sent: &HashMap<String, i64>) -> Vec<Conv<'a>> {
     // the Inbox's rule for its threads (inbox.rs `followed_threads`): no done thread, none you dismissed
     let mut out: Vec<Conv> = crate::inbox::followed_threads(threads, waits).into_iter().map(Conv::Thread).collect();
     // the Inbox is the pinned "chat" on top (inbox_chat.rs), not a row here
     out.extend(convos.into_iter().filter(|c| !crate::inbox_chat::is_owner_only(&c.room().room_id)).map(Conv::Convo));
-    out.sort_by_key(|c| std::cmp::Reverse(c.at()));
+    out.sort_by_key(|c| std::cmp::Reverse(c.at_sent(sent)));
     out
 }
 
@@ -434,6 +450,9 @@ pub struct Smart {
     pub gone: HashSet<String>,
     /// Pra você's thread rows dismissed from their menu (web inbox.ts `dismissals`).
     pub dismissals: Dismissals,
+    /// Your sends ("room/thread" → when, `sent_at`) and when they were made: drawn over the server's order for
+    /// SENT_SECS (web personal.ts `activity`).
+    pub sent: HashMap<String, (i64, std::time::Instant)>,
 }
 
 /// A usage bar (web PaceMeter): a grey track, the used part in ink, a warning mark taller than the track where the
@@ -747,6 +766,16 @@ impl App {
         if convo { None } else { self.smart.id.clone().or_else(|| self.room_id.clone().filter(|id| is_id(id))) }
     }
 
+    /// You sent in (room, thread) (web composer/drafts.ts `onsent` → home/personal.ts `sent`): its Pra você row goes
+    /// to the top of the read ones at once, over the server's order for SENT_SECS (the unread stay above it).
+    pub(crate) fn sent_to(&mut self, room: &str, thread: &str) {
+        let threads = self.inbox.data.as_ref().and_then(|d| d.for_you.as_deref()).unwrap_or(&[]);
+        let dms = inbox_dms(&self.dms, self.own_dm_ref.as_ref(), &self.me);
+        let rows = threads.iter().map(|t| Conv::Thread(t).at()).chain(crate::groups::conversations(&dms, &self.groups).into_iter().map(|c| Conv::Convo(c).at()));
+        let at = sent_at(crate::live_ui::now_ms(), rows, self.smart.sent.values().map(|s| s.0));
+        self.smart.sent.insert(format!("{room}/{thread}"), (at, std::time::Instant::now()));
+    }
+
     fn conversas_list(&mut self, ui: &mut egui::Ui, list: Rect, p: &Palette) {
         let mut lui = ui.new_child(egui::UiBuilder::new().id_salt("smart_conversas").max_rect(list));
         lui.set_clip_rect(list.intersect(ui.clip_rect()));
@@ -759,7 +788,9 @@ impl App {
         let mut menu_pick: Option<(MenuPick, String, String, i64)> = None;
         let en = crate::i18n::english();
         let (dms, groups) = (inbox_dms(&self.dms, self.own_dm_ref.as_ref(), &me), self.groups.clone());
-        let mut rows = todas(&threads, &self.waits, crate::groups::conversations(&dms, &groups));
+        self.smart.sent.retain(|_, (_, made)| made.elapsed().as_secs() < SENT_SECS);
+        let sent: HashMap<String, i64> = self.smart.sent.iter().map(|(k, (at, _))| (k.clone(), *at)).collect();
+        let mut rows = todas(&threads, &self.waits, crate::groups::conversations(&dms, &groups), &sent);
         rows.retain(|c| !self.smart.gone.contains(&c.key()) && !self.smart.dismissals.hides(&c.key()));
         let unread = |c: &Conv| match c {
             Conv::Thread(t) => thread_unread(&self.thread_counts, t) > 0,
@@ -794,7 +825,12 @@ impl App {
                     ui.label(egui::RichText::new(tr("Nada por aqui ainda.")).color(p.muted_fg));
                 });
             }
+            // a row whose place changed slides there (web InboxList's flipList, as the room's list: flip.rs)
+            let (flip, origin, layer) = (egui::Id::new("smart_conversas_flip"), ui.min_rect().top(), ui.layer_id());
+            crate::flip::Flip::begin(ui.ctx(), flip, "todas");
             for (i, c) in rows.iter().enumerate() {
+                let dy = crate::flip::Flip::row(ui.ctx(), flip, &c.key(), ui.cursor().top() - origin);
+                let mark = crate::flip::Flip::mark(ui.ctx(), layer);
                 match c {
                     Conv::Thread(t) => {
                         let n = thread_unread(&self.thread_counts, t);
@@ -818,7 +854,7 @@ impl App {
                         let reason = ask.as_ref().map(|a| LastWho::Reason(crate::inbox_ask::view(a, en).0));
                         let it = Item {
                             title,
-                            time: Some(crate::short_ago(c.at(), now)),
+                            time: Some(crate::short_ago(c.at_sent(&sent), now)),
                             strong: n > 0,
                             muted: false,
                             done: false,
@@ -942,6 +978,7 @@ impl App {
                         }
                     }
                 }
+                crate::flip::Flip::shift(ui.ctx(), layer, mark, dy);
             }
         });
         if let Some((room, thread, key, at, message)) = open {
@@ -1257,5 +1294,37 @@ mod dismissal_tests {
         d.answered("r1/e1", Err(()));
         d.following(&[row(Some(100))]);
         assert!(d.hides("r1/e1"), "no revision from the server: hidden for the session, as the web's");
+    }
+}
+
+#[cfg(test)]
+mod sent_tests {
+    use super::*;
+
+    fn row(thread: &str, ts: f64) -> InboxThread {
+        InboxThread { book_id: "r1".into(), thread: thread.into(), ts, ..Default::default() }
+    }
+
+    #[test]
+    fn a_send_is_newer_than_every_row_and_send() {
+        // personal.ts bump: past the rows and the other sends even with this clock behind the server's
+        assert_eq!(sent_at(1_000, [5_000, 2_000], [7_000]), 7_001);
+        assert_eq!(sent_at(9_000, [5_000], []), 9_000);
+    }
+
+    #[test]
+    fn todas_draws_the_send_over_the_servers_time() {
+        let threads = [row("a", 3_000.0), row("b", 2_000.0), row("c", 1_000.0)];
+        let keys = |sent: &HashMap<String, i64>| todas(&threads, &[], vec![], sent).iter().map(Conv::key).collect::<Vec<_>>();
+        assert_eq!(keys(&HashMap::new()), ["r1/a", "r1/b", "r1/c"]);
+        let sent = HashMap::from([("r1/c".to_string(), sent_at(0, threads.iter().map(|t| Conv::Thread(t).at()), []))]);
+        assert_eq!(keys(&sent), ["r1/c", "r1/a", "r1/b"]);
+        // max only: a read with a newer time keeps it
+        let late = HashMap::from([("r1/a".to_string(), 1)]);
+        assert_eq!(keys(&late), ["r1/a", "r1/b", "r1/c"]);
+        // the unread stay above it (unread_on_top after the order)
+        let mut rows = todas(&threads, &[], vec![], &sent);
+        unread_on_top(&mut rows, |c| c.key() == "r1/b");
+        assert_eq!(rows.iter().map(Conv::key).collect::<Vec<_>>(), ["r1/b", "r1/c", "r1/a"]);
     }
 }
