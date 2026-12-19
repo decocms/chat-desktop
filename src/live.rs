@@ -292,6 +292,14 @@ struct Wire {
     counts: HashMap<String, f64>,
     #[serde(default, rename = "countsAt")]
     counts_at: Option<f64>,
+    /// The resume point (docs/replica.md, "The Room shape"): when the server built this state, the hash of its
+    /// threads and its change-log position. A read again sends them back (`resume_of`) and gets only what changed.
+    #[serde(default)]
+    at: Option<f64>,
+    #[serde(default)]
+    eh: Option<String>,
+    #[serde(default)]
+    rev: Option<f64>,
     #[serde(default)]
     unread: Vec<String>,
     #[serde(default, rename = "dismissedThreads")]
@@ -763,6 +771,93 @@ impl Wire {
         let at = self.messages.partition_point(|o| o.id < m.id);
         self.messages.insert(at, m);
         true
+    }
+
+    /// room.get's `resume` for this copy (shared/replica/sync.ts resumeOf): its newest message id, the state's clock,
+    /// its threads' hash and its change-log position. None without a rev, a clock or a message: the room reads whole.
+    fn resume_of(&self) -> Option<Value> {
+        let since = self.messages.iter().map(|m| m.id).max()?;
+        let (at, rev) = (self.at.filter(|a| *a != 0.0)?, self.rev?);
+        let mut r = json!({"since": since, "at": at, "rev": rev});
+        if let Some(eh) = self.eh.as_ref().filter(|e| !e.is_empty()) {
+            r["eh"] = json!(eh);
+        }
+        Some(r)
+    }
+
+    /// A resumed read (`state` with `resume: true`) merged into the copy it resumed from (shared/replica/reduce.ts
+    /// reduceRoom): messages and acks upserted by id, `epicsSame` keeps the threads, `epicsOrder` merges the changed
+    /// ones in that order, `filesPatch` merges the changed and removed files, and a list the answer left out did not
+    /// change (the copy keeps its own). `full` keeps only the threads this copy holds whole (`whole_threads`). `keys`:
+    /// the answer's fields (`self` was read from them, each left out as its default).
+    fn resumed(mut self, old: Wire, keys: &Map<String, Value>) -> Wire {
+        let has = |k: &str| keys.contains_key(k);
+        macro_rules! keep {
+            ($($f:ident: $k:literal),* $(,)?) => {$(if !has($k) { self.$f = old.$f.clone(); })*};
+        }
+        keep!(me: "me", book: "book", origins: "origins", doc: "doc", online: "online", names: "names",
+            handles: "handles", uids: "uids", members: "members", avatars: "avatars", pending: "pending",
+            invited: "invited", declined: "declined", requests: "requests", receipts: "receipts", pins: "pins",
+            files_n: "filesN", decisions: "decisions", reminders: "reminders", counts: "counts", counts_at: "countsAt",
+            at: "at", eh: "eh", rev: "rev", unread: "unread", dismissed: "dismissedThreads", for_you: "forYou",
+            polls: "polls", approve_rules: "approveRules", full: "full");
+        // messages and acks: upserted by id
+        let mut msgs: HashMap<i64, WMsg> = old.messages.iter().map(|m| (m.id, m.clone())).collect();
+        msgs.extend(std::mem::take(&mut self.messages).into_iter().map(|m| (m.id, m)));
+        self.messages = msgs.into_values().collect();
+        self.messages.sort_by_key(|m| m.id);
+        let fresh: HashSet<i64> = self.acks.iter().map(|a| a.msg_id).collect();
+        let mut acks: Vec<Ack> = old.acks.iter().filter(|a| !fresh.contains(&a.msg_id)).cloned().collect();
+        acks.append(&mut self.acks);
+        self.acks = acks;
+        // threads: the same, only the changed ones in the Book's order, or (a thread we lack) ours and no hash
+        let order: Option<Vec<String>> = keys.get("epicsOrder").and_then(|o| serde_json::from_value(o.clone()).ok());
+        if keys.get("epicsSame").is_some_and(|v| v == true) || !has("epics") {
+            (self.epics, self.epics_live) = (old.epics.clone(), old.epics_live);
+        } else if let Some(order) = order {
+            let mut by_id: HashMap<String, WEpic> = old.epics.iter().map(|e| (e.id.clone(), e.clone())).collect();
+            by_id.extend(std::mem::take(&mut self.epics).into_iter().map(|e| (e.id.clone(), e)));
+            if order.iter().all(|id| by_id.contains_key(id)) {
+                self.epics = order.iter().filter_map(|id| by_id.remove(id)).collect();
+            } else {
+                (self.epics, self.eh) = (old.epics.clone(), None);
+            }
+        }
+        // files: a list that came is the short list again; else ours, with the patch merged in
+        if has("files") {
+            self.files_all = false;
+        } else {
+            (self.files, self.files_all) = (old.files.clone(), old.files_all);
+            if let Some(patch) = keys.get("filesPatch") {
+                let mut changed: Vec<Value> = patch["changed"].as_array().cloned().unwrap_or_default();
+                let gone: Vec<Value> = patch["removed"].as_array().cloned().unwrap_or_default();
+                self.files.retain(|f| !gone.contains(&f["id"]) && !changed.iter().any(|c| c["id"] == f["id"]));
+                self.files.append(&mut changed);
+                self.files.sort_by(|a, b| b["ts"].as_f64().unwrap_or(0.0).total_cmp(&a["ts"].as_f64().unwrap_or(0.0)));
+            }
+        }
+        // what only this app had (as `merged`): other threads' docs, the doc bar's versions, the history
+        for (k, v) in old.docs {
+            self.docs.entry(k).or_insert(v);
+        }
+        self.doc_versions = self.doc_versions.or(old.doc_versions);
+        self.doc_version = self.doc_version.or(old.doc_version);
+        for (k, v) in old.history {
+            self.history.entry(k).or_insert(v);
+        }
+        self.full = self.whole_threads();
+        self
+    }
+
+    /// The threads of `full` this copy really holds whole (shared/replica/reduce.ts wholeThreads): at least `counts`
+    /// of its messages up to `countsAt`. A thread with no count is not whole (its first open reads it once).
+    fn whole_threads(&self) -> Vec<String> {
+        let at = self.counts_at.unwrap_or(f64::INFINITY);
+        let mut held: HashMap<&str, f64> = HashMap::new();
+        for m in self.messages.iter().filter(|m| m.id as f64 <= at) {
+            *held.entry(m.thread.as_str()).or_default() += 1.0;
+        }
+        self.full.iter().filter(|t| self.counts.get(*t).is_some_and(|c| held.get(t.as_str()).copied().unwrap_or(0.0) >= *c)).cloned().collect()
     }
 
     /// The room read again (a gap, a reconnect): the new state, plus what only this app had: older pages scrolled to,
@@ -1460,16 +1555,25 @@ impl View {
     /// `room.get`'s answer: the room's `state`, merged with what only this app had when it is a read again.
     fn read(&mut self, state: Value) -> anyhow::Result<()> {
         let epics = state.get("epics").is_some();
+        let resumed = state.get("resume").is_some_and(|r| r == true);
+        let keys = if resumed { state.as_object().cloned() } else { None };
         let mut w: Wire = serde_json::from_value(state)?;
         w.epics_live = epics;
-        self.complete.extend(w.full.iter().cloned());
-        if self.wire.is_none() {
-            self.complete = w.full.iter().cloned().collect();
-        }
-        let mut w = match self.wire.take() {
-            Some(old) => w.merged(old),
-            None => w,
+        let mut w = match (self.wire.take(), keys) {
+            // only what changed since `resume_of` (docs/replica.md, "How the replica stays fresh", step 2)
+            (Some(old), Some(keys)) => w.resumed(old, &keys),
+            (Some(old), None) => {
+                self.complete.extend(w.full.iter().cloned());
+                w.merged(old)
+            }
+            (None, _) => {
+                self.complete = w.full.iter().cloned().collect();
+                w
+            }
         };
+        if resumed {
+            self.complete.extend(w.full.iter().cloned());
+        }
         self.reads += 1;
         w.state_no = self.reads;
         self.wire = Some(w);
@@ -2097,7 +2201,12 @@ impl<F: Fn(Out)> Worker<F> {
                 continue;
             }
             let t = Instant::now();
-            let got = self.person.rpc("room.get", json!({"room": v.id, "thread": v.thread}));
+            // a read again resumes from the copy here: only what changed comes (shared/replica/sync.ts readRoomState)
+            let mut params = json!({"room": v.id, "thread": v.thread});
+            if let Some(r) = v.wire.as_ref().and_then(Wire::resume_of) {
+                params["resume"] = r;
+            }
+            let got = self.person.rpc("room.get", params);
             trace(Some(t), || format!("room.get {}", v.id));
             // the room's call (only a server with calls on has the field)
             let call = got.as_ref().ok().and_then(crate::call::from_state);
@@ -2318,4 +2427,112 @@ fn read_ids(person: &mut Person, room: &str, ids: &[i64]) -> anyhow::Result<(Vec
         msgs.extend(r["items"].as_array().into_iter().flatten().filter_map(|m| serde_json::from_value::<WMsg>(m.clone()).ok()));
     }
     Ok((acks, msgs))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wire(v: Value) -> Wire {
+        serde_json::from_value(v).unwrap()
+    }
+
+    fn msg(id: i64, thread: &str, text: &str) -> Value {
+        json!({"id": id, "thread": thread, "author": "a@x", "ts": id, "text": text})
+    }
+
+    fn resumed(old: Value, state: Value) -> Wire {
+        let mut v = View::new("r".into(), false);
+        v.wire = Some(wire(old));
+        v.read(state).unwrap();
+        v.wire.unwrap()
+    }
+
+    #[test]
+    fn resume_of_needs_rev_clock_and_a_message() {
+        // shared/replica/sync.ts resumeOf
+        let w = wire(json!({"messages": [msg(3, "main", "a"), msg(9, "main", "b")], "at": 100, "eh": "h", "rev": 7}));
+        assert_eq!(w.resume_of(), Some(json!({"since": 9, "at": 100.0, "eh": "h", "rev": 7.0})));
+        assert_eq!(wire(json!({"messages": [msg(3, "main", "a")], "at": 100})).resume_of(), None);
+        assert_eq!(wire(json!({"messages": [], "at": 100, "rev": 1})).resume_of(), None);
+        assert_eq!(wire(json!({"messages": [msg(3, "main", "a")], "rev": 1})).resume_of(), None);
+        let no_eh = wire(json!({"messages": [msg(3, "main", "a")], "at": 5, "rev": 0}));
+        assert_eq!(no_eh.resume_of(), Some(json!({"since": 3, "at": 5.0, "rev": 0.0})));
+    }
+
+    #[test]
+    fn a_resume_upserts_messages_and_acks_and_keeps_lists_left_out() {
+        // shared/replica/reduce.ts reduceRoom, `state` with `resume`
+        let old = json!({
+            "messages": [msg(1, "main", "um"), msg(2, "main", "dois")],
+            "epics": [{"id": "e1", "title": "Uma"}],
+            "members": ["a@x", "b@x"],
+            "pins": [{"id": 1}],
+            "acks": [{"msg_id": 1, "email": "a@x", "kind": "done"}, {"msg_id": 2, "email": "a@x"}],
+            "at": 1, "eh": "h1", "rev": 3,
+        });
+        let state = json!({
+            "t": "state", "resume": true, "epicsSame": true,
+            "messages": [msg(2, "main", "dois editada"), msg(4, "main", "quatro")],
+            "acks": [{"msg_id": 2, "email": "b@x"}],
+            "at": 2, "rev": 5,
+        });
+        let w = resumed(old, state);
+        let texts: Vec<(i64, &str)> = w.messages.iter().map(|m| (m.id, m.text.as_str())).collect();
+        assert_eq!(texts, vec![(1, "um"), (2, "dois editada"), (4, "quatro")]);
+        let acks: Vec<(i64, &str)> = w.acks.iter().map(|a| (a.msg_id, a.email.as_str())).collect();
+        assert_eq!(acks, vec![(1, "a@x"), (2, "b@x")]);
+        assert_eq!(w.epics.len(), 1);
+        assert_eq!(w.members, vec!["a@x", "b@x"]);
+        assert_eq!(w.pins.len(), 1);
+        assert_eq!((w.at, w.eh.as_deref(), w.rev), (Some(2.0), Some("h1"), Some(5.0)));
+    }
+
+    #[test]
+    fn a_resume_merges_changed_threads_in_order_and_patches_files() {
+        let old = json!({
+            "messages": [msg(1, "main", "um")],
+            "epics": [{"id": "a", "title": "A"}, {"id": "b", "title": "B"}, {"id": "c", "title": "C"}],
+            "files": [{"id": "f1", "ts": 1}, {"id": "f2", "ts": 2}],
+            "at": 1, "eh": "h", "rev": 1,
+        });
+        let state = json!({
+            "t": "state", "resume": true, "messages": [],
+            "epics": [{"id": "b", "title": "B2"}], "epicsOrder": ["b", "a"],
+            "filesPatch": {"changed": [{"id": "f3", "ts": 3}], "removed": ["f1"]},
+            "eh": "h2",
+        });
+        let w = resumed(old.clone(), state);
+        let epics: Vec<(&str, &str)> = w.epics.iter().map(|e| (e.id.as_str(), e.title.as_str())).collect();
+        assert_eq!(epics, vec![("b", "B2"), ("a", "A")]);
+        assert_eq!(w.eh.as_deref(), Some("h2"));
+        let files: Vec<&str> = w.files.iter().filter_map(|f| f["id"].as_str()).collect();
+        assert_eq!(files, vec!["f3", "f2"]);
+        // an order naming a thread this copy lacks: ours, and no hash (the next open reads them whole)
+        let state = json!({"t": "state", "resume": true, "messages": [], "epics": [], "epicsOrder": ["z", "a"], "eh": "h3"});
+        let w = resumed(old, state);
+        assert_eq!(w.epics.len(), 3);
+        assert_eq!(w.eh, None);
+    }
+
+    #[test]
+    fn a_resume_keeps_full_only_for_threads_held_whole() {
+        // shared/replica/reduce.ts wholeThreads
+        let old = json!({"messages": [msg(1, "t1", "a"), msg(2, "t1", "b"), msg(3, "t2", "c")], "at": 1, "rev": 1});
+        let state = json!({
+            "t": "state", "resume": true, "messages": [msg(5, "t3", "d")],
+            "full": ["t1", "t2", "t3"], "counts": {"t1": 2, "t2": 4}, "countsAt": 4,
+        });
+        let w = resumed(old, state);
+        assert_eq!(w.full, vec!["t1"]);
+    }
+
+    #[test]
+    fn a_state_without_resume_replaces_lists_as_before() {
+        let old = json!({"messages": [msg(1, "main", "um")], "members": ["a@x"], "at": 1, "rev": 1});
+        let w = resumed(old, json!({"t": "state", "messages": [msg(2, "main", "dois")]}));
+        assert!(w.members.is_empty());
+        // older lines this app had stay (merged)
+        assert_eq!(w.messages.len(), 2);
+    }
 }

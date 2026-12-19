@@ -729,7 +729,9 @@ In this repo:
   (~1.2 ms GPU per frame at 1360×860, `DECO_BLUR_TIME=1` prints it; only while the panel is open).
 - `src/rooms.rs`: offline-first rooms. Every visited room stays in memory (LRU of 30, with its live extras) and a switch
   draws it on the click's frame (a cached room is marked not `connected` until the server's state is read, so nothing is
-  sent on a snapshot); that state (`room.get`) replaces it. On disk: `~/Library/Caches/deco-chat-desktop/rooms/<email>/<room>.json`
+  sent on a snapshot); that state (`room.get`) replaces it. A room read again with its copy in live.rs (a reconnect, a
+  resync, a warm room reopened) resumes (`resume: {since, at, eh, rev}`, only what changed, merged as the web's
+  shared/replica/reduce.ts: live.rs `Wire::resumed`); one opened from disk still reads whole. On disk: `~/Library/Caches/deco-chat-desktop/rooms/<email>/<room>.json`
   (messages, threads, docs; newest 400 messages; newest 30 files per account, older ones deleted), written on eframe's
   save (every 30 s, quit). The rail and which room was open stay in eframe storage (`cache`, with your full name).
   Another account's email = another directory; scripted runs (`cache_on()` false) never read or write it unless

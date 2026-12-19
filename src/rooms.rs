@@ -4,8 +4,9 @@
 //! its newest `MAX_MESSAGES`, kept `EXPIRY` after it was last saved (the web replica's 7 days, decocms/chat
 //! docs/replica.md; `KEEP_FILES` at most per account). `logout` deletes all of it. Written on eframe's save (every
 //! 30 s, quit). No directory (scripted runs, no account yet) = memory only.
-//! ponytail: a room still reads whole from its socket; the replica's resume (`room.get` with since/at/eh/rev, only what
-//! changed) needs the desktop on `/realtime` + `/api/rpc` first.
+//! A room read again while its copy is in live.rs (a reconnect, a resync, a `state` notice) resumes (`room.get` with
+//! since/at/eh/rev, only what changed: live.rs `Wire::resume_of`, `Wire::resumed`). ponytail: a room opened from here
+//! still reads whole, as this file keeps the drawn `api::Room`, not the server's state with its resume point.
 
 use crate::api::Room;
 use std::collections::HashSet;
