@@ -196,6 +196,34 @@ pub fn file_ref(href: &str, label: &str, room: &str, files: &[RoomFile], server:
     Some(FileRef { href: format!("/b/{room}#f{id}"), name, version })
 }
 
+/// The file id a file chip's href (`/b/<room>#f<id>`, `file_ref`'s) names, when `files` does not have it: a chip the
+/// room's list does not know yet (web rich-text/fileIndex.ts `hasMissingFileReference`, a file link without its
+/// attachment).
+pub fn missing_file<'a>(href: &'a str, files: &[RoomFile]) -> Option<&'a str> {
+    let id = href.rsplit_once("#f")?.1;
+    (!id.is_empty() && !files.iter().any(|f| f.0 == id)).then_some(id)
+}
+
+/// One `files.get` per partial read of the open room, shared by its file chips and a `#f<id>` link waiting for its
+/// file (web rich-text/fileIndex.ts `createFileChipIndex`): never once the list is whole (`filesAll`, which also keeps
+/// an id the whole list lacks from asking again), at most once per read (`room.get`, Wire::state_no) whatever the
+/// answer, so a failure is not retried on every frame; a new read (a reconnect, a resync) or another room asks again.
+#[derive(Debug, Default)]
+pub struct FileIndex {
+    asked: Option<(String, u32)>,
+}
+
+impl FileIndex {
+    /// True = send `files.get` now: a file reference of `room` is missing from its list, read `read`, whole or not (`all`).
+    pub fn wants(&mut self, room: &str, read: u32, all: bool) -> bool {
+        if all || self.asked.as_ref().is_some_and(|(r, n)| r == room && *n == read) {
+            return false;
+        }
+        self.asked = Some((room.to_string(), read));
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -229,6 +257,27 @@ mod tests {
         assert_eq!(name("#f99", ""), Some(crate::i18n::tr("arquivo").into()));
         // a known file without a name is named as an unknown one
         assert_eq!(name("#fd4", "nota"), Some("nota".into()));
+    }
+
+    #[test]
+    fn missing_file_names_only_ids_the_list_lacks() {
+        let fs = files();
+        assert_eq!(missing_file("/b/e557920a4fe6#fc3", &fs), None);
+        assert_eq!(missing_file("/b/e557920a4fe6#fd4", &fs), None); // known, even without a name
+        assert_eq!(missing_file("/b/e557920a4fe6#f99", &fs), Some("99"));
+        assert_eq!(missing_file("/b/e557920a4fe6#f99", &[]), Some("99"));
+        assert_eq!(missing_file("/b/e557920a4fe6", &fs), None);
+    }
+
+    #[test]
+    fn file_index_asks_once_per_partial_read() {
+        let mut ix = FileIndex::default();
+        assert!(ix.wants("r1", 1, false));
+        assert!(!ix.wants("r1", 1, false), "one read, one ask, answered or not");
+        assert!(ix.wants("r1", 2, false), "a new read asks again");
+        assert!(!ix.wants("r1", 2, true));
+        assert!(!ix.wants("r1", 3, true), "a whole list never asks (a miss stays a miss)");
+        assert!(ix.wants("r2", 3, false), "another room asks");
     }
 
     #[test]
