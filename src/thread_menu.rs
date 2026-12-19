@@ -109,6 +109,25 @@ impl App {
         }
     }
 
+    /// A thread's new state from the row's ✓ / reopen, the menu or the status pill (web session.ts `edit`): live, it
+    /// is drawn at once and a refusal puts it back with the sidebar's MutationStatus line (thread_actions.rs
+    /// `set_status`); `refused`: the notice then. Without a live session, the old /mcp tool as before.
+    pub(crate) fn thread_status(&mut self, epic: &str, status: &'static str, refused: Option<&'static str>) {
+        let room = self.room_id.clone().unwrap_or_default();
+        let live = self.room.as_ref().is_some_and(|r| r.live.is_some() && r.room_id == room);
+        if !live || !crate::chat_channel::allows_command(&room, thread_actions::STATUS) {
+            if let Some(e) = self.room.as_mut().and_then(|r| r.epics.iter_mut().find(|e| e.id == epic)) {
+                e.status = status.into();
+            }
+            self.act(thread_actions::STATUS, serde_json::json!({"id": epic, "status": status}), Some(("update_thread", serde_json::json!({"epic_id": epic, "status": status}))));
+            return;
+        }
+        let Some(r) = self.room.as_mut() else { return };
+        if let Some(c) = self.thread_acts.set_status(r, epic, status, refused) {
+            self.thread_cmd(&room, c);
+        }
+    }
+
     /// One of thread_actions.rs' commands to `room` as the person (as `act`, which writes to the open room). The
     /// bench's probe records it, and only its `write_*` checks really send it.
     pub(crate) fn thread_cmd(&mut self, room: &str, c: Command) {

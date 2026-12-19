@@ -2718,7 +2718,7 @@ impl App {
     /// then `epic.status` on the server, as the status pill sends it; the web's notice after it (no Desfazer: the web's
     /// thread menu has none, and Done's reopen undoes it).
     fn row_status(&mut self, epic: &str, action: RowAction) {
-        self.task_write(epic, TaskAct::Status(action.status()));
+        self.thread_status(epic, action.status(), Some(action.refused()));
         self.say(i18n::tr(action.notice()));
     }
 
@@ -4059,6 +4059,13 @@ impl RowAction {
         match self {
             RowAction::Done => "Thread marcada como feita",
             RowAction::Reopen => "Thread reaberta",
+        }
+    }
+    /// The notice when the room refuses it (web threadActions.ts toggleThreadDone).
+    pub(crate) fn refused(self) -> &'static str {
+        match self {
+            RowAction::Done => "Não deu pra marcar como feita. Tente de novo.",
+            RowAction::Reopen => "Não deu pra reabrir a thread. Tente de novo.",
         }
     }
 }
@@ -6180,7 +6187,7 @@ impl App {
                 }
                 // a call on in this room that you are not in: its row over the threads (CallSidebarRow)
                 list_top += self.call_sidebar_row(ui, l, r, list_top, p);
-                // a thread kill or rename the room refused (web room-sidebar/MutationStatus.svelte, under the threads:
+                // a thread kill, rename or status the room refused (web room-sidebar/MutationStatus.svelte, under the threads:
                 // `text-sm text-destructive`, the sentence and the room's words), over the foot
                 let mut foot_top = foot_top;
                 if let Some(text) = self.thread_acts.status(Some(&room.room_id)) {

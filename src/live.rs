@@ -1203,6 +1203,10 @@ pub fn epic_answer(cmd: &Value) -> Option<String> {
     if method == "poll.create" {
         return cmd["thread"].as_str().map(String::from);
     }
+    // a broadcast's "done" is not the sidebar's: its refusal keeps the banner
+    if method == crate::thread_actions::STATUS && cmd["via"] == "broadcast" {
+        return None;
+    }
     crate::thread_actions::METHODS.contains(&method).then(|| cmd["id"].as_str().map(String::from)).flatten()
 }
 
