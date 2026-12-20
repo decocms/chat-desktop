@@ -144,6 +144,7 @@ fn script_steps(spec: &str) -> Vec<Step> {
                 "key" => steps(key(Key::from_name(v).unwrap_or(Key::Escape), Modifiers::NONE)),
                 "cmd" => steps(key(Key::from_name(v).unwrap_or(Key::Escape), command_mods())),
                 "cmd-alt" => steps(key(Key::from_name(v).unwrap_or(Key::Escape), command_mods() | Modifiers::ALT)),
+                "cmd-shift" => steps(key(Key::from_name(v).unwrap_or(Key::Escape), command_mods() | Modifiers::SHIFT)),
                 "text" => text(v),
                 // what a dead key or an input method hands over (´ then e): the accent shown, then the letter
                 "ime" => vec![
