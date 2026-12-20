@@ -679,7 +679,8 @@ const CACHE_KEY: &str = "cache";
 const OUTBOX_KEY: &str = "outbox";
 /// The unsent message `DECO_COMPOSER_DEMO` puts in the thread.
 const DEMO_TEXT: &str = "Mensagem de teste do envio";
-/// eframe storage: the thread last open per room (`App::room_views`).
+/// eframe storage: the thread last open per room, from before a room opened on its main thread (web #1514). Not
+/// written any more; still in ACCOUNT_KEYS so a sign-out removes what an older version kept.
 const ROOM_VIEWS_KEY: &str = "room_views";
 /// eframe storage: the deploy cards dismissed with their × (`App::prod_dismissed`, live_ui.rs `prod_dismiss_key`), as
 /// the web's localStorage `vb.prod.dismissed.<email>`.
@@ -973,8 +974,6 @@ struct App {
     undo_to: Option<(i64, Instant)>,
     /// The chat's notice over the composer ("Buscando a mensagem…"), until when.
     notice: Option<(String, Instant)>,
-    /// The thread last open in each room ("main" or an epic id), as the web's: a room opens where you left it.
-    room_views: HashMap<String, String>,
     /// The places you had on screen last, for ⌘K (recent.rs).
     places: recent::Places,
     /// The deploy cards at a thread's end dismissed on this device, oldest first (live_ui.rs `prod_dismiss_key`).
@@ -1367,7 +1366,6 @@ impl App {
             notice: None,
             older_armed: false,
             msg_offset: None,
-            room_views: kept().and_then(|s| eframe::get_value(s, ROOM_VIEWS_KEY)).unwrap_or_default(),
             prod_dismissed: kept().and_then(|s| eframe::get_value(s, PROD_DISMISSED_KEY)).unwrap_or_default(),
             brief: Default::default(),
             tracks: Default::default(),
@@ -1576,11 +1574,20 @@ impl App {
             let id = id.to_string();
             return self.later.push(Box::new(move |a| a.open_room(&id)));
         }
+        // a room opened by itself (the rail, the lists, the switcher, search) opens on its main thread, also the room
+        // on screen (a step back can undo) or behind the home (web #1514 removed `resumeRoom`, Gimenes deco.chat msg 4047)
+        let shown = !self.nav.home && self.room_id.as_deref() == Some(id);
         self.enter_room(id);
+        if shown {
+            self.go(View::Main);
+        } else {
+            self.view = View::Main;
+        }
         self.read_open();
     }
 
-    /// The room `id` on screen at the view it was left on; what it shows is not read here (open_room, open_at).
+    /// The room `id` on screen at its main thread, not at the thread you left there (web #1514, Gimenes deco.chat msg
+    /// 4047); open_at then picks a thread. What it shows is not read here (open_room, open_at).
     fn enter_room(&mut self, id: &str) {
         let from = self.place();
         if self.nav.home || self.room_id.as_deref() != Some(id) {
@@ -1590,7 +1597,6 @@ impl App {
         self.settings.open = false; // a room or a DM from the rail: off the settings page, as a web link
         if self.room_id.as_deref() != Some(id) {
             if let Some(old) = self.room_id.take() {
-                self.room_views.insert(old.clone(), match &self.view { View::Main => "main".into(), View::Epic(e) => e.clone() });
                 let docs = std::mem::take(&mut self.doc_apps).into_iter().map(|(k, d)| (k, d.park())).collect();
                 let parked = (docs, std::mem::take(&mut self.cards));
                 self.stash.insert(old, parked);
@@ -1601,10 +1607,7 @@ impl App {
             self.swap_room(id);
             // a new room opens on the pane you rest on (Doc or Pessoas); Arquivos, Apps, Lembretes or a file stay behind
             self.nav.side = resting_side(self.nav.side.take(), self.resting_people);
-            self.view = match self.room_views.get(id).map(String::as_str) {
-                Some(e) if e != "main" => View::Epic(e.to_string()),
-                _ => View::Main,
-            };
+            self.view = View::Main;
             self.to_bottom = true;
             self.app = None;
             (self.doc_apps, self.cards) = self.stash.remove(id).unwrap_or_default();
@@ -4634,11 +4637,6 @@ impl eframe::App for App {
         }
         if cache_on() {
             eframe::set_value(storage, switcher::MRU_KEY, &self.switcher.mru);
-            let mut views = self.room_views.clone();
-            if let Some(r) = &self.room_id {
-                views.insert(r.clone(), match &self.view { View::Main => "main".into(), View::Epic(e) => e.clone() });
-            }
-            eframe::set_value(storage, ROOM_VIEWS_KEY, &views);
             eframe::set_value(storage, recent::KEY, &self.places);
             eframe::set_value(storage, PROD_DISMISSED_KEY, &self.prod_dismissed);
             storage.set_string(convos::PINS_CLOSED_KEY, if self.convos.closed { "1" } else { "0" }.into());
@@ -4786,10 +4784,10 @@ impl App {
         self.notify.forget();
         self.invites.forget();
         // its unsent messages never go as the next account (a live room would resend them), nor its composer's reply,
-        // its Ctrl+Tab order, rooms' last views, back/forward
+        // its Ctrl+Tab order, back/forward
         self.outbox = Default::default();
         (self.draft, self.acts.reply) = (String::new(), None);
-        (self.switcher.mru, self.room_views, self.history) = Default::default();
+        (self.switcher.mru, self.history) = Default::default();
         self.places = Default::default(); // they keep titles
         self.convos = Default::default();
     }

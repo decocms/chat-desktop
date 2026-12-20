@@ -21,7 +21,7 @@ use crate::mute::Level;
 use crate::rail::{self, Hit, Intent, Item, Shape, Source};
 use crate::room_menu::{levels_item, levels_menu};
 use crate::theme::Palette;
-use crate::{App, RAIL_W, View, avatar};
+use crate::{App, RAIL_W, avatar};
 use crate::ds::tooltip::{DsTooltip, Side, Tip};
 use egui::{Color32, Id, Rect, Sense, Stroke, Vec2, pos2, vec2};
 use serde_json::json;
@@ -378,12 +378,8 @@ impl App {
             self.rail_grab(ui.ctx(), &r.room_id, false, tile);
         }
         if resp.clicked() {
-            // the room already open: back to its main thread (out of the epic on screen)
-            let same = self.room_id.as_deref() == Some(r.room_id.as_str()) && !self.nav.home;
+            // its main thread, the room already open too (open_room)
             self.open_room(&r.room_id);
-            if same {
-                self.go(View::Main);
-            }
         }
         // right click: the room's menu (room_menu.rs, the web's RoomMenu)
         let held = self.room_menu.held_menu(&r.room_id).then(|| tile.center());
