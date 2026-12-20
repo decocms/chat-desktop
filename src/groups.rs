@@ -39,7 +39,7 @@ pub fn is_group_row(b: &Value) -> bool {
 }
 
 /// A book's members' emails: a comma list in /api/me ("ana@x,bia@x"), or an array.
-fn members(b: &Value) -> Vec<String> {
+pub(crate) fn members(b: &Value) -> Vec<String> {
     match &b["members"] {
         Value::String(s) => s.split(',').map(str::trim).filter(|m| !m.is_empty()).map(String::from).collect(),
         Value::Array(a) => a.iter().filter_map(Value::as_str).map(|m| m.split_whitespace().next().unwrap_or(m).to_string()).filter(|m| !m.is_empty()).collect(),

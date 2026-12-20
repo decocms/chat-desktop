@@ -10,7 +10,7 @@
 //!   number on them: Pamela, Dec 2026): Pra você one flat
 //!   list, newest first, of the threads you follow (`/api/inbox/threads`, the home's read, kept while the list shows;
 //!   no rooms: being in one is not following its threads) and your DMs and groups, unread conversations first;
-//!   DMs the same rows in one list by time, "Você" among them (`dm_tab`, DmNav without its header), with the + of a
+//!   DMs the same rows in one list by time, "Você" among them once written in (`dm_tab`, DmNav without its header), with the + of a
 //!   new DM. A thread's row has the face
 //!   of who opened it with its room's icon in the corner, and its unsent draft ("Rascunho: …") over the last line. A
 //!   row opens beside the list (the sidebar stays: `beside`), and keeps its place while open (`hold_open`). The list
@@ -249,21 +249,19 @@ pub fn sent_at(now: i64, rows: impl IntoIterator<Item = i64>, sent: impl IntoIte
     rows.into_iter().chain(sent).map(|t| t + 1).fold(now, i64::max)
 }
 
-/// Web inboxDms: the dedicated DM tab has a shortcut even before you write to yourself.
-/// The mixed list only includes that conversation once it has a preview.
+/// The DMs of Todas and the DMs tab (web roomRows "dms", decocms/chat#1517): your own ("Você") only once something is
+/// written there.
 fn inbox_dms(talked: &[(RoomRef, String)], own: Option<&RoomRef>, me: &str) -> Vec<(RoomRef, String)> {
     with_own_dm(talked, own.filter(|r| !r.last_text.is_empty()), me)
 }
 
 /// The DMs tab's conversations (Pamela, Dec 2026: Pra você's pattern, one list): the DMs you talked in and your own
-/// ("Você", always: the tab is its shortcut), each placed by its time with the groups (groups.rs `conversations`).
-/// Before you ever wrote in "Você" it has no room (`own_ref` None) and no time: it goes at the bottom (web DmNav `flat`,
-/// decocms/chat#1328: `updated_at ?? 0`).
-pub fn dm_tab(talked: &[(RoomRef, String)], own: &str, own_ref: Option<&RoomRef>, me: &str) -> Vec<(RoomRef, String)> {
+/// ("Você") once something is written there, as every list has it (web DmNav `flat` on roomRows "dms", decocms/chat#1517:
+/// no stand-in before), each placed by its time with the groups (groups.rs `conversations`).
+pub fn dm_tab(talked: &[(RoomRef, String)], own_ref: Option<&RoomRef>, me: &str) -> Vec<(RoomRef, String)> {
     // the Inbox is the pinned "chat" on top (inbox_chat.rs, web DmNav isOwnerOnlyId), not a DM row
     let talked: Vec<(RoomRef, String)> = talked.iter().filter(|(r, _)| !crate::inbox_chat::is_owner_only(&r.room_id)).cloned().collect();
-    let room = own_ref.cloned().or_else(|| (!own.is_empty()).then(|| RoomRef { room_id: own.to_string(), ..Default::default() }));
-    with_own_dm(&talked, room.as_ref(), me)
+    inbox_dms(&talked, own_ref, me)
 }
 
 fn with_own_dm(talked: &[(RoomRef, String)], own: Option<&RoomRef>, me: &str) -> Vec<(RoomRef, String)> {
@@ -833,7 +831,7 @@ impl App {
         rows.retain(|c| !self.smart.gone.contains(&c.key()) && !self.smart.dismissals.hides(&c.key()));
         let unread = |c: &Conv| match c {
             Conv::Thread(t) => thread_unread(&self.thread_counts, t) > 0,
-            Conv::Convo(c) => c.room().unread.is_some() && current.0.as_deref() != Some(c.room().room_id.as_str()),
+            Conv::Convo(c) => crate::live::row_unread(c.room(), current.0.as_deref() == Some(c.room().room_id.as_str())),
         };
         unread_on_top(&mut rows, unread);
         // no row before the Inbox's first page (web ThreadInbox `loading`, decocms/chat#1516): the DMs alone would draw
@@ -975,6 +973,8 @@ impl App {
                         let here = current.0.as_deref() == Some(r.room_id.as_str());
                         // no dot without a number (#243): unread with no count is only bold
                         let (signal, strong) = if here { (Signal::None, false) } else { crate::news_signal(r) };
+                        // bold is the row's unread, as the DM list's (crate::live::row_unread, decocms/chat#1517)
+                        let strong = strong || crate::live::row_unread(r, here);
                         let group = matches!(cv, crate::groups::Convo::Group(_));
                         let who = (!r.last_text.is_empty())
                             .then(|| {

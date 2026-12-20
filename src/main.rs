@@ -4223,12 +4223,14 @@ fn row_signal(e: &InboxLine, level: mute::Level) -> Signal {
 /// A conversation row's mark (DM, group, and the Inbox's pinned "chat", web ConversationRow): its @ or ask of you,
 /// else its unread number; the open one is being read (`here`: none).
 pub(crate) fn conversation_signal(waits_here: &[&api::Wait], r: Option<&RoomRef>, here: bool) -> (Signal, bool) {
+    // bold is the row's unread (live::row_unread, web roomRows, decocms/chat#1517): a wait alone is only its mark
+    let strong = r.is_some_and(|r| live::row_unread(r, here));
     if waits_here.iter().any(|w| w.r#ref.starts_with('m')) {
-        (Signal::Mention, true)
+        (Signal::Mention, strong)
     } else if !waits_here.is_empty() {
-        (Signal::Need, true)
+        (Signal::Need, strong)
     } else {
-        r.filter(|_| !here).map_or((Signal::None, false), news_signal)
+        (r.filter(|_| !here).map_or(Signal::None, |r| news_signal(r).0), strong)
     }
 }
 
@@ -5862,7 +5864,8 @@ impl App {
                 // the rooms' list ends at the top bottom button's edge (y is one step above it: its centre 36 up, 16 to its top)
                 let list_bottom = y + 36.0 - 16.0;
                 let fits = ((list_bottom - RAIL_MIN_LIST - list_top - 21.0) / 46.0).floor().max(0.0) as usize;
-                let fresh: Vec<(RoomRef, String)> = live::unread_dms(&self.dms, current.as_deref()).into_iter().take(fits).cloned().collect();
+                let fresh: Vec<(RoomRef, String)> =
+                    live::unread_dms(&self.dms, self.own_dm_ref.as_ref(), &self.me, current.as_deref()).into_iter().take(fits).collect();
                 // the home's sidebar lists your DMs too (dm_nav: the home, or a DM open): a held menu (DECO_NAV) opens there
                 let side_dms = self.nav.home || current.as_deref().is_some_and(|id| self.is_conversation(id));
                 if !fresh.is_empty() {
@@ -5881,12 +5884,13 @@ impl App {
                         } else {
                             avatar::paint(ui.ctx(), ui.painter(), tile, email);
                         }
-                        let n = r.new_messages.max(1);
-                        let count = ds::badge::corner(ui.painter(), tile.max + vec2(2.0, 2.0), n, p.sidebar, p);
+                        // its row's red number (web RailDm `row.red`, decocms/chat#1517: 1 per unread DM), none without one
+                        if r.waits > 0 {
+                            let count = live_ui::count_badge(ui.painter(), tile.max + vec2(2.0, 2.0), r.waits, p);
+                            self.hits.insert(format!("rail_dm_count_{}", r.room_id), count);
+                        }
                         self.hits.insert(format!("rail_dm_{}", r.room_id), tile);
-                        self.hits.insert(format!("rail_dm_count_{}", r.room_id), count);
-                        let label = i18n::tr("{name}: {n} mensagens novas").replace("{name}", &r.title).replace("{n}", &n.to_string());
-                        let resp = resp.ds_tooltip_side(label, Side::Right, 8.0).on_hover_cursor(egui::CursorIcon::PointingHand);
+                        let resp = resp.ds_tooltip_side(live_ui::rail_tip(r), Side::Right, 8.0).on_hover_cursor(egui::CursorIcon::PointingHand);
                         if resp.clicked() {
                             open = Some(r.room_id.clone());
                         }
@@ -6582,8 +6586,8 @@ impl App {
                 // names and photos can be anyone's (Gui #7256): the row tells whose email it is
                 if !is_self && title != email { resp.ds_tip(Tip::new(title).meta(email).side(Side::Right, 6.0).max_width(256.0).delay(400)) } else { resp }
             };
-            // the Inbox's DMs tab: "Você" goes into the one list by its time (below), not pinned over a header, also
-            // before you ever wrote there (no room yet: at the bottom, web DmNav `flat`, decocms/chat#1328)
+            // the Inbox's DMs tab: "Você" goes into the one list by its time (below), not pinned over a header, once
+            // something is written there (web DmNav `flat`, decocms/chat#1517); a DM's own list pins it here
             let flat = !inbox_row;
             if !own.is_empty() && !flat {
                 let resp = dm_row(ui, &own, i18n::tr("Você"), &me, own_ref.as_ref(), true, None);
@@ -6596,7 +6600,7 @@ impl App {
             }
             // "Conversas": the DMs you talked in and your group conversations, newest first (groups.rs)
             // the Inbox is "chat" from its own button, not a DM row (web home/model.ts isOwnerOnlyId)
-            let talked = if flat { smart_inbox::dm_tab(&dms, &own, own_ref.as_ref(), &me) } else { dms.iter().filter(|(r, _)| !inbox_chat::is_owner_only(&r.room_id)).cloned().collect() };
+            let talked = if flat { smart_inbox::dm_tab(&dms, own_ref.as_ref(), &me) } else { dms.iter().filter(|(r, _)| !inbox_chat::is_owner_only(&r.room_id)).cloned().collect() };
             let mut convos = groups::conversations(&talked, &groups);
             if flat {
                 // the DMs tab keeps the open row in its place (smart_inbox.rs `hold_dm`)
