@@ -1039,14 +1039,15 @@ pub fn room_badge(counts: &ThreadCounts, room: &str, hidden: &HashSet<String>) -
 
 /// The conversation (room, thread) is read now (web root-room/session.ts `readNow`, waits/optimistic.ts `hideUnread`):
 /// the socket's open, or a thread picked in the open room, reads it on the server, so its number and its `u<thread>`
-/// wait go at once, before /api/me says so. A suggestion ("pre:") is no thread. Returns how much the room's number
-/// drops; the next /api/me read replaces all of it.
+/// wait go at once, before /api/me says so, and so do its mentions and asks of you (`m<id>`): the room's thread read
+/// takes them (web intents.ts `read`, decocms/chat#1515). A suggestion ("pre:") is no thread. Returns how much the
+/// room's number drops; the next /api/me read replaces all of it.
 pub fn read_now(counts: &mut ThreadCounts, waits: &mut Vec<crate::api::Wait>, room: &str, thread: &str) -> u32 {
     if thread.starts_with("pre:") {
         return 0;
     }
     let unread = format!("u{thread}");
-    waits.retain(|w| !(w.book_id == room && w.r#ref == unread));
+    waits.retain(|w| !(w.book_id == room && (w.r#ref == unread || (w.r#ref.starts_with('m') && w.thread == thread))));
     let Some(threads) = counts.get_mut(room) else { return 0 };
     let n = threads.remove(thread).unwrap_or(0);
     if threads.is_empty() {
@@ -1151,6 +1152,9 @@ pub enum Out {
     /// `/api/inbox/threads`' first page (the home is open), with the /api/me it was read after; or why it could not be
     /// read.
     HomeInbox(Result<crate::inbox::InboxResult, String>),
+    /// The server's waits changed with the home open: its Inbox is read at once (right after), and the list keeps the
+    /// order it drew until that page comes (web inbox.ts `phase` "loading", ThreadInbox `holding`, decocms/chat#1516).
+    HomeInboxLoading,
     /// The Inbox's next page (`inbox_more`), or why it could not be read.
     HomeInboxMore(Result<crate::inbox::ThreadsPage, String>),
     /// The done threads for you (`inbox_done`), or why they could not be read.
@@ -2394,6 +2398,13 @@ impl<F: Fn(Out)> Worker<F> {
                         (self.on)(Out::Unreachable(u));
                     }
                     crate::avatar::learn_me(&me);
+                    // what waits on you changed: the open home's Inbox reads at once (below, in this pass: the same
+                    // conditions), said before the waits draw
+                    let reread = self.home && self.online != Some(false) && !self.expired && me["waits"].as_array().map_or(&[][..], Vec::as_slice) != self.waits.as_slice();
+                    if reread {
+                        self.inbox_due = Some(Instant::now());
+                        (self.on)(Out::HomeInboxLoading);
+                    }
                     if let Some(e) = me["email"].as_str() {
                         (self.on)(Out::Me(e.to_string()));
                     }
@@ -2575,13 +2586,13 @@ mod tests {
     fn read_now_hides_only_the_opened_conversation() {
         let wait = |room: &str, r: &str, thread: &str| crate::api::Wait { book_id: room.into(), r#ref: r.into(), thread: thread.into(), ..Default::default() };
         let mut counts = thread_counts(&json!({"r1": {"t1": 2, "main": 1}, "r2": {"t1": 1}}), &[]);
-        let mut waits = vec![wait("r1", "ut1", "t1"), wait("r1", "m5", "t1"), wait("r1", "umain", "main"), wait("r2", "ut1", "t1")];
+        let mut waits = vec![wait("r1", "ut1", "t1"), wait("r1", "m5", "t1"), wait("r1", "m7", "t2"), wait("r1", "umain", "main"), wait("r2", "ut1", "t1")];
         assert_eq!(read_now(&mut counts, &mut waits, "r1", "t1"), 2);
         assert_eq!(counts.get("r1").and_then(|t| t.get("t1")), None);
         assert_eq!(counts["r1"]["main"], 1);
         assert_eq!(counts["r2"]["t1"], 1);
-        // its news goes; an ask in it (m) and other conversations stay
-        assert_eq!(waits.iter().map(|w| format!("{}/{}", w.book_id, w.r#ref)).collect::<Vec<_>>(), ["r1/m5", "r1/umain", "r2/ut1"]);
+        // its news and its mentions (m) go (decocms/chat#1515); other conversations' stay
+        assert_eq!(waits.iter().map(|w| format!("{}/{}", w.book_id, w.r#ref)).collect::<Vec<_>>(), ["r1/m7", "r1/umain", "r2/ut1"]);
         // a room's or a DM's main the same way; the room's last count takes the room out
         assert_eq!(read_now(&mut counts, &mut waits, "r1", "main"), 1);
         assert!(!counts.contains_key("r1"));

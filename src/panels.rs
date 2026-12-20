@@ -3028,7 +3028,7 @@ fn empty_list(ui: &mut egui::Ui, filter: inbox::Filter, p: &Palette) {
 }
 
 /// Loading (web data-inbox-loading): four rows of bars.
-fn loading_rows(ui: &mut egui::Ui, width: f32, p: &Palette) {
+pub(crate) fn loading_rows(ui: &mut egui::Ui, width: f32, p: &Palette) {
     for i in 0..4 {
         let (r, _) = ui.allocate_exact_size(vec2(width, 62.0), Sense::hover());
         let bar = |x: f32, y: f32, w: f32| egui::Rect::from_min_size(pos2(r.left() + x, r.top() + y), vec2(w, 14.0));
