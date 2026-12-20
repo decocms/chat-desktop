@@ -976,7 +976,9 @@ In this repo:
   DM's, the home's (panels.rs `home_foot`: the card over you, 50 pt more) and the sidebar with no room open (the home's
   foot); same look and same click (the core's update line, tray.rs `update_item`).
 - `src/notify.rs`: native notifications (macOS), fed by what the rail already has, no count of its own. Dock badge
-  (NSDockTile, set only when it changes): the cube's red number (every /api/me wait, the web tab title's `(N)`), nothing
+  (NSDockTile, set only when it changes): the one count's total (room_menu.rs `recount`, web `badge(facts, "all")`, the
+  web tab title's `(N)`: the rooms' and DMs' mains plus the threads the Inbox lists; a done or dismissed thread is in no
+  number, not even its room's, decocms/chat#1509; the cube and the Caixa de entrada row show the threads part), nothing
   at 0 (no "•" for news without a number, as the web's appBadge.ts). What alerts is the web's
   (notifications/policy.ts) and the server's pushes (src/book.ts `notify`): never your own lines, quiet lines or an agent's
   line not for you; in a thread, no line at all that is not for you (it names you or your agent, answers one of you, or

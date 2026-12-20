@@ -397,6 +397,11 @@ impl Dismissals {
         self.0.contains_key(key)
     }
 
+    /// The rows dismissed here, pending or confirmed ("room/thread"): in no number (App::hidden_threads).
+    pub fn keys(&self) -> impl Iterator<Item = &String> {
+        self.0.keys()
+    }
+
     /// The menu's choice: pending now. False when that row has one already (nothing is sent again).
     pub fn start(&mut self, key: &str) -> bool {
         if self.0.contains_key(key) {
@@ -1018,6 +1023,7 @@ impl App {
             MenuPick::Dismiss => {
                 if self.smart.dismissals.start(&format!("{room}/{thread}")) {
                     self.thread_cmd(room, crate::thread_actions::dismiss(thread, seen));
+                    self.recount();
                 }
             }
             MenuPick::Done => {
@@ -1037,6 +1043,7 @@ impl App {
     pub(crate) fn inbox_dismiss_answered(&mut self, room: &str, thread: &str, ok: Result<Option<i64>, ()>) {
         let done = ok.is_ok();
         self.smart.dismissals.answered(&format!("{room}/{thread}"), ok);
+        self.recount();
         if done && let Some(rows) = self.inbox.data.as_ref().and_then(|d| d.for_you.as_ref()) {
             self.smart.dismissals.following(rows);
         }
@@ -1050,6 +1057,7 @@ impl App {
             Ok(v) => {
                 let (room, thread) = (v["room"].as_str().unwrap_or(""), v["thread"].as_str().unwrap_or(""));
                 self.smart.gone.insert(format!("{room}/{thread}"));
+                self.recount();
                 let open_here = self.room_id.as_deref() == Some(room) && self.view == View::Epic(thread.to_string());
                 if open_here && self.smart.beside.as_deref() == Some(room) {
                     if let Some(id) = self.smart.id.clone() {
