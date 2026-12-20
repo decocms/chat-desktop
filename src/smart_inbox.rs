@@ -325,6 +325,21 @@ fn thread_unread(counts: &crate::live::ThreadCounts, t: &InboxThread) -> u64 {
     counts.get(&t.book_id).and_then(|room| room.get(&t.thread)).copied().unwrap_or(0).into()
 }
 
+/// The order drawn last, kept while the list's page is on its way (web ThreadInbox `holding`, decocms/chat#1516): the
+/// rows in `drawn` (key → place) keep their order among themselves; a row that was not drawn goes to its sorted place.
+/// The list moves once, when the page comes, not by /api/me first and by the page a moment later.
+pub fn hold_order<T>(rows: &mut Vec<T>, key_of: impl Fn(&T) -> String, drawn: &HashMap<String, usize>) {
+    let mut held: Vec<(usize, usize)> = rows.iter().enumerate().filter_map(|(i, r)| drawn.get(&key_of(r)).map(|at| (i, *at))).collect();
+    let slots: Vec<usize> = held.iter().map(|(i, _)| *i).collect();
+    held.sort_by_key(|(_, at)| *at);
+    let mut taken: Vec<Option<T>> = std::mem::take(rows).into_iter().map(Some).collect();
+    let moved: Vec<T> = held.iter().map(|(i, _)| taken[*i].take().expect("each row once")).collect();
+    for (slot, row) in slots.into_iter().zip(moved) {
+        taken[slot] = Some(row);
+    }
+    *rows = taken.into_iter().flatten().collect();
+}
+
 /// The conversation open beside the list keeps its place while it is open (web holdOpen.ts, Gimenes #12846): put the
 /// row `key` back at `index`, the others in their order. Once another one opens it takes its normal place.
 pub fn hold_open<T>(rows: &mut Vec<T>, key_of: impl Fn(&T) -> String, anchor: Option<&(String, usize)>) {
@@ -468,6 +483,10 @@ pub struct Smart {
     /// Your sends ("room/thread" → when, `sent_at`) and when they were made: drawn over the server's order for
     /// SENT_SECS (web personal.ts `activity`).
     pub sent: HashMap<String, (i64, std::time::Instant)>,
+    /// The Inbox's page is on its way after the server's waits changed (`Ev::HomeInboxLoading`): Todas keeps `drawn`.
+    pub holding: bool,
+    /// Todas' rows in the order drawn last ("key" → place), for `hold_order`.
+    pub drawn: HashMap<String, usize>,
 }
 
 /// A usage bar (web PaceMeter): a grey track, the used part in ink, a warning mark taller than the track where the
@@ -807,6 +826,16 @@ impl App {
         let sent: HashMap<String, i64> = self.smart.sent.iter().map(|(k, (at, _))| (k.clone(), *at)).collect();
         let mut rows = todas(&threads, &self.waits, crate::groups::conversations(&dms, &groups), &sent);
         rows.retain(|c| !self.smart.gone.contains(&c.key()) && !self.smart.dismissals.hides(&c.key()));
+        // no row before the Inbox's first page (web ThreadInbox `loading`, decocms/chat#1516): the DMs alone would draw
+        // rows that the page then moves; while a page is on its way, the order drawn last stays (`hold_order`)
+        let loading = self.inbox.data.is_none() && self.inbox.error.is_none();
+        if loading {
+            rows.clear();
+        }
+        if self.smart.holding {
+            hold_order(&mut rows, Conv::key, &self.smart.drawn);
+        }
+        self.smart.drawn = rows.iter().enumerate().map(|(i, c)| (c.key(), i)).collect();
         // the row open beside the list keeps its place (none open: the anchor is gone)
         let open_key = match (&current.0, &current.1) {
             (Some(r), View::Epic(t)) => format!("{r}/{t}"),
@@ -828,7 +857,9 @@ impl App {
         let draft_who = LastWho::Draft;
         egui::ScrollArea::vertical().id_salt("smart_conversas_scroll").auto_shrink(false).show(&mut lui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            if rows.is_empty() {
+            if loading {
+                crate::panels::loading_rows(ui, list.width(), p);
+            } else if rows.is_empty() {
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
                     ui.add_space(16.0);
@@ -1305,6 +1336,25 @@ mod dismissal_tests {
         d.answered("r1/e1", Err(()));
         d.following(&[row(Some(100))]);
         assert!(d.hides("r1/e1"), "no revision from the server: hidden for the session, as the web's");
+    }
+}
+
+#[cfg(test)]
+mod hold_tests {
+    use super::*;
+
+    #[test]
+    fn a_page_on_its_way_keeps_the_order_drawn() {
+        // decocms/chat#1516: /api/me moved 5 up (unread now); its page is on its way, so 1..4 and 5 keep their places;
+        // a row that was not drawn (6) goes where it sorts
+        let drawn: HashMap<String, usize> = ["1", "2", "3", "4", "5"].iter().enumerate().map(|(i, k)| (k.to_string(), i)).collect();
+        let mut rows = vec!["5", "6", "1", "2", "3", "4"];
+        hold_order(&mut rows, |r| r.to_string(), &drawn);
+        assert_eq!(rows, ["1", "6", "2", "3", "4", "5"]);
+        // nothing drawn: the sorted order
+        let mut rows = vec!["5", "6"];
+        hold_order(&mut rows, |r| r.to_string(), &HashMap::new());
+        assert_eq!(rows, ["5", "6"]);
     }
 }
 

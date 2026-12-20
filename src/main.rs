@@ -291,6 +291,8 @@ enum Ev {
     /// A room's Pra você page (room_for_you.rs), or why it could not be read.
     RoomForYou(room_for_you::Read, Result<inbox::ThreadsPage, String>),
     HomeInboxFailed(String),
+    /// The Inbox's page is read again at once (live.rs `Out::HomeInboxLoading`): Todas keeps its order until it comes.
+    HomeInboxLoading,
     /// Who you can DM at once (/api/me people + friends): the new-message search.
     Contacts(Vec<(String, String)>),
     /// Your folders on the rail (/api/me `folders`), just before its rooms (`Inbox`).
@@ -413,6 +415,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
                     live::Out::Alert { book, title, thread, unread } => Ev::Alert { book, title, thread, unread },
                     live::Out::HomeInbox(Ok(r)) => Ev::HomeInbox(r),
                     live::Out::HomeInbox(Err(e)) => Ev::HomeInboxFailed(e),
+                    live::Out::HomeInboxLoading => Ev::HomeInboxLoading,
                     live::Out::HomeInboxMore(Ok(page)) => Ev::HomeInboxMore(page),
                     live::Out::HomeInboxDone(r) => Ev::HomeInboxDone(r),
                     live::Out::Pins(r) => Ev::Pins(r),
@@ -2251,6 +2254,7 @@ impl App {
                 Ev::Invites(l) => self.invites.set(l),
                 Ev::Alert { book, title, thread, unread } => self.notify.alert(book, title, thread, unread, here),
                 Ev::HomeInbox(r) if !self.inbox.demo => {
+                    self.smart.holding = false;
                     // web inbox.ts `confirmFollowing`: a dismissed row back with a newer follow_revision shows again
                     if let Some(rows) = &r.for_you {
                         self.smart.dismissals.following(rows);
@@ -2270,7 +2274,9 @@ impl App {
                 }
                 Ev::Pins(r) => self.convos.answered(r),
                 Ev::RoomForYou(read, r) => self.room_for_you.landed(&read, r),
+                Ev::HomeInboxLoading => self.smart.holding = !self.inbox.demo,
                 Ev::HomeInboxFailed(e) => {
+                    self.smart.holding = false;
                     eprintln!("error: {e}");
                     self.inbox.error = Some(outbox::readable(e));
                 }
