@@ -831,7 +831,7 @@ impl App {
         rows.retain(|c| !self.smart.gone.contains(&c.key()) && !self.smart.dismissals.hides(&c.key()));
         let unread = |c: &Conv| match c {
             Conv::Thread(t) => thread_unread(&self.thread_counts, t) > 0,
-            Conv::Convo(c) => crate::live::row_unread(c.room(), current.0.as_deref() == Some(c.room().room_id.as_str())),
+            Conv::Convo(c) => c.room().unread.is_some() && current.0.as_deref() != Some(c.room().room_id.as_str()),
         };
         unread_on_top(&mut rows, unread);
         // no row before the Inbox's first page (web ThreadInbox `loading`, decocms/chat#1516): the DMs alone would draw
