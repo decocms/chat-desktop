@@ -985,31 +985,11 @@ pub fn unread_dms<'a>(talked: &'a [(RoomRef, String)], current: Option<&str>) ->
     talked.iter().filter(|(r, _)| r.unread.is_some() && Some(r.room_id.as_str()) != current).collect()
 }
 
-/// "Precisa de você" per room (web shared/needsYou.ts, waits/model.ts countsOf): the number on a rail tile and, summed,
-/// on a closed folder. /api/me's `counts` ({room: {thread: n}}, never capped) when the server sends them; else, from an
-/// older server, one per conversation unread for you: each thread with a `u<thread>` wait counts 1 (needsYouCounts).
+/// "Precisa de você" per room (web shared/needsYou.ts, waits/model.ts countsOf): the room's threads summed
+/// (`thread_counts`), every thread. The app takes out the done and dismissed ones (`room_badge`, App::recount).
 /// Asks (m), tasks (t), your Claude (a, b) and threads (e) are "Pra fazer" in the Inbox, not this number.
 pub fn needs_you(counts: &Value, waits: &[Value]) -> HashMap<String, u32> {
-    if let Some(rooms) = counts.as_object() {
-        return rooms
-            .iter()
-            .map(|(room, threads)| (room.clone(), threads.as_object().into_iter().flatten().filter_map(|(_, n)| n.as_u64()).sum::<u64>() as u32))
-            .filter(|(_, n)| *n > 0)
-            .collect();
-    }
-    let mut threads: HashSet<(&str, &str)> = HashSet::new();
-    for w in waits {
-        if let (Some(room), Some(r)) = (w["book_id"].as_str(), w["ref"].as_str())
-            && r.starts_with('u')
-        {
-            threads.insert((room, w["thread"].as_str().unwrap_or("main")));
-        }
-    }
-    let mut out: HashMap<String, u32> = HashMap::new();
-    for (room, _) in threads {
-        *out.entry(room.to_string()).or_default() += 1;
-    }
-    out
+    thread_counts(counts, waits).into_iter().map(|(room, threads)| (room, threads.values().sum::<u32>())).filter(|(_, n)| *n > 0).collect()
 }
 
 /// Room → thread → the conversations unread for you there (1 each, never capped).
@@ -1038,6 +1018,23 @@ pub fn thread_counts(counts: &Value, waits: &[Value]) -> ThreadCounts {
         }
     }
     out
+}
+
+/// A conversation's red number counts while a list shows it (web shared/state/select.ts `counted`, decocms/chat#1509):
+/// a room's main always; a thread only when it is not done nor dismissed (`hidden`: "room/thread", App::hidden_threads).
+/// A done or dismissed thread is in no number, not even its room's.
+pub fn counted(room: &str, thread: &str, hidden: &HashSet<String>) -> bool {
+    thread == "main" || !hidden.contains(&format!("{room}/{thread}"))
+}
+
+/// The one count (web `badge(facts, {room})`): a room's red number as (its main, its counted threads). The room's
+/// tile, row, link and closed folder show the two summed; the cube (web `"threads"`) sums the threads part, the Dock
+/// and the window's title (web `"all"`) both.
+pub fn room_badge(counts: &ThreadCounts, room: &str, hidden: &HashSet<String>) -> (u32, u32) {
+    let Some(threads) = counts.get(room) else { return (0, 0) };
+    let main = threads.get("main").copied().unwrap_or(0);
+    let rest = threads.iter().filter(|(t, _)| t.as_str() != "main" && counted(room, t, hidden)).map(|(_, n)| *n).sum();
+    (main, rest)
 }
 
 /// The conversation (room, thread) is read now (web root-room/session.ts `readNow`, waits/optimistic.ts `hideUnread`):
@@ -2548,6 +2545,31 @@ fn read_ids(person: &mut Person, room: &str, ids: &[i64]) -> anyhow::Result<(Vec
 
 #[cfg(test)]
 mod tests {
+
+    /// decocms/chat#1509, one count: a dismissed or done thread is in no number, not even its room's, so the room's
+    /// "Marcar como lido" is off with only such a thread unread; on with a number or news in the main.
+    #[test]
+    fn a_done_or_dismissed_thread_counts_in_no_number() {
+        let counts = thread_counts(&json!({"r1": {"main": 1, "t1": 2, "gone": 3, "done": 4}, "r2": {"gone": 5}}), &[]);
+        let hidden: HashSet<String> = ["r1/gone", "r1/done", "r2/gone", "r1/main"].map(String::from).into();
+        // the main always counts (a main is never done nor dismissed); the other two threads count in nothing
+        assert_eq!(room_badge(&counts, "r1", &hidden), (1, 2));
+        assert_eq!(room_badge(&counts, "r2", &hidden), (0, 0));
+        assert_eq!(room_badge(&counts, "r9", &hidden), (0, 0));
+        assert!(counted("r1", "t1", &hidden) && counted("r1", "main", &hidden) && !counted("r1", "done", &hidden));
+        // nothing hidden: every thread, as /api/me sums them
+        assert_eq!(room_badge(&counts, "r1", &HashSet::new()), (1, 9));
+        // mark-read follows the room's number: a room with only a dismissed thread unread has nothing to read
+        let shown = |waits: u32, unread: Option<&str>| {
+            let r = RoomRef { room_id: "r2".into(), waits, unread: unread.map(Into::into), ..Default::default() };
+            crate::room_menu::shown(&r, false, false, "me@x").read
+        };
+        let (main, threads) = room_badge(&counts, "r2", &hidden);
+        assert!(!shown(main + threads, None));
+        assert!(shown(main + threads, Some("human")));
+        let (main, threads) = room_badge(&counts, "r1", &hidden);
+        assert!(shown(main + threads, None));
+    }
 
     #[test]
     fn read_now_hides_only_the_opened_conversation() {

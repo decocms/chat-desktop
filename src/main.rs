@@ -891,9 +891,12 @@ struct App {
     asks: askbar::Asks,
     /// The chat's rows popping in (arrive.rs: a live append, your send).
     arrivals: arrive::Arrivals,
-    /// The conversations unread for you in all rooms (live, the sum of /api/me `counts`): the red number on the
-    /// rail's cube, the Caixa de entrada row, the Dock and the window's title.
+    /// The conversations unread for you in all rooms (room_menu.rs `recount`, web `badge(facts, "all")`): the Dock
+    /// and the window's title.
     waiting: u32,
+    /// The threads unread for you that the Inbox lists (`recount`, web `badge(facts, "threads")`): the rail's cube and
+    /// the Caixa de entrada row.
+    cube: u32,
     /// /api/me `counts` per room and thread: the red number on a thread's row in the room (inbox.wait-badges).
     thread_counts: live::ThreadCounts,
     /// The window's title as last set (notify::window_title: "deco.chat (3) · Produto").
@@ -1319,6 +1322,7 @@ impl App {
             outbox: cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value::<outbox::Outbox>(s, OUTBOX_KEY)).unwrap_or_default().loaded(),
             asks: Default::default(),
             waiting: 0,
+            cube: 0,
             window_title: String::new(),
             thread_counts: Default::default(),
             waits: vec![],
@@ -1634,10 +1638,7 @@ impl App {
             View::Main => "main",
             View::Epic(e) => e.as_str(),
         };
-        let n = live::read_now(&mut self.thread_counts, &mut self.waits, &room, thread);
-        for r in self.rooms.iter_mut().chain(self.dms.iter_mut().map(|(r, _)| r)).chain(self.groups.iter_mut().map(|g| &mut g.room)).chain(self.own_dm_ref.iter_mut()).filter(|r| r.room_id == room) {
-            r.waits = r.waits.saturating_sub(n);
-        }
+        live::read_now(&mut self.thread_counts, &mut self.waits, &room, thread);
         self.recount();
     }
 
@@ -2159,7 +2160,9 @@ impl App {
     fn drain(&mut self, here: &notify::Here) {
         // any call as the person may be the one that found the session over (live, a write, an avatar)
         self.expired = person::expired();
+        let mut any = false;
         while let Ok(mut ev) = self.rx.try_recv() {
+            any = true;
             // after "Sair da conta", until a login: what was on its way for the old account doesn't bring it back
             if stale_after_sign_out(&ev, self.signed_out, person::expired()) {
                 continue;
@@ -2513,6 +2516,10 @@ impl App {
                     self.error = Some(outbox::readable(e));
                 }
             }
+        }
+        // what came may change a number: the counts, a thread done or dismissed (the Inbox, the open room)
+        if any {
+            self.recount();
         }
     }
 
@@ -5774,9 +5781,9 @@ impl App {
                 // the rooms you starred (convos.rs): tiles under the cube, in one block with it; 0 when off (DECO_ACTIVE_CONVOS=0)
                 let below = self.rail_convos(ui, home_c, full.left(), p);
                 ui.painter().add(cube::callback(egui::Rect::from_center_size(home_c, Vec2::splat(48.0)), &self.spin, ui.visuals().dark_mode));
-                if self.waiting > 0 {
+                if self.cube > 0 {
                     let tile = egui::Rect::from_center_size(home_c, Vec2::splat(36.0));
-                    self.hits.insert("cube_count".into(), live_ui::count_badge(ui.painter(), tile.max + vec2(2.0, 2.0), self.waiting, p));
+                    self.hits.insert("cube_count".into(), live_ui::count_badge(ui.painter(), tile.max + vec2(2.0, 2.0), self.cube, p));
                 }
                 // the ✻'s turn: one a second (animate-spin)
                 let star = if still { 0.0 } else { (ui.input(|i| i.time) % 1.0) as f32 };
@@ -5994,10 +6001,11 @@ impl App {
                     .filter(|h| !h.is_empty())
                     .collect();
                 let waiting: std::collections::HashSet<&str> = self.waits.iter().filter(|w| w.book_id == room.room_id).map(|w| w.thread.as_str()).collect();
+                let hidden = self.hidden_threads();
                 let mut lines = inbox_lines(&room, &me, &handles, &waiting, &sending_at(&self.outbox, &room.room_id));
                 if let Some(counts) = self.thread_counts.get(&room.room_id) {
                     for l in lines.iter_mut() {
-                        l.needs_you = counts.get(&l.id).copied().filter(|_| !room.dismissed(&l.id)).unwrap_or(0);
+                        l.needs_you = counts.get(&l.id).copied().filter(|_| live::counted(&room.room_id, &l.id, &hidden)).unwrap_or(0);
                     }
                 }
                 // an unread m<message> wait of /api/me is a mention too (web badge.ts: who a message @tags)
@@ -6487,7 +6495,7 @@ impl App {
         let archived = self.archived_dms;
         let waits = self.waits.clone();
         let online = self.online_now();
-        let waiting = self.waiting;
+        let waiting = self.cube;
         let levels: HashMap<String, Level> = dms
             .iter()
             .map(|(r, _)| &r.room_id)

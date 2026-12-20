@@ -343,27 +343,47 @@ impl App {
             dms.insert(self.own_dm.clone());
         }
         self.notify.rooms(folders, dms);
-        for r in self.rooms.iter_mut() {
-            let dm = crate::live::is_dm_id(&r.room_id);
-            mute::apply(r, self.notify.level(&r.room_id), dm);
-        }
-        for r in self.dms.iter_mut().map(|(r, _)| r).chain(self.own_dm_ref.iter_mut()) {
-            mute::apply(r, self.notify.level(&r.room_id), true);
-        }
-        for g in self.groups.iter_mut() {
-            let level = self.notify.level(&g.room.room_id);
-            mute::apply(&mut g.room, level, false);
-        }
         self.recount();
     }
 
-    /// The tray's number (the cube, the Caixa de entrada row, the Dock and the window's title): the conversations
-    /// unread for you, the sum of /api/me `counts` per room (notify::tray_count, web appBadge.ts), Nada rooms' left out
-    /// (mute.rs; the Inbox still lists them). Before the rooms came (the notify demo): one per conversation with a `u`
-    /// wait, as live.rs `needs_you` reads an older server.
+    /// The threads in no number (web shared/state/facts.ts `done` and `dismissed`), "room/thread": dismissed (a wait
+    /// with `thread_dismissed`, the open room's `dismissedThreads`, a dismissal sent from Pra você's menu) or done (the
+    /// Inbox's thread done, the open room's thread done, one marked done from Pra você's menu).
+    pub(crate) fn hidden_threads(&self) -> HashSet<String> {
+        let key = |room: &str, thread: &str| format!("{room}/{thread}");
+        let mut out: HashSet<String> = self.waits.iter().filter(|w| w.thread_dismissed.is_some()).map(|w| key(&w.book_id, &w.thread)).collect();
+        let inbox = self.inbox.data.as_ref().and_then(|d| d.for_you.as_ref()).into_iter().chain(self.inbox.done_threads.as_ref());
+        out.extend(inbox.flatten().filter(|t| crate::inbox::is_done(t)).map(|t| key(&t.book_id, &t.thread)));
+        if let Some(room) = &self.room {
+            out.extend(room.epics.iter().filter(|e| matches!(e.status.as_str(), "done" | "dismissed")).map(|e| key(&room.room_id, &e.id)));
+            out.extend(room.live.iter().flat_map(|l| l.dismissed.iter()).map(|t| key(&room.room_id, t)));
+        }
+        out.extend(self.smart.gone.iter().cloned());
+        out.extend(self.smart.dismissals.keys().cloned());
+        out
+    }
+
+    /// The numbers, from the one count (live.rs `room_badge`, web shared/state/select.ts `badge`, decocms/chat#1509):
+    /// each room's and DM's red number (its main and its threads that are not done nor dismissed) at its level
+    /// (mute.rs; Nada rooms are out of every number, the Inbox still lists them); `cube`, the threads of every room
+    /// (web `"threads"`: the rail's cube and the Caixa de entrada row; not a main, not the smart Inbox's); `waiting`,
+    /// every number summed (web `"all"`: the Dock, the window's title; not the smart Inbox's main). Before the rooms
+    /// came (the notify demo): one per conversation with a `u` wait, as live.rs `needs_you` reads an older server.
     pub(crate) fn recount(&mut self) {
-        let rooms = self.rooms.iter().chain(self.dms.iter().map(|(r, _)| r)).chain(self.groups.iter().map(|g| &g.room)).chain(self.own_dm_ref.iter());
-        let mut n = crate::notify::tray_count(rooms);
+        let hidden = self.hidden_threads();
+        let (counts, notify) = (&self.thread_counts, &self.notify);
+        let rooms = self.rooms.iter_mut().map(|r| (crate::live::is_dm_id(&r.room_id), r));
+        let dms = self.dms.iter_mut().map(|(r, _)| r).chain(self.own_dm_ref.iter_mut()).map(|r| (true, r));
+        let groups = self.groups.iter_mut().map(|g| (false, &mut g.room));
+        let (mut cube, mut all, mut seen) = (0, 0, HashSet::new());
+        for (dm, r) in rooms.chain(dms).chain(groups) {
+            let (main, threads) = crate::live::room_badge(counts, &r.room_id, &hidden);
+            mute::set_waits(r, main + threads);
+            mute::apply(r, notify.level(&r.room_id), dm);
+            if r.waits > 0 && !crate::smart_inbox::is_id(&r.room_id) && seen.insert(r.room_id.clone()) {
+                (cube, all) = (cube + threads, all + r.waits);
+            }
+        }
         if self.rooms.is_empty() && self.dms.is_empty() && self.groups.is_empty() {
             let unread: std::collections::HashSet<(&str, &str)> = self
                 .waits
@@ -371,9 +391,9 @@ impl App {
                 .filter(|w| w.r#ref.starts_with('u') && self.notify.level(&w.book_id).alerts_for_you())
                 .map(|w| (w.book_id.as_str(), w.thread.as_str()))
                 .collect();
-            n = unread.len() as u32;
+            (cube, all) = (unread.len() as u32, unread.len() as u32);
         }
-        self.waiting = n;
+        (self.cube, self.waiting) = (cube, all);
     }
 
     /// "Marcar como lido": the dot and what waits on you there go now (web rooms.read: the cube's count too); the

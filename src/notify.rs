@@ -1,8 +1,8 @@
 //! Native notifications, fed by what the rail already knows (no count of its own): the Dock badge, banners and the
 //! chime. The outputs are AppKit / UserNotifications calls in mac.rs; this file decides.
 //!
-//! - Badge: the cube's red number, the conversations unread for you (the sum of /api/me `counts`, `tray_count`: the
-//!   web's appBadge.ts / totalNeedsYou, the same number as the window's title `deco.chat (N)`, `window_title`); at
+//! - Badge: the conversations unread for you (room_menu.rs `recount`, web `badge(facts, "all")`: the rail's cube's
+//!   threads, the rooms' and the DMs' mains; the same number as the window's title `deco.chat (N)`, `window_title`); at
 //!   0, nothing (no "•" for news without a number, as the web's appBadge.ts). Set only when it changes. Nada rooms are out of the number (mute.rs `apply`).
 //! - What alerts you is the web's (notifications/policy.ts `notificationPolicy`) and the server's pushes (src/book.ts
 //!   `notify`): never your own lines, quiet lines, or an agent's line that is not for you; in a thread, no line at all
@@ -24,7 +24,7 @@
 //!
 //! Off in scripted runs (bench, screenshots, probes); `DECO_NOTIFY_DEMO=1` runs it there on sample waits.
 
-use crate::api::{Message, Room, RoomRef, Wait, display_text};
+use crate::api::{Message, Room, Wait, display_text};
 use crate::ds::radius;
 use crate::i18n::{tr, trf};
 use crate::mention::{Entity, entity_of};
@@ -60,14 +60,6 @@ const UNREAD_HOLD: Duration = Duration::from_secs(60);
 /// The web push's tag of a conversation (src/book.ts `notify`): one notification per conversation.
 pub fn tag(room: &str, thread: &str) -> String {
     format!("vb-{room}-{}", if thread.is_empty() { "main" } else { thread })
-}
-
-/// The tray's number (web appBadge.ts `appBadgeCount`, waits/model.ts totalNeedsYou): the conversations unread for
-/// you, the sum of each room's /api/me `counts` (RoomRef.waits, after its level: mute.rs `apply`), each room once. The
-/// Dock, the cube and the window's title show it; never the length of the waits list (t, a, b, e, m and a cap).
-pub fn tray_count<'a>(rooms: impl IntoIterator<Item = &'a RoomRef>) -> u32 {
-    let mut seen = HashSet::new();
-    rooms.into_iter().filter(|r| seen.insert(r.room_id.as_str())).map(|r| r.waits).sum()
 }
 
 /// The window's name with the tray's number (web notifications/title.ts `tabTitle`, the installed app's form: the app

@@ -146,6 +146,14 @@ impl Hidden {
     }
 }
 
+/// The room's red number before its level hides it (App::recount): `apply` puts it back and hides it again.
+pub fn set_waits(r: &mut RoomRef, n: u32) {
+    match r.hidden.as_mut() {
+        Some(h) => h.waits = n,
+        None => r.waits = n,
+    }
+}
+
 /// A room's marks at `level` (`dm`: a direct conversation, where every line is for you). Puts back what an earlier
 /// level hid first, so it can run again on the same rooms.
 pub fn apply(r: &mut RoomRef, level: Level, dm: bool) {
