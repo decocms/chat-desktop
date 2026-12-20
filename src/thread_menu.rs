@@ -19,6 +19,14 @@ use crate::{App, Cmd, PENCIL_W, RowAction, View, actions, ds, epic_action, jobs,
 use egui::{Margin, Sense, vec2};
 use std::time::Instant;
 
+/// The row after `id` in `rows` for which `open` holds, else the nearest one above (web inbox.ts `threadAfterDone`).
+/// None: `id` is not in `rows`; Some(None): no other open row.
+fn thread_after_done<'a>(rows: &[&'a str], id: &str, open: impl Fn(&str) -> bool) -> Option<Option<&'a str>> {
+    let at = rows.iter().position(|r| *r == id)?;
+    let open = |r: &&&'a str| **r != id && open(r);
+    Some(rows[at + 1..].iter().find(open).or_else(|| rows[..at].iter().rev().find(open)).copied())
+}
+
 /// The menu's width (`w-56`).
 pub const WIDTH: f32 = 224.0;
 
@@ -113,6 +121,30 @@ impl App {
     /// is drawn at once and a refusal puts it back with the sidebar's MutationStatus line (thread_actions.rs
     /// `set_status`); `refused`: the notice then. Without a live session, the old /mcp tool as before.
     pub(crate) fn thread_status(&mut self, epic: &str, status: &'static str, refused: Option<&'static str>) {
+        // the open thread marked done here (⌘⇧E, its menu, its row's ✓, the status pill): the list's next one opens
+        let next = if status == "done" { self.next_after_done(epic) } else { None };
+        self.write_thread_status(epic, status, refused);
+        if let Some(view) = next {
+            self.go(view);
+        }
+    }
+
+    /// The thread to open when the open thread `epic` is marked done (Gui, thread 000df478; web inbox.ts
+    /// `threadAfterDone`, decocms/chat#1457): the next open row under it in the room's list as drawn, else the nearest
+    /// open one above, else the main conversation. None (stay): `epic` is not the open thread, or not in the list on
+    /// screen (sidebar closed, a search, the room beside the Inbox).
+    fn next_after_done(&self, epic: &str) -> Option<View> {
+        let room = self.room.as_ref()?;
+        if self.view != View::Epic(epic.into()) || !self.sidebar_open || self.smart.beside.as_deref() == Some(room.room_id.as_str()) {
+            return None;
+        }
+        let prefix = format!("{}/", room.room_id);
+        let ids: Vec<&str> = self.thread_drawn.iter().filter_map(|k| k.strip_prefix(&prefix)).collect();
+        let open = |id: &str| room.epics.iter().any(|e| e.id == id && !e.archived && !matches!(e.status.as_str(), "done" | "dismissed"));
+        thread_after_done(&ids, epic, open).map(|next| next.map_or(View::Main, |id| View::Epic(id.into())))
+    }
+
+    fn write_thread_status(&mut self, epic: &str, status: &'static str, refused: Option<&'static str>) {
         let room = self.room_id.clone().unwrap_or_default();
         let live = self.room.as_ref().is_some_and(|r| r.live.is_some() && r.room_id == room);
         if !live || !crate::chat_channel::allows_command(&room, thread_actions::STATUS) {
@@ -215,5 +247,20 @@ impl App {
     pub(crate) fn open_thread_hooks(&mut self, room: &str, epic: &str) {
         let ok = open_url(&thread_link(&jobs::origin(), room, epic)).is_ok();
         self.say(tr(if ok { "Webhooks abrem no navegador" } else { "Não deu pra abrir o navegador." }));
+    }
+}
+
+#[cfg(test)]
+mod after_done_tests {
+    use super::thread_after_done;
+
+    #[test]
+    fn next_below_else_above_else_main() {
+        let rows = ["a", "b", "c", "d"];
+        let open = |done: &'static [&'static str]| move |id: &str| !done.contains(&id);
+        assert_eq!(thread_after_done(&rows, "b", open(&["b", "c"])), Some(Some("d"))); // a done row is skipped
+        assert_eq!(thread_after_done(&rows, "d", open(&["d", "c"])), Some(Some("b"))); // the last: the one above
+        assert_eq!(thread_after_done(&rows, "a", open(&["a", "b", "c", "d"])), Some(None)); // none left: main
+        assert_eq!(thread_after_done(&rows, "x", open(&[])), None); // not in the list: stay
     }
 }

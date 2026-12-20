@@ -299,7 +299,7 @@ In this repo:
   220 ms): a thread that goes to the top on a new message is seen moving there; not on another room, chip or search,
   nor with reduced motion. The Inbox's Pra você list slides the same way (smart_inbox.rs `conversas_list`), and your
   send puts its thread row on top of the read ones at once for 30 s (`App::sent_to`/`sent_at`, web home/personal.ts
-  `sent`/`bump`, ACTIVITY_MS; max only, the unread stay above).
+  `sent`/`bump`, ACTIVITY_MS; max only).
 - `src/room_for_you.rs` (state, no egui): the room's "Pra você" chip follows the server, as the web's (RoomScene
   `scopedForYou`, room-sidebar/inbox.ts `scopedForYou` / `scopedForYouPreview`): `GET /api/inbox/threads?room=`
   (paged, `scope_complete`); a row is in when open, not dismissed, and the server lists it, it waits on you, or it is in
@@ -517,7 +517,7 @@ In this repo:
   usage.ts, agents.ts). `DECO_SMART=1|dms|agents|usage` opens it on launch; screenshots `smart*` (session-mock.py
   `smart`). Since Gimenes's web changes of Dec 15 (#12773 to #12860) the sidebar is "Pra você | DMs" (chips, no number:
   #210), and what is said above of Conversas is Pra você': one list of the threads you follow and your DMs and groups (`todas`; no rooms: being
-  in one is not following its threads; an agent's reaction is not following either, server side), unread first, then by time (`unread_on_top`); unread counts are on the rows; DMs is always by time. Both tabs show +. A row opens beside the list (`Smart.beside`: the
+  in one is not following its threads; an agent's reaction is not following either, server side), newest first (no unread part on top, thread 000df478); unread counts are on the rows; DMs is always by time. Both tabs show +. A row opens beside the list (`Smart.beside`: the
   sidebar stays while that room is open) and keeps its place while open (`hold_open`, web holdOpen.ts); a thread's
   unsent draft takes its last line ("Rascunho: …", `LastWho::Draft`, composer.rs `unsent`). Switching tabs slides the
   list in from the tab's side, 12 pt, 200 ms, fading (none with reduced motion). Not here yet: the phone's foot bar
