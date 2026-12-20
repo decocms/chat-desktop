@@ -893,7 +893,7 @@ impl App {
                         let reason = ask.as_ref().map(|a| LastWho::Reason(crate::inbox_ask::view(a, en).0));
                         let it = Item {
                             title,
-                            time: Some(crate::short_ago(c.at_sent(&sent), now)),
+                            time: Some(crate::inbox::since(c.at_sent(&sent) as f64, now as f64)),
                             strong: n > 0,
                             muted: false,
                             done: false,

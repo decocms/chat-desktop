@@ -414,30 +414,31 @@ pub fn preview(text: &str) -> String {
     lines.join(" · ").trim().to_string()
 }
 
-/// "agora", "5 min", "2h", "3d", then the date (the home's relative time, web HomeDesk `since`).
+/// A thread row's time, the same in every list of threads (web room-sidebar/inbox.ts `rowAgo`, decocms/chat#1524): the
+/// Inbox, Todas, a room's threads, a pinned room's panel. "agora", "5 min", "3 h", "2 d", rounded; no "ontem", no date
+/// (a room's or a DM's row keeps `short_ago`). Seconds or ms.
 pub fn since(ts: f64, now: f64) -> String {
-    let minutes = ((now - ts) / 60_000.0).floor() as i64;
-    if minutes < 1 {
-        return tr("agora").into();
+    let ms = if ts < 1e12 { ts * 1000.0 } else { ts };
+    let minutes = ((now - ms) / 60_000.0).round() as i64;
+    match minutes {
+        ..1 => tr("agora").into(),
+        1..60 => format!("{minutes} min"),
+        60..1440 => format!("{} h", (minutes as f64 / 60.0).round()),
+        _ => format!("{} d", (minutes as f64 / 1440.0).round()),
     }
-    if minutes < 60 {
-        return format!("{minutes} min");
-    }
-    if minutes < 60 * 24 {
-        return format!("{}h", minutes / 60);
-    }
-    if minutes < 60 * 24 * 7 {
-        return format!("{}d", minutes / 60 / 24);
-    }
-    use chrono::{Datelike, TimeZone};
-    let Some(d) = chrono::Local.timestamp_millis_opt(ts as i64).single() else { return String::new() };
-    let i = d.month0() as usize;
-    if crate::i18n::english() {
-        const EN: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-        format!("{} {}", EN[i], d.day())
-    } else {
-        const PT: [&str; 12] = ["jan.", "fev.", "mar.", "abr.", "mai.", "jun.", "jul.", "ago.", "set.", "out.", "nov.", "dez."];
-        format!("{} de {}", d.day(), PT[i])
+}
+
+#[cfg(test)]
+mod since_tests {
+    #[test]
+    fn every_thread_row_says_3_h() {
+        let now = 1_800_000_000_000.0;
+        let ago = |min: f64| super::since(now - min * 60_000.0, now);
+        assert_eq!(ago(5.0), "5 min");
+        assert_eq!(ago(160.0), "3 h"); // was "2h" (rounded down)
+        assert_eq!(ago(60.0 * 24.0 * 2.0), "2 d");
+        assert_eq!(ago(60.0 * 24.0 * 10.0), "10 d"); // was a date after 7 days
+        assert_eq!(super::since((now - 160.0 * 60_000.0) / 1000.0, now), "3 h"); // seconds
     }
 }
 
