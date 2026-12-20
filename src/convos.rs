@@ -119,8 +119,12 @@ impl App {
     fn pin_rows(&self, room: &str) -> Vec<Row> {
         let now = live_ui::now_ms();
         let busy = self.rooms.iter().find(|r| r.room_id == room).is_some_and(|r| r.busy_until > now);
+        // a thread dismissed or marked done a moment ago leaves this panel as it leaves the Inbox and every number
+        // (App::hidden_threads, web withThreads, decocms/chat#1524)
+        let hidden = self.hidden_threads();
         threads_of(&self.convos.threads, room)
             .into_iter()
+            .filter(|t| !hidden.contains(&format!("{}/{}", t.book_id, t.thread)))
             .map(|t| Row {
                 thread: t.thread.clone(),
                 title: t.title.clone(),
@@ -350,7 +354,7 @@ impl App {
                             }
                             let x = tile.right() + 10.0;
                             // line 1: the thread, when
-                            let when = r.last.as_ref().filter(|l| l.2 > 0).map(|l| crate::short_ago(l.2, now)).unwrap_or_default();
+                            let when = r.last.as_ref().filter(|l| l.2 > 0).map(|l| crate::inbox::since(l.2 as f64, now as f64)).unwrap_or_default();
                             let wg = ui.painter().layout_no_wrap(when, ds::meta(), p.muted_fg);
                             let wx = cell.right() - 8.0 - wg.size().x;
                             let mut job = egui::text::LayoutJob::default();

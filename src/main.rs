@@ -4291,7 +4291,7 @@ fn inbox_row(ui: &mut egui::Ui, e: &InboxLine, selected: bool, digit: Option<usi
     };
     let it = Item {
         title: &e.title,
-        time: (e.at > 0).then(|| short_ago(e.at, live_ui::now_ms())),
+        time: (e.at > 0).then(|| inbox::since(e.at as f64, live_ui::now_ms() as f64)),
         strong,
         muted: e.done,
         done: e.done,
