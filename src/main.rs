@@ -1057,6 +1057,12 @@ struct App {
     toolbar: Option<(i64, egui::Rect)>,
     /// The sidebar inbox's chip: "you" (Pra você), "all" (Todas) or "done".
     filter: &'static str,
+    /// The room list's open row and the place it had when it opened ("room/thread", index): it stays there while it is
+    /// open, read or not, and in Pra você even when it no longer waits on you (Gui, thread 000df478: a clicked thread
+    /// never leaves the list). Another thread or the main conversation lets it go to its place.
+    thread_hold: Option<(String, usize)>,
+    /// The room list's rows as last drawn ("room/thread"), where `thread_hold` takes the place from.
+    thread_drawn: Vec<String>,
     /// The chip you last picked and the room whose landing chip is decided (ChipLanding).
     chip_landing: ChipLanding,
     /// The open room's Pra você from the server (room_for_you.rs, web RoomScene `scopedForYou`).
@@ -1406,6 +1412,8 @@ impl App {
             new_task: String::new(),
             toolbar: None,
             filter: "you",
+            thread_hold: None,
+            thread_drawn: Vec::new(),
             chip_landing: ChipLanding::default(),
             room_for_you: room_for_you::Scope::default(),
             frame_times: vec![],
@@ -3554,32 +3562,58 @@ fn row_at(last_loaded: Option<i64>, last: Option<f64>, created: Option<f64>, sen
     [last_loaded, last.map(ms), created.map(ms), sending].into_iter().flatten().max().unwrap_or(0)
 }
 
-/// The room's list order (web room-sidebar/inbox.ts `inboxView` with lib/conversationOrder.ts, decocms/chat#1359): the
-/// unread threads first, then the latest interaction first in each part, like a messenger. In Todas the open and the
-/// done threads are mixed in that one order; the server keeps no time of completion, so a done thread goes by its last
-/// interaction (mostly the message that closed it). Nothing pins a row (what waits on you shows in its badge). Stable:
-/// equal times keep the room's order.
+/// The room's list order (web shared/state/select.ts `conversationOrder`): the latest interaction first, like
+/// WhatsApp; unread or not plays no part (Gui and Gimenes, thread 000df478: an unread part on top made a read row
+/// jump out of sight). In Todas the open and the done threads are mixed in that one order; the server keeps no time of
+/// completion, so a done thread goes by its last interaction (mostly the message that closed it). Nothing pins a row
+/// (what waits on you shows in its badge and bold). Stable: equal times keep the room's order.
 fn inbox_order(a: &InboxLine, b: &InboxLine) -> std::cmp::Ordering {
-    conversation_order((a.unread, a.at), (b.unread, b.at))
+    b.at.cmp(&a.at)
 }
 
-/// web lib/conversationOrder.ts: unread first, then newest activity within each group.
-fn conversation_order((a_unread, a_at): (bool, i64), (b_unread, b_at): (bool, i64)) -> std::cmp::Ordering {
-    b_unread.cmp(&a_unread).then(b_at.cmp(&a_at))
+/// The open row's place in the room list (`thread_hold`): kept while that row stays open; when another opens, the
+/// place it had in the list as last drawn (None: nothing open, or it was not in the list).
+fn hold_place(hold: &mut Option<(String, usize)>, open: Option<String>, drawn: &[String]) {
+    if hold.as_ref().map(|h| &h.0) != open.as_ref() {
+        *hold = open.and_then(|k| drawn.iter().position(|d| *d == k).map(|i| (k, i)));
+    }
 }
 
 #[cfg(test)]
 mod inbox_order_tests {
-    use super::conversation_order;
+    use super::hold_place;
 
+    /// Gui, thread 000df478: a clicked unread thread used to drop under every unread one (out of sight in a long list).
     #[test]
-    fn unread_first_then_newest_open_and_done_mixed() {
-        // (id, unread, at, done): done plays no part in the order
-        let mut rows = [("old-open", false, 10, false), ("new-done", false, 30, true), ("unread-old", true, 5, false), ("unread-new", true, 20, true), ("mid-open", false, 20, false)];
-        rows.sort_by(|a, b| conversation_order((a.1, a.2), (b.1, b.2)));
-        let ids: Vec<&str> = rows.iter().map(|r| r.0).collect();
-        assert_eq!(ids, ["unread-new", "unread-old", "new-done", "mid-open", "old-open"]);
+    fn a_clicked_row_stays_where_it_was_until_another_opens() {
+        // (id, in the list (Pra você: it waits on you), at); the list keeps the rows that pass, newest first
+        let draw = |rows: &mut Vec<(&'static str, bool, i64)>, hold: &Option<(String, usize)>| -> Vec<String> {
+            rows.sort_by(|a, b| b.2.cmp(&a.2));
+            let mut rows: Vec<_> = rows.iter().filter(|r| r.1 || hold.as_ref().is_some_and(|h| h.0 == r.0)).copied().collect();
+            crate::smart_inbox::hold_open(&mut rows, |r| r.0.to_string(), hold.as_ref());
+            rows.iter().map(|r| r.0.to_string()).collect()
+        };
+        let mut rows = vec![("e1", true, 50), ("e2", true, 40), ("e3", true, 30), ("e4", true, 20)];
+        let mut hold = None;
+        let drawn = draw(&mut rows, &hold);
+        assert_eq!(drawn, ["e1", "e2", "e3", "e4"]);
+        // e3 clicked: reading it, it no longer waits on you; it stays, at its place
+        hold_place(&mut hold, Some("e3".into()), &drawn);
+        rows.iter_mut().find(|r| r.0 == "e3").unwrap().1 = false;
+        let drawn = draw(&mut rows, &hold);
+        assert_eq!(drawn, ["e1", "e2", "e3", "e4"]);
+        // and frame after frame, even when you answer in it (newest now): it does not jump while open
+        hold_place(&mut hold, Some("e3".into()), &drawn);
+        rows.iter_mut().find(|r| r.0 == "e3").unwrap().2 = 60;
+        assert_eq!(draw(&mut rows, &hold), drawn);
+        // e1 opens: e3 leaves Pra você now, e1 keeps the place it was drawn at
+        hold_place(&mut hold, Some("e1".into()), &drawn);
+        assert_eq!(draw(&mut rows, &hold), ["e1", "e2", "e4"]);
+        // the main conversation: no hold, the plain order
+        hold_place(&mut hold, None, &drawn);
+        assert_eq!(draw(&mut rows, &hold), ["e1", "e2", "e4"]);
     }
+
 }
 
 impl App {
@@ -6317,22 +6351,30 @@ impl App {
                     View::Epic(id) => Some(id.clone()),
                     _ => None,
                 };
+                // the open row keeps the place it was drawn at when it opened (any way it opened: a click, ⌘1…⌘8, a
+                // done that moved on), until another one opens
+                let key = |id: &str| format!("{}/{id}", room.room_id);
+                let open_key = open.as_deref().map(key);
+                hold_place(&mut self.thread_hold, open_key, &self.thread_drawn);
+                let held = self.thread_hold.as_ref().and(open.as_deref());
                 let mut rows: Vec<&InboxLine> = lines
                     .iter()
                     .filter(|r| {
                         if searching && !query.is_empty() {
                             return inbox::fold(&r.title).contains(&query);
                         }
-                        inbox_passes(r, filter)
+                        inbox_passes(r, filter) || held == Some(r.id.as_str())
                     })
                     .collect();
-                // inbox_order (web conversationOrder): unread first, then the latest interaction; open and done mixed;
+                // inbox_order (web conversationOrder): the latest interaction first; open and done mixed;
                 // nothing pins a row (what waits on you shows in its badge). The search's hits go by time alone, as the web's
                 // threadHits.
                 if searching && !query.is_empty() {
                     rows.sort_by(|a, b| b.at.cmp(&a.at));
                 } else {
                     rows.sort_by(|a, b| inbox_order(a, b));
+                    smart_inbox::hold_open(&mut rows, |r| key(&r.id), self.thread_hold.as_ref());
+                    self.thread_drawn = rows.iter().map(|r| key(&r.id)).collect();
                 }
                 // Pra você's read failed (web InboxList `scopedForYou?.retry`): with nothing to show, "Não deu para carregar as
                 // threads." instead of the empty state; the foot is "Tentar de novo" instead of the next page

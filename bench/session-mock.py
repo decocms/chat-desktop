@@ -1353,7 +1353,8 @@ def threads_room():
                       epic("e3", "Relatório de uso semanal", ana, 60),
                       epic("e4", "Revisar contrato de API", caio, 90, status="todo", can_kill=[ana, caio])],
             "members": [ana, bia, caio], "names": NAMES, "online": [ana], "doc": "", "full": ["e1", "main"],
-            "unread": ["e2"],  # only an agent wrote there: a bold title, no mark
+            # only an agent wrote there: a bold title, no mark; THREADS_UNREAD=e2,e3,e4 for more (bench/thread-stays.sh)
+            "unread": os.environ.get("THREADS_UNREAD", "e2").split(","),
             "dismissedThreads": sorted(THREADS_DISMISSED)}  # as the room's state says them (Book.dismissedThreads)
 
 

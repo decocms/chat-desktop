@@ -9,7 +9,7 @@
 //! - the sidebar is "Pra você | DMs" (web SmartSidebar, web d38765e6), as a room sidebar's chips (`smart_tabs`, no
 //!   number on them: Pamela, Dec 2026): Pra você one flat
 //!   list, newest first, of the threads you follow (`/api/inbox/threads`, the home's read, kept while the list shows;
-//!   no rooms: being in one is not following its threads) and your DMs and groups, unread conversations first;
+//!   no rooms: being in one is not following its threads) and your DMs and groups, newest first (no unread part on top: thread 000df478);
 //!   DMs the same rows in one list by time, "Você" among them (`dm_tab`, DmNav without its header), with the + of a
 //!   new DM. A thread's row has the face
 //!   of who opened it with its room's icon in the corner, and its unsent draft ("Rascunho: …") over the last line. A
@@ -28,7 +28,7 @@
 //!   joined) and "Uso e ritmo" (one card per plan: the week, the mark of what the pace would have used by now, what is
 //!   left at the week's end, the 5-hour window).
 //!
-//! The pure parts (`usage_pace`, `usage_lines`, `pace_text`, `ligar`, `todas`, `unread_on_top`, `hold_open`) port the web's
+//! The pure parts (`usage_pace`, `usage_lines`, `pace_text`, `ligar`, `todas`, `hold_open`) port the web's
 //! smart-inbox/groups.ts, shared/usagePace.ts, smart-inbox/usage.ts and agents.ts, and are unit-tested here.
 //! `DECO_SMART=1|dms|agents|usage` opens it on launch (screenshots: scripts/screenshots.sh `smart*`).
 
@@ -323,11 +323,6 @@ fn thread_speaker<'a>(t: &'a InboxThread, me: &str) -> (Speaker<'a>, Option<Last
 /// Match the room sidebar: counts cover every unread thread, while waits can be capped and include other actions.
 fn thread_unread(counts: &crate::live::ThreadCounts, t: &InboxThread) -> u64 {
     counts.get(&t.book_id).and_then(|room| room.get(&t.thread)).copied().unwrap_or(0).into()
-}
-
-/// "Não lidas primeiro" (Gimenes #12837): what is unread on top, each part in its time order (a stable sort).
-pub fn unread_on_top<T>(rows: &mut [T], unread: impl Fn(&T) -> bool) {
-    rows.sort_by_key(|r| !unread(r));
 }
 
 /// The order drawn last, kept while the list's page is on its way (web ThreadInbox `holding`, decocms/chat#1516): the
@@ -806,7 +801,7 @@ impl App {
     }
 
     /// You sent in (room, thread) (web composer/drafts.ts `onsent` → home/personal.ts `sent`): its Pra você row goes
-    /// to the top of the read ones at once, over the server's order for SENT_SECS (the unread stay above it).
+    /// to the top at once, over the server's order for SENT_SECS.
     pub(crate) fn sent_to(&mut self, room: &str, thread: &str) {
         let threads = self.inbox.data.as_ref().and_then(|d| d.for_you.as_deref()).unwrap_or(&[]);
         let dms = inbox_dms(&self.dms, self.own_dm_ref.as_ref(), &self.me);
@@ -831,11 +826,6 @@ impl App {
         let sent: HashMap<String, i64> = self.smart.sent.iter().map(|(k, (at, _))| (k.clone(), *at)).collect();
         let mut rows = todas(&threads, &self.waits, crate::groups::conversations(&dms, &groups), &sent);
         rows.retain(|c| !self.smart.gone.contains(&c.key()) && !self.smart.dismissals.hides(&c.key()));
-        let unread = |c: &Conv| match c {
-            Conv::Thread(t) => thread_unread(&self.thread_counts, t) > 0,
-            Conv::Convo(c) => c.room().unread.is_some() && current.0.as_deref() != Some(c.room().room_id.as_str()),
-        };
-        unread_on_top(&mut rows, unread);
         // no row before the Inbox's first page (web ThreadInbox `loading`, decocms/chat#1516): the DMs alone would draw
         // rows that the page then moves; while a page is on its way, the order drawn last stays (`hold_order`)
         let loading = self.inbox.data.is_none() && self.inbox.error.is_none();
@@ -1407,9 +1397,5 @@ mod sent_tests {
         // max only: a read with a newer time keeps it
         let late = HashMap::from([("r1/a".to_string(), 1)]);
         assert_eq!(keys(&late), ["r1/a", "r1/b", "r1/c"]);
-        // the unread stay above it (unread_on_top after the order)
-        let mut rows = todas(&threads, &[], vec![], &sent);
-        unread_on_top(&mut rows, |c| c.key() == "r1/b");
-        assert_eq!(rows.iter().map(Conv::key).collect::<Vec<_>>(), ["r1/b", "r1/c", "r1/a"]);
     }
 }
