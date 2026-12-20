@@ -1040,6 +1040,24 @@ pub fn thread_counts(counts: &Value, waits: &[Value]) -> ThreadCounts {
     out
 }
 
+/// The conversation (room, thread) is read now (web root-room/session.ts `readNow`, waits/optimistic.ts `hideUnread`):
+/// the socket's open, or a thread picked in the open room, reads it on the server, so its number and its `u<thread>`
+/// wait go at once, before /api/me says so. A suggestion ("pre:") is no thread. Returns how much the room's number
+/// drops; the next /api/me read replaces all of it.
+pub fn read_now(counts: &mut ThreadCounts, waits: &mut Vec<crate::api::Wait>, room: &str, thread: &str) -> u32 {
+    if thread.starts_with("pre:") {
+        return 0;
+    }
+    let unread = format!("u{thread}");
+    waits.retain(|w| !(w.book_id == room && w.r#ref == unread));
+    let Some(threads) = counts.get_mut(room) else { return 0 };
+    let n = threads.remove(thread).unwrap_or(0);
+    if threads.is_empty() {
+        counts.remove(room);
+    }
+    n
+}
+
 /// One /api/me book as a list row: its unread state, waits (`needs`, needs_you), busy_until and call.
 fn room_ref(b: &Value, seen: &HashMap<String, i64>, needs: &HashMap<String, u32>) -> RoomRef {
     let n = |k: &str| b[k].as_f64().unwrap_or(0.0) as i64;
@@ -2530,6 +2548,26 @@ fn read_ids(person: &mut Person, room: &str, ids: &[i64]) -> anyhow::Result<(Vec
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn read_now_hides_only_the_opened_conversation() {
+        let wait = |room: &str, r: &str, thread: &str| crate::api::Wait { book_id: room.into(), r#ref: r.into(), thread: thread.into(), ..Default::default() };
+        let mut counts = thread_counts(&json!({"r1": {"t1": 2, "main": 1}, "r2": {"t1": 1}}), &[]);
+        let mut waits = vec![wait("r1", "ut1", "t1"), wait("r1", "m5", "t1"), wait("r1", "umain", "main"), wait("r2", "ut1", "t1")];
+        assert_eq!(read_now(&mut counts, &mut waits, "r1", "t1"), 2);
+        assert_eq!(counts.get("r1").and_then(|t| t.get("t1")), None);
+        assert_eq!(counts["r1"]["main"], 1);
+        assert_eq!(counts["r2"]["t1"], 1);
+        // its news goes; an ask in it (m) and other conversations stay
+        assert_eq!(waits.iter().map(|w| format!("{}/{}", w.book_id, w.r#ref)).collect::<Vec<_>>(), ["r1/m5", "r1/umain", "r2/ut1"]);
+        // a room's or a DM's main the same way; the room's last count takes the room out
+        assert_eq!(read_now(&mut counts, &mut waits, "r1", "main"), 1);
+        assert!(!counts.contains_key("r1"));
+        // a suggestion is no thread; nothing counted is nothing to hide
+        assert_eq!(read_now(&mut counts, &mut waits, "r2", "pre:x"), 0);
+        assert_eq!(read_now(&mut counts, &mut waits, "r3", "t1"), 0);
+        assert_eq!(counts["r2"]["t1"], 1);
+    }
     use super::*;
 
     fn wire(v: Value) -> Wire {

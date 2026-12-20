@@ -1572,6 +1572,12 @@ impl App {
             let id = id.to_string();
             return self.later.push(Box::new(move |a| a.open_room(&id)));
         }
+        self.enter_room(id);
+        self.read_open();
+    }
+
+    /// The room `id` on screen at the view it was left on; what it shows is not read here (open_room, open_at).
+    fn enter_room(&mut self, id: &str) {
         let from = self.place();
         if self.nav.home || self.room_id.as_deref() != Some(id) {
             self.visit(from);
@@ -1611,11 +1617,28 @@ impl App {
         }
         let view = if thread == "main" || chat_channel::is_id(room) { View::Main } else { View::Epic(thread.to_string()) };
         if self.nav.home || self.room_id.as_deref() != Some(room) {
-            self.open_room(room);
+            self.enter_room(room);
             self.view = view;
+            self.read_open();
         } else {
             self.go(view);
         }
+    }
+
+    /// The open room's socket reads the conversation on screen (its thread, or "main"), as opening it or picking a
+    /// thread in it does: its number goes at once (web session.ts `readNow`, decocms/chat#1504), so the list draws it
+    /// read in its place and does not sort itself when /api/me comes back.
+    fn read_open(&mut self) {
+        let Some(room) = self.room_id.clone() else { return };
+        let thread = match &self.view {
+            View::Main => "main",
+            View::Epic(e) => e.as_str(),
+        };
+        let n = live::read_now(&mut self.thread_counts, &mut self.waits, &room, thread);
+        for r in self.rooms.iter_mut().chain(self.dms.iter_mut().map(|(r, _)| r)).chain(self.groups.iter_mut().map(|g| &mut g.room)).chain(self.own_dm_ref.iter_mut()).filter(|r| r.room_id == room) {
+            r.waits = r.waits.saturating_sub(n);
+        }
+        self.recount();
     }
 
     /// Whether a key belongs to something else this frame: a focused text field, a dialog or confirm, a menu or popover
@@ -1969,6 +1992,7 @@ impl App {
             }
             self.view = view;
             self.to_bottom = true;
+            self.read_open();
         }
     }
 
