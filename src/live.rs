@@ -978,11 +978,30 @@ fn groups(me: &Value, seen: &HashMap<String, i64>, needs: &HashMap<String, u32>)
     crate::groups::of_me(me, |b| room_ref(b, seen, needs), |e| who.person_name(e))
 }
 
-/// The DMs the rail shows under Home (web home/model.ts unreadDms, AppNavigation `freshDms`): the ones you talked in
-/// (not "Você") with something you haven't read, not the one open (`current`), newest first as `dms` orders them. Each
-/// one's number is its `new_messages` (the web's `count`: the id gap since you read it, at least 1).
-pub fn unread_dms<'a>(talked: &'a [(RoomRef, String)], current: Option<&str>) -> Vec<&'a (RoomRef, String)> {
-    talked.iter().filter(|(r, _)| r.unread.is_some() && Some(r.room_id.as_str()) != current).collect()
+/// Your own DM ("Você", web shared/state/facts.ts `ownDm`): a DM with you alone in it.
+pub fn own_dm(b: &Value) -> bool {
+    crate::api::is_flag(&b["dm"]) && crate::groups::members(b).iter().collect::<HashSet<_>>().len() <= 1
+}
+
+/// A DM's or room's row is unread (web shared/state/select.ts RoomRow `unread`, decocms/chat#1517): its red number
+/// (`waits`), or news in its main, but in the one on screen (`here`). Its bold everywhere; a wait alone (a task, an ask)
+/// is not: that shows only in its mark.
+pub fn row_unread(r: &RoomRef, here: bool) -> bool {
+    r.waits > 0 || (!here && r.unread.is_some())
+}
+
+/// The DMs the rail shows under Home (web AppNavigation `freshDms`, decocms/chat#1517): the DM list's unread rows
+/// (`row_unread`), "Você" too (`own`: its news are your agents'), not the one open (`current`) nor the smart Inbox (the
+/// cube, web `rowKind`), newest first. Each one's number is its row's red number (`waits`), none without one.
+pub fn unread_dms(talked: &[(RoomRef, String)], own: Option<&RoomRef>, me: &str, current: Option<&str>) -> Vec<(RoomRef, String)> {
+    let own = own.filter(|_| !me.is_empty()).map(|r| (RoomRef { title: crate::i18n::tr("Você").to_string(), ..r.clone() }, me.to_string()));
+    let mut out: Vec<(RoomRef, String)> = own
+        .into_iter()
+        .chain(talked.iter().cloned())
+        .filter(|(r, _)| row_unread(r, false) && Some(r.room_id.as_str()) != current && !crate::smart_inbox::is_id(&r.room_id))
+        .collect();
+    out.sort_by_key(|(r, _)| std::cmp::Reverse(r.last_activity.parse::<i64>().unwrap_or(0)));
+    out
 }
 
 /// "Precisa de você" per room (web shared/needsYou.ts, waits/model.ts countsOf): the room's threads summed
@@ -1062,7 +1081,17 @@ fn room_ref(b: &Value, seen: &HashMap<String, i64>, needs: &HashMap<String, u32>
     let id = b["id"].as_str().unwrap_or("").to_string();
     let read = n("read_id").max(seen.get(&id).copied().unwrap_or(0));
     let (human, agent) = (n("last_human_id"), n("last_agent_id"));
-    let unread = if human > read { Some("human") } else if agent > read { Some("agent") } else { None };
+    // your own DM ("Você", web shared/state/facts.ts `ownDm`): only your agents write there, so only their news (a done
+    // post, a reply to your message: `last_news_id`) is new for you, not every routine line of theirs (decocms/chat#1517)
+    let unread = if own_dm(b) {
+        (n("last_news_id") > read).then_some("agent")
+    } else if human > read {
+        Some("human")
+    } else if agent > read {
+        Some("agent")
+    } else {
+        None
+    };
     RoomRef {
         title: b["title"].as_str().unwrap_or("").to_string(),
         last_activity: n("updated_at").to_string(),
@@ -2556,6 +2585,32 @@ fn read_ids(person: &mut Person, room: &str, ids: &[i64]) -> anyhow::Result<(Vec
 
 #[cfg(test)]
 mod tests {
+
+    /// decocms/chat#1517, the DM rule (Gimenes's A): a DM is bold for its red number or news, never for a wait alone;
+    /// "Você" is new only for your agents' news; the rail lists the unread rows, "Você" too, by their time.
+    #[test]
+    fn the_dm_rule_one_row_for_every_list() {
+        let (none, nothing): (HashMap<String, i64>, HashMap<String, u32>) = Default::default();
+        let needs: HashMap<String, u32> = [("bruno".to_string(), 1)].into();
+        // your own DM: an agent's routine line is no news, its done post (last_news_id) is
+        let own = |news: i64| room_ref(&json!({"id": "me", "dm": 1, "members": "eu@x", "read_id": 5, "last_agent_id": 9, "last_news_id": news}), &none, &nothing);
+        assert_eq!(own(3).unread, None);
+        assert_eq!(own(7).unread.as_deref(), Some("agent"));
+        // another person's DM keeps every line
+        let carla = room_ref(&json!({"id": "carla", "dm": 1, "members": "eu@x,carla@x", "read_id": 5, "last_agent_id": 9}), &none, &nothing);
+        assert_eq!(carla.unread.as_deref(), Some("agent"));
+        // bold: the red number, or news but in the open one; a task waiting alone (no number, read) is plain
+        let bruno = room_ref(&json!({"id": "bruno", "dm": 1, "members": "eu@x,bruno@x", "read_id": 5, "last_human_id": 5}), &none, &needs);
+        let read = room_ref(&json!({"id": "dani", "dm": 1, "members": "eu@x,dani@x", "read_id": 5, "last_human_id": 5}), &none, &nothing);
+        assert!(row_unread(&bruno, true) && row_unread(&carla, false) && !row_unread(&carla, true) && !row_unread(&read, false));
+        // the rail: the unread rows, "Você" (named so) with its news, not the open one, newest first
+        let (mut you, mut b) = (own(7), bruno.clone());
+        (you.last_activity, b.last_activity) = ("20".into(), "10".into());
+        let talked = vec![(b, "bruno@x".to_string()), (carla.clone(), "carla@x".into()), (read, "dani@x".into())];
+        let rail: Vec<(String, String)> = unread_dms(&talked, Some(&you), "eu@x", Some("carla")).into_iter().map(|(r, e)| (r.title, e)).collect();
+        assert_eq!(rail, [(crate::i18n::tr("Você").to_string(), "eu@x".to_string()), (String::new(), "bruno@x".into())]);
+        assert!(unread_dms(&talked, Some(&own(3)), "eu@x", Some("carla")).iter().all(|(r, _)| r.room_id != "me"));
+    }
 
     /// decocms/chat#1509, one count: a dismissed or done thread is in no number, not even its room's, so the room's
     /// "Marcar como lido" is off with only such a thread unread; on with a number or news in the main.
