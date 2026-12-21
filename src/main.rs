@@ -6839,7 +6839,13 @@ impl App {
                 let foot_top = foot.top() - call_h;
                 let mut list_top = if searching { bar.bottom() + 4.0 } else { pills_row.bottom() + 8.0 };
                 if loading {
-                    skeleton::threads(ui.painter(), l, r, list_top, skeleton::ink(ui.ctx(), p));
+                    // the rows the list will draw (web InboxList: InboxSkeleton, 7 rows of InboxRow's shape), not the
+                    // old thread tree's (decocms/chat 88c30e5a: the skeleton showed an older sidebar than the room's)
+                    let rows = (((foot_top - list_top) / skeleton::INBOX_ROW).floor().max(0.0) as usize).min(7);
+                    let ink = skeleton::ink(ui.ctx(), p);
+                    // the list's span, edge to edge as the rows that land (`mid` below), each row with its own 12 px
+                    let span = egui::Rect::from_min_max(pos2(full.left(), list_top), pos2(full.right(), foot_top));
+                    skeleton::inbox_rows(&ui.painter().with_clip_rect(span), span.left(), span.right(), list_top, rows, ink);
                     return;
                 }
                 // Fixados (PinnedItems): a "Fixados" header (h-7 px-3, + "Fixar um link"), the pins, a rule under
