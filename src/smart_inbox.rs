@@ -9,7 +9,8 @@
 //! - the sidebar is "Pra você | DMs" (web SmartSidebar, web d38765e6), as a room sidebar's chips (`smart_tabs`, no
 //!   number on them: Pamela, Dec 2026): Pra você one flat
 //!   list, newest first, of the threads you follow (`/api/inbox/threads`, the home's read, kept while the list shows;
-//!   no rooms: being in one is not following its threads) and your DMs and groups, newest first (no unread part on top: thread 000df478);
+//!   no rooms: being in one is not following its threads) and your DMs and groups, the rows with a red number first, then the rest, each part newest first (`notified_first`,
+//!   decocms/chat#1545; bold moves nothing: thread 000df478);
 //!   DMs the same rows in one list by time, "Você" among them once written in (`dm_tab`, DmNav without its header), with the + of a
 //!   new DM. A thread's row has the face
 //!   of who opened it with its room's icon in the corner, and its unsent draft ("Rascunho: …") over the last line. A
@@ -354,6 +355,17 @@ pub fn hold_open<T>(rows: &mut Vec<T>, key_of: impl Fn(&T) -> String, anchor: Op
     let open = rows.remove(at);
     let to = (*index).min(rows.len());
     rows.insert(to, open);
+}
+
+/// The row open beside the list and the place it had when it opened (web threadInbox.ts `openPlace`): kept while it
+/// stays open; another opens: its place in `drawn` (the list as last drawn, key → index). Nothing open, or a row not
+/// drawn yet: none.
+pub fn open_place(held: Option<(String, usize)>, open: Option<&str>, drawn: &HashMap<String, usize>) -> Option<(String, usize)> {
+    let open = open?;
+    if held.as_ref().is_some_and(|(key, _)| key == open) {
+        return held;
+    }
+    drawn.get(open).map(|&index| (open.to_string(), index))
 }
 
 pub fn hold_dm<T>(rows: &mut Vec<T>, key: impl Fn(&T) -> String, current: Option<&str>, anchor: &mut Option<(String, usize)>) {
@@ -852,6 +864,13 @@ impl App {
         let sent = self.sent_now();
         let mut rows = todas(&threads, &self.waits, crate::groups::conversations(&dms, &groups), &sent);
         rows.retain(|c| !self.smart.gone.contains(&c.key()) && !self.smart.dismissals.hides(&c.key()));
+        // the rows with a red number first, each part newest first (web ThreadInbox notifiedFirst, decocms/chat#1545):
+        // a thread's number (`state_badge`), a DM's or group's (its `waits`); bold moves nothing
+        let mut rows = crate::inbox::notified_first(rows, |c| match c {
+            Conv::Thread(t) if self.notify.level(&t.book_id) != crate::mute::Level::Nothing => thread_unread(&self.thread_counts, t),
+            Conv::Thread(_) => 0,
+            Conv::Convo(cv) => cv.room().waits.into(),
+        });
         // no row before the Inbox's first page (web ThreadInbox `loading`, decocms/chat#1516): the DMs alone would draw
         // rows that the page then moves; while a page is on its way, the order drawn last stays (`hold_order`)
         let loading = self.inbox.data.is_none() && self.inbox.error.is_none();
@@ -861,17 +880,16 @@ impl App {
         if self.smart.holding {
             hold_order(&mut rows, Conv::key, &self.smart.drawn);
         }
-        self.smart.drawn = rows.iter().enumerate().map(|(i, c)| (c.key(), i)).collect();
-        // the row open beside the list keeps its place (none open: the anchor is gone)
+        // the row open beside the list keeps the place it was drawn at when it opened, however it opened, until
+        // another opens (web threadInbox.ts openPlace / keepOpen): reading it takes its red number
         let open_key = match (&current.0, &current.1) {
-            (Some(r), View::Epic(t)) => format!("{r}/{t}"),
-            (Some(r), _) => format!("dm:{r}"),
-            _ => String::new(),
+            (Some(r), View::Epic(t)) => Some(format!("{r}/{t}")),
+            (Some(r), _) => Some(format!("dm:{r}")),
+            _ => None,
         };
-        if self.smart.hold.as_ref().is_some_and(|(k, _)| *k != open_key) {
-            self.smart.hold = None;
-        }
+        self.smart.hold = open_place(self.smart.hold.take(), open_key.as_deref(), &self.smart.drawn);
         hold_open(&mut rows, Conv::key, self.smart.hold.as_ref());
+        self.smart.drawn = rows.iter().enumerate().map(|(i, c)| (c.key(), i)).collect();
         let drafts: Vec<Option<String>> = rows
             .iter()
             .map(|c| match c {
@@ -901,16 +919,11 @@ impl App {
                 match c {
                     Conv::Thread(t) => {
                         let n = thread_unread(&self.thread_counts, t);
-                        // web badge.ts with the level (decocms/chat#1401): an unread m<message> wait is the red @, in
-                        // place of the number; at Só @menções only the @; at Nada nothing (mute.rs)
+                        // web badge.ts stateBadge (decocms/chat#1545): an unread m<message> wait is the red @, in place
+                        // of the number; else the number, at every level; at Nada nothing (mute.rs)
                         let level = self.notify.level(&t.book_id);
                         let mention = self.waits.iter().any(|w| w.book_id == t.book_id && w.thread == t.thread && w.r#ref.starts_with('m'));
-                        let signal = match level {
-                            crate::mute::Level::Nothing => Signal::None,
-                            _ if mention => Signal::Mention,
-                            crate::mute::Level::All if n > 0 => Signal::Unread(n),
-                            _ => Signal::None,
-                        };
+                        let signal = crate::state_badge(mention, n, level);
                         let last = t.last.as_ref();
                         let (face, who) = thread_speaker(t, &me);
                         let text = last.map(|l| l.text.as_str()).unwrap_or("");
