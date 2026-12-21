@@ -192,6 +192,7 @@ for theme in $THEMES; do
       agent-card) shot agent-card "$theme" agents DECO_ROOM=r-agents DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:agent_avatar,wait:40 ;;
       apps-list) shot apps-list "$theme" boards DECO_ROOM=r-quadros DECO_SIDE=apps DECO_PROBE=steps DECO_PROBE_STEPS=wait:130 ;;
       apps-connect) shot apps-connect "$theme" rail DECO_ROOM=room-expiry DECO_SIDE=apps DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:apps_connect,wait:40 ;;
+      apps-signin) shot apps-signin "$theme" boards DECO_ROOM=r-quadros DECO_SIDE=apps DECO_PROBE=steps DECO_PROBE_STEPS=wait:130,tap:connection_app,wait:60 ;;
       apps-remove) shot apps-remove "$theme" boards DECO_ROOM=r-quadros DECO_SIDE=apps DECO_PROBE=steps DECO_PROBE_STEPS=wait:130,tap:apps_remove,wait:40 ;;
       panel-crowded) shot panel-crowded "$theme" rail DECO_ROOM=room-expiry DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:panel_add,wait:20,tap:add_files_button,wait:20,tap:panel_add,wait:20,tap:add_apps_button,wait:20,tap:panel_add,wait:20,tap:add_reminders_button,wait:60 ;;
       dm) shot dm "$theme" groups DECO_ROOM=dm000000000000000000b1 ;;

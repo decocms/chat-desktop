@@ -150,6 +150,12 @@ pub fn pin_app(r: &str) -> Option<(Option<String>, String)> {
     (tool_ok && (conn == "room" || hex12)).then(|| ((conn != "room").then(|| conn.to_string()), format!("{tool}{query}")))
 }
 
+/// Where "Entrar" goes for a connection that wants you signed in on its server (web apps/model.ts `signinUrl`): the
+/// browser, signed in on this server, goes to its consent page and comes back to the room's app.
+pub fn signin_url(origin: &str, room: &str, cid: &str) -> String {
+    format!("{}/api/books/{}/connections/{}/signin", origin.trim_end_matches('/'), crate::person::url_encode(room), crate::person::url_encode(cid))
+}
+
 /// An app's HTML and its tool (the host context's `toolInfo.tool`): a room's `apps/<name>.html` (conn None), else
 /// the MCP app `name` of connection `conn`, as the person (`GET /api/books/<id>/connections/<cid>/ui?tool=`).
 pub fn fetch_app(c: &Client, origin: &str, room: &str, conn: Option<&str>, name: &str) -> Result<(String, serde_json::Value)> {

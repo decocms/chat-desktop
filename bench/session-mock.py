@@ -699,6 +699,9 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, menus_archived())
         if mode == "boards" and self.path.startswith("/api/books/") and self.path.endswith(("/org", "/agents")):
             return self.send(200, {} if self.path.endswith("/org") else {"agents": []})
+        if self.path.startswith("/api/books/") and "/connections/" in self.path and "/ui?" in self.path:
+            # apps.signin: the app's server wants you signed in there (ConnectionError `sign_in`), not the session's 401
+            return self.send(401, {"error": "entre no rituals.example.com", "sign_in": True})
         if self.path.startswith("/api/books/") and self.path.endswith("/connections"):
             return self.send(200, {"connections": [
                 {"id": "a1b2c3d4e5f6", "title": "Rituals", "host": "rituals.example.com", "scope": "room", "owner": "ana@example.com",

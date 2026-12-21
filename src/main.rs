@@ -269,6 +269,8 @@ enum Ev {
     /// The room's answer to a composer send, by its client_id ("offline": it never left).
     Sent(String, Result<(), String>),
     App { name: String, html: String, tool: serde_json::Value },
+    /// The app's server answered its `ui` with 401 `sign_in`: "Entre pra abrir este app" (web AppFrame `signin`).
+    AppSignIn { name: String },
     DocWeb { room: String, name: String, r: Result<(String, serde_json::Value), String> },
     Tool(native_app::Call, Option<String>, Result<serde_json::Value, String>),
     Spec { name: String, key: Option<String>, r: Result<serde_json::Value, String> },
@@ -416,7 +418,12 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Sender<Ev>, Receiver<Ev>) {
             std::thread::spawn(move || {
                 for cmd in fetch_rx {
                     let r = match cmd {
-                        Cmd::App { room, name, conn } => apps::fetch_app(&client, &origin, &room, conn.as_deref(), &name).map(|(html, tool)| Ev::App { name, html, tool }),
+                        Cmd::App { room, name, conn } => match apps::fetch_app(&client, &origin, &room, conn.as_deref(), &name) {
+                            Ok((html, tool)) => Ok(Ev::App { name, html, tool }),
+                            // the app's own server wants you signed in there: not an error, and not the session's
+                            Err(e) if person::is_sign_in(&e) => Ok(Ev::AppSignIn { name }),
+                            Err(e) => Err(e),
+                        },
                         Cmd::DocWeb { room, name } => {
                             let r = apps::fetch_app(&client, &origin, &room, None, &name).map_err(|e| format!("{e:#}"));
                             Ok(Ev::DocWeb { room, name, r })
@@ -1283,6 +1290,10 @@ struct OpenApp {
     clip: Option<apps::Clip>,
     /// The frame that last laid it out in the doc: one that wasn't is torn down (App::sweep_doc_apps).
     shown: u64,
+    /// Its server wants you signed in there (a 401 `sign_in` to its `ui` or a call): "Entre pra abrir este app".
+    signin: bool,
+    /// "Entrar" was clicked: back in the window, the app opens again.
+    signin_sent: bool,
 }
 
 impl OpenApp {
@@ -1307,6 +1318,8 @@ impl OpenApp {
             visible: egui::Rect::NOTHING,
             clip: None,
             shown: 0,
+            signin: false,
+            signin_sent: false,
         }
     }
 
@@ -2595,6 +2608,11 @@ impl App {
                     if let Some(a) = self.app.as_mut().filter(|a| a.name == name && a.view.is_none()) {
                         a.html = Some(html);
                         a.tool = tool;
+                    }
+                }
+                Ev::AppSignIn { name } => {
+                    if let Some(a) = self.app.as_mut().filter(|a| a.name == name && a.view.is_none()) {
+                        a.signin = true;
                     }
                 }
                 Ev::Tool(c, key, r) => {
@@ -8561,8 +8579,29 @@ impl App {
                 self.app_bridge(ui.ctx(), g, rect);
                 let covered = apps::covered(ui.ctx(), rect);
                 let Some(a) = self.app.as_mut() else { return };
+                if a.bridge.conn.as_deref().is_some_and(bridge::take_signin) {
+                    a.signin = true;
+                }
                 if let Some(v) = &a.view {
-                    let _ = v.set_visible(!covered); // an egui menu or modal over it stays on top
+                    let _ = v.set_visible(!covered && !a.signin); // an egui menu or modal over it stays on top
+                }
+                if a.signin {
+                    // signed out of the app's server: one calm empty state with the way in (web AppFrame `signin`)
+                    let (conn, name, sent) = (a.bridge.conn.clone().unwrap_or_default(), a.name.clone(), a.signin_sent);
+                    let back = sent && ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::WindowFocused(true))));
+                    match self.app_signin(ui, &conn, p) {
+                        _ if back => self.open_app_in(Some(conn), &name),
+                        true => {
+                            if let Some(room) = self.room_id.clone() {
+                                let _ = open_url(&apps::signin_url(&jobs::origin(), &room, &conn));
+                            }
+                            if let Some(a) = self.app.as_mut() {
+                                a.signin_sent = true;
+                            }
+                        }
+                        false => {}
+                    }
+                    return;
                 }
                 match (&a.view, a.html.take()) {
                     (None, Some(html)) => match apps::open(frame, html, apps::bounds(rect, zoom), a.ipc.take().expect("one view per opening"), ui.ctx().clone()) {
