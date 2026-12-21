@@ -903,7 +903,8 @@ struct App {
     cube: u32,
     /// /api/me `counts` per room and thread: the red number on a thread's row in the room (inbox.wait-badges).
     thread_counts: live::ThreadCounts,
-    /// The threads read here ("room/thread" → the newest message id read, `read_open`): plain at once in every list,
+    /// The threads read here ("room/thread" → the newest message id read, `read_open`, and each line read on screen):
+    /// your read point in the room until /api/me has it (`read_point`, decocms/chat#1537), and plain at once in every list,
     /// over the Inbox page's `read_id` until it catches up (`App::thread_bold`, web intents.ts `read`, decocms/chat#1535).
     thread_reads: HashMap<String, i64>,
     /// The window's title as last set (notify::window_title: "deco.chat (3) · Produto").
@@ -2045,10 +2046,12 @@ impl App {
         self.jump = Some(jump::Jump::new(id, thread).in_room(self.room_id.clone()));
     }
 
-    /// The room's read point from /api/me (the rail's rooms, the DMs, the groups): None when not known.
+    /// Your read point in the room (unread::room_read_point, decocms/chat#1537): /api/me's (the rail's rooms, the DMs,
+    /// the groups), or a read here a moment ago (`thread_reads`) when further. None when not known.
     fn read_point(&self, room: &str) -> Option<i64> {
         let rooms = self.rooms.iter().chain(self.dms.iter().map(|(r, _)| r)).chain(self.groups.iter().map(|g| &g.room));
-        rooms.into_iter().find(|r| r.room_id == room).and_then(|r| r.read_id)
+        let server = rooms.into_iter().find(|r| r.room_id == room).and_then(|r| r.read_id);
+        unread::room_read_point(server, &self.thread_reads, room)
     }
 
     /// Back: the previous place; with no history, a thread goes up to the main room.
@@ -8177,6 +8180,12 @@ impl App {
         // the thread's live copy is here (or none comes: not reading live): the last chance to find the line
         let authoritative = !self.live || room.live.as_ref().is_some_and(|l| l.connected && l.thread == view_epic);
         self.unread.frame(&room.room_id, &view_epic, &marks, authoritative, self.jump.is_some() || reveal.is_some());
+        // what the thread on screen read is the room's read point at its next open, until /api/me has it (#1537)
+        if let Some((key, id)) = self.unread.read()
+            && self.thread_reads.get(&key).is_none_or(|r| *r < id)
+        {
+            self.thread_reads.insert(key, id);
+        }
         let unread_line = unread::line(&marks, self.unread.divider);
         let mention_ids: HashSet<i64> = self.unread.mentions(&marks).into_iter().collect();
         let files = thread_files::list(&room, &view_epic);
