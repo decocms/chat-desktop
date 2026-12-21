@@ -45,7 +45,7 @@ pub fn toolbar_place(row: Rect, list: Rect, anchor: egui::Pos2) -> Option<egui::
 }
 
 /// The room commands this module sends (an answer to one of them counts as done).
-pub const WRITES: [&str; 17] = ["msg", "react", "msg.edit", "msg.delete", "epic", "epic.del", "task.toggle", "task.add", "task.rename", "task.assign", "epic.status", "vote", "poll.close", "poll.create", "epic.kill", "epic.restore", "epic.rename"];
+pub const WRITES: [&str; 18] = ["msg", "react", "msg.edit", "msg.delete", "epic", "epic.del", "task.toggle", "task.add", "task.rename", "task.assign", "task.del", "epic.status", "vote", "poll.close", "poll.create", "epic.kill", "epic.restore", "epic.rename"];
 
 /// The writes on one message that wait for the room's own answer (`Ev::Epic`, by the message's id), as the web's editor
 /// and delete dialog do: what was typed stays until the room took it.
@@ -126,6 +126,8 @@ pub struct Acts {
     picks: HashMap<i64, Vec<i32>>,
     /// Task being renamed (id, text).
     pub renaming: Option<(String, String)>,
+    /// Task whose Prazo dialog is open (id, draft).
+    pub due: Option<(String, String)>,
     /// Writes the room took (the bench waits on it).
     pub done: u32,
     /// Reactions of yours on their way, by (room, message), since when: the row counts as answered at once, its purple
@@ -1366,6 +1368,18 @@ impl App {
             }
             Assign(id, owner) => {
                 self.act("task.assign", json!({"id": id, "owner": owner}), None);
+            }
+            Due(id, due) => {
+                if let Some(t) = self.room.as_mut().and_then(|r| r.epics.iter_mut().find(|e| e.id == epic)).and_then(|e| e.tasks.iter_mut().find(|t| t.id == id)) {
+                    t.due = (!due.is_empty()).then(|| due.clone());
+                }
+                self.act("task.assign", json!({"id": id, "due": due}), None);
+            }
+            Del(id) => {
+                if let Some(e) = self.room.as_mut().and_then(|r| r.epics.iter_mut().find(|e| e.id == epic)) {
+                    e.tasks.retain(|t| t.id != id);
+                }
+                self.act("task.del", json!({"id": id}), None);
             }
         }
     }

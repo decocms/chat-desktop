@@ -435,6 +435,8 @@ struct WTask {
     owner: Option<String>,
     #[serde(default)]
     status: Option<String>,
+    #[serde(default)]
+    due: Option<String>,
 }
 
 /// state `forYou` as `{thread: [reason]}`, its string reasons only; anything else (null, a wrong shape) is empty.
@@ -529,7 +531,7 @@ impl Wire {
                     from_message_id: e.from_msg,
                     owner: owner(&e.owner),
                     doc: self.docs.get(&e.id).cloned(),
-                    tasks: e.tasks.iter().map(|t| Task { id: t.id.clone(), title: t.title.clone(), done: t.done, owner: owner(&t.owner), status: t.status.clone().unwrap_or_default() }).collect(),
+                    tasks: e.tasks.iter().map(|t| Task { id: t.id.clone(), title: t.title.clone(), done: t.done, owner: owner(&t.owner), status: t.status.clone().unwrap_or_default(), due: t.due.clone().filter(|d| !d.is_empty()) }).collect(),
                     pinned: e.pinned.unwrap_or(false),
                     created: e.created,
                     last: e.last,

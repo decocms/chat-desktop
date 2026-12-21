@@ -7,6 +7,9 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 /// (pt-BR, English)
 const TABLE: &[(&str, &str)] = &[
+    ("Prazo (ex.: sex, qua 23h, 06/11). Vazio tira o prazo:", "Due (e.g. fri, wed 11pm, 11/06). Empty removes it:"),
+    ("Apagar task", "Delete task"),
+    ("Prazo", "Due"),
     ("Recarregar", "Reload"),
     ("O nome é o @ dele em todas as salas.", "The name is its @ in every room."),
     ("Editar agent", "Edit agent"),

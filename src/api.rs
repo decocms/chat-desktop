@@ -246,6 +246,9 @@ pub struct Task {
     /// todo, doing, review, done (live; empty from older read_room).
     #[serde(default)]
     pub status: String,
+    /// Its due, as the room keeps it ("sex", "06/11"), if any.
+    #[serde(default)]
+    pub due: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug)]
