@@ -821,16 +821,15 @@ impl App {
             let g = ui.fonts_mut(|f| f.layout_job(job));
             painter.galley(pos2(right.center().x, right.center().y - 24.0), g, p.muted_fg);
             // the Inbox (asks, mentions, tasks) is read as the person: sign in to see it
-            let label = if self.login.waiting { tr("Continue no navegador para entrar…") } else { tr("Entrar para ver sua Inbox") };
+            let label = if self.login.waiting { tr("Abrir o navegador de novo") } else { tr("Entrar para ver sua Inbox") };
             let g = painter.layout_no_wrap(label.into(), semibold(crate::ds::text::SM.size), p.primary_fg);
             let b = egui::Rect::from_center_size(right.center() + vec2(0.0, 40.0), vec2(g.size().x + 32.0, 36.0));
             let br = ui.interact(b, egui::Id::new("home_login"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             painter.rect_filled(b, radius::MD, if br.hovered() { crate::theme::mix(p.primary, p.background, 0.15) } else { p.primary });
             painter.galley(b.center() - g.size() / 2.0, g, p.primary_fg);
             self.hits.insert("home_login".into(), b);
-            if br.clicked() && !self.login.waiting {
-                (self.login.waiting, self.login.error) = (true, None);
-                self.tx.send(Cmd::Login).ok();
+            if br.clicked() {
+                self.login_act(if self.login.waiting { crate::login::Act::Reopen } else { crate::login::Act::Login });
             }
         }
     }

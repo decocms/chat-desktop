@@ -1437,6 +1437,8 @@ const TABLE: &[(&str, &str)] = &[
     // the guided onboarding (login.rs, onboarding.rs)
     ("Boas-vindas ao deco.chat", "Welcome to deco.chat"),
     ("Esperando o navegador…", "Waiting for the browser…"),
+    ("Abrir o navegador de novo", "Open the browser again"),
+    ("Abrir em", "Open in"),
     ("Ver detalhes", "Show details"),
     ("Ocultar detalhes", "Hide details"),
     ("O erro original, pra mandar pra quem for te ajudar.", "The original error, to send to whoever helps you."),

@@ -1,6 +1,7 @@
 // Windows release builds open no console window (the Tauri tray did the same); debug builds keep it for the logs.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod access;
+mod browsers;
 mod welcome_prompt;
 mod agent_queue;
 mod runner;
@@ -222,8 +223,9 @@ enum Cmd {
     RoomCmd { room: String, cmd: serde_json::Value },
     /// A task write through /mcp (set_task_status, add_task, update_thread): only with no person session.
     Write { room: String, tool: &'static str, args: serde_json::Value },
-    /// The "Entrar" button: log the person in (browser), then go live without a relaunch.
-    Login,
+    /// The "Entrar" button: log the person in (browser), then go live without a relaunch. Its number is
+    /// `person::login_begin`'s: a cancelled or replaced login ends quietly.
+    Login(u64),
     /// Live only: keep these rooms' sockets warm (peeks), newest first.
     Warm(Vec<String>),
     /// Live only: read /api/me again (the window came forward: the rail may have changed elsewhere, e.g. reordered).
@@ -628,21 +630,27 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Sender<Ev>, Receiver<Ev>) {
                 }
                 // live with an expired session ("Entrar de novo"): the login on a thread of its own (it waits up to 5 min
                 // on the browser); the live worker sees the new session and connects again (person::Store::install)
-                Cmd::Login if live.is_some() => {
+                Cmd::Login(n) if live.is_some() => {
                     let (origin, tx, ctx) = (origin.clone(), ev_tx.clone(), ctx.clone());
                     std::thread::spawn(move || {
-                        let _ = tx.send(match Person::login(&origin) {
+                        let _ = tx.send(match Person::login(&origin, n) {
                             Ok(_) => Ev::Expired(false),
+                            // cancelled or replaced: the app already moved on
+                            Err(e) if e.is::<person::Superseded>() => return,
                             Err(e) => Ev::LoginFailed(format!("{e:#}")),
                         });
                         ctx.request_repaint();
                     });
                     continue;
                 }
-                Cmd::Login => Person::login(&origin).map(|p| {
-                    live = Some(start_live(p));
-                    Ev::Live(true)
-                }),
+                Cmd::Login(n) => match Person::login(&origin, n) {
+                    Ok(p) => {
+                        live = Some(start_live(p));
+                        Ok(Ev::Live(true))
+                    }
+                    Err(e) if e.is::<person::Superseded>() => continue,
+                    Err(e) => Err(e),
+                },
                 // not live: `room.command` over /api/rpc on this thread
                 Cmd::RoomCmd { room, cmd } => {
                     let epic = live::epic_answer(&cmd).map(|id| (cmd["t"].as_str().unwrap_or("").to_string(), id));
@@ -1360,6 +1368,7 @@ impl App {
         let saved = cc.storage.filter(|_| cache_on()).and_then(|s| s.get_string(THEME_KEY)).unwrap_or_else(|| "auto".into());
         // Configurações → Idioma, this device's like the theme (none: the system's)
         i18n::choose(cc.storage.filter(|_| cache_on()).and_then(|s| s.get_string(LANG_KEY)).as_deref());
+        browsers::choose(&cc.storage.filter(|_| cache_on()).and_then(|s| s.get_string(browsers::KEY)).unwrap_or_default());
         let sidebar_closed = std::env::var("DECO_SIDEBAR").map(|v| v == "closed").unwrap_or_else(|_| cc.storage.filter(|_| cache_on()).and_then(|s| s.get_string(SIDEBAR_KEY)).is_some_and(|v| v == "1"));
         // the home's last visit (its "new" dots); `DECO_HOME_VISIT=<minutes ago>` sets it for a scripted run
         let home_visit = cc.storage.filter(|_| cache_on()).and_then(|s| s.get_string(HOME_VISIT_KEY)).and_then(|v| v.parse::<f64>().ok()).or_else(|| {
@@ -5109,6 +5118,7 @@ impl eframe::App for App {
             // the device's, not the account's (a sign-out keeps it, as the theme)
             storage.set_string(folders::WIDE_KEY, if self.rail_ui.wide { "1" } else { "0" }.into());
             storage.set_string(LANG_KEY, i18n::chosen().into());
+            storage.set_string(browsers::KEY, browsers::chosen_path());
             storage.set_string(smart_inbox::TAB_KEY, self.smart.pill.value().into());
         }
         // `logout` ran (now, or before this launch): its account's rail, order and rooms go and aren't written back
@@ -5305,6 +5315,28 @@ impl App {
         }
     }
 
+    /// What the login screen or the session bar asked for (login.rs `Act`). Never stuck on the browser: the login can
+    /// be opened again or cancelled at any time, and only the latest one signs in (person.rs `login_begin`).
+    pub(crate) fn login_act(&mut self, act: login::Act) {
+        match act {
+            login::Act::None => {}
+            login::Act::Login => {
+                (self.login.waiting, self.login.error) = (true, None);
+                self.tx.send(Cmd::Login(person::login_begin())).ok();
+            }
+            // the same login's page again (and its 5 minutes start over); before it has one, a new login
+            login::Act::Reopen => {
+                if !person::login_reopen() {
+                    self.login_act(login::Act::Login);
+                }
+            }
+            login::Act::Cancel => {
+                person::login_cancel();
+                (self.login.waiting, self.login.error) = (false, None);
+            }
+        }
+    }
+
     /// Right after the window's login: the bundled CLI's login too, when this computer's CLI has no session. Its
     /// browser page follows the one just used (already signed in there, it is one click). The tokens are not shared:
     /// the window's is a person session, the CLI's an agents' grant the server gives to `deco-chat login` only.
@@ -5435,14 +5467,8 @@ impl App {
         if gate && !self.live && (self.login.checked || self.rooms.is_empty()) {
             // the session ended: the login takes the window, and no file page or PDF stays on top of its form
             self.nav.viewer.drop_webs();
-            match login::screen(ui, &p, &mut self.login) {
-                login::Act::Login => {
-                    self.login.waiting = true;
-                    self.login.error = None;
-                    self.tx.send(Cmd::Login).ok();
-                }
-                login::Act::None => {}
-            }
+            let act = login::screen(ui, &p, &mut self.login);
+            self.login_act(act);
             self.core_failed_dialog(&ctx, &p);
             self.maybe_screenshot(&ctx);
             return;
