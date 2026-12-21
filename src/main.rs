@@ -1,6 +1,7 @@
 // Windows release builds open no console window (the Tauri tray did the same); debug builds keep it for the logs.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod access;
+mod setup;
 mod focus_peek;
 mod tweets;
 mod fold;
