@@ -1,6 +1,7 @@
 // Windows release builds open no console window (the Tauri tray did the same); debug builds keep it for the logs.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod access;
+mod focus_peek;
 mod tweets;
 mod fold;
 mod room_start;
@@ -1129,6 +1130,8 @@ struct App {
     reacts: unconfirmed::Reactions,
     /// The composer's files, suggestions, emoji picker and per-thread drafts (composer.rs).
     comp: composer::Composer,
+    /// The line over the composer while a pane is expanded (focus_peek.rs).
+    peek: focus_peek::Peek,
     /// Who types in the open room (the line over the composer) and your own typing: typing.rs.
     typers: typing::Typers,
     typing: typing::Sender,
@@ -1488,6 +1491,7 @@ impl App {
             acts: actions::Acts::default(),
             reacts: Default::default(),
             comp: composer::Composer::load(cc.storage),
+            peek: Default::default(),
             typers: Default::default(),
             typing: Default::default(),
             typing_at: Default::default(),
@@ -5284,7 +5288,14 @@ impl App {
                 self.comp.floating = true;
                 self.composer(&mut under, &p);
                 self.comp.floating = false;
-                doc.max.y = under.available_rect_before_wrap().max.y;
+                let mut above = under.available_rect_before_wrap();
+                // what came back while the chat is hidden (focus_peek.rs, web FocusPeek), over the composer
+                if let Some(r) = self.focus_peek(&mut under, above) {
+                    above.max.y = r.min.y - 8.0;
+                }
+                doc.max.y = above.max.y;
+            } else {
+                self.peek.key = None; // the next expand counts from then
             }
             self.hits.insert("doc".into(), doc);
             let mut doc_ui = ui.new_child(egui::UiBuilder::new().id_salt("doc_ui").max_rect(doc));
