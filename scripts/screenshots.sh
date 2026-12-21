@@ -158,6 +158,12 @@ for theme in $THEMES; do
   for state in ${ONLY//,/ }; do
     case $state in
       room) shot room "$theme" rail DECO_ROOM=room-expiry ;;
+      # the room's call (DECO_CALL_DEMO, call_ui.rs): the top bar's Call while the call is empty, its menu where the room
+      # records ("Call sem gravar"), the panel while in it, and a DM's ring
+      call-start) shot call-start "$theme" rail DECO_ROOM=room-expiry DECO_CALL_DEMO=start ;;
+      call-menu) shot call-menu "$theme" rail DECO_ROOM=room-expiry DECO_CALL_DEMO=start-menu DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:call_start,wait:30 ;;
+      call-in) shot call-in "$theme" rail DECO_ROOM=room-expiry DECO_CALL_DEMO=in ;;
+      call-ring) shot call-ring "$theme" rail DECO_ROOM=room-expiry DECO_CALL_DEMO=ring ;;
       agents) shot agents "$theme" agents DECO_ROOM=r-agents ;;
       room-start) shot room-start "$theme" agents DECO_ROOM=r-agents ;;
       welcome) shot welcome "$theme" agents DECO_ROOM=r-agents DECO_WELCOME=1 ;;

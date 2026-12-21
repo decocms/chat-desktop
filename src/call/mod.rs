@@ -4,8 +4,8 @@
 //! and the call's commands (`call.mute`, `call.beat` every 30 s, `call.usage`, `call.leave`) as `room.command`.
 //!
 //! - this file: what is always built (no libwebrtc): the `call` event read leniently, the view the UI draws, the web's
-//!   `planTracks` and `withDtx`, who may join (`/api/me` flags `calls`, or `DECO_CALLS=1` in a scripted run), and a
-//!   DM's call ringing you (ring.ts);
+//!   `planTracks` and `withDtx`, when the top bar offers a call (RoomScene `callIdle`, `start`), and a DM's call
+//!   ringing you (ring.ts);
 //! - `api.rs`: the call routes and commands as the person (person.rs: one token store, a 401 renewed and retried);
 //! - `hub.rs`: the call of the app (one at a time, it outlives the room on screen) and its state machine, a port of
 //!   session.ts's join/push/sync/leave, generic over the media engine so tests run it without libwebrtc;
@@ -61,6 +61,9 @@ pub struct RoomCall {
     pub peers: Vec<CallPeer>,
     pub thread: Option<String>,
     pub no_record: bool,
+    /// This room's calls are recorded (`room.get`'s `callRecorded`, CALL_RECORD_ROOMS): the start button then offers
+    /// "Call sem gravar" too. None = not said (a `call` event): the last word stays.
+    pub recorded: Option<bool>,
 }
 
 impl RoomCall {
@@ -87,15 +90,46 @@ pub fn parse_event(v: &Value) -> Option<RoomCall> {
             .collect(),
         thread: v.get("thread").and_then(Value::as_str).map(String::from),
         no_record: v.get("noRecord").and_then(Value::as_bool) == Some(true),
+        recorded: None,
     })
 }
 
-/// `room.get`'s state: its `call` (present only when the server has calls on: the web's `callReady`).
+/// `room.get`'s state: its `call` (present only when the server has calls on: the web's `callReady`), whether the
+/// call on was started without recording (`noRecord`) and whether the room's calls are recorded (`callRecorded`).
 pub fn from_state(state: &Value) -> Option<RoomCall> {
     let call = state.get("call")?;
     let mut ev = serde_json::Map::new();
     ev.insert("call".into(), call.clone());
-    parse_event(&Value::Object(ev))
+    if let Some(n) = state.get("noRecord") {
+        ev.insert("noRecord".into(), n.clone());
+    }
+    let mut c = parse_event(&Value::Object(ev))?;
+    c.recorded = Some(state.get("callRecorded").and_then(Value::as_bool) == Some(true));
+    Some(c)
+}
+
+/// The top bar's call button (RoomScene `callIdle`, RoomHeader): "Iniciar chamada" while the room has calls (its
+/// state has a `call`), nobody but the recorder is in it and the app is not in (or joining) this room's call. With
+/// the room's calls recorded it is a menu with "Call sem gravar" too (`onstartcallplain`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Start {
+    Hidden,
+    Call,
+    /// Iniciar chamada and Call sem gravar.
+    Menu,
+}
+
+pub fn start(call: Option<&RoomCall>, in_this_call: bool) -> Start {
+    match call {
+        Some(c) if c.people().is_empty() && !in_this_call => {
+            if c.recorded == Some(true) {
+                Start::Menu
+            } else {
+                Start::Call
+            }
+        }
+        _ => Start::Hidden,
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -210,10 +244,10 @@ pub fn with_dtx(sdp: &str) -> String {
     out
 }
 
-/// May this person use calls in this app? `/api/me`'s `flags.calls` (decocms/chat src/flags.ts, off by default; a
-/// server without the flag = off), or `DECO_CALLS=1` in a scripted run (the repo's rule: `DECO_*` is for scripts).
-pub fn allowed(me: &Value, scripted: bool) -> bool {
-    me["flags"]["calls"] == Value::Bool(true) || (scripted && std::env::var("DECO_CALLS").as_deref() == Ok("1"))
+/// CallLine.svelte: the line of a call that is on shows "Entrar na call" while people are in it and `me` is not.
+pub fn line_join(call: &RoomCall, me: &str) -> bool {
+    let people = call.people();
+    !people.is_empty() && !people.iter().any(|p| p.email.eq_ignore_ascii_case(me))
 }
 
 /// The app can join a call itself (built with the `calls` feature); without it a join opens the room in the browser.
@@ -247,5 +281,74 @@ pub fn ring_notice(ring: &mut Option<Ring>, notice: &Value, now_ms: i64) {
         }
         _ if ring.as_ref().is_some_and(|r| r.book == book) => *ring = None,
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn peer(email: &str) -> CallPeer {
+        CallPeer { email: email.into(), session: format!("s-{email}"), tracks: vec!["mic".into()], ..Default::default() }
+    }
+
+    #[test]
+    fn start_button_as_the_web() {
+        // no `call` in the room's state: the server has no calls, no button
+        assert_eq!(start(None, false), Start::Hidden);
+        // an empty call: Iniciar chamada; recorded rooms add Call sem gravar
+        let empty = RoomCall::default();
+        assert_eq!(start(Some(&empty), false), Start::Call);
+        let rec = RoomCall { recorded: Some(true), ..Default::default() };
+        assert_eq!(start(Some(&rec), false), Start::Menu);
+        // the recorder alone is not company: still idle
+        let rec_only = RoomCall { peers: vec![peer("rec@call-recorder.invalid")], recorded: Some(true), ..Default::default() };
+        assert_eq!(start(Some(&rec_only), false), Start::Menu);
+        // people in it, or the app joining this room's call: the green phone / the panel have it
+        let on = RoomCall { peers: vec![peer("ana@x.test")], ..Default::default() };
+        assert_eq!(start(Some(&on), false), Start::Hidden);
+        assert_eq!(start(Some(&empty), true), Start::Hidden);
+    }
+
+    #[test]
+    fn state_says_recorded_and_no_record() {
+        let c = from_state(&json!({"call": [], "callRecorded": true})).unwrap();
+        assert_eq!(c.recorded, Some(true));
+        assert!(!c.no_record);
+        let c = from_state(&json!({"call": [{"email": "a@x.test", "session": "s"}], "noRecord": true})).unwrap();
+        assert_eq!(c.recorded, Some(false));
+        assert!(c.no_record);
+        assert!(from_state(&json!({"members": []})).is_none());
+        // a `call` event says nothing of the room's recording
+        assert_eq!(parse_event(&json!({"t": "call", "call": []})).unwrap().recorded, None);
+    }
+
+    #[test]
+    fn line_join_while_on_and_not_in_it() {
+        let on = RoomCall { peers: vec![peer("ana@x.test"), peer("rec@call-recorder.invalid")], ..Default::default() };
+        assert!(line_join(&on, "me@x.test"));
+        assert!(!line_join(&on, "ana@x.test"));
+        assert!(!line_join(&RoomCall { peers: vec![peer("rec@call-recorder.invalid")], ..Default::default() }, "me@x.test"));
+    }
+
+    #[test]
+    fn ring_state() {
+        let mut ring = None;
+        // a notice with `from` and an `until` ahead rings
+        ring_notice(&mut ring, &json!({"book": "dm1", "from": "ana@x.test", "until": 2000}), 1000);
+        assert_eq!(ring, Some(Ring { book: "dm1".into(), from: "ana@x.test".into(), name: "ana".into(), until: 2000 }));
+        // another room's stop leaves it
+        ring_notice(&mut ring, &json!({"book": "dm2"}), 1000);
+        assert!(ring.is_some());
+        // the newest ring wins, with its name
+        ring_notice(&mut ring, &json!({"book": "dm2", "from": "bia@x.test", "name": "Bia", "until": 3000}), 1000);
+        assert_eq!(ring.as_ref().map(|r| (r.book.as_str(), r.name.as_str())), Some(("dm2", "Bia")));
+        // a ring already out of time is that room's stop
+        ring_notice(&mut ring, &json!({"book": "dm2", "from": "bia@x.test", "until": 900}), 1000);
+        assert!(ring.is_none());
+        // no book: nothing
+        ring_notice(&mut ring, &json!({"from": "ana@x.test", "until": 5000}), 1000);
+        assert!(ring.is_none());
     }
 }

@@ -108,6 +108,8 @@ icons! {
     CallPhone,
     HangUp,
     MicOff,
+    /// untitled-ui video-recorder-off: "Call sem gravar" (RoomHeader's call menu).
+    VideoRecorderOff,
     /// The web's app-laptop and untitled-ui cloud-01 (the agent picker's Computador / Nuvem).
     Laptop,
     Cloud,
@@ -282,6 +284,7 @@ impl Icon {
             Icon::CallPhone => svg!("phone"),
             Icon::HangUp => svg!("phone-hang-up"),
             Icon::MicOff => svg!("microphone-off-01"),
+            Icon::VideoRecorderOff => svg!("video-recorder-off"),
             Icon::Laptop => svg!("app-laptop"),
             Icon::Cloud => svg!("cloud-01"),
             Icon::LinkExternal => svg!("link-external-01"),

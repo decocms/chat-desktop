@@ -1064,7 +1064,6 @@ fn me_outs(me: &Value, seen: &HashMap<String, i64>) -> Vec<Out> {
         Out::Folders(me["folders"].as_array().map(|l| l.iter().filter_map(|f| serde_json::from_value(f.clone()).ok()).collect()).unwrap_or_default()),
         Out::Rooms(rooms(&books, seen, &needs)),
         Out::Contacts(contacts(me)),
-        Out::Flags(me["flags"].clone()),
         Out::Dms { own, own_ref, talked, groups: groups(me, seen, &needs), archived: me["archived_dms"].as_u64().unwrap_or(0) as u32 },
     ]
 }
@@ -1291,8 +1290,6 @@ pub enum Out {
     /// `/realtime` `ring` (shared/person.ts): a DM's call rings you, or that room's ring stopped (call/mod.rs
     /// `ring_notice` reads it), whichever room it is.
     Ring(Value),
-    /// /api/me's `flags` (decocms/chat src/flags.ts): who may use calls in this app.
-    Flags(Value),
     /// Someone types in a room's thread or stopped (`/realtime` live `typingStart` / `typingEnd`), or wrote a new
     /// message there, which ends their typing (`start` false). typing.rs keeps who shows.
     Typing { book: String, by: String, thread: String, start: bool, message: bool },
