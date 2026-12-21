@@ -5,11 +5,12 @@
 //!   threads, the rooms' and the DMs' mains; the same number as the window's title `deco.chat (N)`, `window_title`); at
 //!   0, nothing (no "•" for news without a number, as the web's appBadge.ts). Set only when it changes. Nada rooms are out of the number (mute.rs `apply`).
 //! - What alerts you is the web's (notifications/policy.ts `notificationPolicy`) and the server's pushes (src/book.ts
-//!   `notify`): never your own lines, quiet lines, or an agent's line that is not for you; in a thread, no line at all
-//!   that is not for you. A line is for you when it names you or your agent (by @name or by link; a person's @todos in a
-//!   thread names everyone), answers you or your agent, or is your agent's (shared/threadForYou.ts `newsFor`).
+//!   `notify`, shared/threadForYou.ts `unreadWaitTargets`): only a line addressed to you (`alerts`). It names you (by
+//!   @handle or by link, also your own agent's line), calls the room (@room, @sala, @todos, from anyone), replies to a
+//!   message you wrote, is a reminder for you, or is a person's line in a DM. Taking part in a thread, a line that
+//!   names your agent and your agent's other lines only make the room bold.
 //!   - The open room's lines: a banner while the window is not focused; focused, the chime when the line is in
-//!     another thread or names you (the web's chime).
+//!     another thread or is direct (names you, the room, or replies to you: the web's chime).
 //!   - A conversation that becomes unread for you (the server's push, src/book.ts `pingUnread`: a new `u<thread>`
 //!     wait in /api/me, or `/realtime` `alert {book, thread, unread: 1}`, whichever comes first): one banner, unless
 //!     you look at that very thread (then the chime), and not again while it stays unread (`unread`, the web push's
@@ -32,7 +33,6 @@ use crate::mute::{Level, Levels};
 use crate::probe::Hits;
 use crate::theme::Palette;
 use egui::{RichText, Sense, pos2, vec2};
-use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
@@ -170,8 +170,6 @@ pub struct Notifier {
     folders: HashMap<String, String>,
     /// The DMs: every line there is for you.
     dms: HashSet<String>,
-    /// Your agents' ids in the open room (`my_agents`): a mention link to one (`/a/<id>`) is for you.
-    pub agents: HashSet<String>,
 }
 
 impl Notifier {
@@ -213,7 +211,6 @@ impl Notifier {
             sent: vec![],
             folders: HashMap::new(),
             dms: HashSet::new(),
-            agents: HashSet::new(),
         }
     }
 
@@ -277,8 +274,9 @@ impl Notifier {
         }
         let Some(prev) = prev else { return };
         let now = crate::live_ui::now_ms();
+        let dm = self.dms.contains(&room.room_id) || crate::live::is_dm_id(&room.room_id);
         for m in room.messages.iter().filter(|m| m.id > prev && now - ts(m) < FRESH_MS) {
-            let Some(names_you) = alerts(m, room, &me, &self.agents) else { continue };
+            let Some(names_you) = alerts(m, room, &me, dm) else { continue };
             let line = Line { key: format!("{} m{}", room.room_id, m.id), thread: m.epic_id.clone().unwrap_or_else(|| "main".into()), title: title(m, room), body: body(&m.text) };
             if open {
                 self.open_line(&room.room_id, line, names_you, here);
@@ -303,7 +301,8 @@ impl Notifier {
 
     /// /api/me's waits: a conversation that became unread for you (a new `u<thread>` wait) is told once, as the
     /// server's push (src/book.ts pingUnread); the other waits (asks, tasks, your agent's questions) are not news on
-    /// their own: they make their conversation unread, and that is the banner.
+    /// their own: they make their conversation unread, and that is the banner. A task of yours in review is the
+    /// exception: it makes its conversation unread (bold, the count) with no push, so no banner and no chime either.
     pub fn waits(&mut self, list: &[Wait], here: &Here) {
         if !self.on {
             return;
@@ -327,7 +326,7 @@ impl Notifier {
                 }
             }
         }
-        for w in new {
+        for w in new.into_iter().filter(|w| !review_only(w, list)) {
             if let Some(line) = wait_line(w, self.dms.contains(&w.book_id)) {
                 self.for_you(&w.book_id, line, here);
             }
@@ -653,35 +652,27 @@ pub fn overlay_pixels(label: &str, size: u32) -> Vec<u32> {
     px
 }
 
-/// The web's notificationPolicy: None when this line alerts nobody (yours, quiet, gone, or not for you: an agent's
-/// anywhere, anyone's in a thread); else whether it names you. `agents`: your agents' ids here.
-pub fn alerts(m: &Message, room: &Room, me: &str, agents: &HashSet<String>) -> Option<bool> {
+/// The web's notificationPolicy (decocms/chat web/features/notifications/policy.ts, the server's
+/// shared/threadForYou.ts `unreadWaitTargets`): None when this line alerts nobody: yours, quiet, gone, or not addressed
+/// to you; else whether it is direct, which chimes even in the thread you look at. Direct: it names you (your @handle or
+/// a link to you; also your own agent's line), calls the room (@room, @sala, @todos, whoever wrote it) or replies to a
+/// message you wrote (yours, not your agent's). Addressed to you: direct, a reminder for you, or a person's line in a
+/// DM (`dm`: the rail says so, or its id is a DM's). Taking part in a thread, a line that names your agent and your
+/// agent's other lines are only bold.
+pub fn alerts(m: &Message, room: &Room, me: &str, dm: bool) -> Option<bool> {
     let author = crate::person(&m.from).1;
     let bot = m.by_agent || m.from == "@vibe";
     if (author == me && !bot) || m.quiet || m.deleted {
         return None;
     }
     let text = display_text(&m.text);
-    let (tags, links) = (tags(&text), links(&text));
+    let tags = tags(&text);
     let named = names_you(&text, room, me);
+    let to_all = tags.iter().any(|t| matches!(t.as_str(), "room" | "sala" | "todos"));
+    let to_me = m.reply_to.and_then(|r| room.messages.iter().find(|x| x.id == r)).is_some_and(|x| !x.by_agent && x.from != "@vibe" && crate::person(&x.from).1 == me);
+    let direct = named || to_all || to_me;
     let for_me = m.for_who.as_deref() == Some(me);
-    let to_me = m.reply_to.and_then(|r| room.messages.iter().find(|x| x.id == r)).is_some_and(|x| crate::person(&x.from).1 == me);
-    // in a DM the other person's agent is for you only when it names you
-    let to_my_agent = !crate::live::is_dm_id(&room.room_id) && links.iter().any(|e| matches!(e, Entity::Agent(id) if agents.contains(id)));
-    let thread = m.epic_id.as_deref().is_some_and(|t| t != "main");
-    let to_all = thread && !bot && tags.iter().any(|t| matches!(t.as_str(), "room" | "sala" | "todos"));
-    let for_you = (bot && author == me) || named || for_me || to_me || to_my_agent || to_all;
-    // in main, a person's line alerts whoever it is for
-    (for_you || (!bot && !thread)).then_some(named)
-}
-
-/// Your agents' ids in a room, from `GET /api/books/<id>/agents`: the roster's, the removed ones too (an old link names
-/// one by its id), and the callable rows that are agents.
-pub fn my_agents(data: &Value, me: &str) -> HashSet<String> {
-    let rows = move |k: &str| data[k].as_array().into_iter().flatten().filter(move |r| r["email"] == me);
-    let roster = ["roster", "roster_removed"].into_iter().flat_map(rows).filter_map(|r| r["agent_id"].as_str());
-    let callable = rows("callable").filter(|r| r["source"] == "agent").filter_map(|r| r["id"].as_str());
-    roster.chain(callable).filter(|id| !id.is_empty()).map(str::to_string).collect()
+    (direct || for_me || (dm && !bot)).then_some(direct)
 }
 
 /// The people and agents that `text` names by a mention link (`[@label](…/u/<uid>)`, `(…/a/<id>)`): the id counts, the
@@ -787,6 +778,14 @@ pub(crate) fn body(text: &str) -> String {
         None if flat.is_empty() => "…".into(),
         None => flat,
     }
+}
+
+/// A `u` wait that only a task of yours moving to review made (src/book.ts `actionUnread` from the waits sync, with no
+/// push). An action's `u` wait has no author (a message's has who wrote it); your agent's ask or block (the other
+/// actions) has its `a`/`b` wait in the same conversation, a task in review does not.
+fn review_only(w: &Wait, list: &[Wait]) -> bool {
+    w.author.is_empty()
+        && !list.iter().any(|a| a.book_id == w.book_id && tag("", &a.thread) == tag("", &w.thread) && a.r#ref.starts_with(['a', 'b']))
 }
 
 /// A new wait's banner (the server's push titles, src/book.ts). Open threads of yours (e…) are state, not news. A
