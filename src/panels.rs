@@ -101,6 +101,8 @@ pub struct Nav {
     pub apps_for: Option<String>,
     /// Apps: "Conectar app", "Remover" and "Sair" (connections.rs).
     pub connect: crate::connections::Connect,
+    /// A live pin's window (live_frame.rs).
+    pub live_frame: Option<crate::live_frame::LiveFrame>,
     pub(crate) app_shares: HashMap<crate::app_share::Target, crate::app_share::Status>,
     /// A read failed: no new ones before this (then asked again; they were never asked again, and the foot said "não
     /// conectado" until another room was opened).
@@ -165,6 +167,7 @@ impl Nav {
             agents_reads: Default::default(),
             connections: None,
             connect: Default::default(),
+            live_frame: None,
             apps_for: None,
             app_shares: HashMap::new(),
             read_after: None,
