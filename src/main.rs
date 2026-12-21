@@ -79,6 +79,7 @@ mod welcome;
 mod history;
 mod links;
 mod list_pills;
+mod new_thread;
 mod live_ui;
 mod md;
 mod mermaid;
@@ -1104,6 +1105,10 @@ struct App {
     tracks: broadcast_track::Tracks,
     /// "Novo comunicado" (broadcast_compose.rs): its dialog and the draft, kept until sent.
     compose: broadcast_compose::Compose,
+    /// "Nova thread" (new_thread.rs): the launcher, its drafts and the toast after ⌘Enter.
+    new_thread: new_thread::Launcher,
+    /// The composer is being drawn as Nova thread's (new_thread.rs `new_thread_composer`).
+    launching: bool,
     /// A room just opened: its message list goes to the bottom once drawn.
     to_bottom: bool,
     /// A room was just opened: the composer takes the keyboard once it is drawn, so you can type right away.
@@ -1538,6 +1543,8 @@ impl App {
             brief: Default::default(),
             tracks: Default::default(),
             compose: Default::default(),
+            new_thread: Default::default(),
+            launching: false,
             to_bottom: true,
             focus_composer: cache_on(), // as the web: the caret is in the composer of the room it opens on (not in a scripted run)
             focus_after_close: false,
@@ -6772,8 +6779,9 @@ impl App {
                 let bar = egui::Rect::from_min_max(pos2(bl, full.top()), pos2(br, full.top() + 52.0));
                 let member = is_member(&room.members, &me);
                 let (searching, plus) = self.list_top_bar(ui, bar, i18n::tr("Buscar na sala"), member.then_some(("room_new_thread", i18n::tr("Nova thread"))), p);
-                if let Some(plus) = &plus {
-                    self.room_new_thread(ui, plus, &room.room_id, p);
+                // the room's + opens Nova thread with the room fixed (web RoomNewThread → NewThreadLauncher)
+                if plus.as_ref().is_some_and(|r| r.clicked()) {
+                    self.open_new_thread(new_thread::Target::Room { room: room.room_id.clone(), title: room.title.clone() });
                 }
                 if searching || was_searching {
                     // the words also search the room's messages: the Search pane beside the chat (convo_search.rs),

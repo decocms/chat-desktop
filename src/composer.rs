@@ -794,6 +794,18 @@ impl Composer {
     }
 
     /// The uploaded files' metadata, or None while one is still uploading.
+    /// Nova thread's own composer state: its upload ids apart from the room composer's.
+    pub fn launcher() -> Self {
+        Composer { next: LAUNCHER_UPLOADS, ..Default::default() }
+    }
+
+    /// Clears what a sent first message took (its text is the caller's).
+    pub fn sent(&mut self) {
+        self.files.clear();
+        self.quotes.clear();
+        (self.menu, self.picker, self.error, self.caret) = (false, None, None, 0);
+    }
+
     pub fn ready_files(&self) -> Option<Vec<Value>> {
         let mut metas = vec![];
         for f in &self.files {
@@ -1292,14 +1304,14 @@ impl App {
     }
 
     /// Drops on the window and ⌘V of an image go to the open room's composer.
-    fn composer_input(&mut self, ctx: &egui::Context, focused: bool) {
+    fn composer_input(&mut self, ctx: &egui::Context, id: egui::Id, focused: bool) {
         let Some(room) = self.room_id.clone() else { return };
         let dropped: Vec<_> = ctx.input(|i| i.raw.dropped_files.clone());
         for f in &dropped {
             self.comp.add_path(&self.nav.jobs, ctx, &room, f.path());
         }
         if !dropped.is_empty() {
-            ctx.memory_mut(|m| m.request_focus(egui::Id::from("composer")));
+            ctx.memory_mut(|m| m.request_focus(id));
         }
         // ⌘V: files copied in Finder attach (their names are not pasted as text); else an image (a print)
         #[cfg(any(target_os = "macos", windows))]
@@ -1328,7 +1340,10 @@ impl App {
     /// focused) holding the reply bar and the attachment cards on top, then the 56 px row: `+`, the field (15 px),
     /// emoji, mic and a round send, bottom-aligned with 2 px between.
     pub(crate) fn composer(&mut self, ui: &mut egui::Ui, p: &Palette) {
-        if self.chat_channel_open() {
+        // "Nova thread" (new_thread.rs) draws this same composer in its dialog, fed with the picked room
+        // (App::launching): no bars of the open thread, its own field id, and a send that makes the thread
+        let launching = self.launching;
+        if !launching && self.chat_channel_open() {
             egui::Panel::bottom("receive_only_channel")
                 .frame(egui::Frame::new().fill(p.background).inner_margin(egui::Margin::symmetric(16, 12)))
                 .show_separator_line(false)
@@ -1346,26 +1361,30 @@ impl App {
             return;
         }
         // archived for everyone: read-only, "Restaurar para escrever" in the composer's place (room_archived.rs)
-        if self.archived_composer(ui, p) {
+        if !launching && self.archived_composer(ui, p) {
             return;
         }
         let key = self.thread_key();
-        self.comp.switch(&key, &mut self.draft, &mut self.acts.reply);
+        if !launching {
+            self.comp.switch(&key, &mut self.draft, &mut self.acts.reply);
+        }
         let ctx = ui.ctx().clone();
-        self.forward_fill(&ctx);
-        if self.forward_bar(ui, p) {
+        if !launching {
+            self.forward_fill(&ctx);
+        }
+        if !launching && self.forward_bar(ui, p) {
             // picking messages: the bar has the composer's place (forward_ui.rs), its draft kept, also over a request of
             // your Claude (web RoomScene `forwarding`), which comes back after with its guard
             self.asks.shown = self.asks.shown.take().filter(|s| *s != key);
             self.typing_tick(false);
             return;
         }
-        if self.ask_bar(ui, p) {
+        if !launching && self.ask_bar(ui, p) {
             self.typing_tick(false); // your Claude's request is in the composer's place (askbar.rs), the draft kept
             return;
         }
         // the thread's wait on you (waitbar.rs): opened, its bar takes the composer's place (web ComposerAsk)
-        let wait = self.wait_show();
+        let wait = if launching { crate::waitbar::Show::None } else { self.wait_show() };
         if let crate::waitbar::Show::Bar(w) = &wait {
             egui::Panel::bottom("composer")
                 .frame(Frame::new().fill(p.background).inner_margin(Margin { left: 16, right: 24, top: 4, bottom: 8 }))
@@ -1377,11 +1396,16 @@ impl App {
             self.typing_tick(false);
             return;
         }
-        let id = egui::Id::from("composer");
+        let id = composer_id(launching);
         let c = crate::ds::colors(&ctx);
         let focused = ctx.memory(|m| m.has_focus(id));
-        self.typing_tick(focused);
-        self.composer_input(&ctx, focused);
+        if !launching {
+            self.typing_tick(focused);
+        }
+        // the room's composer takes no drop or paste while Nova thread is over it
+        if launching || self.new_thread.target.is_none() {
+            self.composer_input(&ctx, id, focused);
+        }
         let (members, names) = self.room.as_ref().map(|r| (r.members.clone(), crate::panels::names(r))).unwrap_or_default();
         emoji::recent_account(&self.me_email());
         let rooms = mention_rooms(&self.rooms, &self.groups);
@@ -1432,7 +1456,7 @@ impl App {
         let agent_data = self.nav.agents.as_ref().filter(|(r, _)| Some(r) == self.room_id.as_ref()).map(|(_, v)| v);
         // the Inbox, "chat" (inbox_chat.rs, decocms/chat#1379): no agent of yours on here, a bar with "Ligar" in the
         // composer's place; with one, "Fale com @nome…"
-        let smart_mode = if self.in_smart() { crate::inbox_chat::composer_mode(agent_data, &self.me) } else { crate::inbox_chat::Composer::Unknown };
+        let smart_mode = if !launching && self.in_smart() { crate::inbox_chat::composer_mode(agent_data, &self.me) } else { crate::inbox_chat::Composer::Unknown };
         if smart_mode == crate::inbox_chat::Composer::Off && !self.expired {
             return self.chat_agent_off(ui, p);
         }
@@ -1451,17 +1475,16 @@ impl App {
         // COMPOSER_FRAME md: px-2 pt-1 pb-2, inside COMPOSER_SLOT (mr-2 px-2)
         let floating = self.comp.floating;
         let margin = if floating { Margin { left: 16, right: 16, top: 12, bottom: 16 } } else { Margin { left: 16, right: 24, top: 4, bottom: 8 } };
-        egui::Panel::bottom("composer_panel")
-            .frame(Frame::new().fill(p.background).inner_margin(margin))
-            .show_separator_line(false)
-            .show(ui, |ui| {
-                if self.expired {
+        let mut body = |ui: &mut egui::Ui| {
+                if self.expired && !launching {
                     let (act, button) = crate::login::session_bar(ui, p, &self.login);
                     self.hits.insert("session_relogin".into(), button);
                     self.login_act(act);
                     ui.add_space(6.0);
                 }
-                self.ask_pill(ui, p);
+                if !launching {
+                    self.ask_pill(ui, p);
+                }
                 if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
                     // the web's drop hint: rounded-control border-2 border-dashed border-primary bg-primary/10 p-4, gap-2
                     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::hover());
@@ -1475,7 +1498,7 @@ impl App {
                     self.wait_pill(ui, w, p);
                     ui.add_space(4.0);
                 }
-                if self.wbar.undo.is_some() {
+                if self.wbar.undo.is_some() && !launching {
                     self.wait_undo_line(ui, p);
                     ui.add_space(4.0);
                 }
@@ -1502,6 +1525,7 @@ impl App {
                 }
                 // ↑ in an empty composer edits your last message in this thread, in place (the web's lastEditable)
                 if focused
+                    && !launching
                     && !has_picks
                     && self.draft.is_empty()
                     && self.comp.files.is_empty()
@@ -1521,7 +1545,7 @@ impl App {
                     i.events.retain(|e| !matches!(e, egui::Event::Key { key: Key::Enter, pressed: true, modifiers, .. } if modifiers.is_none()));
                     i.events.len() != n
                 }) {
-                    self.send_draft();
+                    self.composer_send(launching);
                 }
                 // COMPOSER_BOX: rounded-xl bg-muted; focus-within: inset 0 0 0 1px var(--vb-input) (no ring at rest).
                 // Floating over an expanded pane it is a card that stands out from what is under it: a border at rest
@@ -1553,7 +1577,7 @@ impl App {
                             // items-end: the buttons stay on the last line while the field grows. The row is as tall as
                             // the field was in the last pass (egui's Align::Max would take the panel's height); when that
                             // changes the pass is thrown away and laid out again, below
-                            let field_h_id = egui::Id::new("composer_field_h");
+                            let field_h_id = id.with("field_h");
                             let last_h = ctx.data(|d| d.get_temp::<f32>(field_h_id)).unwrap_or(32.0);
                             field_row(ui, last_h, |ui| {
                                 // FIELD_ICON: ghost, muted-foreground, hover secondary-hover + foreground; `open`: the fill
@@ -1774,7 +1798,7 @@ impl App {
                                 let send = ui.add(crate::ds::button::Button::icon(Icon::ArrowUp, tr("Enviar")).variant(crate::ds::button::Variant::Default).size(crate::ds::button::Size::Icon).enabled(ready).backdrop(box_fill));
                                 self.hits.insert("composer_send".into(), send.rect);
                                 if send.clicked() {
-                                    self.send_draft();
+                                    self.composer_send(launching);
                                 }
                             });
                         });
@@ -1792,10 +1816,12 @@ impl App {
                     let hint = ui.label(RichText::new(tr("Vai como arquivo .md")).size(crate::ds::text::XS.size).color(p.muted_fg));
                     self.hits.insert("composer_long_hint".into(), hint.rect);
                 }
-                self.orphan_strip(ui, p);
-                crate::parity::mark(ui, "composer", card.response.rect); // web [data-composer-field]
-                self.snack_over(ui.ctx(), card.response.rect);
-                if !has_picks {
+                if !launching {
+                    self.orphan_strip(ui, p);
+                    crate::parity::mark(ui, "composer", card.response.rect); // web [data-composer-field]
+                    self.snack_over(ui.ctx(), card.response.rect);
+                }
+                if !has_picks && !launching {
                     self.typing_line(ui, card.response.rect, p);
                 }
                 let top = card.response.rect.left_top();
@@ -1803,7 +1829,7 @@ impl App {
                 if self.comp.menu {
                     let anchor = self.hits.get("composer_more").copied().unwrap_or(egui::Rect::from_min_size(top, Vec2::ZERO));
                     let paste = if cfg!(target_os = "macos") { tr("ou Cmd+V") } else { tr("ou Ctrl+V") };
-                    let shown = Menu::new(egui::Id::new("composer_menu"), anchor).side(Side::Top, 8.0).align(crate::ds::float::Align::Start).min_width(224.0).show(&ctx, |m| {
+                    let shown = Menu::new(id.with("menu"), anchor).side(Side::Top, 8.0).align(crate::ds::float::Align::Start).min_width(224.0).show(&ctx, |m| {
                         if m.item(Item::new(tr("Anexar arquivo")).icon(Icon::Paperclip).detail(paste)).clicked() {
                             #[cfg(any(target_os = "macos", windows))]
                             if let Some(room) = self.room_id.clone() {
@@ -1830,6 +1856,10 @@ impl App {
                             self.comp.caret = to;
                             set_caret(&ctx, id, to);
                             self.comp.closed_for = None;
+                        }
+                        // a poll goes in a thread that is there: not in Nova thread's first message
+                        if launching {
+                            return;
                         }
                         let poll = m.item(Item::new(tr("Criar votação")).icon(Icon::Poll));
                         self.hits.insert("composer_poll".into(), poll.rect);
@@ -1882,7 +1912,8 @@ impl App {
                             (one(&a.0, &a.1, a.2, wa), Some(one(&b.0, &b.1, b.2, wb)))
                         };
                         let anchor = top + vec2(4.0, -4.0);
-                        let area = egui::Area::new(egui::Id::new("composer_picks")).order(egui::Order::Foreground).pivot(Align2::LEFT_BOTTOM).fixed_pos(anchor);
+                        // over Nova thread's dialog too (a tooltip's order: above the Foreground areas)
+                        let area = egui::Area::new(id.with("picks")).order(if launching { egui::Order::Tooltip } else { egui::Order::Foreground }).pivot(Align2::LEFT_BOTTOM).fixed_pos(anchor);
                         area.show(&ctx, |ui| {
                             let shadow = ui.painter().add(egui::Shape::Noop);
                             let inner = Frame::new().fill(p.popover).corner_radius(radius::XL).inner_margin(Margin::same(4)).show(ui, |ui| {
@@ -1987,10 +2018,26 @@ impl App {
                         }
                     }
                 }
-            });
+        };
+        if launching {
+            body(ui);
+        } else {
+            egui::Panel::bottom("composer_panel").frame(Frame::new().fill(p.background).inner_margin(margin)).show_separator_line(false).show(ui, body);
+        }
         self.emoji_picker(&ctx, id, emoji_rect, p);
-        self.poll_dialog(&ctx, p);
-        self.orphan_review(&ctx, p);
+        if !launching {
+            self.poll_dialog(&ctx, p);
+            self.orphan_review(&ctx, p);
+        }
+    }
+
+    /// Enter or the send button: the open thread's `send_draft`, or Nova thread's create (new_thread.rs).
+    fn composer_send(&mut self, launching: bool) {
+        if launching {
+            self.new_thread.send = true;
+        } else {
+            self.send_draft();
+        }
     }
 
     /// "Criar votação" (the web's PollCreateDialog): "Nova votação", the question, the options (2 to 10, ✕ removes one,
@@ -2778,6 +2825,14 @@ fn format_bar(ctx: &egui::Context, at: egui::Rect, hits: &mut crate::Hits) -> (O
 
 /// The field's lines: the web's `leading-5`, under the app's 14 px body text (Rafael's rule; the web's is 15).
 const FIELD_LINE: f32 = 20.0;
+
+/// The composer field's id: the room's, or Nova thread's (the same composer, drawn in its dialog).
+pub(crate) fn composer_id(launching: bool) -> egui::Id {
+    egui::Id::from(if launching { "new_thread_composer" } else { "composer" })
+}
+
+/// Upload ids of Nova thread's composer start here: its answers go back to it, not to the room's (panels.rs).
+pub(crate) const LAUNCHER_UPLOADS: u64 = 1 << 40;
 /// `max-h-64`: past it the field scrolls inside.
 const FIELD_MAX: f32 = 256.0;
 /// The selection of a web page on macOS (no `::selection` of the web's): sky blue at 60 %, the same in both themes.
