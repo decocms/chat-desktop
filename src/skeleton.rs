@@ -1,6 +1,6 @@
 //! A room never seen, while its socket connects: the web's RoomSkeleton (room-shell/RoomSkeleton.svelte) in the room's
-//! own frame, so nothing moves when the state lands: message rows (40 px face, name and time, text lines), thread rows
-//! in the sidebar, a few doc lines. Bars are the web's Skeleton (`bg-secondary-hover animate-pulse rounded-md`): the secondary-hover token, a 2 s pulse,
+//! own frame, so nothing moves when the state lands: message rows (40 px face, name and time, text lines), the thread
+//! list's rows in the sidebar (`inbox_rows`, under the real top bar and pills), a few doc lines. Bars are the web's Skeleton (`bg-secondary-hover animate-pulse rounded-md`): the secondary-hover token, a 2 s pulse,
 //! still with reduced motion.
 
 use crate::theme::Palette;
@@ -48,16 +48,6 @@ pub fn messages(painter: &Painter, area: Rect, title: &str, c: Color32, p: &Pale
             bar(painter, bx, y + 48.0, body * more, 12.0, c);
         }
         y += 84.0;
-    }
-}
-
-/// The sidebar's thread rows (EpicTree): a face, a title bar, the status circle; `l`..`r` is the row's span.
-pub fn threads(painter: &Painter, l: f32, r: f32, top: f32, c: Color32) {
-    for (i, w) in [0.6, 0.4, 0.5].into_iter().enumerate() {
-        let cy = top + 20.0 + 44.0 * i as f32;
-        painter.circle_filled(pos2(l + 21.0, cy), 12.0, c);
-        bar(painter, l + 43.0, cy - 5.0, (r - 30.0 - (l + 43.0)) * w, 10.0, c);
-        painter.circle_filled(pos2(r - 16.0, cy), 7.0, c);
     }
 }
 

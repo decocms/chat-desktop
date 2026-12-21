@@ -745,8 +745,9 @@ impl App {
         }
         // "chat", the Inbox, pinned on top of every pill
         let pinned = self.chat_pinned(ui, Rect::from_min_max(pos2(area.left(), top), area.max), p);
-        let list = Rect::from_min_max(pos2(area.left(), top + pinned), area.max);
-        let mut list = self.welcome_dm_row(ui, list, p); // your DM with @chat, under the pinned Inbox (welcome.rs)
+        // one "chat" row (decocms/chat 88c30e5a): the pinned Inbox stands for your DM with @chat too, so the welcome's DM
+        // row is not drawn under it (it was, and a new account saw two "chat" rows)
+        let mut list = Rect::from_min_max(pos2(area.left(), top + pinned), area.max);
         // the pill switch: 0.75rem from the pill's side to its place in 200 ms, ease-out, fading in (web #12852)
         let mut lui = ui.new_child(egui::UiBuilder::new().id_salt("smart_list").max_rect(list));
         lui.set_clip_rect(list.intersect(ui.clip_rect()));
