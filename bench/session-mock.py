@@ -862,7 +862,11 @@ def rows_room():
             (ana, "Preparei o orçamento.", {}),
             (bia, "Conferi a planilha: os totais batem.", {"kind": "agent", "agent_name": "claude", "agent_kind": "claude"}),
             (caio, "Boa, obrigado.", {"reply_to": 9}), (caio, "@room reunião às 15h.", {}), (bia, "Vi aqui, está bom.", {"reply_to": 8}),
-            (caio, "@ana confere a planilha também?", {}), (bia, "Posso fechar com o fornecedor hoje?", {})]
+            (caio, "@ana confere a planilha também?", {}), (bia, "Posso fechar com o fornecedor hoje?", {}),
+            # a reply to an agent's ```card fence: its quote names the agent, with its tile, and reads the card's title
+            (bia, "```card\n" + json.dumps({"type": "Card", "title": "🚀 b82c8a2 · Inbox sem banner", "children": []}, ensure_ascii=False) + "\n```",
+             {"kind": "agent", "agent_name": "claude", "agent_kind": "claude"}),
+            (ana, "teste", {"reply_to": 15})]
     msgs = [{"id": i + 1, "thread": "main", "author": who, "ts": now - (30 - i) * 60000, "text": text, **extra}
             for i, (who, text, extra) in enumerate(main)]
     f = lambda fid, name, kind, ago: {"id": fid, "name": name, "type": kind, "size": 2048, "author": bia, "ts": now - ago * 60000}
@@ -874,7 +878,7 @@ def rows_room():
     return {"t": "state", "me": ana, "book": {"title": "Sala de teste", "owner": ana}, "messages": msgs,
             "epics": [{"id": "e1", "title": "Escolher o domínio", "status": "doing", "owner": caio, "created": now - 10 * 60000, "from_msg": 3,
                        "tasks": []}],
-            "counts": {"main": 14, "e1": 3}, "countsAt": 22,
+            "counts": {"main": 16, "e1": 3}, "countsAt": 22,
             "members": [ana, bia, caio], "names": {ana: "Ana Teste", bia: "Bia Teste", caio: "Caio Teste"}, "online": [ana], "doc": ""}
 
 
