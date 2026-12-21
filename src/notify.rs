@@ -1,8 +1,8 @@
 //! Native notifications, fed by what the rail already knows (no count of its own): the Dock badge, banners and the
 //! chime. The outputs are AppKit / UserNotifications calls in mac.rs; this file decides.
 //!
-//! - Badge: the cube's red number, the conversations unread for you (the sum of /api/me `counts`, `tray_count`: the
-//!   web's appBadge.ts / totalNeedsYou, the same number as the window's title `deco.chat (N)`, `window_title`); at
+//! - Badge: the conversations unread for you (room_menu.rs `recount`, web `badge(facts, "all")`: the rail's cube's
+//!   threads, the rooms' and the DMs' mains; the same number as the window's title `deco.chat (N)`, `window_title`); at
 //!   0, nothing (no "•" for news without a number, as the web's appBadge.ts). Set only when it changes. Nada rooms are out of the number (mute.rs `apply`).
 //! - What alerts you is the web's (notifications/policy.ts `notificationPolicy`) and the server's pushes (src/book.ts
 //!   `notify`): never your own lines, quiet lines, or an agent's line that is not for you; in a thread, no line at all
@@ -24,7 +24,7 @@
 //!
 //! Off in scripted runs (bench, screenshots, probes); `DECO_NOTIFY_DEMO=1` runs it there on sample waits.
 
-use crate::api::{Message, Room, RoomRef, Wait, display_text};
+use crate::api::{Message, Room, Wait, display_text};
 use crate::ds::radius;
 use crate::i18n::{tr, trf};
 use crate::mention::{Entity, entity_of};
@@ -60,14 +60,6 @@ const UNREAD_HOLD: Duration = Duration::from_secs(60);
 /// The web push's tag of a conversation (src/book.ts `notify`): one notification per conversation.
 pub fn tag(room: &str, thread: &str) -> String {
     format!("vb-{room}-{}", if thread.is_empty() { "main" } else { thread })
-}
-
-/// The tray's number (web appBadge.ts `appBadgeCount`, waits/model.ts totalNeedsYou): the conversations unread for
-/// you, the sum of each room's /api/me `counts` (RoomRef.waits, after its level: mute.rs `apply`), each room once. The
-/// Dock, the cube and the window's title show it; never the length of the waits list (t, a, b, e, m and a cap).
-pub fn tray_count<'a>(rooms: impl IntoIterator<Item = &'a RoomRef>) -> u32 {
-    let mut seen = HashSet::new();
-    rooms.into_iter().filter(|r| seen.insert(r.room_id.as_str())).map(|r| r.waits).sum()
 }
 
 /// The window's name with the tray's number (web notifications/title.ts `tabTitle`, the installed app's form: the app
@@ -394,10 +386,13 @@ impl Notifier {
             return None;
         }
         let shown = (live || self.demo.is_some()) && self.prefs.badge;
-        let label = badge_label(waiting).filter(|_| shown);
-        if label != self.badge {
+        if let Some(label) = badge_change(self.badge.as_deref(), waiting, shown) {
             #[cfg(all(target_os = "macos", not(test)))]
             crate::mac::dock_badge(label.as_deref());
+            #[cfg(all(windows, not(test)))]
+            crate::win::taskbar_badge(label.as_deref());
+            #[cfg(all(target_os = "linux", not(test)))]
+            crate::linux::launcher_badge(label.as_deref());
             self.badge = label;
         }
         let due: Vec<(String, String, Instant, String, bool)> = self.alerts.extract_if(.., |a| a.2.elapsed() >= ALERT_WAIT).collect();
@@ -531,7 +526,7 @@ impl Notifier {
         let rows: [(&str, &str, &mut bool); 4] = [
             ("banners", "Banners", &mut self.prefs.banners),
             ("sound", "Som", &mut self.prefs.sound),
-            ("badge", "Número no Dock", &mut self.prefs.badge),
+            ("badge", "Número no ícone do app", &mut self.prefs.badge),
             ("quiet_all", "Silenciar tudo", &mut self.prefs.levels.quiet_all),
         ];
         for (key, label, on) in rows {
@@ -591,6 +586,71 @@ pub fn badge_label(waiting: u32) -> Option<String> {
         1..=99 => Some(waiting.to_string()),
         _ => Some("99+".into()),
     }
+}
+
+/// The icon's next label when it differs from the one shown (web appBadge.ts `createAppBadge`: set only on change, 0
+/// clears); None when nothing is to be done. `shown`: signed in (or the demo) and the "Número no ícone do app" switch on.
+pub fn badge_change(current: Option<&str>, waiting: u32, shown: bool) -> Option<Option<String>> {
+    let next = badge_label(waiting).filter(|_| shown);
+    (next.as_deref() != current).then_some(next)
+}
+
+/// 3x5 digits and "+" for the Windows taskbar overlay (`overlay_pixels`): each row's 3 bits, left bit first.
+#[cfg_attr(not(windows), allow(dead_code))] // drawn on Windows only (win.rs); tested everywhere
+const GLYPHS: [(char, [u8; 5]); 11] = [
+    ('0', [0b111, 0b101, 0b101, 0b101, 0b111]),
+    ('1', [0b010, 0b110, 0b010, 0b010, 0b111]),
+    ('2', [0b111, 0b001, 0b111, 0b100, 0b111]),
+    ('3', [0b111, 0b001, 0b111, 0b001, 0b111]),
+    ('4', [0b101, 0b101, 0b111, 0b001, 0b001]),
+    ('5', [0b111, 0b100, 0b111, 0b001, 0b111]),
+    ('6', [0b111, 0b100, 0b111, 0b101, 0b111]),
+    ('7', [0b111, 0b001, 0b010, 0b010, 0b010]),
+    ('8', [0b111, 0b101, 0b111, 0b101, 0b111]),
+    ('9', [0b111, 0b101, 0b111, 0b001, 0b111]),
+    ('+', [0b000, 0b010, 0b111, 0b010, 0b000]),
+];
+
+/// The Windows taskbar's overlay icon for `label` (badge_label's "1".."99+"): a red circle (the badge's
+/// `--vb-destructive`) with the number in white, `size` x `size` (16 per 100 % scale), rows top-down, 0xAARRGGBB with
+/// straight alpha (what CreateIconIndirect takes). The Windows form of the web's Badging API (appBadge.ts), whose
+/// taskbar badge is this overlay.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn overlay_pixels(label: &str, size: u32) -> Vec<u32> {
+    const RED: u32 = 0xdf2225;
+    let scale = (size / 16).max(1) as i32;
+    let n = size as i32;
+    let r = size as f32 / 2.0;
+    let mut px: Vec<u32> = (0..n * n)
+        .map(|i| {
+            let (x, y) = ((i % n) as f32 + 0.5 - r, (i / n) as f32 + 0.5 - r);
+            let a = (r - (x * x + y * y).sqrt()).clamp(0.0, 1.0); // a soft edge, one pixel wide
+            ((a * 255.0).round() as u32) << 24 | RED
+        })
+        .collect();
+    let glyphs: Vec<[u8; 5]> = label.chars().filter_map(|c| GLYPHS.iter().find(|g| g.0 == c).map(|g| g.1)).collect();
+    let cells = glyphs.len() as i32;
+    let (w, h) = ((cells * 4 - 1).max(0) * scale, 5 * scale);
+    let (left, top) = ((n - w) / 2, (n - h) / 2);
+    for (k, rows) in glyphs.iter().enumerate() {
+        for (row, bits) in rows.iter().enumerate() {
+            for col in 0..3 {
+                if bits >> (2 - col) & 1 == 0 {
+                    continue;
+                }
+                for dy in 0..scale {
+                    for dx in 0..scale {
+                        let x = left + (k as i32 * 4 + col) * scale + dx;
+                        let y = top + row as i32 * scale + dy;
+                        if (0..n).contains(&x) && (0..n).contains(&y) {
+                            px[(y * n + x) as usize] = 0xffffffff;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    px
 }
 
 /// The web's notificationPolicy: None when this line alerts nobody (yours, quiet, gone, or not for you: an agent's
@@ -765,4 +825,51 @@ pub(crate) fn wait_line(w: &Wait, dm: bool) -> Option<Line> {
 
 fn ts(m: &Message) -> i64 {
     chrono::DateTime::parse_from_rfc3339(&m.at).map_or(0, |t| t.timestamp_millis())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn badge_label_caps_at_99_and_clears_at_0() {
+        assert_eq!(badge_label(0), None);
+        assert_eq!(badge_label(7).as_deref(), Some("7"));
+        assert_eq!(badge_label(99).as_deref(), Some("99"));
+        assert_eq!(badge_label(100).as_deref(), Some("99+"));
+    }
+
+    #[test]
+    fn badge_changes_only_when_the_label_does() {
+        assert_eq!(badge_change(None, 3, true), Some(Some("3".into())));
+        assert_eq!(badge_change(Some("3"), 3, true), None);
+        assert_eq!(badge_change(Some("99+"), 250, true), None); // 120 → 250: still "99+"
+        assert_eq!(badge_change(Some("3"), 0, true), Some(None)); // 0 clears
+        assert_eq!(badge_change(None, 0, true), None);
+        assert_eq!(badge_change(Some("3"), 3, false), Some(None)); // signed out or the switch off
+        assert_eq!(badge_change(None, 3, false), None);
+    }
+
+    #[test]
+    fn overlay_is_a_red_circle_with_the_number_in_white() {
+        for size in [16, 24, 32] {
+            for label in ["1", "8", "42", "99+"] {
+                let px = overlay_pixels(label, size);
+                let n = size as usize;
+                assert_eq!(px.len(), n * n);
+                assert_eq!(px[0] >> 24, 0, "the corner is clear");
+                let white: Vec<usize> = (0..px.len()).filter(|&i| px[i] == 0xffffffff).collect();
+                assert!(!white.is_empty(), "{label} draws");
+                let r = size as f32 / 2.0;
+                for i in white {
+                    let (x, y) = ((i % n) as f32 + 0.5 - r, (i / n) as f32 + 0.5 - r);
+                    assert!((x * x + y * y).sqrt() < r - 1.0, "{label} at {size} stays inside the circle");
+                }
+                assert_eq!(px[n / 2 * n + 1] & 0xffffff, 0xdf2225, "red around it");
+            }
+        }
+        // "99+" is three glyphs wide, "9" one
+        let ink = |l| overlay_pixels(l, 16).iter().filter(|&&p| p == 0xffffffff).count();
+        assert!(ink("99+") > ink("99") && ink("99") > ink("9"));
+    }
 }

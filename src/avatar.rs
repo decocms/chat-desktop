@@ -475,7 +475,9 @@ pub fn paint(ctx: &Context, painter: &Painter, rect: Rect, email: &str) -> bool 
             ctx.data_mut(|d| d.insert_temp(id, texture.clone()));
             texture
         });
-        painter.image(texture.id(), rect, Rect::from_min_max(Pos2::ZERO, egui::pos2(1.0, 1.0)), Color32::WHITE);
+        // chat's mark is a square picture: rounded as the official channel's (chat_channel::paint), a fifth of its side
+        let uv = Rect::from_min_max(Pos2::ZERO, egui::pos2(1.0, 1.0));
+        painter.add(egui::epaint::RectShape::filled(rect, rect.width() * 0.2, Color32::WHITE).with_texture(texture.id(), uv));
         return false;
     }
     let key = avatar_key(email);

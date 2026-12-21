@@ -166,6 +166,10 @@ pub struct RoomRef {
     pub unread: Option<String>,
     #[serde(default)]
     pub fresh: u32,
+    /// Live (/api/me `read_id`, human_reads, raised by what this run saw open): the newest message you read there. None:
+    /// not known. A room opens at the first message after it, under "N mensagens não lidas" (unread.rs).
+    #[serde(default)]
+    pub read_id: Option<i64>,
     /// Live (/api/me): the room icon's version (`/api/books/<id>/icon?v=<icon>`); None draws the marble.
     #[serde(default)]
     pub icon: Option<u64>,
@@ -242,6 +246,9 @@ pub struct Task {
     /// todo, doing, review, done (live; empty from older read_room).
     #[serde(default)]
     pub status: String,
+    /// Its due, as the room keeps it ("sex", "06/11"), if any.
+    #[serde(default)]
+    pub due: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug)]
@@ -279,6 +286,22 @@ pub struct Epic {
     /// Who may delete it (web `can_kill`, emails): absent, only its owner (thread_actions.rs `can_kill_thread`).
     #[serde(default)]
     pub can_kill: Option<Vec<String>>,
+    /// Live only: a broadcast's thread in a DM (broadcast.rs; shared/room.ts `broadcast`). Its recipient owns its one
+    /// task; it stays once done, so the thread still says what it was.
+    #[serde(default)]
+    pub broadcast: Option<Broadcast>,
+}
+
+/// A broadcast's thread (decocms/chat shared/room.ts EpicSchema `broadcast`): "done" (Feito) or "ack" (Ciente; anything
+/// else reads as "done"), its due day (YYYY-MM-DD) and its sender's email.
+#[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq)]
+pub struct Broadcast {
+    #[serde(default)]
+    pub mode: String,
+    #[serde(default)]
+    pub due: Option<String>,
+    #[serde(default)]
+    pub sender: String,
 }
 
 /// An epic's deploy stage (web shared/room.ts `prod`): "deployed" or "verified", what the agent checked, and when (ms).
@@ -352,6 +375,9 @@ pub struct Message {
     /// a system, its own name (`via`), its picture and the BOT tag, never "de <pessoa>".
     #[serde(default)]
     pub bot: Option<Bot>,
+    /// It answers a question of an agent (live `answers_ask`): not a request for the queue.
+    #[serde(default)]
+    pub answers_ask: bool,
     /// Live only: the emails of the people it mentions, as the server read them (`refs.people`). None: a message
     /// without `refs` (its mention links say it).
     #[serde(default)]
@@ -400,12 +426,14 @@ pub fn sent_via_label(v: &str) -> Option<&'static str> {
         "ios" => "Decochat for iOS",
         "android" => "Decochat for Android",
         "android-auto" => "Decochat for Android Auto",
+        "carplay" => "Decochat for CarPlay",
         "mac" => "Decochat for Mac",
         "windows" => "Decochat for Windows",
         "linux" => "Decochat for Linux",
         "cli" => "Decochat CLI",
         "mcp" => "Decochat MCP",
         "studio" => "Decochat Studio",
+        "pager" => "Decochat Pager",
         _ => return None,
     })
 }
@@ -456,6 +484,10 @@ pub struct Wait {
     /// r<msg>: what you asked from the home's box; a<msg>: the question's choices (`{options, multi}` JSON).
     #[serde(default)]
     pub about: Option<String>,
+    /// 1: you dismissed this thread's notifications (decocms/chat `thread_dismissed`): the wait stays, the thread is out
+    /// of the Inbox's Pra você until you write there or are mentioned (inbox.rs `thread_rows_of`).
+    #[serde(default)]
+    pub thread_dismissed: Option<u8>,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug, Default)]
@@ -480,6 +512,26 @@ pub struct Room {
     /// What only live gives (receipts, acks, presence, paging); None when read over /mcp.
     #[serde(skip)]
     pub live: Option<crate::live::Extra>,
+    /// The server's state behind this room with its resume point (live.rs `Wire::saved`), kept in rooms.rs's file: a
+    /// room opened from disk sends it to live.rs (`Live::saved`), so its first read resumes (docs/replica.md). None
+    /// over /mcp and in files written before it (they read whole).
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "shared_value")]
+    pub state: Option<std::sync::Arc<Value>>,
+}
+
+/// `Room::state` as plain JSON (serde's `rc` feature, for this one field).
+mod shared_value {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use serde_json::Value;
+    use std::sync::Arc;
+
+    pub fn serialize<S: Serializer>(v: &Option<Arc<Value>>, s: S) -> Result<S::Ok, S::Error> {
+        v.as_deref().serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Arc<Value>>, D::Error> {
+        Ok(Option::<Value>::deserialize(d)?.map(Arc::new))
+    }
 }
 
 impl Room {

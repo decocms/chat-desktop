@@ -1,9 +1,10 @@
 //! The chat's small lines (web chat/model.ts messageKind, foldMessages, systemSummary): @vibe's routine notices are not
 //! drawn; the system lines in a row (who joined, whose agent started or stopped listening, @vibe's reminders, deploy
-//! banners) are one centred line (system_line.rs draws it); a person's reminder and an issue are one muted line with an
+//! banners, your Claude's answered questions) are one centred line (system_line.rs draws it); a person's reminder and an issue are one muted line with an
 //! icon that opens on a click, and a run of the same one folds.
 
 use crate::api::Message;
+use crate::asks::Done;
 use crate::i18n::{tr, trf};
 use serde_json::Value;
 
@@ -54,6 +55,8 @@ pub fn standalone(room: &crate::api::Room) -> impl Fn(&Message) -> bool {
 pub enum System {
     Reminder,
     Deploy,
+    /// An answered (or closed) question of your Claude (web askLines "group").
+    Ask,
     Start,
     Stop,
     Join,
@@ -65,6 +68,7 @@ impl System {
         match self {
             System::Reminder => tr("lembretes"),
             System::Deploy => tr("no ar"),
+            System::Ask => tr("perguntas"),
             System::Start => tr("começaram a ouvir"),
             System::Stop => tr("pararam de ouvir"),
             System::Join => tr("entraram na sala"),
@@ -103,6 +107,10 @@ pub fn system_parts(m: &Message) -> (Option<String>, System) {
     if deploy(m).is_some() {
         return (None, System::Deploy);
     }
+    // in a row of system lines, an agent's message with choices is an answered question of your Claude
+    if m.by_agent && m.choices.is_some() {
+        return (None, System::Ask);
+    }
     if m.tag.as_deref() != Some("reminder") {
         return presence_parts(&m.text);
     }
@@ -119,8 +127,12 @@ pub enum Ink {
     Times,
 }
 
-/// One line's words (web SystemLine `text`): a deploy's title, a reminder's name and what it says, else the text.
-pub fn system_text(m: &Message) -> Vec<(String, Ink)> {
+/// One line's words (web SystemLine `text`): an answered question's answer and what was asked ("Aprovado · Bash"), a
+/// deploy's title, a reminder's name and what it says, else the text. `ask`: how your Claude's question ended.
+pub fn system_text(m: &Message, ask: Option<&Done>) -> Vec<(String, Ink)> {
+    if let Some(d) = ask {
+        return vec![(d.text(), Ink::Name), (format!(" · {}", d.view.subject()), Ink::Line)];
+    }
     if let Some(d) = deploy(m) {
         return vec![(d.title, Ink::Name)];
     }
@@ -135,12 +147,12 @@ pub fn system_text(m: &Message) -> Vec<(String, Ink)> {
 
 /// A row of system lines in brief (web systemSummary and SystemLine's button): the line itself when all say the same
 /// ("… ×3"), else the people in order of appearance and how many lines of each kind ("Ana e Bia · entraram na sala ×2").
-pub fn system_summary(lines: &[&Message]) -> Vec<(String, Ink)> {
+pub fn system_summary<'a>(lines: &[&Message], ask: impl Fn(&Message) -> Option<&'a Done>) -> Vec<(String, Ink)> {
     let head = |m: &Message| deploy(m).map_or_else(|| m.text.split('\n').next().unwrap_or("").to_string(), |d| d.title);
     let times = |n: usize| (format!("×{n}"), Ink::Times);
     let Some(first) = lines.first() else { return vec![] };
     if lines.iter().all(|m| head(m) == head(first)) {
-        let mut out = system_text(first);
+        let mut out = system_text(first, ask(first));
         out.extend((lines.len() > 1).then(|| times(lines.len())));
         return out;
     }
@@ -273,10 +285,18 @@ impl<'a> Row<'a> {
     }
 }
 
-/// The web's foldMessages (without the approvals, which are the composer's): notices out, runs folded. System lines in a
-/// row are one row, whatever they say and whoever they are about; one that stands `alone` is a row by itself. A run never
+/// An answered question of your Claude as a system line (web AskLineKind): one that folds with the lines around it, or
+/// one that keeps a row of its own (it started a thread, or has a reply here other than its answer).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AskLine {
+    Group,
+    Alone,
+}
+
+/// The web's foldMessages: notices out, runs folded. System lines in a row (and your Claude's answered questions, `ask`)
+/// are one row, whatever they say and whoever they are about; one that stands `alone` is a row by itself. A run never
 /// goes past a day (`same_day`): the day's divider is its first message's.
-pub fn fold<'a>(list: &[&'a Message], same_day: impl Fn(&Message, &Message) -> bool, alone: impl Fn(&Message) -> bool) -> Vec<Row<'a>> {
+pub fn fold<'a>(list: &[&'a Message], same_day: impl Fn(&Message, &Message) -> bool, alone: impl Fn(&Message) -> bool, ask: impl Fn(&Message) -> Option<AskLine>) -> Vec<Row<'a>> {
     let mut out: Vec<Row<'a>> = vec![];
     let mut early: Vec<&'a Message> = vec![];
     let mut joins = false; // the last row takes the next system line
@@ -288,8 +308,9 @@ pub fn fold<'a>(list: &[&'a Message], same_day: impl Fn(&Message, &Message) -> b
             }
             continue;
         }
-        let system = is_system(m);
-        let open = system && !alone(m);
+        let asked = ask(m);
+        let system = is_system(m) || asked.is_some();
+        let open = (is_system(m) && !alone(m)) || asked == Some(AskLine::Group);
         let key = fold_key(m).filter(|_| !system);
         match out.last_mut() {
             Some(prev) if open && joins && same_day(prev.m(), m) => prev.group.push(m),
@@ -319,4 +340,77 @@ pub fn reminder_parts(text: &str) -> (Option<String>, String, String) {
 pub fn issue_parts(text: &str) -> (String, String) {
     let (head, body) = text.split_once("\n\n").unwrap_or((text, ""));
     (head.trim_start_matches('⚠').trim_start().to_string(), body.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::asks::{self, State};
+
+    fn line(id: i64, at: &str, from: &str, tag: Option<&str>, text: &str) -> Message {
+        Message { id, at: at.into(), from: from.into(), tag: tag.map(String::from), text: text.into(), ..Default::default() }
+    }
+
+    fn presence(id: i64, text: &str) -> Message {
+        line(id, "2026-12-19T14:00:00Z", "@vibe", Some("presence"), text)
+    }
+
+    fn ask(id: i64) -> Message {
+        Message { by_agent: true, choices: Some(serde_json::json!({"options": ["Aprovar", "Negar"]})), ..line(id, "2026-12-19T14:00:00Z", "Ana <ana@x.com>", None, "⏸ Seu Claude pede permissão\n\n**Bash**") }
+    }
+
+    fn done() -> Done {
+        Done { state: State::Approved, label: String::new(), at: "2026-12-19T14:05:00Z".into(), view: asks::view("⏸ Seu Claude pede permissão: **Bash**\n`ls`") }
+    }
+
+    fn rows<'a>(list: &[&'a Message], ask: impl Fn(&Message) -> Option<AskLine>) -> Vec<(Vec<i64>, bool)> {
+        fold(list, |a, b| a.at[..10] == b.at[..10], |_| false, ask).iter().map(|r| (r.group.iter().map(|m| m.id).collect(), r.system)).collect()
+    }
+
+    #[test]
+    fn any_system_lines_in_a_row_are_one_row() {
+        let (a, b) = (presence(1, "Ana entrou na sala."), presence(2, "＠claude de Bia começou a ouvir."));
+        let r = line(3, "2026-12-19T14:00:00Z", "@vibe", Some("reminder"), "⏰ **standup** · lembrete de Ana");
+        let msg = line(4, "2026-12-19T14:00:00Z", "Ana <ana@x.com>", None, "oi");
+        let c = presence(5, "Ana entrou na sala.");
+        // one line alone is a system row of one; a regular message breaks the run
+        assert_eq!(rows(&[&a, &b, &r, &msg, &c], |_| None), vec![(vec![1, 2, 3], true), (vec![4], false), (vec![5], true)]);
+    }
+
+    #[test]
+    fn a_run_stops_at_the_day_and_at_a_moved_message() {
+        let a = presence(1, "Ana entrou na sala.");
+        let b = line(2, "2026-12-20T09:00:00Z", "@vibe", Some("presence"), "Bia entrou na sala.");
+        let moved = Message { reply_to: Some(9), ..presence(3, "Ana moveu uma mensagem.") };
+        let c = line(4, "2026-12-20T09:00:00Z", "@vibe", Some("presence"), "Ana entrou na sala.");
+        assert_eq!(rows(&[&a, &b, &moved, &c], |_| None), vec![(vec![1], true), (vec![2], true), (vec![3], false), (vec![4], true)]);
+    }
+
+    #[test]
+    fn answered_questions_of_your_claude_fold_with_system_lines() {
+        let (a, q, b, q2) = (presence(1, "Ana entrou na sala."), ask(2), presence(3, "Bia entrou na sala."), ask(4));
+        let line = |m: &Message| match m.id {
+            2 => Some(AskLine::Group),
+            4 => Some(AskLine::Alone),
+            _ => None,
+        };
+        // "alone" is a system row by itself, and nothing joins it
+        let c = presence(5, "Caio entrou na sala.");
+        assert_eq!(rows(&[&a, &q, &b, &q2, &c], line), vec![(vec![1, 2, 3], true), (vec![4], true), (vec![5], true)]);
+    }
+
+    #[test]
+    fn the_summary_counts_each_kind_and_names_people() {
+        let text = |parts: Vec<(String, Ink)>| parts.into_iter().map(|p| p.0).collect::<String>();
+        let (a, b, c) = (presence(1, "Ana entrou na sala."), presence(2, "Ana entrou na sala."), presence(3, "＠claude de Bia começou a ouvir."));
+        assert_eq!(text(system_summary(&[&a, &b], |_| None)), "Ana entrou na sala.×2");
+        // the words in the app's language (i18n.rs: pt-BR, or EN)
+        let both = trf("{a} e {b}", &[("a", "Ana"), ("b", "Bia")]);
+        assert_eq!(text(system_summary(&[&a, &b, &c], |_| None)), format!("{both} · {}×1 · {}×2", tr("começaram a ouvir"), tr("entraram na sala")));
+        let (q, d) = (ask(4), done());
+        let asked = |m: &Message| (m.id == 4).then_some(&d);
+        assert_eq!(system_parts(&q).1, System::Ask);
+        assert_eq!(text(system_summary(&[&a, &q], asked)), format!("Ana · {}×1 · {}×1", tr("perguntas"), tr("entraram na sala")));
+        assert_eq!(text(system_summary(&[&q], asked)), format!("{} · Bash", tr("Aprovado")));
+    }
 }

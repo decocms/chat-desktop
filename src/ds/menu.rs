@@ -325,6 +325,25 @@ impl MenuUi<'_> {
         resp
     }
 
+    /// `add`'s rows, in a list that scrolls when it has more than `rows` of them (`total`).
+    pub fn scroll<R>(&mut self, rows: usize, total: usize, add: impl FnOnce(&mut MenuUi) -> R) -> R {
+        if total <= rows {
+            return add(self);
+        }
+        let (id, kind, st, n, close, choose, right, c, dark) = (self.id, self.kind, self.st, self.n, self.close, self.choose, self.right, self.c, self.dark);
+        let (inner, st, n, close) = egui::ScrollArea::vertical()
+            .id_salt(id.with("ds_menu_scroll"))
+            .max_height(rows as f32 * ITEM_H)
+            .show(self.ui, |ui| {
+                let mut m = MenuUi { ui, id, kind, st, n, close, choose, right, c, dark };
+                let r = add(&mut m);
+                (r, m.st, m.n, m.close)
+            })
+            .inner;
+        (self.st, self.n, self.close) = (st, n, close);
+        inner
+    }
+
     /// `DropdownMenuSeparator`: 1 px `border`, across the padding, 4 above and below.
     pub fn separator(&mut self) {
         let w = self.st.width.max(MIN_WIDTH - 2.0 * PAD);
@@ -612,18 +631,45 @@ impl Dropdown {
     }
 }
 
-/// The context menu of an area: a right click opens it at the pointer.
+/// Whether a menu was drawn this pass or the one before (one menu at a time: Shift+F10 opens none over it).
+fn any_open(ctx: &Context) -> bool {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|d| d.get_temp::<Drawn>(Id::new("ds_menus_drawn"))).is_some_and(|m| m.pass + 1 >= pass && !m.ids.is_empty())
+}
+
+/// Shift+F10 on `target`, the keyboard's right click (web roomMenuTrigger.ts `keydown`): the focused row, else the
+/// selected one (`selected`) when nothing has the keyboard's focus. Taken (consumed) when it is this row's. egui has no
+/// ContextMenu key.
+fn key_opens(ctx: &Context, target: &Response, selected: bool) -> bool {
+    let pressed = ctx.input(|i| i.modifiers.shift_only() && i.key_pressed(Key::F10));
+    if !pressed || any_open(ctx) {
+        return false;
+    }
+    let ours = target.has_focus() || (selected && ctx.memory(|m| m.focused().is_none()));
+    ours && ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, Key::F10))
+}
+
+/// The context menu of an area: a right click opens it at the pointer; with `keys`, Shift+F10 opens it under the area.
 #[must_use]
 pub struct ContextMenu {
     target: Response,
     kind: Kind,
     width: Option<f32>,
     held: Option<egui::Pos2>,
+    /// Shift+F10 opens it (Some), and whether the area is the list's selected row (`key_opens`).
+    keys: Option<bool>,
 }
 
 impl ContextMenu {
     pub fn new(target: &Response) -> Self {
-        ContextMenu { target: target.clone(), kind: Kind::Context, width: None, held: None }
+        ContextMenu { target: target.clone(), kind: Kind::Context, width: None, held: None, keys: None }
+    }
+
+    /// Shift+F10 opens it under the area when it has the keyboard's focus, or when it is the list's selected row
+    /// (`selected`) and nothing has the focus (web roomMenuTrigger.ts: the menu under the row, no pointer).
+    pub fn keys(mut self, selected: bool) -> Self {
+        self.keys = Some(selected);
+        self
     }
 
     /// `w-*` (outer).
@@ -648,8 +694,9 @@ impl ContextMenu {
         let ctx = self.target.ctx.clone();
         let key = self.target.id.with("ds_context_at");
         let mut at = ctx.data(|d| d.get_temp::<Option<egui::Pos2>>(key)).flatten();
-        if self.target.secondary_clicked() {
-            at = ctx.input(|i| i.pointer.interact_pos());
+        let keyed = self.keys.is_some_and(|selected| key_opens(&ctx, &self.target, selected));
+        if self.target.secondary_clicked() || keyed {
+            at = if keyed { Some(self.target.rect.left_bottom()) } else { ctx.input(|i| i.pointer.interact_pos()) };
             ctx.data_mut(|d| d.remove::<State>(self.target.id.with("ds_context").with("ds_menu")));
         }
         let pos = at.or(self.held)?;
@@ -658,7 +705,7 @@ impl ContextMenu {
             menu = menu.width(w);
         }
         let shown = menu.show(&ctx, add);
-        let still = !shown.close || self.target.secondary_clicked();
+        let still = !shown.close || self.target.secondary_clicked() || keyed;
         ctx.data_mut(|d| d.insert_temp(key, still.then_some(pos)));
         Some(shown.inner)
     }

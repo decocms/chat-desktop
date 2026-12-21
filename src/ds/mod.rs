@@ -4,6 +4,10 @@
 
 pub mod badge;
 pub mod button;
+pub mod checkbox;
+pub mod chip;
+pub mod collapsible;
+pub mod empty_state;
 pub mod dialog;
 pub mod elevation;
 pub mod float;
@@ -12,6 +16,10 @@ pub mod input;
 pub mod menu;
 pub mod motion;
 pub mod popover;
+pub mod select;
+pub mod separator;
+pub mod spinner;
+pub mod switch;
 pub mod tokens;
 pub mod tooltip;
 

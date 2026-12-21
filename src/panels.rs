@@ -94,6 +94,8 @@ pub struct Nav {
     pub org_err: Option<String>,
     pub agents: Option<(String, Value)>,
     pub agents_for: Option<String>,
+    /// When `agents` is read again: the debounced `agents` notice, the read in flight, the failed reads' backoff.
+    pub(crate) agents_reads: crate::people::AgentsReads,
     /// Apps: the room's `/api/books/<id>/connections` ({connections}) and the room its reads were asked for.
     pub connections: Option<(String, Value)>,
     pub apps_for: Option<String>,
@@ -158,6 +160,7 @@ impl Nav {
             org_err: None,
             agents: None,
             agents_for: None,
+            agents_reads: Default::default(),
             connections: None,
             apps_for: None,
             app_shares: HashMap::new(),
@@ -334,7 +337,9 @@ impl App {
                 Job::Write("file_pin") => self.file_pin_answered(r),
                 Job::Write("guide") => self.guide_opened(r),
                 Job::Write("smart_inbox") => self.smart_answered(r),
+                Job::Write("inbox_thread_done") => self.inbox_done_answered(r),
                 Job::Write("invite_answer") => self.invite_answered(r),
+                Job::Write(kind) if crate::access::answers(kind) => self.access_answered(kind, r),
                 Job::Write(kind @ ("org_rooms" | "org_join" | "org_seen")) => self.company_answered(kind, r),
                 Job::Write(kind @ ("onb_rooms" | "onb_join" | "onb_create" | "onb_inbox" | "onb_agents" | "onb_add" | "onb_land")) => self.onboarding_answered(kind, r),
                 Job::Write(kind @ ("rail" | "rail_folder" | "rail_read")) => self.rail_wrote(kind, r),
@@ -367,16 +372,39 @@ impl App {
                     }
                 }
                 Job::Read(kind) => {
+                    if kind == "agents" {
+                        self.nav.agents_reads.flight = false;
+                    }
                     let Ok(v) = r else {
                         eprintln!("error: read {kind}: {}", r.err().map(|e| format!("{e:#}")).unwrap_or_default());
-                        match kind {
-                            "org" => self.nav.org_for = None,
-                            "connections" => self.nav.apps_for = None,
-                            _ => self.nav.agents_for = None,
+                        let wait = match kind {
+                            "org" => {
+                                self.nav.org_for = None;
+                                Some(std::time::Duration::from_secs(10))
+                            }
+                            "connections" => {
+                                self.nav.apps_for = None;
+                                Some(std::time::Duration::from_secs(10))
+                            }
+                            // the agents' read: again after 10, 20, 40 s, then only on a notice or the room's next opening
+                            // (the web reads none again by itself: agents/room.ts refresh's error)
+                            _ => {
+                                let room = self.nav.agents_for.clone().unwrap_or_default();
+                                let wait = self.nav.agents_reads.failed(&room);
+                                if wait.is_some() {
+                                    self.nav.agents_for = None;
+                                }
+                                wait
+                            }
+                        };
+                        if let Some(wait) = wait {
+                            self.nav.read_after = Some(std::time::Instant::now() + wait);
                         }
-                        self.nav.read_after = Some(std::time::Instant::now() + std::time::Duration::from_secs(10));
                         continue;
                     };
+                    if kind == "agents" {
+                        self.nav.agents_reads.fails = None;
+                    }
                     let got = Some((v["room"].as_str().unwrap_or("").to_string(), v["v"].clone()));
                     match kind {
                         "org" => self.nav.org = got,
@@ -396,7 +424,7 @@ impl App {
                         Err(e) => self.nav.org_err = Some(e),
                     }
                 }
-                Job::Write(kind @ ("delivery" | "persona" | "claude" | "agent_remove")) => {
+                Job::Write(kind @ ("delivery" | "persona" | "claude" | "agent_remove" | "agent_rename")) => {
                     self.nav.busy = false;
                     self.nav.wrote = Some((kind, r.as_ref().err().cloned()));
                     // A failed remove says why (the row comes back with the re-read).
@@ -415,6 +443,16 @@ impl App {
                     self.nav.busy = false;
                     self.nav.wrote = Some((kind, r.as_ref().err().cloned()));
                     match r {
+                        // a pin write that didn't go, as the web's Fixados say it (unconfirmed.rs `pin_text`)
+                        // (in "Fixar um link" while it is open, with its draft kept; else the room's notice)
+                        Err(e) if kind == "pin" || kind == "unpin" => {
+                            let text = crate::unconfirmed::pin_text(&e);
+                            if matches!(self.nav.dialog, Some(Dialog::Pin { .. })) {
+                                self.nav.notice = Some(text);
+                            } else {
+                                self.say(text);
+                            }
+                        }
                         // the web's groupFailed (a 400 says fewer than two people, a network error the same)
                         Err(e) if kind == "group" => {
                             eprintln!("POST /api/groups: {e}");
@@ -491,6 +529,8 @@ impl App {
         self.palette(ctx, p);
         self.forward_picker(ctx, p);
         self.dialogs(ctx, p);
+        self.broadcast_compose_ui(ctx, p);
+        crate::native_app::full_table(ctx, p);
         self.invite_dialog(ctx, p);
         self.relogin_dialog(ctx, p);
         self.core_failed_dialog(ctx, p);
@@ -1427,7 +1467,8 @@ impl App {
         if i < 8 && !leaving && lit_by_briefing {
             self.hits.insert("home_lit".into(), row);
         }
-        if let Some((r, words)) = card_lines(ui, painter, c, req.map(|r| r.verb), row, fresh, checking, who, now, p) {
+        let bold = c.item.as_ref().map(|t| self.thread_bold(t));
+        if let Some((r, words)) = card_lines(ui, painter, c, req.map(|r| r.verb), row, fresh, bold, checking, who, now, p) {
             if i < 8 && !leaving {
                 self.hits.insert(format!("home_badge_{i}"), r);
             }
@@ -1842,12 +1883,12 @@ impl App {
         };
         pane_header(ui, "Apps", Some(apps.len() + conns.len()), p);
         if apps.is_empty() && conns.is_empty() {
-            return crate::board::empty(
-                ui,
-                tr("Nenhum app ainda"),
-                tr("Ferramentas pequenas que vivem nesta sala: uma enquete, um painel, um tracker. Seu Claude pode fazer uma, ou você conecta um app que já usa."),
-                p,
-            );
+            // PaneEmpty with the Apps tab's icon and its ask (web AppsPanel.svelte); no "Conectar app" here yet
+            let ask = tr("Faz um app de enquete pra esta sala, pra gente votar.");
+            if crate::pane::empty(ui, Icon::Poll, tr("Nenhum app ainda"), tr("Ferramentas pequenas que vivem nesta sala: uma enquete, um painel, um tracker. Seu Claude pode fazer uma, ou você conecta um app que já usa."), None, Some(ask)).ask {
+                self.ask_claude(ui.ctx(), ask);
+            }
+            return;
         }
         let name = |e: &str| room.live.as_ref().map_or_else(|| e.split('@').next().unwrap_or(e).to_string(), |l| l.name(e));
         let (mut open, mut copy) = (None, None);
@@ -1904,7 +1945,7 @@ impl App {
         }
         for c in &conns {
             ui.add_space(12.0);
-            ui.separator();
+            crate::ds::separator::separator(ui);
             let scope = if c["scope"] == "me" { tr("minha") } else { tr("da sala") };
             ui.label(RichText::new(format!("{} · {scope}", c["title"].as_str().unwrap_or(""))).size(12.0).color(p.muted_fg));
             ui.label(RichText::new(format!("{} · {}", c["host"].as_str().unwrap_or(""), name(c["owner"].as_str().unwrap_or("")))).size(12.0).color(p.muted_fg));
@@ -2057,7 +2098,7 @@ impl App {
         }
     }
 
-    /// An image inline (min 220, max 320 wide, max 260 high, cover from the top, rounded-control, 1 px border; a click
+    /// An image inline (`image_box`, cover from the top, rounded-control, 1 px border; a click
     /// opens it full screen). False until it decoded (the card stands in, as it does for an image it can't).
     fn image_preview(&mut self, ui: &mut egui::Ui, f: &Value, p: &Palette) -> bool {
         let id = f["id"].as_str().unwrap_or("").to_string();
@@ -2067,10 +2108,9 @@ impl App {
         self.want_file(f);
         let Some(FileData::Image(t)) = self.nav.files.get(&id) else { return false };
         let s = t.size_vec2();
-        let w = s.x.clamp(220.0, 320.0).min(ui.available_width());
-        let full = s.y * w / s.x;
-        let h = full.min(260.0);
-        let (r, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
+        let (box_, full) = image_box(s, ui.available_width());
+        let h = box_.y;
+        let (r, resp) = ui.allocate_exact_size(box_, Sense::click());
         let uv = egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, h / full));
         egui::Image::from_texture((t.id(), s)).uv(uv).corner_radius(radius::CONTROL).paint_at(ui, r);
         ui.painter().rect_stroke(r, radius::CONTROL, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
@@ -2378,6 +2418,7 @@ impl App {
             Dialog::NewDm { .. } => (tr("Nova mensagem"), ""),
             Dialog::Pin { .. } => (tr("Fixar um link"), ""),
         };
+        let mut new_broadcast = false;
         let modal = DsDialog::new("nav_dialog").title(title).description(about).show(ctx, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             match &mut d {
@@ -2418,6 +2459,22 @@ impl App {
                 Dialog::NewDm { query, to, text, picked } => {
                     match to.clone() {
                         None => {
+                            // web NewMessage's "Novo comunicado" row on top (bell-01): one message to many people,
+                            // each in their DM with you (broadcast_compose.rs)
+                            let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
+                            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                            if resp.hovered() {
+                                ui.painter().rect_filled(row, radius::MD, p.accent);
+                            }
+                            icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(row.left() + 18.0, row.center().y), Vec2::splat(20.0)), Icon::Bell, 20.0, p.foreground);
+                            let label = crate::broadcast_compose::say(crate::i18n::english(), "Novo comunicado");
+                            let g = ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(14.0), p.foreground);
+                            ui.painter().galley(pos2(row.left() + 40.0, row.center().y - g.size().y / 2.0), g, p.foreground);
+                            self.hits.insert("new_broadcast".into(), row);
+                            if resp.clicked() && !self.nav.busy {
+                                new_broadcast = true;
+                            }
+                            ui.add_space(8.0);
                             let mut unpick = None;
                             if !picked.is_empty() {
                                 ui.horizontal_wrapped(|ui| {
@@ -2592,7 +2649,7 @@ impl App {
                     if pin && !url.trim().is_empty() && !self.nav.busy {
                         if let Some(room) = self.room_id.clone() {
                             let (u, t) = (url.trim().to_string(), title.trim().to_string());
-                            self.person_write("pin", u.clone(), move |pe| pe.command(&room, json!({"t": "pin.add", "kind": "link", "ref": u, "title": t})).map(|_| Value::Null));
+                            self.person_write("pin", u.clone(), move |pe| pe.command(&room, json!({"t": "pin.add", "kind": "link", "ref": u, "title": t})).map(|_| Value::Null).map_err(crate::unconfirmed::pin_error));
                         }
                     }
                 }
@@ -2603,6 +2660,10 @@ impl App {
             }
         });
         self.hits.insert("dialog".into(), modal.rect);
+        if new_broadcast {
+            close = true;
+            self.open_broadcast(None);
+        }
         if modal.close {
             close = true;
         }
@@ -2727,7 +2788,7 @@ impl App {
 /// second number by the time (the web draws two: data-inbox-count by the time, StateBadge on the second line). The
 /// badge's rect and its tooltip's words, when it has one. Every For you row is drawn here (inbox_card).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn card_lines(ui: &egui::Ui, painter: &egui::Painter, c: &inbox::Card, verb: Option<&'static str>, row: egui::Rect, fresh: bool, checking: bool, who: &inbox::Who, now: f64, p: &Palette) -> Option<(egui::Rect, String)> {
+pub(crate) fn card_lines(ui: &egui::Ui, painter: &egui::Painter, c: &inbox::Card, verb: Option<&'static str>, row: egui::Rect, fresh: bool, bold: Option<bool>, checking: bool, who: &inbox::Who, now: f64, p: &Palette) -> Option<(egui::Rect, String)> {
     let (l1, l2) = (row.top() + 20.0, row.top() + 42.0);
     let x = row.left() + 52.0;
     let right = row.right() - 12.0;
@@ -2768,8 +2829,9 @@ pub(crate) fn card_lines(ui: &egui::Ui, painter: &egui::Painter, c: &inbox::Card
         painter.galley(pos2(right - tw - pg.size().x, l1 - pg.size().y / 2.0), pg.clone(), p.muted_fg);
         tw += pg.size().x + 6.0;
     }
-    // unread for you: bold (web InboxRow `strong`)
-    let strong = fresh || (c.item.is_some() && c.needs_you() > 0);
+    // a thread: new since you read it (App::thread_bold, the one rule of every list, decocms/chat#1535); else new since
+    // your last visit
+    let strong = bold.unwrap_or(fresh);
     let tfont = if strong { semibold(14.0) } else { FontId::proportional(14.0) };
     let ng = line(title, tfont, p.foreground, right - x - tw - 6.0);
     painter.galley(pos2(x, l1 - ng.size().y / 2.0), ng, p.foreground);
@@ -2946,6 +3008,16 @@ struct FilterMenu {
     picked: Option<inbox::Filter>,
 }
 
+/// An image's box under a message, and how tall the whole picture is at that width (the box cuts it at the bottom).
+/// Attachments.svelte (`min-w-[220px] max-w-[320px]`, `max-h-[260px] min-w-full object-cover object-top`): scaled
+/// down to fit 320 × 260, never up, then at least 220 wide. So a tall picture is 220 × 260, not 320 × 260.
+fn image_box(size: egui::Vec2, avail: f32) -> (egui::Vec2, f32) {
+    let fit = (320.0 / size.x).min(260.0 / size.y).min(1.0);
+    let w = (size.x * fit).max(220.0).min(avail);
+    let full = size.y * w / size.x;
+    (vec2(w, full.min(260.0)), full)
+}
+
 /// The Inbox's filter: one button with the current option and a chevron, its left middle at `at`; it opens the DS
 /// dropdown with each option, the current one checked.
 fn filter_menu(ui: &mut egui::Ui, at: egui::Pos2, current: inbox::Filter) -> FilterMenu {
@@ -3011,7 +3083,7 @@ fn empty_list(ui: &mut egui::Ui, filter: inbox::Filter, p: &Palette) {
 }
 
 /// Loading (web data-inbox-loading): four rows of bars.
-fn loading_rows(ui: &mut egui::Ui, width: f32, p: &Palette) {
+pub(crate) fn loading_rows(ui: &mut egui::Ui, width: f32, p: &Palette) {
     for i in 0..4 {
         let (r, _) = ui.allocate_exact_size(vec2(width, 62.0), Sense::hover());
         let bar = |x: f32, y: f32, w: f32| egui::Rect::from_min_size(pos2(r.left() + x, r.top() + y), vec2(w, 14.0));

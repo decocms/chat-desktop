@@ -1,19 +1,24 @@
-//! "Deletar thread" and "Renomear thread", as the web's (room-sidebar/threadActions.ts, room-sidebar/session.ts
+//! "Matar thread" and "Renomear thread", as the web's (room-sidebar/threadActions.ts, room-sidebar/session.ts
 //! RoomMutations, shared/threadKill.ts): who may do them, the command each sends, what is drawn at once and what a
 //! refusal puts back. Pure state, no egui: thread_menu.rs (the menu's item, the notice's Desfazer) and main.rs
 //! (`top_bar`: the title that becomes a field) draw it and send the commands it hands back.
 //!
 //! Deletar: no confirmation. The thread leaves the list at once (drawn as gone until the room's copy drops it), the
-//! room gets `epic.kill {id, via}`, and the room's notice says "Thread deletada" with "Desfazer" for `UNDO`; Desfazer
+//! room gets `epic.kill {id, via}`, and the room's notice says "Thread morta" with "Desfazer" for `UNDO`; Desfazer
 //! sends `epic.restore {id}` (the thread comes back with the room's copy, it is not opened again). A refused kill puts
 //! the row back where it was and says why. Renomear: the new title, trimmed, is drawn at once in the bar and the list,
 //! the room gets `epic.rename {id, title}`; a refusal puts the old title back and says why.
+//!
+//! Estado (web session.ts `edit` with `epic.status`, `patchOf`/`shows`): the new status is drawn at once in the list
+//! and the pill, the room gets `epic.status {id, status}`; a refusal puts the old one back and the sidebar's
+//! MutationStatus line says why; an answered (or lost) one stays drawn until the room's copy shows it, at most CONFIRM.
+//! The web's thread order (`epic.order`) and suggestions (`suggestion`) have no UI here.
 
 use crate::api::{Epic, Room, split_from};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
-/// How long "Thread deletada · Desfazer" stays (web THREAD_KILL_UNDO_MS).
+/// How long "Thread morta · Desfazer" stays (web THREAD_KILL_UNDO_MS).
 pub const UNDO: Duration = Duration::from_millis(5000);
 /// The title field's limit (web `maxlength={200}`; the server cuts at 200 after its trim, Book.renameEpic).
 pub const TITLE_MAX: usize = 200;
@@ -24,9 +29,11 @@ const CONFIRM: Duration = Duration::from_secs(10);
 const CALL_THREAD: &str = "call";
 
 /// The commands these send: their answers come back as `Ev::Epic` (live.rs `Out::Epic`), not as a banner.
-pub const METHODS: [&str; 4] = ["epic.kill", "epic.restore", "epic.rename", DISMISS];
-/// "Dispensar notificações" (web threadActions.ts dismissThreadNotification).
-const DISMISS: &str = "thread.dismiss";
+pub const METHODS: [&str; 5] = ["epic.kill", "epic.restore", "epic.rename", STATUS, DISMISS];
+/// A thread's state (web session.ts `edit` with `epic.status`).
+pub const STATUS: &str = "epic.status";
+/// "Não tenho interesse": the thread's notifications dismissed (web threadActions.ts dismissThreadNotification).
+pub const DISMISS: &str = "thread.dismiss";
 
 /// Why one of METHODS didn't go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,7 +46,7 @@ pub enum Failure {
     Lost,
 }
 
-/// Where "Deletar thread" was chosen: the `via` of `epic.kill` (shared/commands.ts; the card's "card" has no menu
+/// Where "Matar thread" was chosen: the `via` of `epic.kill` (shared/commands.ts; the card's "card" has no menu
 /// here).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Via {
@@ -119,12 +126,12 @@ pub fn can_dismiss(room: &Room, thread: &str, me: &str) -> bool {
         && !room.dismissed(thread)
 }
 
-/// The newest message of `thread` this app has (0: none): what "Dispensar notificações" says you saw.
+/// The newest message of `thread` this app has (0: none): what "Não tenho interesse" says you saw.
 pub fn last_seen(room: &Room, thread: &str) -> i64 {
     room.messages.iter().filter(|m| m.epic_id.as_deref() == Some(thread)).map(|m| m.id).max().unwrap_or(0)
 }
 
-/// "Dispensar notificações": nothing is drawn at once (the room's `threadFollow` takes the thread out of "Pra você").
+/// "Não tenho interesse" (the room sidebar's menu): nothing is drawn at once (the room's `threadFollow` takes the thread out of "Pra você").
 pub fn dismiss(id: &str, seen: i64) -> Command {
     Command { method: DISMISS, params: json!({"id": id, "client_id": crate::actions::client_id(), "seen_id": seen}) }
 }
@@ -161,6 +168,25 @@ struct Rename {
     settled: Option<Instant>,
 }
 
+/// A status drawn over the room's copy (web session.ts Draw `edit` with `patchOf(epic.status)`): until the room
+/// answers, then until the copy shows it or CONFIRM after the answer. Several may be in flight for one thread, oldest
+/// first, as the web's overlay.
+struct Status {
+    room: String,
+    id: String,
+    status: String,
+    /// The status before it: a refusal puts it back.
+    was: String,
+    /// What the notice says when the room refuses it (web toggleThreadDone; the status pill says nothing more).
+    refused: Option<&'static str>,
+    settled: Option<Instant>,
+}
+
+/// web session.ts `shows`: the room's copy shows the status.
+fn shows(epic: &Epic, status: &str) -> bool {
+    epic.status == status
+}
+
 /// The open thread's title being edited in the top bar (web RoomBarTitle `editing`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Editing {
@@ -176,11 +202,15 @@ pub struct Editing {
 pub struct ThreadActs {
     kills: Vec<Kill>,
     renames: Vec<Rename>,
+    statuses: Vec<Status>,
     /// The notice's Desfazer: the killed thread (room, id) and when.
     undo: Option<(String, String, Instant)>,
     pub editing: Option<Editing>,
     /// The thread menu open now: its room and thread, the last pass it was drawn and the newest message when it opened.
     menu: Option<(String, String, u64, i64)>,
+    /// The last kill or rename the room refused: its room and the refusal's words (web session.ts RoomMutations
+    /// `state` phase "error"); the next kill or rename clears it, as the web's `send`.
+    refused: Option<(String, String)>,
 }
 
 impl ThreadActs {
@@ -195,10 +225,11 @@ impl ThreadActs {
         seen
     }
 
-    /// "Deletar thread": the thread leaves `room` at once, Desfazer opens for UNDO, and the command to send. None when
+    /// "Matar thread": the thread leaves `room` at once, Desfazer opens for UNDO, and the command to send. None when
     /// the room has no such thread.
     pub fn kill(&mut self, room: &mut Room, id: &str, via: Via, now: Instant) -> Option<Command> {
         let at = room.epics.iter().position(|e| e.id == id)?;
+        self.refused = None;
         let epic = room.epics.remove(at);
         self.kills.retain(|k| !(k.room == room.room_id && k.epic.id == id));
         self.kills.push(Kill { room: room.room_id.clone(), epic, at, settled: None });
@@ -231,10 +262,23 @@ impl ThreadActs {
     pub fn rename(&mut self, room: &mut Room, id: &str, draft: &str) -> Option<Command> {
         let epic = room.epics.iter_mut().find(|e| e.id == id)?;
         let title = renamed_title(draft, &epic.title)?;
+        self.refused = None;
         let was = std::mem::replace(&mut epic.title, drawn_title(&title));
         self.renames.retain(|r| !(r.room == room.room_id && r.id == id));
         self.renames.push(Rename { room: room.room_id.clone(), id: id.to_string(), title: drawn_title(&title), was, settled: None });
         Some(Command { method: "epic.rename", params: json!({"id": id, "title": title}) })
+    }
+
+    /// A thread's new state (web session.ts `edit({t: "epic.status"})`): drawn at once in `room`, and its command.
+    /// `refused`: the notice when the room refuses it. None when the room has no such thread.
+    pub fn set_status(&mut self, room: &mut Room, id: &str, status: &str, refused: Option<&'static str>) -> Option<Command> {
+        let epic = room.epics.iter_mut().find(|e| e.id == id)?;
+        self.refused = None;
+        let drawn = std::mem::replace(&mut epic.status, status.to_string());
+        // the copy's status under all the changes in flight
+        let was = self.statuses.iter().find(|s| s.room == room.room_id && s.id == id).map_or(drawn, |s| s.was.clone());
+        self.statuses.push(Status { room: room.room_id.clone(), id: id.to_string(), status: status.to_string(), was, refused, settled: None });
+        Some(Command { method: STATUS, params: json!({"id": id, "status": status}) })
     }
 
     /// A click on the title: the field opens with it, all selected.
@@ -261,9 +305,15 @@ impl ThreadActs {
 
     /// The room's answer to one of METHODS for thread `id` (`failed`: why not, None when it went). What the notice
     /// says, if anything; a refusal puts `open` (the open room, when it is that one) back as it was.
-    pub fn answered(&mut self, room: &str, method: &str, id: &str, failed: Option<Failure>, open: Option<&mut Room>, now: Instant) -> Option<&'static str> {
+    /// `error`: the refusal's words (error_text), for the sidebar's line (`status`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn answered(&mut self, room: &str, method: &str, id: &str, failed: Option<Failure>, error: &str, open: Option<&mut Room>, now: Instant) -> Option<&'static str> {
         let open = open.filter(|r| r.room_id == room);
         let refused = failed.is_some_and(|f| f != Failure::Lost);
+        let status = (method == STATUS).then(|| self.statuses.iter().position(|s| s.room == room && s.id == id && s.settled.is_none())).flatten();
+        if refused && (matches!(method, "epic.kill" | "epic.rename") || status.is_some()) {
+            self.refused = Some((room.to_string(), error.to_string()));
+        }
         match method {
             // nothing was drawn at once: a lost answer says it too, as the web's
             DISMISS => Some(match failed {
@@ -288,7 +338,22 @@ impl ThreadActs {
                     let at = k.at.min(r.epics.len());
                     r.epics.insert(at, k.epic);
                 }
-                Some("Não deu pra deletar a thread. Tente de novo.")
+                Some("Não deu pra matar a thread. Tente de novo.")
+            }
+            STATUS => {
+                let k = status?;
+                if !refused {
+                    self.statuses[k].settled = Some(now);
+                    return None;
+                }
+                let k = self.statuses.remove(k);
+                if let Some(e) = open.and_then(|r| r.epics.iter_mut().find(|e| e.id == id))
+                    && e.status == k.status
+                {
+                    // the room's copy with the changes still in flight over it (web session.ts `drawn`)
+                    e.status = self.statuses.iter().rfind(|s| s.room == room && s.id == id).map_or(k.was, |s| s.status.clone());
+                }
+                k.refused
             }
             "epic.restore" => Some(if refused { "Não deu pra desfazer. Tente de novo." } else { "Thread de volta" }),
             "epic.rename" => {
@@ -311,6 +376,17 @@ impl ThreadActs {
         }
     }
 
+    /// The sidebar's line under the threads (web room-sidebar/MutationStatus.svelte): a kill, rename or status of `room` the room
+    /// refused says "Não deu pra enviar agora. Tente de novo." and the refusal's words. Another room open: it is
+    /// forgotten (the web's RoomMutations belong to their room).
+    pub fn status(&mut self, room: Option<&str>) -> Option<String> {
+        if self.refused.as_ref().is_some_and(|(r, _)| Some(r.as_str()) != room) {
+            self.refused = None;
+        }
+        let (_, error) = self.refused.as_ref()?;
+        Some(status_text(crate::i18n::tr("Não deu pra enviar agora. Tente de novo."), error))
+    }
+
     /// A room's copy as it comes (live or read): the threads killed here stay gone and the titles renamed here stay
     /// new until the copy shows them (then they are forgotten), or CONFIRM after their answer.
     pub fn apply(&mut self, room: &mut Room, now: Instant) {
@@ -318,7 +394,16 @@ impl ThreadActs {
         let late = |s: Option<Instant>| s.is_some_and(|s| now.saturating_duration_since(s) >= CONFIRM);
         self.kills.retain(|k| k.room != id || (room.epics.iter().any(|e| e.id == k.epic.id) && !late(k.settled)));
         self.renames.retain(|r| r.room != id || (room.epics.iter().any(|e| e.id == r.id && e.title != r.title) && !late(r.settled)));
+        // web optimistic/index.ts `done`: answered, and the copy shows it or CONFIRM passed
+        self.statuses.retain(|s| {
+            s.room != id || !(s.settled.is_some() && (late(s.settled) || room.epics.iter().find(|e| e.id == s.id).is_none_or(|e| shows(e, &s.status))))
+        });
         room.epics.retain(|e| !self.kills.iter().any(|k| k.room == id && k.epic.id == e.id));
+        for s in self.statuses.iter().filter(|s| s.room == id) {
+            if let Some(e) = room.epics.iter_mut().find(|e| e.id == s.id) {
+                e.status = s.status.clone();
+            }
+        }
         for r in self.renames.iter().filter(|r| r.room == id) {
             if let Some(e) = room.epics.iter_mut().find(|e| e.id == r.id) {
                 e.title = r.title.clone();
@@ -327,17 +412,135 @@ impl ThreadActs {
     }
 }
 
+/// MutationStatus's words: the sentence, then the room's refusal (`{t(...)} {$status.error}`).
+fn status_text(sentence: &str, error: &str) -> String {
+    match error.trim() {
+        "" => sentence.to_string(),
+        e => format!("{sentence} {e}"),
+    }
+}
+
+/// A refusal's words, as the web's RoomMutations `send` keeps them: the room's own error (`answer.error`), else the
+/// error's message.
+pub fn error_text(e: &anyhow::Error) -> String {
+    match crate::person::rpc_error(e) {
+        Some(r) => r.message.clone(),
+        None => e.to_string(),
+    }
+}
+
 /// An answer's error as the web's optimistic/index.ts `classify`: the room's refusal (or a command that never left: the
 /// session over) is `refused`; a timeout, a dropped connection or a server error is `lost`, which may have landed and
 /// keeps what is drawn.
 pub fn failure(e: &anyhow::Error) -> Failure {
-    const LOST: [&str; 6] = ["timeout", "disconnected", "server error", "unconfirmed", "network", "failed"];
-    if crate::person::is_expired(e) {
-        return Failure::Refused;
+    if crate::person::rpc_error(e).is_some_and(|r| r.message == "thread changed") && !crate::person::is_expired(e) {
+        return Failure::Changed;
     }
-    match crate::person::rpc_error(e).map(|r| r.message.as_str()) {
-        Some("thread changed") => Failure::Changed,
-        Some(m) if !LOST.contains(&m) => Failure::Refused,
-        _ => Failure::Lost,
+    match crate::unconfirmed::of(e) {
+        crate::unconfirmed::Outcome::Lost => Failure::Lost,
+        _ => Failure::Refused,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn room() -> Room {
+        let epic: Epic = serde_json::from_value(json!({"id": "e1", "title": "Velho"})).unwrap();
+        Room { room_id: "r1".into(), epics: vec![epic], ..Default::default() }
+    }
+
+    #[test]
+    fn a_refused_rename_says_mutation_status_until_the_next_send() {
+        let (mut acts, mut r, now) = (ThreadActs::default(), room(), Instant::now());
+        acts.rename(&mut r, "e1", "Novo").unwrap();
+        assert_eq!(acts.status(Some("r1")), None);
+        let said = acts.answered("r1", "epic.rename", "e1", Some(Failure::Refused), "not allowed", Some(&mut r), now);
+        assert_eq!(said, Some("Não deu pra renomear a thread. Tente de novo."));
+        assert_eq!(r.epics[0].title, "Velho", "the old title is back");
+        let line = crate::i18n::tr("Não deu pra enviar agora. Tente de novo.");
+        assert_eq!(acts.status(Some("r1")), Some(format!("{line} not allowed")));
+        // the next kill or rename clears it (web session.ts `send` sets idle)
+        acts.kill(&mut r, "e1", Via::Menu, now).unwrap();
+        assert_eq!(acts.status(Some("r1")), None);
+    }
+
+    #[test]
+    fn a_lost_answer_or_another_room_says_nothing() {
+        let (mut acts, mut r, now) = (ThreadActs::default(), room(), Instant::now());
+        acts.kill(&mut r, "e1", Via::Header, now).unwrap();
+        acts.answered("r1", "epic.kill", "e1", Some(Failure::Lost), "timeout", Some(&mut r), now);
+        assert_eq!(acts.status(Some("r1")), None, "lost may have landed: no error line");
+        acts.answered("r1", "epic.kill", "e1", Some(Failure::Refused), "", Some(&mut r), now);
+        assert_eq!(acts.status(Some("r1")).as_deref(), Some(crate::i18n::tr("Não deu pra enviar agora. Tente de novo.")));
+        assert_eq!(acts.status(Some("r2")), None, "another room open: forgotten");
+        assert_eq!(acts.status(Some("r1")), None);
+    }
+
+    fn copy(status: &str) -> Room {
+        let epic: Epic = serde_json::from_value(json!({"id": "e1", "title": "Velho", "status": status})).unwrap();
+        Room { room_id: "r1".into(), epics: vec![epic], ..Default::default() }
+    }
+
+    #[test]
+    fn a_status_is_drawn_at_once_and_a_refusal_puts_it_back_with_the_line() {
+        let (mut acts, mut r, now) = (ThreadActs::default(), copy("todo"), Instant::now());
+        let c = acts.set_status(&mut r, "e1", "done", Some("Não deu pra marcar como feita. Tente de novo.")).unwrap();
+        assert_eq!(c.value(), json!({"t": "epic.status", "id": "e1", "status": "done"}));
+        assert_eq!(r.epics[0].status, "done", "drawn at once");
+        // a copy from before the answer does not undo it (web overlay: unanswered stays)
+        let mut old = copy("todo");
+        acts.apply(&mut old, now);
+        assert_eq!(old.epics[0].status, "done");
+        let said = acts.answered("r1", STATUS, "e1", Some(Failure::Refused), "not a member", Some(&mut old), now);
+        assert_eq!(said, Some("Não deu pra marcar como feita. Tente de novo."));
+        assert_eq!(old.epics[0].status, "todo", "rolled back");
+        let line = crate::i18n::tr("Não deu pra enviar agora. Tente de novo.");
+        assert_eq!(acts.status(Some("r1")), Some(format!("{line} not a member")));
+        // the pill's change says nothing more than the line; the next change clears it
+        acts.set_status(&mut old, "e1", "review", None).unwrap();
+        assert_eq!(acts.status(Some("r1")), None);
+        assert_eq!(acts.answered("r1", STATUS, "e1", Some(Failure::Refused), "", Some(&mut old), now), None);
+        assert_eq!(old.epics[0].status, "todo");
+    }
+
+    #[test]
+    fn a_lost_or_answered_status_stays_until_the_copy_shows_it_or_confirm() {
+        let (mut acts, mut r, now) = (ThreadActs::default(), copy("todo"), Instant::now());
+        acts.set_status(&mut r, "e1", "doing", None).unwrap();
+        assert_eq!(acts.answered("r1", STATUS, "e1", Some(Failure::Lost), "timeout", Some(&mut r), now), None);
+        assert_eq!(acts.status(Some("r1")), None, "lost may have landed: no line");
+        let mut c = copy("todo");
+        acts.apply(&mut c, now + Duration::from_secs(9));
+        assert_eq!(c.epics[0].status, "doing", "still drawn within CONFIRM");
+        let mut c = copy("todo");
+        acts.apply(&mut c, now + CONFIRM);
+        assert_eq!(c.epics[0].status, "todo", "the room's copy after CONFIRM");
+        // ok, then the copy shows it: forgotten, a later copy wins
+        acts.set_status(&mut c, "e1", "review", None).unwrap();
+        acts.answered("r1", STATUS, "e1", None, "", Some(&mut c), now);
+        acts.apply(&mut copy("review"), now);
+        let mut later = copy("done");
+        acts.apply(&mut later, now);
+        assert_eq!(later.epics[0].status, "done");
+    }
+
+    #[test]
+    fn a_refused_status_under_another_in_flight_keeps_the_newer() {
+        let (mut acts, mut r, now) = (ThreadActs::default(), copy("todo"), Instant::now());
+        acts.set_status(&mut r, "e1", "doing", None).unwrap();
+        acts.set_status(&mut r, "e1", "done", None).unwrap();
+        acts.answered("r1", STATUS, "e1", Some(Failure::Refused), "", Some(&mut r), now);
+        assert_eq!(r.epics[0].status, "done", "the newer change still drawn");
+        acts.answered("r1", STATUS, "e1", Some(Failure::Refused), "", Some(&mut r), now);
+        assert_eq!(r.epics[0].status, "todo", "both refused: the copy's own");
+    }
+
+    #[test]
+    fn a_status_answer_with_nothing_drawn_says_nothing() {
+        let (mut acts, mut r) = (ThreadActs::default(), copy("todo"));
+        assert_eq!(acts.answered("r1", STATUS, "e1", Some(Failure::Refused), "x", Some(&mut r), Instant::now()), None);
+        assert_eq!(acts.status(Some("r1")), None);
     }
 }

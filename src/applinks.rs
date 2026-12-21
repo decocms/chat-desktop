@@ -109,7 +109,7 @@ pub fn chip(r: &Resolution) -> Chip {
 }
 
 /// The app's own origin (the session's server), read once.
-fn own_origin() -> &'static str {
+pub(crate) fn own_origin() -> &'static str {
     static O: OnceLock<String> = OnceLock::new();
     O.get_or_init(crate::jobs::origin)
 }

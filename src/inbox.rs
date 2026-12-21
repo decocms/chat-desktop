@@ -87,14 +87,14 @@ pub struct InboxResult {
 }
 
 /// Who opened a thread when an agent did: its kind or model (its mark).
-#[derive(Deserialize, Clone, Debug, Default, PartialEq)]
+#[derive(Deserialize, serde::Serialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
 pub struct CreatorAgent {
     pub via: Option<String>,
 }
 
 /// A thread's newest public line (flattened, at most 280 chars). `kind` "agent": an agent wrote it.
-#[derive(Deserialize, Clone, Debug, Default, PartialEq)]
+#[derive(Deserialize, serde::Serialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
 pub struct ThreadLast {
     pub id: i64,
@@ -107,7 +107,7 @@ pub struct ThreadLast {
 }
 
 /// Tasks done / total.
-#[derive(Deserialize, Clone, Debug, Default, PartialEq)]
+#[derive(Deserialize, serde::Serialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
 pub struct ThreadTasks {
     pub done: u64,
@@ -116,7 +116,7 @@ pub struct ThreadTasks {
 
 /// One thread that is for you (shared/schemas.ts InboxThread). A `why` or a `status` this app does not know is kept
 /// and ignored (the server only adds values).
-#[derive(Deserialize, Clone, Debug, Default, PartialEq)]
+#[derive(Deserialize, serde::Serialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
 pub struct InboxThread {
     pub book_id: String,
@@ -131,6 +131,43 @@ pub struct InboxThread {
     pub done: bool,
     pub status: String,
     pub tasks: ThreadTasks,
+    /// The last reentry after a dismissal, once the room's revision reached the Inbox (web `follow_revision`): a
+    /// dismissal confirmed at a lower revision lets the row back (smart_inbox.rs `Dismissals::following`).
+    pub follow_revision: Option<i64>,
+    /// Your read point in the thread (decocms/chat#1535, src/forYou.ts): new since you read it when `last.id` is past
+    /// it (`thread_bold`). None: not known yet (a row from before it), drawn as read.
+    pub read_id: Option<i64>,
+}
+
+impl InboxThread {
+    /// Your read point as `thread_bold` reads it (web shared/state/facts.ts `readId`): a row without one and your own
+    /// last line (not your agent's) count as read.
+    pub fn read_point(&self, me: &str) -> i64 {
+        let last = self.last.as_ref();
+        let last_id = last.map_or(0, |l| l.id);
+        match self.read_id {
+            Some(read) if !last.is_some_and(|l| l.author == me && l.kind.is_none()) => read,
+            _ => last_id,
+        }
+    }
+}
+
+/// A thread row is bold when the thread has anything new since you read it, in every list (web shared/state/select.ts
+/// `threadBold`, Gimenes' decision B, decocms/chat#1535): its newest message is past your read point, for you or not,
+/// or it has a red number. A thread you dismissed is plain. The one rule of Conversas / the Inbox, the home's cards,
+/// a pinned room's panel and the room's threads list (`App::thread_bold`, `InboxLine::bold`). DMs keep their own rule.
+pub fn thread_bold(red: u64, last_id: i64, read_id: i64, dismissed: bool) -> bool {
+    !dismissed && (red > 0 || last_id > read_id)
+}
+
+/// A list of threads with your notifications on top (web shared/state/select.ts `notifiedFirst`, decocms/chat#1545):
+/// the rows with a red number (`red`: a mention, a reply to you, a task in review) first, then the others, each part
+/// in the order it came (newest first). Only the red number moves a row, not bold (thread 000df478); the row you open
+/// keeps its place while it is open (smart_inbox.rs `hold_open`).
+pub fn notified_first<T>(rows: Vec<T>, red: impl Fn(&T) -> u64) -> Vec<T> {
+    let (mut top, rest): (Vec<T>, Vec<T>) = rows.into_iter().partition(|row| red(row) > 0);
+    top.extend(rest);
+    top
 }
 
 /// `GET /api/inbox/threads`: a page of threads and the next one's cursor (null at the end).
@@ -140,6 +177,9 @@ pub struct ThreadsPage {
     #[serde(deserialize_with = "rows")]
     pub threads: Vec<InboxThread>,
     pub next: Option<String>,
+    /// With `room=`: the server has projected every thread you follow there (shared/schemas.ts
+    /// `InboxThreadsResult.scope_complete`; room_for_you.rs).
+    pub scope_complete: Option<bool>,
 }
 
 /// The threads a page asks for at first and on each refresh (web: min(50, max(10, shown))); the next pages as you
@@ -203,6 +243,10 @@ impl Who {
                 know(m.clone(), s(&b["peer_name"]));
             }
             let id = s(&b["id"]);
+            // the Inbox's row comes as a DM with chat (decocms/chat#1460), but its threads are threads, not a DM's
+            if crate::smart_inbox::is_id(&id) {
+                continue;
+            }
             if let Some(other) = members.iter().find(|m| **m != email).filter(|_| id != dm) {
                 dms.insert(id, other.clone());
             }
@@ -225,7 +269,7 @@ impl Who {
 
     /// A room's name in a list across rooms: a DM is named after the other person, yours is "Você" (web roomLabel).
     pub fn room_label(&self, book: &str, title: &str) -> String {
-        if crate::chat_channel::is_id(book) {
+        if crate::inbox_chat::is_owner_only(book) {
             return crate::chat_channel::NAME.into();
         }
         if !self.dm.is_empty() && book == self.dm {
@@ -404,30 +448,62 @@ pub fn preview(text: &str) -> String {
     lines.join(" · ").trim().to_string()
 }
 
-/// "agora", "5 min", "2h", "3d", then the date (the home's relative time, web HomeDesk `since`).
+/// A thread row's time, the same in every list of threads (web room-sidebar/inbox.ts `rowAgo`, decocms/chat#1524): the
+/// Inbox, Todas, a room's threads, a pinned room's panel. "agora", "5 min", "3 h", "2 d", rounded; no "ontem", no date
+/// (a room's or a DM's row keeps `short_ago`). Seconds or ms.
 pub fn since(ts: f64, now: f64) -> String {
-    let minutes = ((now - ts) / 60_000.0).floor() as i64;
-    if minutes < 1 {
-        return tr("agora").into();
+    let ms = if ts < 1e12 { ts * 1000.0 } else { ts };
+    let minutes = ((now - ms) / 60_000.0).round() as i64;
+    match minutes {
+        ..1 => tr("agora").into(),
+        1..60 => format!("{minutes} min"),
+        60..1440 => format!("{} h", (minutes as f64 / 60.0).round()),
+        _ => format!("{} d", (minutes as f64 / 1440.0).round()),
     }
-    if minutes < 60 {
-        return format!("{minutes} min");
+}
+
+#[cfg(test)]
+mod thread_bold_tests {
+    use super::{InboxThread, ThreadLast, thread_bold};
+
+    /// web shared/state/select.ts `threadBold` (decocms/chat#1535, scripts/state-facts.test.ts "thread bold").
+    #[test]
+    fn new_since_your_read_point_or_a_red_number_and_dismissed_is_plain() {
+        assert!(thread_bold(0, 9, 5, false));
+        assert!(!thread_bold(0, 9, 9, false));
+        assert!(thread_bold(1, 9, 9, false));
+        assert!(!thread_bold(1, 9, 5, true));
     }
-    if minutes < 60 * 24 {
-        return format!("{}h", minutes / 60);
+
+    #[test]
+    fn the_read_point_of_a_page_row() {
+        let row = |author: &str, kind: Option<&str>, read_id: Option<i64>| InboxThread {
+            last: Some(ThreadLast { id: 9, author: author.into(), kind: kind.map(Into::into), ..Default::default() }),
+            read_id,
+            ..Default::default()
+        };
+        assert_eq!(row("bruno@x.com", None, Some(5)).read_point("me@x.com"), 5);
+        // a row from before read_id, and your own last line, are read; your agent's line is news
+        assert_eq!(row("bruno@x.com", None, None).read_point("me@x.com"), 9);
+        assert_eq!(row("me@x.com", None, Some(2)).read_point("me@x.com"), 9);
+        assert_eq!(row("me@x.com", Some("agent"), Some(2)).read_point("me@x.com"), 2);
+        // decoded from the server's row
+        let t: InboxThread = serde_json::from_str(r#"{"book_id":"r","thread":"t1","last":{"id":9,"author":"b","text":""},"read_id":5}"#).unwrap();
+        assert!(thread_bold(0, 9, t.read_point("me@x.com"), false));
     }
-    if minutes < 60 * 24 * 7 {
-        return format!("{}d", minutes / 60 / 24);
-    }
-    use chrono::{Datelike, TimeZone};
-    let Some(d) = chrono::Local.timestamp_millis_opt(ts as i64).single() else { return String::new() };
-    let i = d.month0() as usize;
-    if crate::i18n::english() {
-        const EN: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-        format!("{} {}", EN[i], d.day())
-    } else {
-        const PT: [&str; 12] = ["jan.", "fev.", "mar.", "abr.", "mai.", "jun.", "jul.", "ago.", "set.", "out.", "nov.", "dez."];
-        format!("{} de {}", d.day(), PT[i])
+}
+
+#[cfg(test)]
+mod since_tests {
+    #[test]
+    fn every_thread_row_says_3_h() {
+        let now = 1_800_000_000_000.0;
+        let ago = |min: f64| super::since(now - min * 60_000.0, now);
+        assert_eq!(ago(5.0), "5 min");
+        assert_eq!(ago(160.0), "3 h"); // was "2h" (rounded down)
+        assert_eq!(ago(60.0 * 24.0 * 2.0), "2 d");
+        assert_eq!(ago(60.0 * 24.0 * 10.0), "10 d"); // was a date after 7 days
+        assert_eq!(super::since((now - 160.0 * 60_000.0) / 1000.0, now), "3 h"); // seconds
     }
 }
 
@@ -606,7 +682,8 @@ pub fn model(data: &InboxResult, room: Option<&str>, hidden: &HashSet<String>) -
         .map(|w| Message {
             // a thread's news (u<thread>) is part of its conversation, like an answer: the thread's one row (web
             // roomInboxModel `/^[ru]/`); only a/b are your Claude's questions, each a row of its own
-            kind: if w.r#ref.starts_with('m') {
+            // a broadcast (c) is a person's ask to you, never your Claude's (web roomInboxModel `/^[mc]/`)
+            kind: if w.r#ref.starts_with(['m', 'c']) {
                 Kind::Ask
             } else if w.r#ref.starts_with(['r', 'u']) {
                 Kind::Reply
@@ -621,7 +698,8 @@ pub fn model(data: &InboxResult, room: Option<&str>, hidden: &HashSet<String>) -
             message_id: message_id(&w.r#ref),
             author: w.author.clone(),
             author_name: w.author_name.clone(),
-            text: w.text.clone(),
+            // a broadcast's text is mode|due: its line says who sent it and when it is due (web waitText)
+            text: crate::broadcast::wait_label(w, crate::i18n::english()).unwrap_or_else(|| w.text.clone()),
             ts: w.ts as f64, // ms; the mentions' ts is a JSON number: one scale to sort them together
             wait: Some((*w).clone()),
             mention: None,
@@ -1030,13 +1108,14 @@ pub fn thread_rows(feed: Vec<Card>) -> Vec<Card> {
         .collect()
 }
 
-/// A wait ref the server's resolve takes (shared/schemas.ts ResolveWaitBody: `[mabrd]\d+|[tu][\w-]+`): an ask, your
-/// Claude's question, an answer, a task in review, a conversation unread for you. Never an open thread (e<epic>: only
-/// Concluir closes it).
+/// A wait ref the server's resolve takes (shared/schemas.ts ResolveWaitBody: `[mabrd]\d+|[tuc][\w-]+`): an ask, your
+/// Claude's question, an answer, a task in review, a conversation unread for you, a broadcast. Never an open thread
+/// (e<epic>: only Concluir closes it).
 fn clearable(r: &str) -> bool {
     match r.split_at_checked(1) {
         Some(("m" | "a" | "b" | "r", n)) => !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()),
-        Some(("t" | "u", n)) => !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'),
+        // c<task>: a broadcast; ✓ marks its thread done on the server (POST /api/waits/resolve, decocms/chat#1380)
+        Some(("t" | "u" | "c", n)) => !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'),
         _ => false,
     }
 }
@@ -1130,24 +1209,40 @@ pub fn is_done(item: &InboxThread) -> bool {
     item.done || matches!(item.status.as_str(), "done" | "dismissed")
 }
 
+/// The threads whose notifications you dismissed (a wait with `thread_dismissed`): no row, from a page or a wait,
+/// until you write there or are mentioned and the server drops the flag (web threadInboxRows `dismissed`).
+fn dismissed_threads(waits: &[Wait]) -> HashSet<String> {
+    waits.iter().filter(|w| w.thread_dismissed.is_some()).map(|w| format!("{}/{}", w.book_id, w.thread)).collect()
+}
+
+/// The threads you follow as every list of them shows them (web followedThreadRows, decocms/chat #1493): the open ones,
+/// not one whose notifications you dismissed, each once. The Inbox's list (`thread_rows_of`) and the sidebar's Todas
+/// (smart_inbox.rs `todas`) take their threads from here, so one cannot show a thread the other drops.
+pub fn followed_threads<'a>(threads: &'a [InboxThread], waits: &[Wait]) -> Vec<&'a InboxThread> {
+    let dismissed = dismissed_threads(waits);
+    let mut seen: HashSet<String> = HashSet::new();
+    threads
+        .iter()
+        .filter(|t| {
+            let key = format!("{}/{}", t.book_id, t.thread);
+            !is_done(t) && !dismissed.contains(&key) && seen.insert(key)
+        })
+        .collect()
+}
+
 /// The thread rows of `/api/inbox/threads` (web threadInboxRows + waitingThreadRows): every open thread for you, one
 /// row each; then the requests whose thread is not on a loaded page yet (a message for you, a thread to close), drawn
 /// from the wait, so every request has its row from the start. Not a room's main thread nor a conversation's: their
 /// rows are the conversation's.
 pub fn thread_rows_of(threads: &[InboxThread], waits: &[Wait], who: &Who) -> Vec<Card> {
     let here = |book: &str, thread: &str| -> Vec<Wait> { waits.iter().filter(|w| w.book_id == book && w.thread == thread).cloned().collect() };
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut out = vec![];
-    for item in threads {
-        let key = format!("{}/{}", item.book_id, item.thread);
-        if is_done(item) || !seen.insert(key) {
-            continue;
-        }
-        out.push(thread_card(item.clone(), here(&item.book_id, &item.thread), who));
-    }
+    let dismissed = dismissed_threads(waits);
+    let followed = followed_threads(threads, waits);
+    let mut seen: HashSet<String> = followed.iter().map(|t| format!("{}/{}", t.book_id, t.thread)).collect();
+    let mut out: Vec<Card> = followed.into_iter().map(|item| thread_card(item.clone(), here(&item.book_id, &item.thread), who)).collect();
     for w in waits {
         let key = format!("{}/{}", w.book_id, w.thread);
-        if w.thread.is_empty() || w.thread == "main" || who.is_conversation(&w.book_id) || seen.contains(&key) {
+        if w.thread.is_empty() || w.thread == "main" || who.is_conversation(&w.book_id) || seen.contains(&key) || dismissed.contains(&key) {
             continue;
         }
         let ws = here(&w.book_id, &w.thread);
@@ -1923,6 +2018,7 @@ pub fn demo(now: f64) -> InboxResult {
         text: text.into(),
         ts: (now - ago * min) as i64,
         about: None,
+        thread_dismissed: None,
     };
     let me = "ana@example.test";
     let mut claude = w("r1", "Lançamento", "a41", "be7c4b3e", Some("Paridade do desktop"), me, Some("Ana"), "⏸ Seu Claude pede permissão: rodar `cargo test` no repositório?", 12.0);
@@ -1978,6 +2074,8 @@ pub fn demo(now: f64) -> InboxResult {
         done: false,
         status: status.into(),
         tasks: ThreadTasks { done: tasks.0, total: tasks.1 },
+        follow_revision: None,
+        read_id: None,
     };
     let for_you = vec![
         t("r1", "Lançamento", "be7c4b3e", "Paridade do desktop", &["agent", "need"], me, "Ana", "Rodando os testes do inbox…", 12.0, "doing", (1, 3)),
