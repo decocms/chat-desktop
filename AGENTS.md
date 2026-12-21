@@ -653,7 +653,14 @@ In this repo:
 - `src/doc_edit.rs`: the doc pane's bar as the web's (title, "Ao vivo ⌄" / "v3 ⌄" versions, whose menu says each one whole, ✎ edit (⤢ is the side panel column header's), ⋯ room/thread
   doc and Decisões). Editing is plain Markdown text; it saves as the person by `room.command` (`doc {text, epic}` 400 ms after the
   last key, then `doc.get`), the web's plain-text path. A change from elsewhere over unsent edits is a conflict banner
-  (Usar o atual / Manter o meu). Versions: `doc.versions` / `doc.version`; an old one opens read-only with Ver na conversa
+  (Usar o atual / Manter o meu). A click on the preview's text opens the editor with the caret on the clicked
+  character, its line kept under the pointer (the web's; Pamela's mock "doc-copiar", Dec 2026): md.rs records the
+  preview's labels while the pane draws (`record_doc`), doc_edit.rs `click_offset` maps the label's character back to
+  the Markdown line (`shown_chars`, `source_at`, `line_in`; unit-tested). Links, tasks, cards, apps and the Inbox's
+  "Hoje" keep their own click; no edit for a non-member, an old version or Decisões (`doc_editable`). The hover shows
+  a text cursor and a light outline. ⌘A in the editor is egui's TextEdit select all (the doc only). The bar's copy
+  button (left of ✎, shown while the pointer is over the pane; hit `doc_copy`) copies the whole doc as Markdown, ✓
+  "Copiado" for 1.5 s; not in ⋯. The desktop has no "agent is writing the doc" state, so that guard is the web's only. Versions: `doc.versions` / `doc.version`; an old one opens read-only with Ver na conversa
   (its moment in the doc's own conversation: `version_message`), Restaurar (after a confirm) and Voltar ao atual.
   `src/doc_text.rs`: the editor's Markdown as the web's CodeMirror draws it (marks dimmed, headings bold and
   underlined, links…), laid out from `md::field_marks` line by line; CommitMono has no bold, so bold is drawn twice.

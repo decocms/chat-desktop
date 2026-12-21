@@ -531,6 +531,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Adicionar tarefa", "Add task"),
     ("Abrir thread", "Open thread"),
     ("Copiar texto", "Copy text"),
+    ("Copiar doc", "Copy doc"),
     ("Outro…", "Other…"),
     // room writes (actions.rs)
     ("Claude de {who}", "{who}'s Claude"),
