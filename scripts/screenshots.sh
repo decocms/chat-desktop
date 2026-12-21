@@ -449,6 +449,12 @@ for theme in $THEMES; do
         DECO_PROBE_STEPS=$'wait:90,tap:composer,text:Pauta de hoje:\n- revisar o contrato\n- fechar o orçamento\n- marcar a reunião,wait:20' ;;
       composer-mention) shot composer-mention "$theme" groups DECO_ROOM=r-produto DECO_PROBE=steps \
         DECO_PROBE_STEPS=wait:90,tap:composer,text:@,wait:30 ;;
+      # Nova thread (⌥⌘N) in the middle of the window, its @ list above the dialog (decocms/chat#1580); on a window
+      # under 720 px tall the list goes under the field, in the dialog
+      new-thread-mention) shot new-thread-mention "$theme" groups DECO_ROOM=r-produto DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,cmd-alt:N,wait:40,text:@,wait:40 ;;
+      new-thread-mention-short) shot new-thread-mention-short "$theme" groups DECO_SIZE=1200x660 DECO_ROOM=r-produto DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,cmd-alt:N,wait:40,text:@,wait:40 ;;
       composer-rooms) shot composer-rooms "$theme" groups DECO_ROOM=r-produto DECO_PROBE=steps \
         DECO_PROBE_STEPS=wait:90,tap:composer,text:#,wait:30 ;;
       composer-emoji) shot composer-emoji "$theme" groups DECO_ROOM=r-produto DECO_PROBE=steps \

@@ -240,6 +240,18 @@ pub struct Quote {
 /// The web's MAX_COMPOSER_QUOTES.
 const QUOTE_LIMIT: usize = 8;
 
+/// Where the @, # and : suggestions open (web ComposerProps `suggestions`, decocms/chat#1580). `Field` (the room's):
+/// over what is above the field. `Panel`: over what is above the host's box (Nova thread's dialog: above the dialog,
+/// `mb-2`, so its header stays in sight). `Below`: in the composer's flow under the field, `max-h-48 w-full` (Nova
+/// thread on a window with no room above the dialog).
+#[derive(Clone, Copy, Default, PartialEq)]
+pub enum Suggestions {
+    #[default]
+    Field,
+    Panel(egui::Rect),
+    Below,
+}
+
 #[derive(Default)]
 pub struct Composer {
     pub files: Vec<Attachment>,
@@ -263,6 +275,8 @@ pub struct Composer {
     pub picker: Option<String>,
     /// The @ / # suggestions showed last frame (their Esc closes them, not an expanded file).
     pub picks_open: bool,
+    /// Where the suggestions open: the room's `Field`; Nova thread sets `Panel` or `Below` each frame.
+    pub suggestions: Suggestions,
     pick_at: usize,
     /// Esc closed the suggestions; they open again as soon as the text changes.
     closed_for: Option<String>,
@@ -1881,8 +1895,14 @@ impl App {
                         let font = |w: u16, s: f32| crate::ds::font(s, w);
                         // the second column too (Rafael's rule; the web's is a <small>, 11.2)
                         let hint = font(400, 14.0);
-                        // max-w-[calc(100%-1.5rem)] of the strip: the box's width less 4 each side, less the p-1
-                        let max_w = ui.available_width() - 16.0;
+                        // max-w-[calc(100%-1.5rem)] of the strip: the box's width less 4 each side, less the p-1; of the
+                        // dialog for Nova thread's `Panel` (less its left-3 each side); `Below`: w-full, less the p-1
+                        let place = self.comp.suggestions;
+                        let max_w = match place {
+                            Suggestions::Field => ui.available_width() - 16.0,
+                            Suggestions::Panel(host) => host.width() - 24.0 - 8.0,
+                            Suggestions::Below => ui.available_width() - 8.0,
+                        };
                         let lay = |ui: &egui::Ui, pick: &Pick| {
                             // a person: their name (medium) then @handle (small, muted); @room: "@room" (bold) then the label;
                             // an emoji: :name: (muted)
@@ -1911,10 +1931,15 @@ impl App {
                             let (wa, wb) = share(full(&a.0, &a.1), full(&b.0, &b.1), room, pick.parent.is_some());
                             (one(&a.0, &a.1, a.2, wa), Some(one(&b.0, &b.1, b.2, wb)))
                         };
-                        let anchor = top + vec2(4.0, -4.0);
-                        // over Nova thread's dialog too (a tooltip's order: above the Foreground areas)
-                        let area = egui::Area::new(id.with("picks")).order(if launching { egui::Order::Tooltip } else { egui::Order::Foreground }).pivot(Align2::LEFT_BOTTOM).fixed_pos(anchor);
-                        area.show(&ctx, |ui| {
+                        // `Field`: bottom-full left-3 of the strip; `Panel`: bottom-full left-3 mb-2 of the host (Nova
+                        // thread's dialog: above it, over the scrim, its header in sight)
+                        let anchor = match place {
+                            Suggestions::Panel(host) => host.left_top() + vec2(12.0, -8.0),
+                            _ => top + vec2(4.0, -4.0),
+                        };
+                        // max-h-64, or max-h-48 under the field
+                        let max_h = if place == Suggestions::Below { 192.0 } else { 256.0 };
+                        let mut list = |ui: &mut egui::Ui| {
                             let shadow = ui.painter().add(egui::Shape::Noop);
                             let inner = Frame::new().fill(p.popover).corner_radius(radius::XL).inner_margin(Margin::same(4)).show(ui, |ui| {
                                 ui.spacing_mut().item_spacing.y = 0.0;
@@ -1928,6 +1953,8 @@ impl App {
                                     })
                                     .fold(0.0_f32, f32::max)
                                     .min(max_w);
+                                // w-full under the field
+                                let row_w = if place == Suggestions::Below { max_w } else { row_w };
                                 ui.spacing_mut().scroll.fade.strength = 0.0; // a row at the edge is cut, not faded
                                 // max-h-64 overflow-auto: past 8 rows the list scrolls, the picked row kept in view
                                 let at_id = egui::Id::new("composer_picks_at");
@@ -1937,7 +1964,7 @@ impl App {
                                     d.insert_temp(at_id, at);
                                     was.is_some_and(|w| w != at)
                                 });
-                                egui::ScrollArea::vertical().id_salt("composer_picks_scroll").max_height(256.0 - 8.0).show(ui, |ui| {
+                                egui::ScrollArea::vertical().id_salt("composer_picks_scroll").max_height(max_h - 8.0).show(ui, |ui| {
                                 ui.spacing_mut().item_spacing.y = 0.0;
                                 for (i, (pick, (ga, gb))) in items.iter().zip(laid).enumerate() {
                                     let sel = i == self.comp.pick_at % items.len();
@@ -2010,7 +2037,16 @@ impl App {
                             let dark = crate::ds::is_dark(ui.ctx());
                             let shapes = crate::ds::elevation::outer(rect, radius::XL, &crate::ds::elevation::edge_raised(dark, c));
                             ui.painter().set(shadow, egui::Shape::Vec(shapes));
-                        });
+                        };
+                        if place == Suggestions::Below {
+                            // order-last: in the composer's flow, under the field (the section's gap-2)
+                            ui.add_space(8.0);
+                            list(ui);
+                        } else {
+                            // over Nova thread's dialog too (a tooltip's order: above the Foreground areas)
+                            let area = egui::Area::new(id.with("picks")).order(if launching { egui::Order::Tooltip } else { egui::Order::Foreground }).pivot(Align2::LEFT_BOTTOM).fixed_pos(anchor);
+                            area.show(&ctx, list);
+                        }
                         if let Some(i) = chosen {
                             let to = splice(&mut self.draft, *start, self.comp.caret, &items[i].insert);
                             self.comp.caret = to;

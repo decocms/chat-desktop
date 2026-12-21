@@ -1,5 +1,6 @@
 //! "Nova thread" (decocms/chat#1572, web app-navigation/NewThreadLauncher.svelte, newThreadLauncher.ts, newThread.ts;
-//! approved mock v2, Viktor, deco.chat 9b945d22): one dialog for the whole app, in the upper middle of the window.
+//! approved mock v2, Viktor, deco.chat 9b945d22): one dialog for the whole app, in the middle of the window
+//! (decocms/chat#1580).
 //!
 //! - Where it opens: the Inbox's + ("Nova mensagem", its first row "Nova thread" with ⌥⌘N on its right), a room's +
 //!   (the top bar of the room's list) and ⌥⌘N (Ctrl+Alt+N off a Mac) from anywhere.
@@ -13,6 +14,8 @@
 //! - Its composer is the room's own (composer.rs `composer`, drawn here with `App::launching`), fed with the picked
 //!   room: @ and # suggestions (its members, read from the room's copy; a room not read yet is read as you pick it),
 //!   attachments up its upload route, emoji, Markdown, Enter / Shift+Enter. Not a poll: it needs a thread that is there.
+//! - The @ list opens above the dialog, over the scrim, so it never covers the header; on a window under 720 px tall
+//!   (no room above for its 256 px) it goes under the field, in the dialog (decocms/chat#1580, `Suggestions`).
 //! - No ✻ (your agent) in the picker: the web has none either (/api/me does not say which rooms have your agent).
 
 use crate::api::RoomRef;
@@ -237,7 +240,7 @@ impl App {
 
     /// The room composer, as Nova thread's (composer.rs with `launching`): the picked room in the open room's place,
     /// the launcher's draft, files and suggestions in the composer's, for this one drawing; all of it put back after.
-    fn new_thread_composer(&mut self, ui: &mut egui::Ui, p: &Palette) {
+    fn new_thread_composer(&mut self, ui: &mut egui::Ui, host: Rect, p: &Palette) {
         let Some(room) = self.new_thread.room.clone() else { return };
         // the room's copy for @ (its members): the open room's, else the one read before; not its messages
         let picked = match &self.room {
@@ -250,6 +253,10 @@ impl App {
             self.focus_composer = true;
         }
         let mut comp = self.new_thread.comp.take().unwrap_or_else(crate::composer::Composer::launcher);
+        // the @ list opens above the dialog (over the scrim, never over its header) when the window has room there for
+        // its 256 px, else under the field (web: `suggestions={phone || !roomAbove ? "below" : "panel"}`)
+        let room_above = ui.ctx().content_rect().height() >= 720.0;
+        comp.suggestions = if room_above { crate::composer::Suggestions::Panel(host) } else { crate::composer::Suggestions::Below };
         std::mem::swap(&mut self.comp, &mut comp);
         let mut draft = std::mem::take(&mut self.new_thread.text);
         std::mem::swap(&mut self.draft, &mut draft);
@@ -468,9 +475,11 @@ impl App {
         let mut picked: Option<String> = None;
         // what the composer has open (its menu, emoji, suggestions) takes Esc first, not the dialog
         let inner_open = self.new_thread.picking || self.new_thread.comp.as_ref().is_some_and(|c| c.menu || c.picker.is_some() || c.picks_open);
-        let modal = Dialog::new("new_thread_launcher").width(WIDTH).top(0.18).pad(8.0).no_close().busy(inner_open).show(ctx, |ui| {
+        let modal = Dialog::new("new_thread_launcher").width(WIDTH).pad(8.0).no_close().busy(inner_open).show(ctx, |ui| {
             ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
             let w = ui.available_width();
+            // the dialog's box (its content and the p-2 around it): the @ list's host
+            let host = ui.max_rect().expand(8.0);
             // the header: min-h-9 px-2 pb-2, text-sm
             let (head, _) = ui.allocate_exact_size(vec2(w, 36.0 + 8.0), Sense::hover());
             let row = Rect::from_min_max(head.min + vec2(8.0, 0.0), pos2(head.right() - 8.0, head.bottom() - 8.0));
@@ -541,7 +550,7 @@ impl App {
                 }
             }
             // the field: the room's own composer, for the picked room (composer.rs, `launching`)
-            self.new_thread_composer(ui, p);
+            self.new_thread_composer(ui, host, p);
             if self.new_thread.failed {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
