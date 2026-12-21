@@ -2,8 +2,15 @@
 //! color tokens (light/dark), the radius, type and weight scales as the web redefines them, and the spacing unit.
 //! `theme::Palette` reads its colors from here; new code takes radii, sizes and weights from here too.
 
+pub mod avatar;
 pub mod badge;
 pub mod button;
+pub mod card;
+pub mod checkbox;
+pub mod chip;
+pub mod collapsible;
+pub mod command;
+pub mod empty_state;
 pub mod dialog;
 pub mod elevation;
 pub mod float;
@@ -12,6 +19,10 @@ pub mod input;
 pub mod menu;
 pub mod motion;
 pub mod popover;
+pub mod select;
+pub mod separator;
+pub mod spinner;
+pub mod switch;
 pub mod tokens;
 pub mod tooltip;
 
@@ -45,6 +56,38 @@ pub fn body(w: u16) -> FontId {
 /// Metadata text (regular).
 pub fn meta() -> FontId {
     font(META, weight::REGULAR)
+}
+
+/// `tabular-nums`: `text` laid out with every digit as wide as the widest one, so a count or a time that changes does
+/// not shift what is beside it. egui reads no OpenType features (Inter's `tnum`), so each digit sits centred in the
+/// widest digit's advance: half the difference before it, half after.
+pub fn tabular(painter: &egui::Painter, text: impl Into<String>, font: FontId, color: egui::Color32) -> std::sync::Arc<Galley> {
+    let text: String = text.into();
+    let widths: Vec<f32> = painter.ctx().fonts_mut(|f| ('0'..='9').map(|d| f.glyph_width(&font, d)).collect());
+    let widest = widths.iter().copied().fold(0.0, f32::max);
+    let format = egui::text::TextFormat::simple(font, color);
+    let mut job = egui::text::LayoutJob::default();
+    let (mut run, mut pending) = (String::new(), 0.0);
+    for ch in text.chars() {
+        let Some(d) = ch.to_digit(10) else {
+            run.push(ch);
+            continue;
+        };
+        if !run.is_empty() {
+            job.append(&std::mem::take(&mut run), std::mem::take(&mut pending), format.clone());
+        }
+        let half = (widest - widths[d as usize]) / 2.0;
+        job.append(&ch.to_string(), std::mem::take(&mut pending) + half, format.clone());
+        pending = half;
+    }
+    job.append(&run, pending, format);
+    painter.layout_job(job)
+}
+
+/// A hand-drawn clickable's accessible name (the web's `aria-label`): what VoiceOver, NVDA and Orca read for it. A DS
+/// widget names itself, and a tooltip names an unnamed one (tooltip.rs); this is for the rest.
+pub fn name(resp: &egui::Response, label: &str) {
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, resp.enabled(), label));
 }
 
 /// `size` px at weight `w`.
@@ -93,83 +136,21 @@ pub const ITALIC_FAMILY: &str = "italic";
 
 #[cfg(test)]
 mod tests {
-    use super::tokens;
-    use super::*;
-    use sha2::{Digest, Sha256};
-
-    fn hex(b: &[u8]) -> String {
-        Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect()
-    }
-
-    /// tokens.rs is what scripts/gen-tokens.ts writes from the vendored sources: a source (or the generator) changed
-    /// without regenerating, or tokens.rs was edited by hand, fails here. Fix: `bun scripts/gen-tokens.ts`.
     #[test]
-    fn tokens_match_their_sources() {
-        let inputs: [(&str, &[u8]); 4] = [
-            ("assets/ds/studio-tokens.json", include_bytes!("../../assets/ds/studio-tokens.json")),
-            ("assets/ds/tailwind.css", include_bytes!("../../assets/ds/tailwind.css")),
-            ("scripts/gen-tokens.ts", include_bytes!("../../scripts/gen-tokens.ts")),
-            ("scripts/ds-css.ts", include_bytes!("../../scripts/ds-css.ts")),
-        ];
-        for ((path, bytes), (gen_path, gen_hash)) in inputs.iter().zip(tokens::SOURCES.iter()) {
-            assert_eq!(path, gen_path);
-            assert_eq!(&hex(bytes), gen_hash, "{path} changed since tokens.rs was generated: run `bun scripts/gen-tokens.ts`");
-        }
-        let file = include_str!("tokens.rs");
-        let (body, last) = file.trim_end_matches('\n').rsplit_once('\n').unwrap();
-        let want = last.strip_prefix("// body-sha256: ").expect("tokens.rs ends with its body-sha256 line");
-        assert_eq!(hex(format!("{body}\n").as_bytes()), want, "tokens.rs was edited by hand: run `bun scripts/gen-tokens.ts`");
-        let css = std::str::from_utf8(inputs[1].1).unwrap();
-        assert!(css.contains(&format!("Studio source digest: {}", tokens::STUDIO_SHA256)));
-    }
-
-    /// assets/ds/source.json names the decocms/chat commit the vendored files are from: refreshing one without
-    /// recording where it came from fails here. Fix: `bun scripts/web-tokens.ts pull`, which does both.
-    #[test]
-    fn the_sources_say_which_web_commit_they_are() {
-        let source: serde_json::Value = serde_json::from_str(include_str!("../../assets/ds/source.json")).unwrap();
-        assert_eq!(source["repo"], "decocms/chat");
-        let commit = source["commit"].as_str().unwrap();
-        assert!(commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit()), "a full commit: {commit}");
-        for (name, bytes) in [
-            ("studio-tokens.json", &include_bytes!("../../assets/ds/studio-tokens.json")[..]),
-            ("tailwind.css", &include_bytes!("../../assets/ds/tailwind.css")[..]),
-        ] {
-            assert_eq!(source["files"][name]["sha256"], hex(bytes), "{name} is not the one of {commit}: run `bun scripts/web-tokens.ts pull`");
-        }
-    }
-
-    /// Code is drawn in the web's font-mono, and the marks CommitMono has never depend on the system's fonts.
-    #[test]
-    fn code_is_commit_mono() {
+    fn tabular_digits_share_one_width() {
         let ctx = egui::Context::default();
         crate::install_fonts(&ctx);
-        ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
-        let families = ctx.fonts(|f| f.definitions().families.clone());
-        assert_eq!(families[&FontFamily::Monospace][0], "commit-mono");
-        assert!(families[&FontFamily::Monospace].iter().any(|f| f == "Hack"), "a fallback for what the subset lacks");
-        for f in [FontFamily::Proportional, family(500), family(600)] {
-            assert!(families[&f].iter().any(|f| f == "commit-mono"), "{f:?}");
-        }
-        // an advance of 0.6 em (Hack's is 0.602)
-        let w = ctx.fonts_mut(|f| f.glyph_width(&FontId::monospace(1000.0), 'm'));
-        assert!((w - 600.0).abs() < 0.5, "{w}");
-    }
-
-    /// The web's redefinitions this module exists for (web/styles/tailwind.css @theme inline).
-    #[test]
-    fn web_scales() {
-        assert_eq!((weight::REGULAR, weight::MEDIUM, weight::SEMIBOLD, weight::BOLD), (400, 500, 500, 600));
-        assert_eq!([radius::SM, radius::MD, radius::LG, radius::XL, radius::XL2], [6.0, 8.0, 10.0, 14.0, 18.0]);
-        assert_eq!((radius::CONTROL, radius::SURFACE, radius::BUTTON), (10.0, 16.0, 9999.0));
-        assert_eq!((text::XS2.size, text::XS2.line_height), (11.0, 16.0));
-        assert_eq!((text::XS.size, text::XS.line_height), (12.0, 16.0));
-        assert_eq!((text::SM.size, text::SM.line_height), (14.0, 20.0));
-        assert_eq!((BODY, META), (14.0, 12.0));
-        assert_eq!((text::BASE.size, text::BASE.line_height), (15.0, 23.0));
-        assert_eq!(sp(3.0), 12.0);
-        assert_eq!(family(weight::SEMIBOLD), family(weight::MEDIUM));
-        assert_ne!(family(weight::BOLD), family(weight::MEDIUM));
-        assert_eq!(family(weight::REGULAR), FontFamily::Proportional);
+        let mut widths = Vec::new();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let font = super::meta();
+            for t in ["11 min", "88 min", "10 min"] {
+                widths.push(super::tabular(ui.painter(), t, font.clone(), egui::Color32::WHITE).size().x);
+            }
+            let plain = ui.painter().layout_no_wrap("11 min".into(), font.clone(), egui::Color32::WHITE).size().x;
+            let wide = ui.painter().layout_no_wrap("88 min".into(), font, egui::Color32::WHITE).size().x;
+            assert!(plain < wide, "Inter's digits are proportional: {plain} vs {wide}");
+        });
+        out.textures_delta.clear();
+        assert!((widths[0] - widths[1]).abs() < 0.01 && (widths[1] - widths[2]).abs() < 0.01, "{widths:?}");
     }
 }

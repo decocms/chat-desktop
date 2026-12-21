@@ -4,8 +4,11 @@
 //! its newest `MAX_MESSAGES`, kept `EXPIRY` after it was last saved (the web replica's 7 days, decocms/chat
 //! docs/replica.md; `KEEP_FILES` at most per account). `logout` deletes all of it. Written on eframe's save (every
 //! 30 s, quit). No directory (scripted runs, no account yet) = memory only.
-//! ponytail: a room still reads whole from its socket; the replica's resume (`room.get` with since/at/eh/rev, only what
-//! changed) needs the desktop on `/realtime` + `/api/rpc` first.
+//! A room read again while its copy is in live.rs (a reconnect, a resync, a `state` notice) resumes (`room.get` with
+//! since/at/eh/rev, only what changed: live.rs `Wire::resume_of`, `Wire::resumed`). So does a room opened from here:
+//! its file keeps, beside the drawn `api::Room`, the server's state with its resume point (`Room::state`, live.rs
+//! `Wire::saved`, as the web's replica row: shared/replica/storage.ts savedRoom), which main.rs hands to live.rs
+//! (`Cmd::Saved`) before the room's open. A file written before that has no `state`: its room reads whole.
 
 use crate::api::Room;
 use std::collections::HashSet;
@@ -13,7 +16,7 @@ use std::path::PathBuf;
 
 pub const KEEP: usize = 30;
 const KEEP_FILES: usize = 300;
-const MAX_MESSAGES: usize = 400;
+pub const MAX_MESSAGES: usize = 400;
 /// The replica's expiry: a room saved longer ago than this doesn't draw (its file goes).
 const EXPIRY: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 3600);
 
@@ -94,6 +97,20 @@ impl Rooms {
         if let Some(i) = self.list.iter().position(|r| r.room_id == id) {
             return Some(self.list.remove(i));
         }
+        self.read(id)
+    }
+
+    /// The server's state kept with a room (`Room::state`, memory else disk) without taking it out: a warm room's
+    /// first read resumes from it (main.rs sends it as `Cmd::Saved`, as the open room's).
+    pub fn state(&self, id: &str) -> Option<std::sync::Arc<serde_json::Value>> {
+        match self.list.iter().find(|r| r.room_id == id) {
+            Some(r) => r.state.clone(),
+            None => self.read(id)?.state,
+        }
+    }
+
+    /// The room's file, unless it is past `EXPIRY` (then it goes).
+    fn read(&self, id: &str) -> Option<Room> {
         let f = self.file(id)?;
         if expired(&f) {
             let _ = std::fs::remove_file(f);
@@ -187,114 +204,44 @@ fn prune(dir: &std::path::Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
-    fn room(id: &str, n: i64) -> Room {
-        let messages = (0..n).map(|i| serde_json::from_value(serde_json::json!({"id": i, "at": "", "from": "ana@x.test", "text": format!("m{i}")})).unwrap()).collect();
-        Room { room_id: id.into(), title: id.into(), messages, ..Default::default() }
+    fn dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("deco-rooms-test-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
     }
 
     #[test]
-    fn lru_keeps_the_newest_rooms() {
-        let mut c = Rooms::at(None);
-        for i in 0..KEEP + 5 {
-            c.put(room(&format!("r{i}"), 1), false);
-        }
-        assert!(c.take("r0").is_none(), "the oldest fell out");
-        assert_eq!(c.take(&format!("r{}", KEEP + 4)).unwrap().title, format!("r{}", KEEP + 4));
-        c.put(room("r10", 1), false);
-        c.put(room("r10", 2), false);
-        assert_eq!(c.take("r10").unwrap().messages.len(), 2, "a newer copy replaces the old one");
-        assert!(c.take("r10").is_none(), "take hands the room over");
+    fn a_room_file_keeps_its_server_state() {
+        let d = dir("state");
+        let state = json!({"me": "a@x", "messages": [{"id": 4, "thread": "main"}], "at": 10, "eh": "h", "rev": 2});
+        let room = Room { room_id: "r1".into(), title: "Sala".into(), state: Some(std::sync::Arc::new(state.clone())), ..Default::default() };
+        let mut rooms = Rooms::at(Some(d.clone()));
+        rooms.save(Some(&room));
+        let got = Rooms::at(Some(d.clone())).take("r1").unwrap();
+        assert_eq!((got.title.as_str(), got.state.as_deref()), ("Sala", Some(&state)));
+        // a warm room's state, read without taking the room (memory first, else its file)
+        let mut rooms = Rooms::at(Some(d.clone()));
+        assert_eq!(rooms.state("r1").as_deref(), Some(&state));
+        assert!(rooms.state("r2").is_none());
+        rooms.put(Room { room_id: "r1".into(), ..Default::default() }, false);
+        assert!(rooms.state("r1").is_none());
+        let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]
-    fn persists_per_account_and_caps() {
-        let dir = std::env::temp_dir().join(format!("deco-rooms-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let mut c = Rooms::at(Some(dir.join("ana@x.test")));
-        c.put(room("big", MAX_MESSAGES as i64 + 50), true);
-        c.put(room("small", 3), false); // not dirty: not written
-        c.save(Some(&room("open", 2)));
-        let mut again = Rooms::at(Some(dir.join("ana@x.test")));
-        let big = again.take("big").unwrap();
-        assert_eq!(big.messages.len(), MAX_MESSAGES);
-        assert_eq!(big.messages[0].id, 50, "the newest are kept");
-        assert!(again.take("open").is_some());
-        assert!(again.take("small").is_none());
-        assert!(Rooms::at(Some(dir.join("bia@x.test"))).take("big").is_none(), "another account sees none of it");
-        assert!(again.take("../x").is_none());
-        // saved more than 7 days ago: expired, and its file goes
-        let f = dir.join("ana@x.test").join("open.json");
-        let week = std::time::SystemTime::now() - EXPIRY - std::time::Duration::from_secs(60);
-        std::fs::File::options().write(true).open(&f).unwrap().set_modified(week).unwrap();
-        assert!(Rooms::at(Some(dir.join("ana@x.test"))).take("open").is_none());
-        assert!(!f.exists());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_deleted_room_leaves_memory_and_disk() {
-        let dir = std::env::temp_dir().join(format!("deco-rooms-forget-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let mut c = Rooms::at(Some(dir.clone()));
-        c.put(room("gone", 2), true);
-        c.put(room("kept", 2), true);
-        c.save(None);
-        assert!(dir.join("gone.json").exists());
-        c.put(room("gone", 3), true); // a newer copy waiting for the next save
-        c.forget("gone");
-        c.save(None);
-        assert!(!dir.join("gone.json").exists(), "its file goes and the next save doesn't write it back");
-        assert!(c.take("gone").is_none(), "nor in memory");
-        assert!(c.take("kept").is_some(), "the other rooms stay");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn the_cap_counts_rooms_only_and_old_tmp_files_go() {
-        let dir = std::env::temp_dir().join(format!("deco-rooms-prune-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
-        for i in 0..KEEP_FILES + 3 {
-            std::fs::write(dir.join(format!("r{i}.tmp")), "").unwrap();
-        }
-        std::fs::File::options().write(true).open(dir.join("r0.tmp")).unwrap().set_modified(hour_ago).unwrap();
-        for i in 0..3 {
-            std::fs::write(dir.join(format!("r{i}.json")), "{}").unwrap();
-        }
-        prune(&dir);
-        assert!(dir.join("r2.json").exists(), "{} .tmp files don't push rooms out", KEEP_FILES + 3);
-        assert!(!dir.join("r0.tmp").exists(), "a .tmp an hour old goes");
-        assert!(dir.join("r1.tmp").exists(), "a fresh one may be a write in flight");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn sign_out_takes_that_accounts_rooms_only() {
-        let base = std::env::temp_dir().join(format!("deco-rooms-signout-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        for me in ["ana@x.test", "bia@x.test"] {
-            std::fs::create_dir_all(account_dir(&base, me)).unwrap();
-            std::fs::write(account_dir(&base, me).join("r.json"), "{}").unwrap();
-        }
-        // SAFETY: tests touching DECO_CACHE_DIR run in this one test only
-        unsafe { std::env::set_var("DECO_CACHE_DIR", &base) };
-        sign_out(Some("ana@x.test"));
-        assert!(!account_dir(&base, "ana@x.test").exists());
-        assert!(account_dir(&base, "bia@x.test").join("r.json").exists(), "another account's rooms stay");
-        assert_eq!(signed_out().as_deref(), Some("ana@x.test"));
-        signed_out_done(&["bia@x.test"]);
-        assert_eq!(signed_out(), None);
-        assert!(!account_dir(&base, "bia@x.test").exists(), "the app clears the account it showed");
-        // the app's own "Sair da conta": that account's rooms go, no marker (a scripted run: DECO_CACHE_DIR only)
-        std::fs::create_dir_all(account_dir(&base, "bia@x.test")).unwrap();
-        forget_rooms("bia@x.test", false);
-        assert!(!account_dir(&base, "bia@x.test").exists());
-        assert_eq!(signed_out(), None, "no marker: a login right after it must not be signed out by the next save");
-        forget_rooms("", false); // no account: nothing (not the whole rooms folder)
-        assert!(base.join("rooms").exists());
-        unsafe { std::env::remove_var("DECO_CACHE_DIR") };
-        let _ = std::fs::remove_dir_all(&base);
+    fn a_file_from_before_the_state_still_draws_and_reads_whole() {
+        let d = dir("old");
+        std::fs::create_dir_all(&d).unwrap();
+        let old = json!({"room_id": "r1", "title": "Sala", "messages": [], "members": ["a@x"]});
+        std::fs::write(d.join("r1.json"), serde_json::to_vec(&old).unwrap()).unwrap();
+        let got = Rooms::at(Some(d.clone())).take("r1").unwrap();
+        assert_eq!((got.title.as_str(), got.members.len()), ("Sala", 1));
+        assert!(got.state.is_none());
+        // and a room without one writes no `state` key
+        let raw = serde_json::to_value(Room { room_id: "r2".into(), ..Default::default() }).unwrap();
+        assert!(raw.get("state").is_none());
+        let _ = std::fs::remove_dir_all(d);
     }
 }

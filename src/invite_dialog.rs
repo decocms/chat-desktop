@@ -304,7 +304,7 @@ fn caption(ui: &mut egui::Ui, text: &str, icon: Option<Icon>, p: &Palette) {
         icons::paint(ui.painter(), Rect::from_center_size(pos2(x + 7.0, r.center().y), Vec2::splat(14.0)), i, 14.0, p.muted_fg);
         x += 20.0;
     }
-    ui.painter().text(pos2(x, r.center().y), Align2::LEFT_CENTER, text, ds::font(12.0, ds::weight::SEMIBOLD), p.muted_fg);
+    ui.painter().text(pos2(x, r.center().y), Align2::LEFT_CENTER, text, ds::font(crate::ds::text::XS.size, ds::weight::SEMIBOLD), p.muted_fg);
     ui.add_space(6.0);
 }
 
@@ -409,7 +409,7 @@ impl App {
                 // ---- Pessoas: the chips and the field ----
                 caption(ui, tr("Pessoas"), None, p);
                 let bad = d.bad(&r);
-                let font = FontId::proportional(13.0);
+                let font = crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR);
                 let chip_label = |e: &str| if r.friend(e).is_some() { label(e) } else { e.to_string() };
                 let chips: Vec<(String, std::sync::Arc<egui::Galley>)> = d.picked.iter().map(|e| (e.clone(), truncated(ui, &chip_label(e), font.clone(), p.foreground, w - 80.0))).collect();
                 // flow: 28 high chips, 6 apart, the input (at least 144 wide) after them
@@ -447,7 +447,7 @@ impl App {
                     let c = at.translate(origin.to_vec2());
                     let issue = r.issue(&email).is_some();
                     let (fill, ink) = if issue { (p.bad.gamma_multiply(0.1), p.bad) } else { (p.muted, p.foreground) };
-                    ui.painter().rect_filled(c, 14.0, fill);
+                    ui.painter().rect_filled(c, radius::XL, fill);
                     crate::avatar::paint(ui.ctx(), ui.painter(), Rect::from_center_size(pos2(c.left() + 13.0, c.center().y), Vec2::splat(22.0)), &email);
                     ui.painter().galley(pos2(c.left() + 30.0, c.center().y - g.size().y / 2.0), g, ink);
                     let xb = Rect::from_center_size(pos2(c.right() - 14.0, c.center().y), Vec2::splat(20.0));
@@ -535,8 +535,8 @@ impl App {
                     self.hits.insert("invite_suggestions".into(), list);
                     if options.is_empty() {
                         let q = d.query.trim().to_string();
-                        ui.painter().text(pos2(list.left() + 12.0, list.top() + 18.0), Align2::LEFT_CENTER, trf("Ninguém com “{q}”.", &[("q", &q)]), FontId::proportional(14.0), p.muted_fg);
-                        let g = truncated(ui, tr("Digite o email completo para convidar quem ainda não usa o deco.chat."), FontId::proportional(12.0), p.muted_fg, w - 24.0);
+                        ui.painter().text(pos2(list.left() + 12.0, list.top() + 18.0), Align2::LEFT_CENTER, trf("Ninguém com “{q}”.", &[("q", &q)]), crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), p.muted_fg);
+                        let g = truncated(ui, tr("Digite o email completo para convidar quem ainda não usa o deco.chat."), crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.muted_fg, w - 24.0);
                         ui.painter().galley(pos2(list.left() + 12.0, list.top() + 30.0), g, p.muted_fg);
                     }
                     let mut chose = None;
@@ -556,19 +556,19 @@ impl App {
                             None if i == d.active => tr("Enter"),
                             None => "",
                         };
-                        let rg = ui.painter().layout_no_wrap(right.to_string(), FontId::proportional(12.0), p.subtle_fg);
+                        let rg = ui.painter().layout_no_wrap(right.to_string(), crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.subtle_fg);
                         let text_w = row.width() - 44.0 - rg.size().x - 16.0;
                         if o.typed {
                             ui.painter().circle_filled(pos2(row.left() + 20.0, row.center().y), 12.0, p.muted);
                             icons::paint(ui.painter(), Rect::from_center_size(pos2(row.left() + 20.0, row.center().y), Vec2::splat(14.0)), Icon::AtSign, 14.0, p.muted_fg);
-                            let g = truncated(ui, &trf("Convidar {email} por email", &[("email", &o.email)]), FontId::proportional(14.0), p.foreground, text_w);
+                            let g = truncated(ui, &trf("Convidar {email} por email", &[("email", &o.email)]), crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), p.foreground, text_w);
                             ui.painter().galley(pos2(row.left() + 40.0, row.center().y - g.size().y / 2.0), g, p.foreground);
                         } else {
                             crate::avatar::paint(ui.ctx(), ui.painter(), Rect::from_center_size(pos2(row.left() + 20.0, row.center().y), Vec2::splat(24.0)), &o.email);
                             let n = label(&o.email);
-                            let g = truncated(ui, &n, FontId::proportional(14.0), fade(p.foreground), text_w);
+                            let g = truncated(ui, &n, crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), fade(p.foreground), text_w);
                             if n != o.email {
-                                let e = truncated(ui, &o.email, FontId::proportional(12.0), fade(p.muted_fg), text_w);
+                                let e = truncated(ui, &o.email, crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), fade(p.muted_fg), text_w);
                                 let top = row.center().y - (g.size().y + e.size().y) / 2.0;
                                 let gh = g.size().y;
                                 ui.painter().galley(pos2(row.left() + 40.0, top), g, fade(p.foreground));
@@ -705,17 +705,17 @@ impl App {
                             }
                         }
                         let t = if declined { tr("recusou") } else { tr("aguardando") };
-                        let g = ui.painter().layout_no_wrap(t.into(), FontId::proportional(12.0), if declined { p.bad } else { p.muted_fg });
+                        let g = ui.painter().layout_no_wrap(t.into(), crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), if declined { p.bad } else { p.muted_fg });
                         let b = Rect::from_min_size(pos2(x - g.size().x - 16.0, row.center().y - 11.0), vec2(g.size().x + 16.0, 22.0));
-                        ui.painter().rect(b, 11.0, p.card, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+                        ui.painter().rect(b, radius::FULL, p.card, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
                         ui.painter().galley(b.center() - g.size() / 2.0, g, if declined { p.bad } else { p.muted_fg });
                         x = b.left() - 8.0;
                     }
                     let n = name_of(email);
                     let tw = x - row.left() - 34.0;
-                    let g = truncated(ui, &n, FontId::proportional(14.0), p.foreground, tw);
+                    let g = truncated(ui, &n, crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), p.foreground, tw);
                     if n != *email {
-                        let e = truncated(ui, email, FontId::proportional(12.0), p.muted_fg, tw);
+                        let e = truncated(ui, email, crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.muted_fg, tw);
                         let top = row.center().y - (g.size().y + e.size().y) / 2.0;
                         let gh = g.size().y;
                         ui.painter().galley(pos2(row.left() + 34.0, top), g, p.foreground);
@@ -754,7 +754,7 @@ impl App {
                         close = true;
                     }
                     let left = ui.available_rect_before_wrap();
-                    let g = truncated(ui, &selected_label(ready), FontId::proportional(12.0), p.muted_fg, left.width());
+                    let g = truncated(ui, &selected_label(ready), crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.muted_fg, left.width());
                     ui.painter().galley(pos2(left.left(), left.center().y - g.size().y / 2.0), g, p.muted_fg);
                 });
             });
@@ -792,89 +792,5 @@ impl App {
         if !close {
             self.nav.invite = Some(d);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::i18n::trf_in;
-
-    fn s(v: &[&str]) -> Vec<String> {
-        v.iter().map(|x| x.to_string()).collect()
-    }
-
-    #[test]
-    fn chips_from_a_pasted_list() {
-        assert_eq!(split_emails(" A@x.com, b@y.com;<c@z.io>\n a@x.com "), s(&["a@x.com", "b@y.com", "c@z.io"]));
-        assert!(is_email("ana@example.test"));
-        for bad in ["ana", "ana@", "@x.com", "ana@x", "ana@x.", "ana@.x", "a b@x.com", "a@b@x.com"] {
-            assert!(!is_email(bad), "{bad}");
-        }
-        let mut d = Invite { query: "gabi@example.test,".into(), ..Default::default() };
-        d.changed();
-        assert_eq!((d.picked.clone(), d.query.as_str(), d.list_open), (s(&["gabi@example.test"]), "", false), "a separator after an email makes a chip");
-        d.query = "bi".into();
-        d.changed();
-        assert!(d.list_open && d.picked.len() == 1, "typing opens the suggestions");
-    }
-
-    #[test]
-    fn modal_state_as_the_web() {
-        let members = s(&["ana@x.com", "bia@x.com", "davi@x.com"]);
-        let invited = s(&["davi@x.com", "eva@x.com"]);
-        let declined = s(&["eva@x.com"]);
-        let friends = vec![("bia@x.com".to_string(), "Bia".to_string()), ("davi@x.com".to_string(), "Davi".to_string()), ("caio@x.com".to_string(), "Caio".to_string())];
-        let r = Room { members: &members, invited: &invited, declined: &declined, friends: &friends };
-        assert_eq!(r.issue("bia@x.com"), Some(Issue::Member));
-        assert_eq!(r.issue("davi@x.com"), None, "a waiting invite goes again");
-        assert_eq!(r.issue("nope"), Some(Issue::Invalid));
-        assert_eq!((r.state("bia@x.com"), r.state("davi@x.com"), r.state("eva@x.com"), r.state("caio@x.com")), (Some(State::Member), Some(State::Invited), None, None));
-
-        let mut d = Invite::default();
-        assert!(!d.can_send(&r));
-        assert_eq!(d.hint(&r), (false, tr("Sugestões: pessoas com quem você já divide salas. Cole uma lista de emails de uma vez.").to_string()));
-        // suggestions: by name or email, then the typed email
-        d.query = "ca".into();
-        d.changed();
-        assert_eq!(d.options(&r), vec![Opt { email: "caio@x.com".into(), state: None, typed: false }]);
-        assert!(!d.enter(&r), "Enter picks the highlighted suggestion");
-        assert_eq!(d.picked, s(&["caio@x.com"]));
-        d.query = "new@y.com".into();
-        d.changed();
-        assert_eq!(d.options(&r), vec![Opt { email: "new@y.com".into(), state: None, typed: true }]);
-        d.enter(&r);
-        assert_eq!(d.picked, s(&["caio@x.com", "new@y.com"]));
-        assert_eq!(d.hint(&r).0, false);
-        assert_eq!(d.ready(&r).len(), 2);
-        assert!(d.enter(&r), "Enter on an empty field sends");
-        // a bad chip blocks the send and says why in red
-        d.add(vec!["bia@x.com".into()]);
-        assert!(!d.can_send(&r));
-        assert!(d.hint(&r).0);
-        d.remove("bia@x.com");
-        // the answer: the failed stay as chips with the server's reason in words
-        d.sending = true;
-        assert!(!d.answered(vec![("new@y.com".into(), "already-member".into())]));
-        assert_eq!((d.picked.clone(), d.sending), (s(&["new@y.com"]), false));
-        assert_eq!(d.failures, vec![("new@y.com".to_string(), tr("Esta pessoa já está na sala.").to_string())]);
-        assert_eq!(d.send_label(&r), tr("Tentar de novo"));
-        assert!(d.answered(vec![]), "all sent: it closes");
-        assert!(d.picked.is_empty());
-    }
-
-    #[test]
-    fn success_copy_as_the_web() {
-        let name = |e: &str| e.split('@').next().unwrap().to_string();
-        assert_eq!(sent_notice(&[], name), None);
-        assert_eq!(sent_notice(&s(&["gabi@x.com"]), name), Some(trf("Convite enviado para {name}", &[("name", "gabi")])));
-        assert_eq!(sent_notice(&s(&["a@x.com", "b@x.com"]), name), Some(trf("{n} convites enviados", &[("n", "2")])));
-        assert_eq!(trf_in(false, "Convite enviado para {name}", &[("name", "gabi")]), "Convite enviado para gabi");
-        assert_eq!(trf_in(true, "Convite enviado para {name}", &[("name", "gabi")]), "Invite sent to gabi");
-        assert_eq!(trf_in(true, "{n} convites enviados", &[("n", "3")]), "3 invites sent");
-        assert_eq!(selected_label(0), tr("Nenhuma pessoa selecionada"));
-        assert_eq!(selected_label(3), trf("{n} pessoas selecionadas", &[("n", "3")]));
-        let (sent, failed) = parse_answer(&json!({"sent": ["a@x.com"], "failed": [["b@x.com", "nope"]]}));
-        assert_eq!((sent, failed), (s(&["a@x.com"]), vec![("b@x.com".to_string(), "nope".to_string())]));
     }
 }

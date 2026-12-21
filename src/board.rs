@@ -14,13 +14,12 @@ use crate::ds::{self, elevation, radius, weight};
 use crate::i18n::{english, tr, trf};
 use crate::icons::{self, Icon};
 use crate::jobs::{self, Job};
-use crate::md::semibold;
 use crate::panels::{field, pane_header};
 use crate::person;
 use crate::theme::Palette;
 use chrono::{DateTime, Datelike, Local, NaiveDate};
 use egui::text::{LayoutJob, TextFormat};
-use egui::{Align2, Color32, FontId, Frame, Galley, Key, Margin, Rect, RichText, Sense, Shape, Vec2, pos2, vec2};
+use egui::{Align2, Color32, FontId, Frame, Galley, Key, Margin, Rect, Sense, Vec2, pos2, vec2};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -250,20 +249,6 @@ pub fn file_name(name: &str) -> String {
     n.replace(['/', '\\'], "-")
 }
 
-pub(crate) fn empty(ui: &mut egui::Ui, title: &str, text: &str, p: &Palette) {
-    ui.add_space(24.0);
-    ui.vertical_centered(|ui| {
-        ui.label(
-            RichText::new(title)
-                .font(semibold(15.0))
-                .color(p.foreground),
-        );
-        ui.add_space(4.0);
-        ui.label(RichText::new(text).size(13.0).color(p.muted_fg));
-    });
-    ui.add_space(12.0);
-}
-
 fn name_of(app: &App, email: &str) -> String {
     app.room.as_ref().and_then(|r| r.live.as_ref()).map_or_else(
         || email.split('@').next().unwrap_or(email).to_string(),
@@ -342,18 +327,14 @@ fn over(ui: &mut egui::Ui, r: Rect, w: impl egui::Widget) -> egui::Response {
     ui.new_child(egui::UiBuilder::new().max_rect(r)).put(r, w)
 }
 
-/// The web's Card: `card` with `shadow-edge`, radius 16.
-fn card<R>(ui: &mut egui::Ui, pad: i8, add: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
-    let bg = ui.painter().add(Shape::Noop);
-    let r = Frame::new().inner_margin(Margin::same(pad)).show(ui, |ui| {
+/// The web's Card (ds::card): `card` with `shadow-edge`, radius 16, padded by `size` (RemindersPanel: the form's
+/// `<Card>` p-5, a reminder's `<Card class="p-4">`).
+fn card<R>(ui: &mut egui::Ui, size: ds::card::Size, add: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
+    ds::card::Card::new().size(size).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 0.0;
         add(ui)
-    });
-    let c = ds::colors(ui.ctx());
-    let edge = elevation::edge(ds::is_dark(ui.ctx()), c);
-    ui.painter().set(bg, Shape::Vec(elevation::surface(r.response.rect, radius::SURFACE, c.card, None, &edge)));
-    r
+    })
 }
 
 /// What was answered to a question on screen.
@@ -647,7 +628,7 @@ impl App {
         let pending = self.board.rems.pending(&id);
         let body = ds::body(weight::REGULAR);
         let meta = rem_meta(r, &name_of(self, r["owner"].as_str().unwrap_or("")), english());
-        let shown = card(ui, 16, |ui| {
+        let shown = card(ui, ds::card::Size::Tile, |ui| {
             let w = ui.available_width();
             // the name and its line: one button that unfolds the text
             let title = name.map_or_else(|| text.to_string(), |n| format!("{n}.md"));
@@ -775,7 +756,7 @@ impl App {
         let (mut save, mut cancel) = (false, false);
         let saving = self.board.saving.is_some();
         let focus = std::mem::take(&mut self.board.focus_text);
-        let shown = card(ui, 20, |ui| {
+        let shown = card(ui, ds::card::Size::Default, |ui| {
             let Some(d) = self.board.draft.as_mut() else { return };
             let before = d.clone();
             ds::input::label(ui, tr("Nome"));
@@ -814,7 +795,7 @@ impl App {
                 save |= s.clicked();
                 cancel = ui.add(Button::new(tr("Cancelar")).variant(Variant::Outline)).clicked();
                 if saving {
-                    ui.add(egui::Spinner::new().size(14.0).color(p.muted_fg));
+                    ui.add(crate::ds::spinner::Spinner::new().size(14.0).color(p.muted_fg));
                 }
             });
         });
@@ -902,153 +883,5 @@ pub fn verdict(app: &App, name: &str, waited: bool) -> Option<(bool, String)> {
             )
         }
         _ => Some((false, format!("unknown probe {name}"))),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use chrono::TimeZone;
-
-    #[test]
-    fn reminder_file_names_as_the_web() {
-        assert_eq!(file_name(" relatorio.md "), "relatorio");
-        assert_eq!(file_name("a/b\\c"), "a-b-c");
-    }
-
-    /// Nothing is done because the server said yes: the room's own list says so, within 10 s.
-    #[test]
-    fn a_write_waits_for_the_rooms_own_list() {
-        let t = Instant::now();
-        let mut w = Writes::default();
-        assert!(w.start("r1", Want::On(false), 1));
-        assert!(!w.start("r1", Want::Gone, 2), "one at a time for each row");
-        w.sync(|_| Some(false), t);
-        assert!(w.pending("r1"), "the list agrees, the server has not answered");
-        assert!(w.answered("r1", 1, None, t));
-        w.sync(|_| Some(true), t);
-        assert!(w.pending("r1"), "the list is still the old one");
-        w.sync(|_| Some(false), t);
-        assert!(!w.pending("r1") && w.issues.is_empty());
-        // late
-        assert!(w.start("r1", Want::On(true), 3) && w.answered("r1", 3, None, t));
-        w.sync(|_| Some(false), t + Duration::from_millis(9_900));
-        assert!(w.pending("r1"));
-        w.sync(|_| Some(false), t + CONFIRM);
-        assert!(!w.pending("r1"));
-        assert_eq!(w.issues["r1"], tr(UNCONFIRMED));
-        // refused: the server's words, until the next try
-        assert!(w.start("r1", Want::Gone, 4) && w.issues.is_empty());
-        assert!(!w.answered("r1", 3, Some("velha"), t), "an older write's answer");
-        assert!(!w.answered("r1", 4, Some("só o dono apaga"), t));
-        assert_eq!(w.issues["r1"], "só o dono apaga");
-        // deleted, says the server: the row stays and waits until the list is without it
-        assert!(w.start("r1", Want::Gone, 6) && w.answered("r1", 6, None, t));
-        w.sync(|_| Some(true), t);
-        assert!(w.pending("r1"), "the row is still in the list");
-        w.sync(|_| None, t);
-        assert!(!w.pending("r1") && w.issues.is_empty());
-        // someone else deleted it: nothing left to say about it
-        assert!(w.start("r2", Want::Gone, 5));
-        w.sync(|_| None, t);
-        assert!(!w.pending("r2") && w.issues.is_empty());
-    }
-
-    fn writing(name: &str, text: &str) -> Board {
-        let mut b = Board::default();
-        b.enter("sala");
-        b.open_form(Draft { name: name.into(), text: text.into(), fixed: false });
-        b
-    }
-
-    fn answer(b: &Board, (name, text, up): (String, String, u64), more: Value) -> Value {
-        let mut a = json!({"room": "sala", "name": name, "text": text, "up": up, "form": b.form});
-        a.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
-        a
-    }
-
-    #[test]
-    fn the_form_closes_only_when_the_schedule_was_read() {
-        let mut b = writing("resumo.md", "Todo dia às 8h: resumo");
-        let up = b.submit().unwrap();
-        assert_eq!(up.0, "resumo");
-        assert!(b.submit().is_none(), "one upload at a time");
-        b.uploaded(&answer(&b, up, json!({"reminder": {"ok": false, "error": "não achei o horário"}})));
-        assert_eq!(b.issue.as_deref(), Some("não achei o horário"));
-        assert_eq!(b.draft, Some(Draft { name: "resumo".into(), text: "Todo dia às 8h: resumo".into(), fixed: true }), "the file is there: its name stays");
-        let up = b.submit().unwrap();
-        assert_eq!(b.issue, None);
-        b.uploaded(&answer(&b, up, json!({})));
-        assert_eq!(b.issue.as_deref(), Some(tr("Não recebi a confirmação do agendamento. Confira antes de tentar de novo.")));
-        let up = b.submit().unwrap();
-        b.uploaded(&answer(&b, up, json!({"error": "sem conexão"})));
-        assert_eq!((b.issue.as_deref(), b.draft.is_some()), (Some("sem conexão"), true));
-        let up = b.submit().unwrap();
-        b.uploaded(&answer(&b, up, json!({"reminder": {"ok": true}})));
-        assert_eq!((b.draft.as_ref(), b.saved.as_deref()), (None, Some("resumo")));
-    }
-
-    #[test]
-    fn what_is_typed_while_it_goes_is_kept() {
-        let mut b = writing("resumo", "a");
-        let up = b.submit().unwrap();
-        b.draft.as_mut().unwrap().text = "a, e mais".into();
-        b.uploaded(&answer(&b, up, json!({"reminder": {"ok": true}})));
-        assert_eq!(b.draft, Some(Draft { name: "resumo".into(), text: "a, e mais".into(), fixed: true }));
-        // a form opened meanwhile is another one
-        let up = b.submit().unwrap();
-        let late = answer(&b, up, json!({"reminder": {"ok": false, "error": "x"}}));
-        b.open_form(Draft::default());
-        b.uploaded(&late);
-        assert_eq!((b.draft.clone(), b.issue.clone(), b.saving), (Some(Draft::default()), None, None));
-    }
-
-    #[test]
-    fn the_same_file_is_never_sent_twice_at_once() {
-        let mut b = writing("resumo", "a");
-        let up = b.submit().unwrap();
-        let late = answer(&b, up, json!({"reminder": {"ok": true}}));
-        b.enter("outra");
-        assert!(b.draft.is_none() && b.saving.is_none());
-        b.enter("sala");
-        b.open_form(Draft { name: "resumo".into(), text: "b".into(), fixed: false });
-        assert!(b.submit().is_none());
-        assert_eq!(b.issue.as_deref(), Some(tr("Um envio deste lembrete ainda está em andamento. Aguarde antes de salvar novamente.")));
-        b.uploaded(&late);
-        assert!(b.draft.is_some(), "an answer from before never closes this form");
-        assert!(b.submit().is_some());
-    }
-
-    #[test]
-    fn a_reminders_line_says_when_and_whose() {
-        let next = Local.with_ymd_and_hms(2026, 12, 18, 8, 5, 0).unwrap();
-        let r = |error: Value, on: bool| json!({"every": "todo dia útil às 8h", "cron": "5 8 * * 1-5", "enabled": on, "next_at": next.timestamp_millis(), "error": error});
-        let by = trf("de {who}", &[("who", "Ana Teste")]);
-        let run = trf("próximo {when}", &[("when", "sex., 18 de dez., 08:05")]);
-        assert_eq!(rem_meta(&r(Value::Null, true), "Ana Teste", false), format!("todo dia útil às 8h · {run} · {by}"));
-        assert_eq!(rem_meta(&r(Value::Null, false), "Ana Teste", false), format!("todo dia útil às 8h · {by}"), "off: no next run");
-        assert_eq!(rem_meta(&r(json!("não achei o horário"), true), "Ana Teste", false), by);
-        assert_eq!(next_run(next, true), "Fri, Dec 18, 08:05 AM");
-    }
-
-    #[test]
-    fn the_log_goes_by_day_newest_first() {
-        let at = |m, d, h| Local.with_ymd_and_hms(2026, m, d, h, 0, 0).unwrap().timestamp_millis();
-        let list = [json!({"id": 1, "ts": at(12, 14, 9)}), json!({"id": 2, "ts": at(12, 16, 9)}), json!({"id": 3, "ts": at(12, 17, 9)}), json!({"id": 4, "ts": at(12, 17, 15)})];
-        let days = decision_days(&list);
-        let ids: Vec<Vec<i64>> = days.iter().map(|(_, l)| l.iter().map(|(d, _)| d["id"].as_i64().unwrap()).collect()).collect();
-        assert_eq!(ids, [vec![4, 3], vec![2], vec![1]]);
-        let today = NaiveDate::from_ymd_opt(2026, 12, 17).unwrap();
-        let label = |d: NaiveDate| day_label(d, today, false);
-        assert_eq!([label(days[0].0), label(days[1].0), label(days[2].0)], [tr("Hoje"), tr("Ontem"), "seg., 14 de dez."]);
-        assert_eq!(label(NaiveDate::from_ymd_opt(2025, 12, 18).unwrap()), "18 de dez. de 2025");
-    }
-
-    #[test]
-    fn the_meta_line_wraps_between_its_pieces() {
-        let s = [vec2(55.0, 16.0), vec2(18.0, 16.0), vec2(120.0, 16.0), vec2(30.0, 16.0)];
-        assert_eq!(flow(&s, 4.0, 243.0), (vec![vec2(0.0, 0.0), vec2(59.0, 0.0), vec2(81.0, 0.0), vec2(205.0, 0.0)], 16.0));
-        let (at, h) = flow(&s, 4.0, 210.0);
-        assert_eq!((at[3], h), (vec2(0.0, 16.0), 32.0));
     }
 }

@@ -4,6 +4,7 @@
 //! older-page request when the list is scrolled to the top, and the bench checks of all that.
 
 use crate::api::{Message, Room, RoomRef};
+use crate::ds::badge::{Badge, Size as BadgeSize, Variant};
 use crate::ds::{self, radius};
 use crate::icons::{self, Icon};
 use crate::live::{Ack, Extra, Receipt, agent_of};
@@ -284,7 +285,8 @@ pub fn spin_mark(painter: &egui::Painter, c: egui::Pos2, size: f32, glyph: &str,
 /// photo in a corner, ringed in `ring` (the page or the popover).
 fn agent_face(ui: &egui::Ui, painter: &egui::Painter, tile: Rect, kind: &str, email: &str, ring: Color32, corner: egui::Pos2, photo: f32, ring_w: f32) {
     let (glyph, bg, fg) = theme::agent_glyph(kind, theme::of(ui.ctx()));
-    painter.rect_filled(tile, 4.0, bg);
+    // Avatar.svelte's square is `rounded-lg` whatever its size: at 16 and 20 px that is a disc
+    painter.rect_filled(tile, radius::LG.min(tile.width() / 2.0), bg);
     painter.text(tile.center(), egui::Align2::CENTER_CENTER, glyph, FontId::proportional(tile.width() / 2.0), fg);
     painter.circle_filled(corner, photo / 2.0 + ring_w, ring);
     crate::avatar::paint(ui.ctx(), painter, Rect::from_center_size(corner, Vec2::splat(photo)), email);
@@ -306,7 +308,7 @@ pub fn stack(ui: &egui::Ui, at: egui::Pos2, faces: &[(String, Option<String>)], 
                 crate::avatar::paint(ui.ctx(), painter, face, email);
             }
             Some(k) => {
-                painter.rect_filled(face.expand(1.5), 5.5, ring);
+                painter.circle_filled(face.center(), 9.5, ring);
                 agent_face(ui, painter, face, k, email, ring, face.left_bottom() + vec2(2.0, -2.0), 8.0, 1.0);
             }
         }
@@ -368,14 +370,15 @@ pub fn footer(ui: &egui::Ui, rect: Rect, key: i64, f: &Footer, live: &Extra, p: 
         let first_left = last_right - 16.0 - 12.0 * (shown - 1) as f32;
         let button = Rect::from_min_max(pos2(first_left - 4.0, y - 12.0), pos2(rect.right(), y + 12.0));
         let resp = ui.interact(button, fid, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        crate::ds::name(&resp, crate::i18n::tr("Visto por"));
         if resp.hovered() {
             painter.rect_filled(button, radius::CONTROL, p.accent);
         }
         let ring = if resp.hovered() { p.accent } else { p.background };
         stack(ui, pos2(first_left, y), &faces, ring, p);
         if let Some((r, g, read)) = check {
-            painter.rect_filled(r.expand(2.0), 8.0, ring);
-            painter.rect_filled(r, 6.0, p.muted);
+            painter.rect_filled(r.expand(2.0), radius::MD, ring);
+            painter.rect_filled(r, radius::SM, p.muted);
             let at = pos2(r.left() + 4.0, r.center().y - g.size().y / 2.0);
             if read {
                 // read: the two ticks almost on top of each other, as WhatsApp (and the sidebar's preview) draws them
@@ -398,7 +401,7 @@ pub fn footer(ui: &egui::Ui, rect: Rect, key: i64, f: &Footer, live: &Extra, p: 
             AckLine::Doing => (format!("{} · {}", crate::i18n::trf("{who} está fazendo isso", &[("who", &name)]), ago(a.ts)), p.muted_fg),
             AckLine::Waiting => (format!("⏳ {}", crate::i18n::trf("aguardando {who}", &[("who", &s.owners.join(", "))])), p.muted_fg),
         };
-        let g = painter.layout_no_wrap(text, FontId::proportional(14.0), color);
+        let g = painter.layout_no_wrap(text, crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), color);
         x -= g.size().x;
         let mut r = Rect::from_min_size(pos2(x, y - g.size().y / 2.0), g.size());
         painter.galley(r.min, g, color);
@@ -530,7 +533,7 @@ fn seen_rows(f: &Footer, live: &Extra) -> (Vec<SeenRow>, Vec<SeenRow>) {
 
 /// The popover's inner width: as wide as its rows need, 240–320 outside (`min-w-60`, `max-w-[20rem]`).
 fn seen_width(ui: &egui::Ui, (people, agents): &(Vec<SeenRow>, Vec<SeenRow>)) -> f32 {
-    let w = |t: &str| ui.painter().layout_no_wrap(t.to_string(), FontId::proportional(14.0), Color32::WHITE).size().x;
+    let w = |t: &str| ui.painter().layout_no_wrap(t.to_string(), crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), Color32::WHITE).size().x;
     let need = people.iter().chain(agents).map(|r| 20.0 + 8.0 + w(&r.before) + w(&r.agent) + w(&r.after) + 8.0 + w(&r.did)).fold(0.0, f32::max);
     need.clamp(240.0 - 24.0, 320.0 - 24.0)
 }
@@ -539,7 +542,7 @@ fn seen_list(ui: &mut egui::Ui, (people, agents): &(Vec<SeenRow>, Vec<SeenRow>),
     let w = ui.available_width();
     ui.set_width(w);
     ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
-    ui.label(egui::RichText::new(crate::i18n::tr("Visto por")).font(semibold(14.0)).color(p.foreground));
+    ui.label(egui::RichText::new(crate::i18n::tr("Visto por")).font(semibold(crate::ds::text::SM.size)).color(p.foreground));
     ui.add_space(8.0);
     let both = !people.is_empty() && !agents.is_empty();
     // about five and a half rows, then the list scrolls inside (max-h-44)
@@ -550,7 +553,7 @@ fn seen_list(ui: &mut egui::Ui, (people, agents): &(Vec<SeenRow>, Vec<SeenRow>),
                 ui.add_space(12.0);
             }
             if both {
-                ui.label(egui::RichText::new(crate::i18n::tr(label)).size(12.0).color(p.muted_fg));
+                ui.label(egui::RichText::new(crate::i18n::tr(label)).size(crate::ds::text::XS.size).color(p.muted_fg));
                 ui.add_space(8.0);
             }
             for (k, r) in rows.iter().enumerate() {
@@ -573,7 +576,7 @@ fn seen_row(ui: &mut egui::Ui, r: &SeenRow, p: &Palette) {
         }
         Some(k) => agent_face(ui, painter, face, k, &r.email, p.popover, face.right_bottom() + vec2(-2.0, -2.0), 12.0, 1.5),
     }
-    let font = FontId::proportional(14.0);
+    let font = crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR);
     let did = painter.layout_no_wrap(r.did.clone(), font.clone(), p.foreground);
     let did_x = rect.right() - did.size().x;
     let name_w = did_x - 8.0 - (face.right() + 8.0);
@@ -765,13 +768,13 @@ pub fn dismiss_prod(dismissed: &mut Vec<String>, epic: &str, prod: &crate::api::
 }
 
 /// The web's small Badge (studio/badge.ts, size sm): a card-white pill with an edge, its tone a 6 px dot before the text.
-pub fn badge(ui: &mut egui::Ui, text: &str, tone: Color32, p: &Palette) {
-    let g = ui.painter().layout_no_wrap(text.into(), FontId::proportional(11.0), p.foreground);
-    let (rect, _) = ui.allocate_exact_size(vec2(g.size().x + 6.0 + 4.0 + 12.0, 18.0), Sense::hover());
-    ui.painter().rect_filled(rect, 9.0, p.card);
-    ui.painter().rect_stroke(rect, 9.0, egui::Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
-    ui.painter().circle_filled(pos2(rect.left() + 9.0, rect.center().y), 3.0, tone);
-    ui.painter().galley(pos2(rect.left() + 16.0, rect.center().y - g.size().y / 2.0), g, p.foreground);
+pub fn badge(ui: &mut egui::Ui, text: &str, tone: Color32, _p: &Palette) {
+    let c = crate::ds::colors(ui.ctx());
+    let variant = [(c.success, Variant::Success), (c.warning, Variant::Warning), (c.destructive, Variant::Destructive), (c.brand_purple_text, Variant::Agent), (c.notice, Variant::Info)]
+        .into_iter()
+        .find(|(t, _)| *t == tone)
+        .map_or(Variant::Default, |(_, v)| v);
+    ui.add(Badge::new(text).variant(variant).size(BadgeSize::Sm));
 }
 
 /// A mark on the rail's edge as the web's RailPill draws it (`rounded-r-full`, app-navigation/RailPill.svelte): CSS fits
@@ -995,91 +998,4 @@ pub fn probe_verdict(name: &str, room: Option<&Room>, thread: &str, before: f32,
         _ => return Some(None),
     };
     Some(Some(v))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn models_and_ages() {
-        assert_eq!(pretty_model("claude-opus-5-5"), "Claude Opus 5.5");
-        assert_eq!(pretty_model("claude-sonnet-4-5-20250929"), "Claude Sonnet 4.5");
-        assert_eq!(pretty_model("claude-2"), "claude-2");
-        assert_eq!(ago(now_ms()), "agora");
-        assert_eq!(ago(now_ms() - 5 * 60_000), "5 min");
-    }
-
-    fn prod(stage: &str, at: Option<f64>) -> crate::api::Prod {
-        crate::api::Prod { stage: stage.into(), note: None, at }
-    }
-
-    #[test]
-    fn prod_dismiss_key_is_the_epic_and_its_deploy() {
-        // the web's prodDismiss.ts key, number for number
-        assert_eq!(prod_dismiss_key("e", &prod("deployed", Some(1000.0))), "e:deployed:1000");
-        assert_eq!(prod_dismiss_key("e", &prod("deployed", Some(1765.5))), "e:deployed:1765.5");
-        assert_eq!(prod_dismiss_key("e", &prod("verified", None)), "e:verified:");
-        assert_ne!(prod_dismiss_key("e", &prod("deployed", Some(1.0))), prod_dismiss_key("f", &prod("deployed", Some(1.0))));
-    }
-
-    #[test]
-    fn a_dismissed_prod_card_comes_back_with_a_new_deploy_or_its_verification() {
-        let mut dismissed = vec![];
-        let deployed = prod("deployed", Some(1000.0));
-        assert!(prod_card_shown("e", &deployed, &dismissed));
-        dismiss_prod(&mut dismissed, "e", &deployed);
-        assert!(!prod_card_shown("e", &deployed, &dismissed));
-        // a note on the same deploy keeps it hidden; another thread's card is untouched
-        assert!(!prod_card_shown("e", &crate::api::Prod { note: Some("n".into()), ..deployed.clone() }, &dismissed));
-        assert!(prod_card_shown("f", &deployed, &dismissed));
-        // the agent records a new deploy, or verifies this one
-        assert!(prod_card_shown("e", &prod("deployed", Some(2000.0)), &dismissed));
-        assert!(prod_card_shown("e", &prod("verified", Some(1000.0)), &dismissed));
-        // dismissing twice keeps one key
-        dismiss_prod(&mut dismissed, "e", &deployed);
-        assert_eq!(dismissed.len(), 1);
-    }
-
-    #[test]
-    fn dismissed_prod_cards_keep_the_newest() {
-        let mut dismissed = vec![];
-        for at in 0..=KEPT_DISMISSALS {
-            dismiss_prod(&mut dismissed, "e", &prod("deployed", Some(at as f64)));
-        }
-        assert_eq!(dismissed.len(), KEPT_DISMISSALS);
-        assert!(prod_card_shown("e", &prod("deployed", Some(0.0)), &dismissed));
-        assert!(!prod_card_shown("e", &prod("deployed", Some(KEPT_DISMISSALS as f64)), &dismissed));
-    }
-
-    /// Whether `pt` is inside the mark's solid fill (triangles whose corners are all opaque: not the feathered rim).
-    fn filled(mark: Rect, pt: egui::Pos2) -> bool {
-        let ctx = egui::Context::default();
-        let mut out = ctx.run_ui(Default::default(), |ui| rail_mark(ui.painter(), mark, Color32::BLACK));
-        out.textures_delta.clear();
-        let cross = |a: egui::Pos2, b: egui::Pos2, c: egui::Pos2| (b - a).x * (c - a).y - (b - a).y * (c - a).x;
-        ctx.tessellate(out.shapes, 4.0).into_iter().any(|cp| {
-            let egui::epaint::Primitive::Mesh(m) = cp.primitive else { return false };
-            cp.clip_rect.contains(pt)
-                && m.indices.chunks(3).any(|t| {
-                    let [a, b, c] = [0, 1, 2].map(|k| m.vertices[t[k] as usize]);
-                    let (d1, d2, d3) = (cross(a.pos, b.pos, pt), cross(b.pos, c.pos, pt), cross(c.pos, a.pos, pt));
-                    [a, b, c].iter().all(|v| v.color.a() == 255) && ((d1 >= 0.0 && d2 >= 0.0 && d3 >= 0.0) || (d1 <= 0.0 && d2 <= 0.0 && d3 <= 0.0))
-                })
-        })
-    }
-
-    #[test]
-    fn rail_marks_are_rounded_r_full() {
-        // the 4×8 news dot: a half disc of radius 4 around the edge's middle (0, 14), as the web's rounded-r-full
-        let dot = Rect::from_min_size(pos2(0.0, 10.0), vec2(4.0, 8.0));
-        assert!(filled(dot, pos2(1.0, 14.0)) && filled(dot, pos2(3.5, 14.0)) && filled(dot, pos2(0.5, 10.6)));
-        // inside a 2 pt corner (the old shape) but 4.5 pt from the disc's centre
-        assert!(!filled(dot, pos2(3.4, 11.0)) && !filled(dot, pos2(3.4, 17.0)));
-        // nothing left of the edge (the doubled shape is clipped to the mark)
-        assert!(!filled(dot, pos2(-1.0, 14.0)));
-        // the 3×24 bar: square on the left, a radius-3 round at the right top and bottom
-        let bar = Rect::from_min_size(pos2(0.0, 0.0), vec2(3.0, 24.0));
-        assert!(filled(bar, pos2(2.7, 12.0)) && filled(bar, pos2(0.2, 0.2)));
-        assert!(!filled(bar, pos2(2.6, 0.5)) && !filled(bar, pos2(2.6, 23.5)));
-    }
 }

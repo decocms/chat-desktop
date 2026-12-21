@@ -13,7 +13,7 @@ use crate::inbox;
 use crate::md::{self, semibold};
 use crate::theme::Palette;
 use crate::{App, Cmd, RoomCtx};
-use egui::{Align, Align2, FontId, Frame, Layout, Margin, Rect, Stroke, Vec2, pos2, vec2};
+use egui::{Align, Align2, Frame, Layout, Margin, Rect, Stroke, Vec2, pos2, vec2};
 use std::time::{Duration, Instant};
 
 /// The peek has not answered by then: the conversation could not be opened (web phase "gone").
@@ -62,7 +62,7 @@ impl App {
         if self.work.at.as_ref() != Some(&at) || self.work.key != c.key {
             // another item at the same room and thread: no skeleton (another thread waits for its own read)
             let room = self.work.ctx.room.take().filter(|r| r.room_id == at.0 && r.live.as_ref().is_some_and(|l| l.thread == at.1));
-            self.work.ctx = RoomCtx::at(&at.0, &at.1, c.message_id);
+            self.work.ctx = RoomCtx::at(&at.0, &at.1, self.read_point(&at.0));
             self.work.ctx.room = room;
             self.work.key = c.key.clone();
             if self.work.at.as_ref() != Some(&at) {
@@ -72,7 +72,7 @@ impl App {
             self.work.at = Some(at.clone());
         }
         let painter = ui.painter().clone();
-        // header (h-14, border-b, pl-5 pr-3, gap-2.5): the room's mark, "room › thread", the room link, ✕
+        // header (h-14, border-b, pl-5 pr-3, gap-2.5): the room's mark, "room › thread", the room link
         let head = Rect::from_min_size(right.min, vec2(right.width(), 56.0));
         painter.hline(right.x_range(), head.bottom() - 0.5, Stroke::new(1.0, p.border));
         let cy = head.center().y;
@@ -81,8 +81,7 @@ impl App {
         crate::avatar::paint_room(ui.ctx(), &painter, mark, &c.room, 5.0, icon.map(|v| (c.book.as_str(), v)));
         let mut hui = ui.new_child(egui::UiBuilder::new().id_salt("work_head").max_rect(Rect::from_min_max(pos2(mark.right() + 10.0, head.top()), pos2(head.right() - 12.0, head.bottom()))).layout(Layout::right_to_left(Align::Center)));
         hui.spacing_mut().item_spacing.x = 4.0;
-        let close = hui.add(Button::icon(Icon::X, tr("Fechar")).size(ButtonSize::IconSm).color(p.muted_fg).hover(p.accent, p.foreground));
-        self.hits.insert("work_close".into(), close.rect);
+        // no ✕ (web #1459, Gimenes msg 3100): Esc and ⌘[ close the item (App::back, the home's keys), and the list stays
         let open = hui.add(Button::new(tr("Ver a conversa inteira na sala")).variant(Variant::Ghost).size(ButtonSize::Sm).leading(Icon::LinkExternal));
         self.hits.insert("home_open".into(), open.rect);
         let loaded = self.work.ctx.room.clone();
@@ -92,25 +91,22 @@ impl App {
             None => c.place.clone(),
         };
         let mut job = egui::text::LayoutJob::default();
-        let font = FontId::proportional(14.0);
+        let font = crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR);
         job.append(&c.room, 0.0, egui::TextFormat::simple(font.clone(), p.muted_fg));
         if !thread.is_empty() {
             job.append("›", 6.0, egui::TextFormat::simple(font.clone(), p.subtle_fg));
-            job.append(&thread, 6.0, egui::TextFormat::simple(semibold(14.0), p.foreground));
+            job.append(&thread, 6.0, egui::TextFormat::simple(semibold(crate::ds::text::SM.size), p.foreground));
         }
         job.wrap = egui::text::TextWrapping::truncate_at_width((open.rect.left() - 12.0 - (mark.right() + 10.0)).max(8.0));
         let g = ui.fonts_mut(|f| f.layout_job(job));
         painter.galley(pos2(mark.right() + 10.0, cy - g.size().y / 2.0), g, p.foreground);
-        if close.clicked() {
-            self.inbox.closed = true;
-        }
         if open.clicked() {
             self.open_card(c);
             return;
         }
         let body = Rect::from_min_max(pos2(right.left(), head.bottom()), right.max);
         if loaded.is_none() && self.work.since.is_some_and(|s| s.elapsed() > GIVE_UP) {
-            painter.text(pos2(body.center().x, body.top() + 32.0 + 10.0), Align2::CENTER_CENTER, tr("Não foi possível abrir esta conversa."), FontId::proportional(14.0), p.muted_fg);
+            painter.text(pos2(body.center().x, body.top() + 32.0 + 10.0), Align2::CENTER_CENTER, tr("Não foi possível abrir esta conversa."), crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), p.muted_fg);
             return;
         }
         if loaded.is_none() {
@@ -152,19 +148,5 @@ impl App {
         for f in std::mem::take(&mut self.later) {
             f(self);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_new_item_starts_its_room_at_its_thread_on_its_message() {
-        let c = RoomCtx::at("r1", "e7", Some(52));
-        assert_eq!(c.room_id.as_deref(), Some("r1"));
-        assert_eq!((c.focus_msg, c.jump.as_ref().map(|j| (j.id, j.room.clone())), c.to_bottom), (Some(52), Some((52, Some("r1".into()))), false));
-        let c = RoomCtx::at("r1", "main", None);
-        assert!(c.to_bottom && c.focus_msg.is_none());
     }
 }

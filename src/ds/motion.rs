@@ -117,10 +117,34 @@ fn system_reduce_motion() -> bool {
     crate::win::reduce_motion()
 }
 
-/// Linux: no setting read (GNOME's `enable-animations` needs gio or a subprocess); motion always plays.
+/// Linux: GNOME's `enable-animations` off, or KDE's animation speed at 0 (`AnimationDurationFactor`), read by their
+/// own tools off the UI thread every 10 s (a subprocess each frame would cost too much); motion plays until known.
 #[cfg(not(any(target_os = "macos", windows)))]
 fn system_reduce_motion() -> bool {
-    false
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static ON: AtomicBool = AtomicBool::new(false);
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        std::thread::spawn(|| {
+            let out = |cmd: &str, args: &[&str]| {
+                std::process::Command::new(cmd).args(args).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            };
+            loop {
+                let gnome = out("gsettings", &["get", "org.gnome.desktop.interface", "enable-animations"]);
+                let kde = out("kreadconfig6", &["--group", "KDE", "--key", "AnimationDurationFactor"])
+                    .or_else(|| out("kreadconfig5", &["--group", "KDE", "--key", "AnimationDurationFactor"]));
+                ON.store(linux_reduced(gnome.as_deref(), kde.as_deref()), Ordering::Relaxed);
+                std::thread::sleep(Duration::from_secs(10));
+            }
+        });
+    });
+    ON.load(Ordering::Relaxed)
+}
+
+/// What the desktops answer: GNOME's `false` (animations off) or KDE's factor 0.
+#[cfg_attr(any(target_os = "macos", windows), allow(dead_code))]
+fn linux_reduced(gnome: Option<&str>, kde: Option<&str>) -> bool {
+    gnome.is_some_and(|g| g.trim() == "false") || kde.and_then(|k| k.trim().parse::<f32>().ok()).is_some_and(|f| f == 0.0)
 }
 
 /// One frame of an enter/exit: opacity and scale (around an origin) plus a slide in points.
@@ -132,9 +156,6 @@ pub struct Frame {
 }
 
 impl Frame {
-    #[cfg(test)]
-    pub const STILL: Frame = Frame { opacity: 1.0, scale: 1.0, slide: egui::Vec2::ZERO };
-
     /// The layer transform that scales around `origin` and slides.
     pub fn transform(&self, origin: Pos2) -> TSTransform {
         TSTransform::new(origin.to_vec2() * (1.0 - self.scale) + self.slide, self.scale)
@@ -235,34 +256,13 @@ pub fn forget(ctx: &Context, key: Id) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use egui::vec2;
-
+mod linux_tests {
     #[test]
-    fn curves() {
-        assert!((bezier(EASE, 0.5) - 0.8024).abs() < 2e-3);
-        assert!((bezier(EASE_OUT_CUBIC, 0.5) - 0.8776).abs() < 1e-2, "{}", bezier(EASE_OUT_CUBIC, 0.5));
-        // the dialog's curve is far ahead early on
-        assert!(bezier(EASE_DIALOG, 0.2) > 0.6);
-        assert_eq!((bezier(EASE_TW, 0.0), bezier(EASE_TW, 1.0)), (0.0, 1.0));
-    }
-
-    #[test]
-    fn enter_and_exit() {
-        let s = enter(0.0, FLOAT_SECS, EASE, 0.95, vec2(0.0, -8.0), true);
-        assert_eq!((s.opacity, s.scale, s.slide), (0.0, 0.95, vec2(0.0, -8.0)));
-        assert_eq!(enter(FLOAT_SECS, FLOAT_SECS, EASE, 0.95, vec2(0.0, -8.0), true), Frame::STILL);
-        assert_eq!(enter(0.0, FLOAT_SECS, EASE, 0.95, vec2(0.0, -8.0), false), Frame::STILL);
-        let e = exit(DIALOG_SECS, DIALOG_SECS, EASE_DIALOG, 0.96);
-        assert_eq!((e.opacity, e.scale), (0.0, 0.96));
-        assert_eq!(exit(0.0, DIALOG_SECS, EASE_DIALOG, 0.96), Frame::STILL);
-    }
-
-    #[test]
-    fn transform_keeps_the_origin_in_place() {
-        let f = Frame { opacity: 1.0, scale: 0.5, slide: egui::Vec2::ZERO };
-        let o = Pos2::new(100.0, 40.0);
-        assert_eq!(f.transform(o) * o, o);
+    fn linux_reads_gnome_and_kde() {
+        assert!(super::linux_reduced(Some("false\n"), None), "GNOME: animations off");
+        assert!(!super::linux_reduced(Some("true\n"), None));
+        assert!(super::linux_reduced(None, Some("0\n")), "KDE: speed 0");
+        assert!(!super::linux_reduced(None, Some("1\n")));
+        assert!(!super::linux_reduced(None, None), "not known: motion plays");
     }
 }

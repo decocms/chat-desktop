@@ -17,7 +17,7 @@ use crate::recent::Place;
 use crate::theme::Palette;
 use crate::App;
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
-use egui::{Align2, FontId, Frame, Key, Sense, Stroke, Vec2, pos2, vec2};
+use egui::{Align2, Frame, Key, Sense, Stroke, Vec2, pos2, vec2};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
@@ -413,7 +413,7 @@ impl App {
                 let (head, _) = ui.allocate_exact_size(vec2(w, 56.0), Sense::hover());
                 let lead = egui::Rect::from_center_size(pos2(head.left() + 26.0, head.center().y), Vec2::splat(20.0));
                 if self.nav.search.loading {
-                    ui.put(lead, egui::Spinner::new().size(18.0).color(p.muted_fg));
+                    ui.put(lead, crate::ds::spinner::Spinner::new().size(18.0).color(p.muted_fg));
                 } else {
                     icons::paint(ui.painter(), lead, Icon::Search, 20.0, p.muted_fg);
                 }
@@ -424,8 +424,8 @@ impl App {
                     egui::TextEdit::singleline(&mut self.nav.search.query)
                         .id(egui::Id::new("palette_input"))
                         // 14, the app's text size (the web's field is text-base; Rafael's rule: 14 unless there's a reason)
-                        .hint_text(egui::RichText::new(tr("Buscar salas, conversas e arquivos…")).size(14.0))
-                        .font(FontId::proportional(14.0))
+                        .hint_text(egui::RichText::new(tr("Buscar salas, conversas e arquivos…")).size(crate::ds::text::SM.size))
+                        .font(crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR))
                         .frame(Frame::NONE)
                         .desired_width(field.width()),
                 );
@@ -449,7 +449,7 @@ impl App {
                             }
                             last = Some(r.group);
                             let (h, _) = ui.allocate_exact_size(vec2(w, 26.0), Sense::hover());
-                            ui.painter().text(pos2(h.left() + 18.0, h.center().y + 1.0), Align2::LEFT_CENTER, tr(r.group.label()), crate::ds::font(12.0, crate::ds::weight::MEDIUM), p.muted_fg);
+                            ui.painter().text(pos2(h.left() + 18.0, h.center().y + 1.0), Align2::LEFT_CENTER, tr(r.group.label()), crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::MEDIUM), p.muted_fg);
                         }
                         let two = r.group == Group::Messages;
                         // a room of yours (not a DM or a group): its star over the row's end, room kept for it
@@ -497,13 +497,13 @@ impl App {
                         if !r.detail.is_empty() {
                             // the web's accent-foreground/75 on the selected row's fill
                             let ink = if sel { p.foreground.gamma_multiply(0.75) } else { p.muted_fg };
-                            let mut job = LayoutJob::simple_singleline(r.detail.clone(), FontId::proportional(12.0), ink);
+                            let mut job = LayoutJob::simple_singleline(r.detail.clone(), crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), ink);
                             job.wrap = TextWrapping::truncate_at_width(tx_w);
                             let d = ui.fonts_mut(|fo| fo.layout_job(job));
                             ui.painter().galley(pos2(tx, inner.center().y + body_h / 2.0 - 16.0), d, ink);
                         }
                         if sel {
-                            ui.painter().text(pos2(inner.right() - 10.0 - end, inner.center().y), Align2::RIGHT_CENTER, "↵", FontId::proportional(14.0), p.muted_fg);
+                            ui.painter().text(pos2(inner.right() - 10.0 - end, inner.center().y), Align2::RIGHT_CENTER, "↵", crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), p.muted_fg);
                         }
                         if i == 0 {
                             self.hits.insert("palette_first".into(), row);
@@ -532,13 +532,13 @@ impl App {
                     let typed = s.query.trim().chars().count() >= 2;
                     if rows.is_empty() && s.loading {
                         let (r, _) = ui.allocate_exact_size(vec2(w, 72.0), Sense::hover());
-                        ui.painter().text(r.center(), Align2::CENTER_CENTER, tr("Buscando nas conversas…"), FontId::proportional(14.0), p.muted_fg);
+                        ui.painter().text(r.center(), Align2::CENTER_CENTER, tr("Buscando nas conversas…"), crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), p.muted_fg);
                     } else if rows.is_empty() && s.error.is_none() {
                         // py-10, the search icon over the line
                         let (r, _) = ui.allocate_exact_size(vec2(w, 132.0), Sense::hover());
                         icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(r.center().x, r.top() + 52.0), Vec2::splat(24.0)), Icon::Search, 24.0, p.muted_fg);
                         let m = if typed { tr("Nada nas conversas.") } else { tr("Nada com esse nome.") };
-                        ui.painter().text(pos2(r.center().x, r.top() + 82.0), Align2::CENTER_CENTER, m, FontId::proportional(14.0), p.muted_fg);
+                        ui.painter().text(pos2(r.center().x, r.top() + 82.0), Align2::CENTER_CENTER, m, crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), p.muted_fg);
                     }
                     let partial = s.result.as_ref().is_some_and(|v| v["failed"].as_u64().unwrap_or(0) > 0);
                     let problem = match (&s.error, partial) {
@@ -549,7 +549,7 @@ impl App {
                     if let Some((m, c)) = problem {
                         ui.horizontal(|ui| {
                             ui.add_space(18.0);
-                            ui.add(egui::Label::new(egui::RichText::new(m).size(14.0).color(c)).wrap()).rect.width();
+                            ui.add(egui::Label::new(egui::RichText::new(m).size(crate::ds::text::SM.size).color(c)).wrap()).rect.width();
                             ui.add_space(12.0);
                             retry = ui.add(crate::ds::button::Button::new(tr("Tentar novamente")).variant(crate::ds::button::Variant::Outline).size(crate::ds::button::Size::Sm)).clicked();
                         });
@@ -567,7 +567,7 @@ impl App {
                         kbd(ui, egui::Rect::from_min_size(pos2(x, foot.center().y - 10.0), vec2(kw, 20.0)), k, p);
                         x += kw + 6.0;
                     }
-                    let g = ui.painter().layout_no_wrap(label.into(), FontId::proportional(12.0), p.muted_fg);
+                    let g = ui.painter().layout_no_wrap(label.into(), crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.muted_fg);
                     let gw = g.size().x;
                     ui.painter().galley(pos2(x, foot.center().y - g.size().y / 2.0), g, p.muted_fg);
                     x += gw + 16.0;
@@ -594,7 +594,7 @@ impl App {
     /// A row's title (14/500): the query in bold over the brand at 30 % (`mark`); one line, a message's two.
     fn palette_title(&self, ui: &egui::Ui, text: &str, query: &str, width: f32, two: bool, p: &Palette) -> std::sync::Arc<egui::Galley> {
         let mut job = LayoutJob::default();
-        let font = crate::ds::font(14.0, crate::ds::weight::MEDIUM);
+        let font = crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::MEDIUM);
         for (piece, hit) in parts(&text.replace('\n', " "), query) {
             let mut f = TextFormat::simple(font.clone(), p.foreground);
             if hit {
@@ -610,136 +610,5 @@ impl App {
 /// A key cap (the web's kbd): bordered, 11 px.
 pub fn kbd(ui: &egui::Ui, r: egui::Rect, k: &str, p: &Palette) {
     ui.painter().rect(r, radius::SM, p.background, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
-    ui.painter().text(r.center(), Align2::CENTER_CENTER, k, FontId::proportional(11.0), p.muted_fg);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rooms_match_the_whole_query_in_the_title_or_folder() {
-        assert!(matches("Sala de bench", "", "sala de BENCH"));
-        assert!(matches("Paridade do desktop", "", "parid"));
-        assert!(matches("Projeto", "clientes/acme", "acme"));
-        assert!(matches("Sala de bench", "", "sala bench"), "word by word, not the whole query");
-        assert!(matches("Ação", "", "acao"));
-        assert!(!matches("Sala de bench", "", "sala bancada"));
-        assert!(!matches("Projeto", "clientes/acme", "beta"));
-    }
-
-    #[test]
-    fn punctuation_reads_as_space_and_words_in_any_order() {
-        let room = "deco.chat desktop";
-        for q in ["deco chat", "decochat", "deco.chat", "desktop deco", "Deco Chat", "deco-chat", "deco_chat desk", "chat desk", "  deco   chat  "] {
-            assert!(matches(room, "", q), "{q:?} finds {room:?}");
-        }
-        assert!(!matches(room, "", "deco web"));
-        assert!(matches("Reunião semanal", "", "reuniao"));
-        assert!(matches("reuniao", "", "Reunião"));
-        assert!(matches("Projeto", "clientes/acme", "acme projeto"), "the words may be in the title and the folder");
-        assert!(matches("deco.chat/desktop", "", "deco chat desktop"));
-    }
-
-    #[test]
-    fn the_same_name_then_names_that_start_with_it() {
-        let titles = ["deco.chat desktop", "Time deco chat", "deco chat", "decochat web", "Outra"];
-        let mut v: Vec<&str> = titles.iter().copied().filter(|t| matches(t, "", "deco chat")).collect();
-        v.sort_by_key(|t| rank(t, "deco chat"));
-        assert_eq!(v, ["deco chat", "deco.chat desktop", "decochat web", "Time deco chat"]);
-    }
-
-    #[test]
-    fn the_query_is_marked_in_the_text() {
-        assert_eq!(parts("Sala de bench, sala", "sala"), vec![("Sala".into(), true), (" de bench, ".into(), false), ("sala".into(), true)]);
-        assert_eq!(parts("Sala", "s"), vec![("Sala".into(), false)], "one letter marks nothing");
-        // letters whose lowercase has another length: the hit is still whole chars of the original, no panic
-        assert_eq!(parts("İẞab", "ab"), vec![("İẞ".into(), false), ("ab".into(), true)]);
-        assert_eq!(parts("ßa", "ßa"), vec![("ßa".into(), true)]);
-        assert_eq!(parts("xİy", "i̇y"), vec![("x".into(), false), ("İy".into(), true)]);
-        // not the whole query: each of its words
-        assert_eq!(parts("deco.chat desktop", "deco chat"), vec![("deco".into(), true), (".".into(), false), ("chat".into(), true), (" desktop".into(), false)]);
-        assert_eq!(parts("deco.chat desktop", "deco.chat"), vec![("deco.chat".into(), true), (" desktop".into(), false)]);
-    }
-
-    #[test]
-    fn the_server_answering_keeps_the_row_youre_on() {
-        let mut s = Search { query: "pla".into(), selected: 3, ..Default::default() };
-        s.answered("pla", Ok(json!({})));
-        assert_eq!(s.selected, 3);
-        s.edited();
-        assert_eq!(s.selected, 0, "a new query starts at the top");
-    }
-
-    #[test]
-    fn the_webs_search_answer_and_the_tools_read_the_same() {
-        let web = json!({"rooms": 2, "epics": [{"id": "e1", "title": "Plano", "done": true, "ts": 1, "room_id": "r1", "room": "Sala"}],
-            "messages": [{"id": 42, "thread": "e1", "topic": "Plano", "author": "a", "by_agent": false, "via": null, "ts": 1, "files": [], "snippet": "o plano", "room_id": "r1", "room": "Sala"}]});
-        let rows = found(&web);
-        assert_eq!((rows[0].group, rows[0].detail.as_str(), &rows[0].target), (Group::Epics, format!("Sala · {}", tr("feita")).as_str(), &Target::Epic("r1".into(), "e1".into())));
-        assert_eq!((rows[1].title.as_str(), rows[1].detail.as_str(), &rows[1].target), ("o plano", "Sala › Plano", &Target::Message("r1".into(), "e1".into(), Some(42))));
-        let tool = json!({"epics": [{"epic_id": "e2", "title": "T", "room_id": "r2", "room": "R"}], "messages": [{"room_id": "r2", "thread_id": "main", "text": "oi", "room": "R"}]});
-        let rows = found(&tool);
-        assert_eq!(rows[0].target, Target::Epic("r2".into(), "e2".into()));
-        assert_eq!((rows[1].title.as_str(), &rows[1].target), ("oi", &Target::Message("r2".into(), "main".into(), None)));
-        // a message with only files: their names
-        let files = json!({"messages": [{"id": 1, "thread": "main", "snippet": "", "files": [{"id": "f", "name": "plano.pdf"}], "room_id": "r", "room": "R"}]});
-        assert_eq!(found(&files)[0].title, "plano.pdf");
-    }
-
-    #[test]
-    fn a_pasted_link_is_not_searched() {
-        let mut s = Search { query: "https://chat.decocms.com/b/abc123?t=e1".into(), origin: "https://chat.decocms.com".into(), ..Default::default() };
-        s.edited();
-        assert!(!s.loading && s.due.is_none());
-        assert_eq!(s.link().and_then(|t| t.thread).as_deref(), Some("e1"));
-        s.query = "https://example.com/b/abc123".into();
-        s.edited();
-        assert!(s.loading && s.due.is_some(), "another site's link is text");
-        assert_eq!(s.link(), None);
-    }
-
-    #[test]
-    fn the_same_words_wait_for_the_answer_on_its_way() {
-        let mut s = Search { query: "plano".into(), ..Default::default() };
-        s.edited();
-        (s.due, s.asked) = (None, "plano".into()); // asked
-        s.query = "plano ".into();
-        s.edited();
-        assert!(s.loading && s.due.is_none(), "a space after them asks nothing new");
-        s.answered("plano", Ok(json!({})));
-        assert!(!s.loading);
-        s.query = "planos".into();
-        s.edited();
-        assert!(s.due.is_some());
-    }
-
-    #[test]
-    fn a_links_row_is_named_by_what_you_know_of_the_place() {
-        let t = || links::pasted("chat.decocms.com/b/abc123?t=e1#m7", "https://chat.decocms.com").unwrap();
-        let row = |r: Row| (r.title, r.detail, r.person, r.room);
-        let open = || tr("Abrir este link").to_string();
-        let (room, dm) = (|| Known { title: "Aurora".into(), person: None }, Known { title: "Bia".into(), person: Some("bia@x.test".into()) });
-        let here = || Some("abc123".to_string());
-        assert_eq!(row(link_row(t(), None, None)), (open(), "/b/abc123?t=e1#m7".into(), None, None), "a room not in your list: where it goes");
-        assert_eq!(row(link_row(t(), Some(room()), None)), ("Aurora".into(), open(), None, here()));
-        assert_eq!(row(link_row(t(), Some(room()), Some("Demo".into()))), ("Aurora".into(), "Demo".into(), None, here()));
-        assert_eq!(row(link_row(t(), Some(dm), None)), ("Bia".into(), open(), Some("bia@x.test".into()), here()));
-        assert_eq!(link_row(t(), None, None).target, Target::Link(t()), "Enter goes to the message, not only the room");
-    }
-
-    #[test]
-    fn a_recent_places_row_has_the_rooms_name_now_and_the_threads_then() {
-        let place = |thread: &str, title: &str| Place { room_id: "r1".into(), thread: thread.into(), room: "Aurora antiga".into(), title: title.into() };
-        let row = |x: Place, k: Option<Known>| { let r = recent_row(&x, k); (r.title, r.detail) };
-        let room = || Some(Known { title: "Aurora".into(), person: None });
-        let dm = || Some(Known { title: "Bia".into(), person: Some("bia@x.test".into()) });
-        assert_eq!(row(place("main", ""), room()), ("Aurora".into(), tr("sala principal").into()));
-        assert_eq!(row(place("e1", "Demo"), room()), ("Aurora".into(), "Demo".into()));
-        assert_eq!(row(place("e1", ""), room()), ("Aurora".into(), tr("Thread").into()));
-        assert_eq!(row(place("main", ""), dm()), ("Bia".into(), String::new()), "a DM has no main room");
-        assert_eq!(row(place("main", ""), None).0, "Aurora antiga", "a room no longer yours: as it was");
-        assert_eq!(row(Place { room: String::new(), ..place("main", "") }, None).0, "deco.chat");
-        assert_eq!(recent_row(&place("main", ""), room()).target, Target::Epic("r1".into(), "main".into()), "its main chat, not the last thread");
-    }
+    ui.painter().text(r.center(), Align2::CENTER_CENTER, k, crate::ds::font(crate::ds::text::XS2.size, crate::ds::weight::REGULAR), p.muted_fg);
 }

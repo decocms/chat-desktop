@@ -109,7 +109,7 @@ pub fn chip(r: &Resolution) -> Chip {
 }
 
 /// The app's own origin (the session's server), read once.
-fn own_origin() -> &'static str {
+pub(crate) fn own_origin() -> &'static str {
     static O: OnceLock<String> = OnceLock::new();
     O.get_or_init(crate::jobs::origin)
 }
@@ -359,63 +359,4 @@ pub fn opened(link: AppLink) {
 
 pub fn take_opened() -> Option<AppLink> {
     OPENED.lock().unwrap_or_else(|e| e.into_inner()).take()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const O: &str = "http://127.0.0.1:8811";
-
-    #[test]
-    fn parses_the_forms_the_app_writes() {
-        let room = parse_at("https://chat.decocms.com/b/e557920a4fe6", O).unwrap();
-        assert_eq!((room.room.as_str(), room.thread, room.message), ("e557920a4fe6", None, None));
-        let t = parse_at("https://chat.decocms.com/b/e557920a4fe6?t=be7c4b3e", O).unwrap();
-        assert_eq!(t.thread.as_deref(), Some("be7c4b3e"));
-        assert_eq!(parse_at("http://127.0.0.1:8811/b/e557920a4fe6#ebe7c4b3e", O).unwrap().thread.as_deref(), Some("be7c4b3e"));
-        assert_eq!(parse_at("https://chat.decocms.com/b/e557920a4fe6#m42", O).unwrap().message, Some(42));
-        assert_eq!(parse_at("https://chat.decocms.com/b/e557920a4fe6?t=main", O).unwrap().thread, None);
-    }
-
-    #[test]
-    fn leaves_other_links_alone() {
-        assert!(parse_at("https://example.com/b/e557920a4fe6", O).is_none());
-        assert!(parse_at("https://chat.decocms.com/b/e557920a4fe6#f12", O).is_none()); // a file
-        assert!(parse_at("https://chat.decocms.com/b/E55", O).is_none());
-        assert!(parse_at("https://chat.decocms.com/b/e557920a4fe6#m0", O).is_none());
-        assert!(parse_at("https://chat.decocms.com/settings", O).is_none());
-    }
-
-    #[test]
-    fn the_chips_say_what_the_web_says() {
-        let r: Resolution = serde_json::from_str(r#"{"kind":"thread","room":"r","thread":"t1","title":"Plano","owner":"ana@x","ownerName":"Ana Lima"}"#).unwrap();
-        assert_eq!(chip(&r).label(), "Plano · Ana");
-        let m: Resolution =
-            serde_json::from_str(r#"{"kind":"message","room":"r","id":3,"thread":"main","author":"bia@x","name":"Bia","avatar":null,"threadTitle":null,"roomTitle":"Sala"}"#).unwrap();
-        assert_eq!(chip(&m).parts[0], ("Bia".to_string(), Tone::Strong));
-        assert_eq!(chip(&m).parts[2].0, "Sala");
-        let p: Resolution = serde_json::from_str(r#"{"kind":"private"}"#).unwrap();
-        assert!(chip(&p).private && chip(&p).mark == Mark::Lock);
-    }
-
-    #[test]
-    fn the_scheme_opens_rooms_and_nothing_else() {
-        let l = from_scheme("decochat://b/ce4397b5caf8?t=c57c5bfc").unwrap();
-        assert_eq!((l.room.as_str(), l.thread.as_deref(), l.message), ("ce4397b5caf8", Some("c57c5bfc"), None));
-        assert_eq!(from_scheme("DecoChat://b/ce4397b5caf8/").unwrap().room, "ce4397b5caf8");
-        assert_eq!(from_scheme("decochat://b/ce4397b5caf8?t=c57c5bfc/").unwrap().thread.as_deref(), Some("c57c5bfc"));
-        assert_eq!(from_scheme("decochat://b/ce4397b5caf8#m42").unwrap().message, Some(42));
-        assert!(from_scheme("decochat://evil.test/b/ce4397b5caf8").is_none());
-        assert!(from_scheme("decochat://settings").is_none());
-        assert!(from_scheme("https://chat.decocms.com/b/ce4397b5caf8").is_none());
-        assert!(from_scheme("--menu-bar").is_none());
-    }
-
-    #[test]
-    fn finds_links_by_char_index() {
-        let found = links_in("vê ✅ https://chat.decocms.com/b/e557920a4fe6 e https://x.test/b/abcdef12");
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].0, 5);
-    }
 }

@@ -54,8 +54,12 @@ thread_local! {
     static UNDERLINES: std::cell::RefCell<Vec<(std::ops::Range<usize>, Color32)>> = Default::default();
     /// GitHub chips laid out in the job being built, taken by `label`, which draws their pill, mark and underline.
     static GITHUB: std::cell::RefCell<Vec<GhChip>> = Default::default();
+    /// The open room's files a file link names (`set_files`), with the key they were read for.
+    static FILES: std::cell::RefCell<(u64, Vec<crate::links::RoomFile>)> = Default::default();
     /// A link clicked this frame (`#e<id>`, a URL): main.rs takes it (`take_click`) and goes there.
     static CLICKED: std::cell::RefCell<Option<String>> = Default::default();
+    /// A file chip laid out this frame names a file the room's list does not have (`take_missing_file`).
+    static MISSING_FILE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// An app link's chip in a job: its byte range, its mark's slot, the mark, and whether it is "Sala privada".
@@ -67,7 +71,8 @@ pub struct AppChip {
     private: bool,
 }
 
-/// A GitHub link's chip in a job: its byte range, its mark's slot, its words' range (underlined), and its colours.
+/// A GitHub link's chip in a job (or a room file's, `file`: the file icon for GitHub's mark, its name as the title):
+/// its byte range, its mark's slot, its words' range (underlined), and its colours.
 #[derive(Clone)]
 pub struct GhChip {
     range: std::ops::Range<usize>,
@@ -76,10 +81,11 @@ pub struct GhChip {
     fill: Color32,
     border: Color32,
     ink: Color32,
+    file: Option<String>,
 }
 
 /// The web's `bg-brand-purple` (#a595ff in both themes).
-const BRAND_PURPLE: Color32 = Color32::from_rgb(0xa5, 0x95, 0xff);
+pub const BRAND_PURPLE: Color32 = crate::ds::tokens::LIGHT.brand_purple;
 
 /// A mention card's "Mandar mensagem": the href main.rs reads as "your DM with <email>".
 pub const DM_HREF: &str = "\u{1}dm:";
@@ -90,9 +96,26 @@ pub fn set_epics(room: &str, epics: impl Iterator<Item = (String, String)>) {
     EPICS.with(|e| *e.borrow_mut() = epics.collect());
 }
 
+/// The open room's files, for its file links' chips (`file_chip`): `read` runs only when `key` changed (the room, its
+/// messages or its file list did).
+pub fn set_files(key: u64, read: impl FnOnce() -> Vec<crate::links::RoomFile>) {
+    FILES.with(|f| {
+        let mut f = f.borrow_mut();
+        if f.0 != key || key == 0 {
+            *f = (key, read());
+        }
+    });
+}
+
 /// The open room's id (set_epics): where a bot's picture is asked (its card, the @ list).
 pub fn open_room() -> String {
     EPICS_ROOM.with(|r| r.borrow().clone())
+}
+
+/// A file chip drawn since the last call names a file the open room's list lacks: main.rs then asks for the whole
+/// list (web rich-text/RichNodes.svelte `missingFile` → `ensureFileIndex`).
+pub fn take_missing_file() -> bool {
+    MISSING_FILE.with(|m| m.replace(false))
 }
 
 /// A link clicked elsewhere (a card's button): taken like a message's (`take_click`).
@@ -212,7 +235,11 @@ pub fn label(ui: &mut Ui, job: LayoutJob) -> egui::Response {
     // a GitHub chip: its mark, and its words underlined (decoration-current/35, the whole colour under the pointer)
     for gh in &github {
         if let Some(rect) = chip_rects(&galley, gh.slot.clone(), r.rect.min).first() {
-            github::paint_mark(ui.ctx(), ui.painter(), egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(16.0)), gh.ink);
+            let r16 = egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(16.0));
+            match gh.file {
+                Some(_) => crate::icons::paint(ui.painter(), r16, crate::icons::Icon::File, 16.0, gh.ink),
+                None => github::paint_mark(ui.ctx(), ui.painter(), r16, gh.ink),
+            }
         }
         let hovered = hit.as_ref().is_some_and(|(h, ..)| **h == gh.range);
         let ink = if hovered { gh.ink } else { gh.ink.gamma_multiply(0.35) };
@@ -236,7 +263,9 @@ pub fn label(ui: &mut Ui, job: LayoutJob) -> egui::Response {
     // a thread's title, or where a URL really goes (`[deco.cx](https://elsewhere)` shows elsewhere)
     let title = EPICS.with(|e| href.strip_prefix("#e").and_then(|id| e.borrow().get(id).cloned())).filter(|t| !t.is_empty());
     let shown = href.strip_prefix(applinks::HREF).or_else(|| href.strip_prefix(PRIVATE_HREF)).unwrap_or(href);
-    let title = title.or_else(|| (!href.starts_with('#')).then(|| shown.to_string()));
+    // a file's chip: its name (web RichNodes `title={file.name}`)
+    let file = github.iter().find(|g| g.range == *range).and_then(|g| g.file.clone());
+    let title = file.or(title).or_else(|| (!href.starts_with('#')).then(|| shown.to_string()));
     if private {
         // the web's private chip is a span: its link as the title, nothing to open
         return r.ds_tooltip(shown);
@@ -310,6 +339,18 @@ fn chip(job: &mut LayoutJob, text: &str, fmt: &TextFormat, pad: &TextFormat, fil
     job.append(text, 0.0, fmt.clone());
     job.append("\u{a0}", 0.0, pad.clone());
     CHIPS.with(|c| c.borrow_mut().push((start..job.text.len(), fill)));
+}
+
+/// Inter's and CommitMono's ascents (hhea), in em.
+const INTER_ASCENT: f32 = 0.96875;
+const MONO_ASCENT: f32 = 0.9;
+
+/// Mono text of `size` inside a line of `fmt`, on the line's baseline as in a browser. egui hangs each font's ascent
+/// from the top of its own line height, so the shorter mono sat up to 3 px high; a line height shorter by the
+/// difference moves it down by as much (a section shorter than its row goes to the row's bottom).
+fn mono_in(fmt: &TextFormat, size: f32) -> TextFormat {
+    let drop = (fmt.font_id.size * INTER_ASCENT - size * MONO_ASCENT).max(0.0);
+    TextFormat { font_id: FontId::monospace(size), line_height: fmt.line_height.map(|h| h - drop), ..fmt.clone() }
 }
 
 /// An @mention as the web's chip (rich-text/RichNodes.svelte): `rounded-sm bg-brand-purple/12 px-1 font-medium
@@ -510,9 +551,10 @@ fn chip_url(label: &str, href: &str) -> Option<String> {
 }
 
 /// `[label](href)`: its chip when it names one (`chip_url`) and the answer is known, a GitHub link's chip, else the
-/// link.
+/// link. A room file's link is its file chip first (web rich-text/links.ts `linkTarget` reads `fileTarget` before
+/// `appLink`: `/b/<room>#f<id>` is a file, not the room).
 fn labeled_link(job: &mut LayoutJob, label: &str, href: &str, fmt: &TextFormat, p: &Palette) {
-    if chip_url(label, href).is_some_and(|url| app_chip(job, &url, fmt, p)) || github_chip(job, label, href, fmt, p) {
+    if file_chip(job, label, href, fmt, p) || chip_url(label, href).is_some_and(|url| app_chip(job, &url, fmt, p)) || github_chip(job, label, href, fmt, p) {
         return;
     }
     link(job, label, href, fmt, p);
@@ -526,7 +568,7 @@ fn github_chip(job: &mut LayoutJob, label: &str, href: &str, fmt: &TextFormat, p
     let Some(gh) = github::parse(href) else { return false };
     let text = github::chip_text(&gh, label, href);
     // text-xs font-medium, centred on the line (align-middle)
-    let words = TextFormat { font_id: semibold(12.0), color: p.foreground, valign: egui::Align::Center, ..fmt.clone() };
+    let words = TextFormat { font_id: semibold(crate::ds::text::XS.size), color: p.foreground, valign: egui::Align::Center, ..fmt.clone() };
     let space = |spacing: f32| TextFormat { extra_letter_spacing: spacing, ..words.clone() };
     let start = job.text.len();
     // px-2: a no-break space and 5 px more
@@ -542,8 +584,49 @@ fn github_chip(job: &mut LayoutJob, label: &str, href: &str, fmt: &TextFormat, p
     let to = job.text.len();
     job.append("\u{a0}", 0.0, space(5.0));
     let range = start..job.text.len();
-    GITHUB.with(|g| g.borrow_mut().push(GhChip { range: range.clone(), slot, words: from..to, fill: p.muted, border: p.border, ink: p.foreground }));
+    GITHUB.with(|g| g.borrow_mut().push(GhChip { range: range.clone(), slot, words: from..to, fill: p.muted, border: p.border, ink: p.foreground, file: None }));
     LINKS.with(|l| l.borrow_mut().push((range, href.to_string())));
+    true
+}
+
+/// A link to a file of the open room as the web's file chip (rich-text/RichNodes.svelte, links.ts `fileTarget`): the
+/// GitHub chip's pill (`rounded-full border bg-muted px-2 py-0.5 text-xs font-medium`) with the 16 px `file-02` icon,
+/// the file's name and, when the room has other files of that name, its muted `v2`. A click opens it in the viewer
+/// (`/b/<room>#f<id>`, links.rs `route`); the pointer on it shows the name. Not such a link: false.
+fn file_chip(job: &mut LayoutJob, label: &str, href: &str, fmt: &TextFormat, p: &Palette) -> bool {
+    let room = EPICS_ROOM.with(|r| r.borrow().clone());
+    if room.is_empty() {
+        return false;
+    }
+    let Some(f) = FILES.with(|f| {
+        let files = &f.borrow().1;
+        let f = crate::links::file_ref(href, label, &room, files, applinks::own_origin())?;
+        if crate::links::missing_file(&f.href, files).is_some() {
+            MISSING_FILE.with(|m| m.set(true));
+        }
+        Some(f)
+    }) else {
+        return false;
+    };
+    let words = TextFormat { font_id: semibold(crate::ds::text::XS.size), color: p.foreground, valign: egui::Align::Center, ..fmt.clone() };
+    let space = |spacing: f32| TextFormat { extra_letter_spacing: spacing, ..words.clone() };
+    let start = job.text.len();
+    job.append("\u{a0}", 0.0, space(5.0));
+    let slot = job.text.len();
+    job.append("\u{a0}\u{a0}", 0.0, space(5.0));
+    let slot = slot..job.text.len();
+    job.append("\u{a0}", 0.0, space(1.0));
+    let from = job.text.len();
+    job.append(&f.name.replace(' ', "\u{a0}"), 0.0, words.clone());
+    let to = job.text.len();
+    if let Some(v) = f.version {
+        // <small class="text-muted-foreground">v2</small>
+        job.append(&format!("\u{a0}v{v}"), 0.0, TextFormat { font_id: ds::font(10.0, weight::MEDIUM), color: p.muted_fg, ..words.clone() });
+    }
+    job.append("\u{a0}", 0.0, space(5.0));
+    let range = start..job.text.len();
+    GITHUB.with(|g| g.borrow_mut().push(GhChip { range: range.clone(), slot, words: from..to, fill: p.muted, border: p.border, ink: p.foreground, file: Some(f.name) }));
+    LINKS.with(|l| l.borrow_mut().push((range, f.href)));
     true
 }
 
@@ -644,7 +727,7 @@ pub fn set_author(email: &str, name: &str) {
 enum Tag {
     /// @room / @sala / @todos: everyone here (the composer's @room).
     Room,
-    /// @vibe / @ai.
+    /// @chat, its old @vibe alias, or @ai.
     Ai,
     /// The author's agent: what its pill reads ("@claude" to its owner, "claude de Ana" to everyone else), its
     /// person (the author, when known) and its name.
@@ -658,7 +741,8 @@ fn tag_of(raw: &str) -> Option<Tag> {
     if ["room", "sala", "todos"].contains(&h.as_str()) {
         return Some(Tag::Room);
     }
-    if h == "vibe" || h == "ai" {
+    let chat = h == crate::api::CHAT_NAME;
+    if h == "vibe" || h == "ai" || (chat && KNOWN.with(|k| k.borrow().who(&h).is_none())) {
         return Some(Tag::Ai);
     }
     // an agent's name is never a person's: it wins over a member called Claude (agentMentionTarget's `generic`)
@@ -779,7 +863,7 @@ fn plain(job: &mut LayoutJob, text: &str, fmt: &TextFormat, p: &Palette, www: bo
             let end = i + url_len(&text[i..]);
             if !text[i..end].trim_end_matches('/').ends_with(':') {
                 job.append(&text[at..i], 0.0, fmt.clone());
-                if !app_chip(job, &text[i..end], fmt, p) && !github_chip(job, "", &text[i..end], fmt, p) {
+                if !file_chip(job, &text[i..end], &text[i..end], fmt, p) && !app_chip(job, &text[i..end], fmt, p) && !github_chip(job, "", &text[i..end], fmt, p) {
                     link(job, &text[i..end], &text[i..end], fmt, p);
                 }
                 at = end;
@@ -816,6 +900,7 @@ fn plain(job: &mut LayoutJob, text: &str, fmt: &TextFormat, p: &Palette, www: bo
             if let Some(tag) = (end > i + 1).then(|| tag_of(&text[i + 1..end])).flatten() {
                 job.append(&text[at..i], 0.0, fmt.clone());
                 let (shown, mine, who) = match tag {
+                    Tag::Ai if !text[i..end].eq_ignore_ascii_case("@ai") => (crate::api::CHAT_NAME.into(), false, None),
                     Tag::Room | Tag::Ai => (text[i..end].to_string(), false, None),
                     Tag::Agent { label, owner, name } => (label, false, owner.map(|owner| Who::Agent { owner, name })),
                     Tag::Person { shown, mine, email } => (shown, mine, Some(Who::Person(email))),
@@ -839,7 +924,7 @@ pub fn person_text(text: &str, p: &Palette) -> LayoutJob {
         return job;
     }
     let mut job = LayoutJob::default();
-    let fmt = TextFormat { font_id: FontId::proportional(14.0), color: p.foreground, line_height: Some(24.0), ..Default::default() };
+    let fmt = TextFormat { font_id: crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), color: p.foreground, line_height: Some(24.0), ..Default::default() };
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
     let mut n = 0;
     while n < lines.len() {
@@ -954,7 +1039,7 @@ fn person_line(job: &mut LayoutJob, line: &str, fmt: &TextFormat, p: &Palette) {
         match mark {
             // rounded-sm bg-muted px-1 font-mono, at the app's 14 px (the web's text-xs)
             Mark::Code(code) => {
-                let mono = TextFormat { font_id: FontId::monospace(14.0), ..fmt.clone() };
+                let mono = mono_in(fmt, 14.0);
                 chip(job, code, &mono, fmt, p.muted);
             }
             Mark::Link { label, href } => {
@@ -1062,7 +1147,8 @@ fn field_line(line: &str, base: usize, out: &mut Vec<(std::ops::Range<usize>, Fi
 
 /// A person's message as the web's `human` blocks: its text (person_text), a ``` block up to a ``` line
 /// (`rounded-control bg-muted p-3 font-mono leading-5`, at the app's 14 px), and lines that start with `> ` as a quote
-/// (`my-3 border-l-2 border-border pl-3 text-muted-foreground`). Blank lines around a block are dropped.
+/// (`my-3 border-l-2 border-border pl-3 text-muted-foreground`). Blank lines around a block are dropped. A ``` block
+/// that starts the message keeps its 12 px from the name.
 /// Returns where it drew (the text's own box, as wide as its longest line).
 pub fn person(ui: &mut Ui, text: &str, p: &Palette) -> egui::Rect {
     // its blocks touch (the gaps are added here); the caller's spacing stays as it was
@@ -1100,7 +1186,7 @@ fn person_blocks(ui: &mut Ui, text: &str, p: &Palette) {
             plain_lines.pop();
         }
         flush(ui, &mut plain_lines, &mut gap, &mut started);
-        if started {
+        if started || close.is_some() {
             ui.add_space(gap.max(12.0));
         }
         if let Some(close) = close {
@@ -1108,7 +1194,7 @@ fn person_blocks(ui: &mut Ui, text: &str, p: &Palette) {
             egui::Frame::new().fill(p.muted).corner_radius(radius::CONTROL).inner_margin(12.0).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 egui::ScrollArea::horizontal().id_salt(ui.next_auto_id()).show(ui, |ui| {
-                    ui.add(egui::Label::new(RichText::new(&code).monospace().size(14.0).line_height(Some(20.0)).color(p.foreground)).extend());
+                    ui.add(egui::Label::new(RichText::new(&code).monospace().size(crate::ds::text::SM.size).line_height(Some(20.0)).color(p.foreground)).extend());
                 });
             });
             at = close + 1;
@@ -1263,7 +1349,7 @@ fn spans(job: &mut LayoutJob, line: &str, fmt: &TextFormat, p: &Palette) {
             }
             // the web's `rounded-sm bg-muted px-1 py-0.5 font-mono text-xs`: 12 px mono in a muted chip
             Span::Code => {
-                let mono = TextFormat { font_id: FontId::monospace(12.0), color: fmt.color, line_height: fmt.line_height, ..Default::default() };
+                let mono = TextFormat { font_id: FontId::monospace(12.0), color: fmt.color, line_height: mono_in(fmt, 12.0).line_height, ..Default::default() };
                 chip(job, body, &mono, fmt, p.muted);
             }
             Span::Link => {
@@ -1362,7 +1448,7 @@ fn ordered(t: &str) -> Option<(&str, &str)> {
 /// The widest run of `glyphs` (char, x, advance width) that egui never breaks inside: the text between whitespace (a
 /// no-break space joins, as a chip's padding does), with the space after it (egui wraps a row its trailing space does
 /// not fit in, at the last punctuation: `"` alone above `Indústrias`). A cell narrower than that cuts its word.
-fn longest_word(glyphs: impl IntoIterator<Item = (char, f32, f32)>) -> f32 {
+pub(crate) fn longest_word(glyphs: impl IntoIterator<Item = (char, f32, f32)>) -> f32 {
     let mut longest: f32 = 0.0;
     let mut word: Option<(f32, f32)> = None;
     for (c, x, w) in glyphs {
@@ -1383,7 +1469,7 @@ fn longest_word(glyphs: impl IntoIterator<Item = (char, f32, f32)>) -> f32 {
 /// goes to each column in proportion to what it still wants. When even the minimums do not fit, the table is wider
 /// than `avail` and scrolls sideways (never a word cut in letters); then each column is as wide as its text up to
 /// `CELL_READ` (a long text reads in lines of a few words, not one per line), or its minimum when that is more.
-fn column_widths(mins: &[f32], maxs: &[f32], avail: f32) -> Vec<f32> {
+pub(crate) fn column_widths(mins: &[f32], maxs: &[f32], avail: f32) -> Vec<f32> {
     let maxs: Vec<f32> = maxs.iter().zip(mins).map(|(m, n)| m.max(*n)).collect();
     let (sum_min, sum_max): (f32, f32) = (mins.iter().sum(), maxs.iter().sum());
     if sum_max <= avail {
@@ -1399,18 +1485,19 @@ fn column_widths(mins: &[f32], maxs: &[f32], avail: f32) -> Vec<f32> {
 /// A column's width (padding included) in a table that scrolls sideways, when its text is longer.
 const CELL_READ: f32 = 200.0;
 /// A cell's text never makes its column wider than this to keep a word whole (a long URL wraps inside it instead).
-const CELL_WORD_MAX: f32 = 280.0;
+pub(crate) const CELL_WORD_MAX: f32 = 280.0;
 /// A column with more than a word or two is at least this wide (its text), so it never shrinks to a sliver of
 /// one-letter-wide words while another column takes the room.
-const CELL_MIN: f32 = 48.0;
+pub(crate) const CELL_MIN: f32 = 48.0;
 
 /// The web's table (RichNodes: `my-3 w-full border-collapse text-sm`, cells `border px-3 py-2 align-top`, `th`
 /// font-semibold): full width, columns sized as the browser's auto layout does (`column_widths`), text wrapped
 /// between words in its cell, top-aligned; a table whose words do not fit scrolls sideways, as the web's doc does.
 fn table(ui: &mut Ui, id: egui::Id, rows: &[Vec<String>], aligns: &[egui::Align], p: &Palette) {
     let cols = aligns.len();
-    let (pad_x, pad_y, lh) = (12.0, 8.0, 20.0);
-    let avail = ui.available_width();
+    // border-collapse: neighbours share a 1 px line, half of it inside each cell, so a one-line row takes 37 px
+    let (pad_x, pad_y, lh) = (12.5, 8.5, 20.0);
+    let avail = ui.available_width() - 1.0;
     // each cell's job, with the links and chips it laid out (handed back to `label` when it is drawn)
     type Cell = (LayoutJob, Vec<(std::ops::Range<usize>, String)>, Vec<(std::ops::Range<usize>, Color32)>, Vec<AppChip>, Vec<(std::ops::Range<usize>, Who)>);
     let cells: Vec<Vec<Cell>> = rows
@@ -1463,11 +1550,11 @@ fn table(ui: &mut Ui, id: egui::Id, rows: &[Vec<String>], aligns: &[egui::Align]
         })
         .collect();
     let draw = |ui: &mut Ui| {
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(total, heights.iter().sum()), egui::Sense::hover());
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(total + 1.0, heights.iter().sum::<f32>() + 1.0), egui::Sense::hover());
         let stroke = egui::Stroke::new(1.0, p.border);
-        let mut y = rect.top();
+        let mut y = rect.top() + 0.5;
         for (row, h) in cells.into_iter().zip(&heights) {
-            let mut x = rect.left();
+            let mut x = rect.left() + 0.5;
             for (((mut job, links, chips, marks, mentions), w), align) in row.into_iter().zip(&widths).zip(aligns) {
                 let cell = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(*w, *h));
                 ui.painter().rect_stroke(cell, 0.0, stroke, egui::StrokeKind::Middle);
@@ -1542,9 +1629,9 @@ fn code_block(ui: &mut Ui, id: egui::Id, code: &str, lang: &str, p: &Palette, pl
     if plain {
         egui::Frame::new().fill(p.muted).corner_radius(radius::MD).inner_margin(8.0).show(ui, |ui| {
             if lang == "mermaid" {
-                ui.label(RichText::new(crate::i18n::tr("Diagrama")).size(12.0).color(p.muted_fg));
+                ui.label(RichText::new(crate::i18n::tr("Diagrama")).size(crate::ds::text::XS.size).color(p.muted_fg));
             }
-            ui.label(RichText::new(code.trim_end()).monospace().size(12.0).color(p.foreground));
+            ui.label(RichText::new(code.trim_end()).monospace().size(crate::ds::text::XS.size).color(p.foreground));
         });
         return;
     }
@@ -1556,10 +1643,10 @@ fn code_block(ui: &mut Ui, id: egui::Id, code: &str, lang: &str, p: &Palette, pl
             ui.set_width(ui.available_width());
             // ponytail: Mermaid is drawn as its source under a label; render it when docs lean on diagrams
             if lang == "mermaid" {
-                ui.label(RichText::new(crate::i18n::tr("Diagrama")).size(12.0).color(p.muted_fg));
+                ui.label(RichText::new(crate::i18n::tr("Diagrama")).size(crate::ds::text::XS.size).color(p.muted_fg));
             }
             egui::ScrollArea::horizontal().id_salt(id).show(ui, |ui| {
-                ui.add(egui::Label::new(RichText::new(code.trim_end()).monospace().size(12.0).line_height(Some(20.0)).color(p.foreground)).extend());
+                ui.add(egui::Label::new(RichText::new(code.trim_end()).monospace().size(crate::ds::text::XS.size).line_height(Some(20.0)).color(p.foreground)).extend());
             });
         });
     let rect = frame.response.rect;
@@ -1616,6 +1703,7 @@ fn render_with(ui: &mut Ui, text: &str, p: &Palette, chat: bool, doc: bool) {
     let mut tables = 0usize;
     // the indents of the open lists, outermost first
     let mut lists: Vec<usize> = vec![];
+    let mut prev_depth = 0;
     while n < lines.len() {
         let line = lines[n];
         n += 1;
@@ -1718,21 +1806,6 @@ fn render_with(ui: &mut Ui, text: &str, p: &Palette, chat: bool, doc: bool) {
         let item = !prefix.is_empty();
         // a heading (web RichNodes: my-3, Inter 500): a doc's and, since the web draws them there too, a chat's
         let head = (doc || chat) && size > 14.0;
-        if chat {
-            if head {
-                gap = gap.max(ds::sp(3.0));
-            } else if started && item != prev_item {
-                gap = gap.max(ds::sp(2.0)); // a list's my-2 against a paragraph's
-            }
-            if started {
-                ui.add_space(if item && prev_item && gap == 0.0 { 4.0 } else { gap });
-            }
-            started = true;
-            gap = if head { 12.0 } else { 0.0 };
-        }
-        // a doc's list items sit on 20 px lines (the web's prose there), headings on 28/24
-        let lh = if head { Some(if size >= 20.0 { 28.0 } else { 24.0 }) } else if doc && item { Some(20.0) } else { lh };
-        prev_item = item;
         let lead = leading_width(line);
         // the list an item sits in: one level deeper for each indent past its parent's (a line at the margin that is
         // no item ends the list)
@@ -1750,6 +1823,21 @@ fn render_with(ui: &mut Ui, text: &str, p: &Palette, chat: bool, doc: bool) {
             }
             0
         };
+        if chat {
+            if head {
+                gap = gap.max(ds::sp(3.0));
+            } else if started && (item != prev_item || (item && depth != prev_depth)) {
+                gap = gap.max(ds::sp(2.0)); // a list's my-2 against a paragraph's, or against the item it is nested in
+            }
+            if started {
+                ui.add_space(if item && prev_item && gap == 0.0 { 4.0 } else { gap });
+            }
+            started = true;
+            gap = if head { 12.0 } else { 0.0 };
+        }
+        // a doc's list items sit on 20 px lines (the web's prose there), headings on 28/24
+        let lh = if head { Some(if size >= 20.0 { 28.0 } else { 24.0 }) } else if doc && item { Some(20.0) } else { lh };
+        (prev_item, prev_depth) = (item, depth);
         let f = TextFormat { font_id: FontId::proportional(size), color: p.foreground, line_height: lh, ..Default::default() };
         if chat && item {
             // the web's list-disc / list-decimal with pl-5, nested lists pl-5 more: the marker in a 20 px gutter (a
@@ -1798,903 +1886,4 @@ const LIST_INDENT: f32 = 20.0;
 /// How far `line` is indented, in columns (a tab is 4).
 fn leading_width(line: &str) -> usize {
     line.chars().take_while(|c| c.is_whitespace()).map(|c| if c == '\t' { 4 } else { 1 }).sum()
-}
-
-#[cfg(test)]
-mod mention_tests {
-    use super::*;
-
-    #[test]
-    fn mentions_light_up() {
-        set_mentions(&["gui@x @gui".into(), "g@x @gimenes".into()], &HashMap::new(), "gui@x");
-        let p = crate::theme::LIGHT;
-        let job = person_text("oi @gimenes, e o @claude-2 (@gui). mail a@b e @ninguem", &p);
-        let lit: Vec<&str> = job.sections.iter().filter(|s| s.format.color == p.purple_text).map(|s| &job.text[s.byte_range.start.0..s.byte_range.end.0]).collect();
-        assert_eq!(lit, vec!["@gimenes", "@claude-2", "@gui"]);
-    }
-}
-
-#[cfg(test)]
-mod url_tests {
-    use super::*;
-
-    fn links(job: &LayoutJob) -> Vec<(String, String)> {
-        LINKS.with(|l| std::mem::take(&mut *l.borrow_mut())).into_iter().map(|(r, h)| (job.text[r].to_string(), h)).collect()
-    }
-
-    #[test]
-    fn bare_urls_link() {
-        set_mentions(&["h@x @hugo".into()], &HashMap::new(), "h@x");
-        let p = crate::theme::LIGHT;
-        let job = person_text("https://a.test/plp.html @hugo a ux, (ver http://b.test/x_(y)). nohttps://c.test e https://", &p);
-        assert_eq!(links(&job), vec![("https://a.test/plp.html".into(), "https://a.test/plp.html".into()), ("http://b.test/x_(y)".into(), "http://b.test/x_(y)".into())]);
-        assert!(job.sections.iter().any(|s| s.format.color == p.purple_text && &job.text[s.byte_range.start.0..s.byte_range.end.0] == "@hugo"));
-    }
-
-    #[test]
-    fn markdown_links_carry_their_url() {
-        let p = crate::theme::LIGHT;
-        let mut job = LayoutJob::default();
-        inline(&mut job, "o [doc](https://d.test/1) e [A](https://w.test/A_(b)), [B] (x) [c](https://c.test)", 14.0, false, None, &p);
-        assert_eq!(links(&job), vec![("doc".into(), "https://d.test/1".into()), ("A".into(), "https://w.test/A_(b)".into()), ("c".into(), "https://c.test".into())]);
-    }
-
-    #[test]
-    fn bare_urls_keep_markdown_markers() {
-        let p = crate::theme::LIGHT;
-        let mut job = LayoutJob::default();
-        inline(&mut job, "veja https://x.test/?q[0]=1&a=`b` e **ok**", 14.0, false, None, &p);
-        assert_eq!(links(&job), vec![("https://x.test/?q[0]=1&a=".into(), "https://x.test/?q[0]=1&a=".into())]);
-        assert!(job.sections.iter().any(|s| &job.text[s.byte_range.start.0..s.byte_range.end.0] == "ok"));
-    }
-
-    #[test]
-    fn trailing_parens_trim_in_one_pass() {
-        let s = format!("https://a.b/{}", ")".repeat(50_000));
-        assert_eq!(url_len(&s), "https://a.b/".len());
-        assert_eq!(url_len("https://a.b/(c))."), "https://a.b/(c)".len());
-    }
-}
-
-#[cfg(test)]
-mod epic_ref_tests {
-    use super::*;
-
-    #[test]
-    fn thread_refs_link_when_the_room_has_them() {
-        set_epics("", [("86f0a8a7".to_string(), "Domínios".to_string())].into_iter());
-        let p = crate::theme::LIGHT;
-        let job = person_text("é esta: #e86f0a8a7 (ok), não #eabcdef12 nem a#e86f0a8a7", &p);
-        let links = LINKS.with(|l| std::mem::take(&mut *l.borrow_mut()));
-        assert_eq!(links.iter().map(|(r, h)| (&job.text[r.clone()], h.as_str())).collect::<Vec<_>>(), vec![("#e86f0a8a7", "#e86f0a8a7")]);
-    }
-}
-
-#[cfg(test)]
-mod link_style_tests {
-    use super::*;
-
-    fn links(job: &LayoutJob) -> Vec<(String, String)> {
-        LINKS.with(|l| std::mem::take(&mut *l.borrow_mut())).into_iter().map(|(r, h)| (job.text[r].to_string(), h)).collect()
-    }
-
-    fn pair(text: &str, href: &str) -> (String, String) {
-        (text.to_string(), href.to_string())
-    }
-
-    #[test]
-    fn urls_have_no_underline_until_hovered() {
-        set_epics("", [("86f0a8a7".to_string(), "Domínios".to_string())].into_iter());
-        let p = crate::theme::LIGHT;
-        let job = person_text("veja https://a.test/x e #e86f0a8a7", &p);
-        let _ = links(&job);
-        let style = |t: &str| job.sections.iter().find(|s| &job.text[s.byte_range.start.0..s.byte_range.end.0] == t).map(|s| (s.format.color, s.format.underline));
-        assert_eq!(style("https://a.test/x"), Some((p.link, egui::Stroke::NONE)), "the web's text-link no-underline");
-        assert_eq!(style("#e86f0a8a7"), Some((p.link, egui::Stroke::new(1.0, p.link))), "a thread ref keeps its underline");
-    }
-
-    #[test]
-    fn gfm_www_links_in_an_agents_markdown_only() {
-        let p = crate::theme::LIGHT;
-        let mut job = LayoutJob::default();
-        inline(&mut job, "docs em www.deco.chat/b/1, não awww.x.test nem `www.code.test`", 14.0, false, None, &p);
-        assert_eq!(links(&job), vec![pair("www.deco.chat/b/1", "http://www.deco.chat/b/1")]);
-        assert!(crate::bridge::safe_link("http://www.deco.chat/b/1").is_some(), "the click goes through safe_link");
-        // a person's text links only http(s) (rich-text/project.ts sourceLink)
-        let job = person_text("www.deco.chat", &p);
-        assert!(links(&job).is_empty());
-    }
-
-    #[test]
-    fn an_agents_hash_link_must_name_a_room_place() {
-        let p = crate::theme::LIGHT;
-        let mut job = LayoutJob::default();
-        inline(&mut job, "[x](#example) [t](#e86f0a8a7) [d](#doc) [dd](#doc:86f0a8a7) [a](#app:room/poll)", 14.0, false, None, &p);
-        assert_eq!(
-            links(&job),
-            vec![pair("t", "#e86f0a8a7"), pair("d", "#doc"), pair("dd", "#doc:86f0a8a7"), pair("a", "#app:room/poll")]
-        );
-        assert!(job.text.starts_with("x "), "an unknown #… keeps its label as text");
-    }
-
-    #[test]
-    fn person_markdown_links_and_code_spans() {
-        set_mentions(&["g@x @gimenes".into()], &HashMap::new(), "");
-        let p = crate::theme::LIGHT;
-        CHIPS.with(|c| c.borrow_mut().clear());
-        let job = person_text("olhá [o site](https://deco.chat/a) é `https://code.test/y` @gimenes https://x.test/b", &p);
-        let chips = CHIPS.with(|c| std::mem::take(&mut *c.borrow_mut()));
-        assert_eq!(links(&job), vec![pair("o site", "https://deco.chat/a"), pair("https://x.test/b", "https://x.test/b")]);
-        // inline code is the web's <code>: its text in mono on a muted chip, the backticks gone
-        assert!(job.text.contains("\u{a0}https://code.test/y\u{a0}") && !job.text.contains('`') && !job.text.contains("[o site]"));
-        assert!(chips.iter().any(|(r, fill)| *fill == p.muted && job.text[r.clone()].contains("https://code.test/y")));
-        assert!(job.sections.iter().any(|s| s.format.color == p.purple_text && &job.text[s.byte_range.start.0..s.byte_range.end.0] == "@gimenes"));
-        // not a web link: the text as typed
-        let job = person_text("[x](javascript:alert(1))", &p);
-        assert!(links(&job).is_empty());
-    }
-
-    #[test]
-    fn the_field_shows_the_marks_muted_and_their_text_styled() {
-        let shown = |t: &str| field_marks(t).into_iter().map(|(r, m)| (t[r].to_string(), m)).collect::<Vec<_>>();
-        use FieldMark::*;
-        assert_eq!(shown("a **b** c"), vec![("**".into(), Marker), ("b".into(), Bold), ("**".into(), Marker)]);
-        assert_eq!(shown("[teste](https://x.test)"), vec![("[".into(), Marker), ("teste".into(), Link), ("](https://x.test)".into(), Marker)]);
-        assert_eq!(shown("`x` ~~y~~"), vec![("`".into(), Marker), ("x".into(), Code), ("`".into(), Marker), ("~~".into(), Marker), ("y".into(), Strike), ("~~".into(), Marker)]);
-        assert_eq!(shown("**a _b_**")[3..], [("_".to_string(), Marker), ("b".to_string(), Italic), ("_".to_string(), Marker)]);
-        assert_eq!(shown("> oi\n```\nx\n```"), vec![("> ".into(), Marker), ("oi".into(), Quote), ("```".into(), Marker), ("x".into(), Code), ("```".into(), Marker)]);
-        assert!(shown("**solto").is_empty(), "an unclosed mark is text");
-    }
-
-    #[test]
-    fn person_marks_as_the_web() {
-        let p = crate::theme::LIGHT;
-        let style = |job: &LayoutJob, t: &str| job.sections.iter().find(|s| &job.text[s.byte_range.start.0..s.byte_range.end.0] == t).map(|s| s.format.clone());
-        UNDERLINES.with(|u| u.borrow_mut().clear());
-        let job = person_text("a **b** __c__ ~~d~~ _e_ *f* **g _h_**", &p);
-        let under = UNDERLINES.with(|u| std::mem::take(&mut *u.borrow_mut()));
-        assert_eq!(job.text, "a b c d e f g h");
-        assert_eq!(style(&job, "b").unwrap().font_id, bold(14.0));
-        assert!(under.iter().any(|(r, c)| *c == p.foreground && &job.text[r.clone()] == "c"), "underline-offset-2, painted by label");
-        assert_eq!(style(&job, "d").unwrap().strikethrough, egui::Stroke::new(1.0, p.foreground));
-        assert_eq!(style(&job, "e").unwrap().font_id, ds::italic(14.0));
-        assert_eq!(style(&job, "f").unwrap().font_id, ds::italic(14.0));
-        assert_eq!(style(&job, "h").unwrap().font_id, ds::italic(14.0), "marks inside marks");
-        // only between words: snake_case, 2*3*4, a lone ** and marks over a space stay text
-        for t in ["snake_case_name", "2*3*4", "a ** b", "_ x_", "**x\ny**"] {
-            assert_eq!(person_text(t, &p).text, t, "{t}");
-        }
-        assert_eq!(person_text("__init__", &p).text, "init", "underline is Discord's");
-    }
-
-    #[test]
-    fn person_code_blocks_are_not_linked() {
-        let p = crate::theme::LIGHT;
-        let job = person_text("antes https://a.test/1\n```\ncurl https://a.test/2\n```\ndepois https://a.test/3", &p);
-        assert_eq!(links(&job).into_iter().map(|(_, h)| h).collect::<Vec<_>>(), vec!["https://a.test/1", "https://a.test/3"]);
-        // an unclosed ``` is text: its URL is a link
-        let job = person_text("```\nhttps://a.test/4", &p);
-        assert_eq!(links(&job).len(), 1);
-    }
-
-    /// `text` laid out with the app's fonts at `width`, and the link runs of its first URL (to the next space).
-    fn runs_of(text: &str, width: f32) -> (Vec<(egui::Rect, f32)>, Vec<egui::Rect>) {
-        let p = crate::theme::LIGHT;
-        let mut job = person_text(text, &p);
-        let _ = links(&job);
-        job.wrap.max_width = width;
-        let start = job.text.find("https").unwrap();
-        let end = job.text[start..].find(' ').map_or(job.text.len(), |e| start + e);
-        let ctx = egui::Context::default();
-        crate::install_fonts(&ctx);
-        let mut out = None;
-        let mut frame = ctx.run_ui(Default::default(), |ui| {
-            let g = ui.fonts_mut(|f| f.layout_job(job.clone()));
-            out = Some((link_runs(&g, start..end, egui::Pos2::ZERO), g.rows.iter().map(|r| r.rect()).collect()));
-        });
-        frame.textures_delta.clear();
-        out.unwrap()
-    }
-
-    #[test]
-    fn a_wrapped_link_has_one_rect_per_row() {
-        // `ab ` stays alone on the first row, the URL wraps over the next ones
-        let (runs, rows) = runs_of("ab https://example.test/a/very/long/path/that/wraps/over/rows fim", 160.0);
-        assert!(rows.len() >= 3 && runs.len() >= 2, "{} rows, {} runs", rows.len(), runs.len());
-        assert!(runs[0].0.top() >= rows[0].bottom(), "nothing of the first row is the link");
-        assert!(runs.windows(2).all(|w| w[0].0.top() < w[1].0.top()), "one per row, in order");
-        assert!(runs.iter().all(|(r, b)| r.right() <= 160.5 && r.top() < *b && *b < r.bottom()), "inside the wrap, baseline in its row");
-    }
-
-    #[test]
-    fn a_link_rect_covers_only_its_glyphs() {
-        let (runs, rows) = runs_of("ab https://x.test/a fim", 600.0);
-        assert_eq!((rows.len(), runs.len()), (1, 1));
-        let (r, _) = runs[0];
-        assert!(r.left() > 10.0, "`ab ` is not the link: {r:?}");
-        assert!(r.right() < rows[0].right() - 10.0, "` fim` is not the link: {r:?} in {:?}", rows[0]);
-    }
-
-    /// The height `chat` gives `text` (the app's fonts, a wide column).
-    fn chat_height(text: &str) -> f32 {
-        let ctx = egui::Context::default();
-        crate::install_fonts(&ctx);
-        let mut h = 0.0;
-        let mut frame = ctx.run_ui(Default::default(), |ui| {
-            h = ui.vertical(|ui| chat(ui, text, &crate::theme::LIGHT)).response.rect.height();
-        });
-        frame.textures_delta.clear();
-        h
-    }
-
-    #[test]
-    fn chat_headings_and_lists_keep_the_webs_margins() {
-        let near = |a: f32, b: f32| (a - b).abs() < 0.5;
-        // h1 on a 28 px line, my-3 to the paragraph (RichNodes h1 `text-xl leading-7 my-3`)
-        let h1 = chat_height("# Título\npara");
-        assert!(near(h1, 28.0 + 12.0 + 24.0), "{h1}");
-        let h3 = chat_height("### Título\npara");
-        assert!(near(h3, 24.0 + 12.0 + 24.0), "{h3}");
-        // a list's my-2 against a paragraph, items 4 apart (space-y-1)
-        let list = chat_height("para\n- a\n- b\nfim");
-        assert!(near(list, 24.0 + 8.0 + 24.0 + 4.0 + 24.0 + 8.0 + 24.0), "{list}");
-    }
-
-    #[test]
-    fn h4_to_h6_are_headings_and_nested_items_are_items() {
-        let near = |a: f32, b: f32| (a - b).abs() < 0.5;
-        let h3 = chat_height("### Título\npara");
-        for h in ["#### Título\npara", "##### Título\npara", "###### Título\npara"] {
-            assert!(near(chat_height(h), h3), "{h}");
-        }
-        // a nested item is one more item (4 apart), not a paragraph (8)
-        assert!(near(chat_height("- a\n  - b\n    - c"), chat_height("- a\n- b\n- c")));
-        assert!(near(chat_height("+ a\n+ b"), chat_height("- a\n- b")));
-    }
-
-    #[test]
-    fn task_boxes_have_a_mono_glyph() {
-        let ctx = egui::Context::default();
-        crate::install_fonts(&ctx);
-        ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
-        let id = FontId::monospace(14.0);
-        for c in ['☐', '☑'] {
-            assert!(ctx.fonts_mut(|f| f.has_glyph(&id, c)), "{c} has no monospace glyph");
-        }
-    }
-}
-
-#[cfg(test)]
-mod rich_tests {
-    use super::*;
-    use crate::emoji::jumbo_count;
-
-    fn take_chips() -> Vec<(std::ops::Range<usize>, Color32)> {
-        CHIPS.with(|c| std::mem::take(&mut *c.borrow_mut()))
-    }
-
-    fn styled<'a>(job: &'a LayoutJob, text: &str) -> Option<&'a TextFormat> {
-        job.sections.iter().find(|s| &job.text[s.byte_range.start.0..s.byte_range.end.0] == text).map(|s| &s.format)
-    }
-
-    #[test]
-    fn inline_code_is_a_padded_12px_mono_chip() {
-        let p = crate::theme::LIGHT;
-        let _ = take_chips();
-        let mut job = LayoutJob::default();
-        inline(&mut job, "rode `cargo test` agora", 14.0, false, Some(24.0), &p);
-        let chips = take_chips();
-        assert_eq!(chips.len(), 1);
-        assert_eq!(&job.text[chips[0].0.clone()], "\u{a0}cargo test\u{a0}", "px-1 each side");
-        assert_eq!(chips[0].1, p.muted);
-        let f = styled(&job, "cargo test").unwrap();
-        assert_eq!((f.font_id.size, f.background), (12.0, Color32::TRANSPARENT), "text-xs, the box is painted rounded by `label`");
-    }
-
-    #[test]
-    fn mentions_are_chips() {
-        set_mentions(&["g@x @gimenes".into()], &HashMap::new(), "me@x");
-        let p = crate::theme::LIGHT;
-        let _ = take_chips();
-        let job = person_text("oi @gimenes", &p);
-        let chips = take_chips();
-        assert_eq!(chips.iter().map(|(r, ..)| &job.text[r.clone()]).collect::<Vec<_>>(), vec!["\u{a0}@gimenes\u{a0}"]);
-        assert_eq!(chips[0].1, BRAND_PURPLE.gamma_multiply(0.12), "RichNodes: rounded-sm bg-brand-purple/12 px-1");
-        assert_eq!(take_mentions(), vec![Who::Person("g@x".into())], "its card is gimenes's");
-        assert_eq!(styled(&job, "@gimenes").unwrap().color, p.purple_text);
-    }
-
-    fn take_mentions() -> Vec<Who> {
-        MENTIONS.with(|m| std::mem::take(&mut *m.borrow_mut())).into_iter().map(|(_, w)| w).collect()
-    }
-
-    #[test]
-    fn mention_links_are_chips() {
-        // the screenshot's message: `[@dex](https://chat.decocms.com/u/<uid>)` drew as a link to the profile URL
-        let names: HashMap<String, String> = [("dex@x".to_string(), "Dex".to_string())].into();
-        set_mentions(&["dex@x @dex".into(), "me@x @eu".into()], &names, "me@x");
-        set_ids(&[("dex@x".to_string(), "910d12049636899e7f29cd0131".to_string()), ("me@x".to_string(), "00000000000000000000000001".to_string())].into(), true);
-        set_author("me@x", "Eu");
-        let p = crate::theme::LIGHT;
-        let pills = |text: &str| {
-            let _ = take_chips();
-            let _ = take_mentions();
-            LINKS.with(|l| l.borrow_mut().clear());
-            let job = person_text(text, &p);
-            let links = LINKS.with(|l| std::mem::take(&mut *l.borrow_mut())).len();
-            let chips: Vec<(String, Color32)> = take_chips().into_iter().map(|(r, fill)| (job.text[r].trim_matches('\u{a0}').to_string(), fill)).collect();
-            (chips, take_mentions(), links)
-        };
-        let (chips, who, links) = pills("[@dex](https://chat.decocms.com/u/910d12049636899e7f29cd0131) eu tenho conta");
-        assert_eq!((chips, who, links), (vec![("@dex".to_string(), BRAND_PURPLE.gamma_multiply(0.12))], vec![Who::Person("dex@x".into())], 0));
-        // yours is bolder; a uid the room doesn't know falls back to the label; one nobody here answers to stays a link
-        assert_eq!(pills("[@eu](https://chat.decocms.com/u/00000000000000000000000001)").0[0].1, BRAND_PURPLE.gamma_multiply(0.25));
-        assert_eq!(pills("[@dex](https://chat.decocms.com/u/ffffffffffffffffffffffffff)").1, vec![Who::Person("dex@x".into())]);
-        // one no one here answers to: its chip under the label, which opens the link (no card)
-        let (chips, who, links) = pills("[@ninguem](https://chat.decocms.com/u/ffffffffffffffffffffffffff)");
-        assert_eq!((chips.len(), chips[0].0.as_str(), who.len(), links), (1, "@ninguem", 0, 1));
-        // an agent link by its full form: its person's card; a plain profile link (by handle) is no mention
-        let (chips, who, _) = pills("[@dex-claude](https://chat.decocms.com/a/a_1f2e)");
-        assert_eq!((chips[0].0.as_str(), who), ("@dex-claude", vec![Who::Agent { owner: "dex@x".into(), name: "claude".into() }]));
-        assert_eq!(pills("[@dex](https://chat.decocms.com/u/dex)").2, 1);
-        // an agent's Markdown too
-        let _ = take_mentions();
-        let mut job = LayoutJob::default();
-        inline(&mut job, "oi [@dex](https://chat.decocms.com/u/910d12049636899e7f29cd0131)", 14.0, false, None, &p);
-        assert_eq!(take_mentions(), vec![Who::Person("dex@x".into())]);
-        assert!(job.text.contains("\u{a0}@dex\u{a0}"));
-        set_ids(&HashMap::new(), false);
-    }
-
-    #[test]
-    fn agent_links_are_chips() {
-        // Rafael's screenshot: an agent's `**[@franca-vedita](…/a/<id>): status.**` drew `[@franca-vedita]` and its URL
-        let names: HashMap<String, String> = [("pedro@x".to_string(), "Pedro França".to_string())].into();
-        set_mentions(&["pedro@x @franca".into(), "me@x @eu".into()], &names, "me@x");
-        set_ids(&HashMap::new(), true);
-        set_author("pedro@x", "Pedro França");
-        let p = crate::theme::LIGHT;
-        let id = "a_21583e7cf50b6c28b8d5c08e786a67df";
-        let agent = |text: &str| {
-            let _ = take_chips();
-            let _ = take_mentions();
-            LINKS.with(|l| l.borrow_mut().clear());
-            let mut job = LayoutJob::default();
-            inline(&mut job, text, 14.0, false, None, &p);
-            let links = LINKS.with(|l| std::mem::take(&mut *l.borrow_mut())).into_iter().map(|(_, h)| h).collect::<Vec<_>>();
-            let chips: Vec<String> = take_chips().into_iter().map(|(r, _)| job.text[r].trim_matches('\u{a0}').to_string()).collect();
-            (job.text.replace('\u{a0}', ""), chips, take_mentions(), links)
-        };
-        let vedita = || vec![Who::Agent { owner: "pedro@x".into(), name: "vedita".into() }];
-        // in bold, by its full form (the roster not read yet): the chip, its card; never the brackets or the URL
-        let (text, chips, who, links) = agent(&format!("**[@franca-vedita](https://chat.decocms.com/a/{id}): status.**"));
-        assert_eq!((text.as_str(), chips, who, links), ("@franca-vedita: status.", vec!["@franca-vedita".to_string()], vedita(), vec![]));
-        // by its id in the roster: its full form today, whatever the label says
-        set_agents(Some(&serde_json::json!({"roster": [{"email": "pedro@x", "name": "vedita", "agent_id": id, "kind": "claude"}]})));
-        let (_, chips, who, _) = agent(&format!("[@old-name](https://chat.decocms.com/a/{id})"));
-        assert_eq!((chips, who), (vec!["@franca-vedita".to_string()], vedita()));
-        // a relative link, a label without its @, in italics and struck through too
-        for text in [format!("[@franca-vedita](/a/{id})"), format!("[franca-vedita](https://chat.decocms.com/a/{id})"), format!("_[@x](/a/{id})_"), format!("~~[@x](/a/{id})~~")] {
-            assert_eq!(agent(&text).2, vedita(), "{text}");
-        }
-        // an agent no one here knows: its chip under the label, a click opens its page
-        let (_, chips, who, links) = agent("[@ninguem-bot](/a/a_ffff)");
-        assert_eq!((chips, who, links), (vec!["@ninguem-bot".to_string()], vec![], vec!["https://chat.decocms.com/a/a_ffff".to_string()]));
-        // a sentence is no name: a link; a link elsewhere or to a room is no mention
-        let (text, chips, _, links) = agent(&format!("[o agent do França](https://chat.decocms.com/a/{id})"));
-        assert_eq!((text.as_str(), chips.len(), links.len()), ("o agent do França", 0, 1));
-        assert!(agent(&format!("[@franca-vedita](https://evil.test/a/{id})")).1.is_empty());
-        // a person's message: the same chip (a person's links are http(s) only, as the web's INLINE_MARK)
-        let _ = take_mentions();
-        let _ = person_text(&format!("**[@franca-vedita](https://chat.decocms.com/a/{id})** fez"), &p);
-        assert_eq!(take_mentions(), vedita());
-        set_agents(None);
-        set_ids(&HashMap::new(), false);
-    }
-
-    #[test]
-    fn a_channel_bots_mention_reads_its_own_name() {
-        // Gimenes (deco.chat thread 0865958b): `@bot-<id>-dex` in a message and a raw `[@bot-…-dex](…/a/…)` in a quote
-        set_mentions(&["me@x @eu".into()], &HashMap::new(), "me@x");
-        set_ids(&HashMap::new(), true);
-        let p = crate::theme::LIGHT;
-        let bot = "bot-b139a2252ca7c314@channel.invalid";
-        let stored = "Responde aqui [@bot-b139a2252ca7c314-dex](https://chat.decocms.com/a/a_6dex) , o pagode";
-        let chips = |text: &str| {
-            let _ = take_chips();
-            let job = person_text(text, &p);
-            take_chips().into_iter().map(|(r, _)| job.text[r].trim_matches('\u{a0}').to_string()).collect::<Vec<_>>()
-        };
-        // the roster not read yet: the old internal label still reads as the bot's own name
-        assert_eq!(chips(stored), vec!["@dex".to_string()]);
-        assert_eq!(plain_mentions(stored), "Responde aqui @dex , o pagode");
-        // by its id in the roster: its own @name, whatever the label
-        set_agents(Some(&serde_json::json!({"roster": [{"email": bot, "name": "dex", "agent_id": "a_6dex", "kind": "channel"}]})));
-        assert_eq!(chips("oi [@x](https://chat.decocms.com/a/a_6dex)"), vec!["@dex".to_string()]);
-        assert_eq!(plain_mentions(stored), "Responde aqui @dex , o pagode");
-        // a person's agent keeps its full form; text with no link is as it was
-        set_mentions(&["me@x @eu".into(), "ana@x @ana".into()], &HashMap::new(), "me@x");
-        set_agents(Some(&serde_json::json!({"roster": [{"email": "ana@x", "name": "claude", "agent_id": "a_1", "kind": "claude"}]})));
-        assert_eq!(plain_mentions("vê [@old](https://chat.decocms.com/a/a_1) aí"), "vê @ana-claude aí");
-        assert_eq!(plain_mentions("sem link"), "sem link");
-        set_agents(None);
-        set_ids(&HashMap::new(), false);
-    }
-
-    #[test]
-    fn every_kind_of_mention_is_a_pill() {
-        let names: HashMap<String, String> = [("ana.souza@x".to_string(), "Ana Souza".to_string())].into();
-        set_mentions(&["ana.souza@x @aninha".into(), "me@x @eu".into(), "rafa.a@x".into(), "rafa.b@x".into()], &names, "me@x");
-        let p = crate::theme::LIGHT;
-        let pills = |text: &str| {
-            let _ = take_chips();
-            let job = person_text(text, &p);
-            take_chips().into_iter().map(|(r, fill)| (job.text[r].trim_matches('\u{a0}').replace('\u{a0}', " "), fill)).collect::<Vec<_>>()
-        };
-        let other = BRAND_PURPLE.gamma_multiply(0.12);
-        // @room (and @sala, @todos), the app's AI, a person by first name (shown as their @handle), you (bolder)
-        assert_eq!(
-            pills("@room @sala @vibe @ana @eu"),
-            vec![("@room".into(), other), ("@sala".into(), other), ("@vibe".into(), other), ("@aninha".into(), other), ("@eu".into(), BRAND_PURPLE.gamma_multiply(0.25))]
-        );
-        // two people at the same strength reach no one; a stranger stays text
-        assert!(pills("@rafa @ninguem").is_empty());
-        // an @claude is the author's agent: "@claude" to its owner, "claude de Ana" to everyone else
-        set_author("ana.souza@x", "Ana");
-        assert_eq!(pills("vê isso @claude")[0].0, crate::i18n::trf("{via} de {who}", &[("via", "claude"), ("who", "Ana")]));
-        set_author("me@x", "você");
-        assert_eq!(pills("vê isso @claude-2")[0].0, "@claude-2");
-    }
-
-    #[test]
-    fn emphasis_strike_and_unclosed_marks() {
-        let p = crate::theme::LIGHT;
-        let mut job = LayoutJob::default();
-        inline(&mut job, "a *it* e _it2_ e ~~del~~ e **b** e snake_case_name e 2 * 3 e **aberto", 14.0, false, None, &p);
-        assert!(styled(&job, "it").unwrap().italics && styled(&job, "it2").unwrap().italics);
-        assert_ne!(styled(&job, "del").unwrap().strikethrough, egui::Stroke::NONE);
-        assert_eq!(styled(&job, "b").unwrap().font_id, bold(14.0));
-        assert!(job.text.contains("snake_case_name") && job.text.contains("2 * 3") && job.text.contains("**aberto"));
-    }
-
-    #[test]
-    fn tables_rules_and_ordered_items_parse() {
-        assert_eq!(table_cells("| a | b \\| c |"), vec!["a", "b | c"]);
-        assert_eq!(table_aligns("|:--|:-:|--:|"), Some(vec![egui::Align::LEFT, egui::Align::Center, egui::Align::RIGHT]));
-        assert_eq!(table_aligns("| a | b |"), None);
-        assert!(is_rule("---") && is_rule("* * *") && !is_rule("--") && !is_rule("- a"));
-        assert_eq!(ordered("12. doze"), Some(("12.", "doze")));
-        assert_eq!(ordered("3) três"), Some(("3)", "três")));
-        assert_eq!(ordered("2026 foi"), None);
-    }
-
-    #[test]
-    fn jumbo_only_for_one_to_three_emoji() {
-        assert_eq!(jumbo_count("👍"), 1);
-        assert_eq!(jumbo_count(" 🎉 🎉 "), 2);
-        assert_eq!(jumbo_count("🇧🇷👍🏽❤️"), 3);
-        assert_eq!(jumbo_count("👍👍👍👍"), 0);
-        assert_eq!(jumbo_count("ok 👍"), 0);
-        assert_eq!(jumbo_count("©"), 0);
-        let p = crate::theme::LIGHT;
-        assert_eq!(person_text("👍", &p).sections[0].format.font_id.size, ds::text::XL2.size);
-        assert_eq!(person_text("👍👍", &p).sections[0].format.font_id.size, ds::text::XL.size);
-    }
-
-    fn height(text: &str) -> f32 {
-        let ctx = egui::Context::default();
-        crate::install_fonts(&ctx);
-        let mut h = 0.0;
-        let mut frame = ctx.run_ui(Default::default(), |ui| {
-            h = ui.vertical(|ui| chat(ui, text, &crate::theme::LIGHT)).response.rect.height();
-        });
-        frame.textures_delta.clear();
-        h
-    }
-
-    #[test]
-    fn blocks_keep_the_webs_margins() {
-        let near = |a: f32, b: f32| (a - b).abs() < 0.5;
-        // blockquote my-3 between paragraphs
-        let q = height("a\n> citação\nb");
-        assert!(near(q, 24.0 + 12.0 + 24.0 + 12.0 + 24.0), "{q}");
-        // hr my-4, 1 px
-        let r = height("a\n\n---\n\nb");
-        assert!(near(r, 24.0 + 16.0 + 1.0 + 16.0 + 24.0), "{r}");
-        // a code block: p-3 around 20 px lines
-        let c = height("```\nx\ny\n```");
-        assert!(near(c, 12.0 + 40.0 + 12.0), "{c}");
-        // a table: two 20 px rows with py-2
-        let t = height("| a | b |\n|---|---|\n| 1 | 2 |");
-        assert!(near(t, 2.0 * (20.0 + 16.0)), "{t}");
-    }
-}
-
-#[cfg(test)]
-mod review_tests {
-    use super::*;
-
-    /// The bottom of everything `text` draws, and where the parent's cursor ends (they must agree: nothing after a
-    /// block draws inside it).
-    fn bottoms(text: &str, hover: Option<egui::Pos2>) -> (f32, f32) {
-        let ctx = egui::Context::default();
-        crate::install_fonts(&ctx);
-        let mut out = (0.0, 0.0);
-        for _ in 0..3 {
-            let mut input = egui::RawInput::default();
-            if let Some(at) = hover {
-                input.events.push(egui::Event::PointerMoved(at));
-            }
-            let mut frame = ctx.run_ui(input, |ui| {
-                let r = ui.vertical(|ui| {
-                    chat(ui, text, &crate::theme::LIGHT);
-                    ui.min_rect().bottom()
-                });
-                out = (r.inner, r.response.rect.bottom());
-            });
-            frame.textures_delta.clear();
-        }
-        out
-    }
-
-    #[test]
-    fn a_hovered_code_block_and_a_table_keep_the_cursor_below() {
-        let text = "```\nx\ny\n```\n| a | b |\n|:-:|--:|\n| 1 | 2 |\nfim";
-        let (_, still) = bottoms(text, None);
-        let (_, hovered) = bottoms(text, Some(egui::pos2(20.0, 20.0)));
-        assert!((still - hovered).abs() < 0.5, "hovering the code block moved what follows: {still} vs {hovered}");
-        // code 64 + my-3 12 + table 2×36 + 12 + a 24 px line
-        assert!((still - (64.0 + 12.0 + 72.0 + 12.0 + 24.0)).abs() < 0.5, "{still}");
-    }
-
-    #[test]
-    fn a_pipeless_rule_is_no_delimiter_row() {
-        assert_eq!(table_aligns("---"), None);
-        assert!(table_aligns("--- | ---").is_some());
-    }
-
-    #[test]
-    fn unclosed_marks_stay_linear() {
-        let line = "[".repeat(40_000) + &"*".repeat(40_000) + &"_ ".repeat(20_000) + &"`".repeat(1) + &"~~".repeat(20_000);
-        let t = std::time::Instant::now();
-        let mut job = LayoutJob::default();
-        inline(&mut job, &line, 14.0, false, None, &crate::theme::LIGHT);
-        assert!(t.elapsed() < std::time::Duration::from_secs(2), "{:?}", t.elapsed());
-    }
-}
-
-#[cfg(test)]
-mod table_tests {
-    use super::*;
-
-    #[test]
-    fn a_word_runs_to_the_space_after_it() {
-        // `ab cde f`: each glyph 10 wide; `cde ` (with its space) is the widest
-        let glyphs = "ab cde f".chars().enumerate().map(|(i, c)| (c, i as f32 * 10.0, 10.0));
-        assert_eq!(longest_word(glyphs), 40.0);
-        // a no-break space (a chip's padding) joins
-        let glyphs = "a\u{a0}bc d".chars().enumerate().map(|(i, c)| (c, i as f32 * 10.0, 10.0));
-        assert_eq!(longest_word(glyphs), 50.0);
-        assert_eq!(longest_word(std::iter::empty()), 0.0);
-    }
-
-    #[test]
-    fn columns_fit_take_the_rest_in_proportion() {
-        let w = column_widths(&[40.0, 60.0], &[100.0, 300.0], 800.0);
-        assert_eq!(w, vec![200.0, 600.0]);
-    }
-
-    #[test]
-    fn columns_between_min_and_max_share_by_what_they_still_want() {
-        // 100 of room over the minimums; the first wants 60 more, the second 340
-        let w = column_widths(&[40.0, 60.0], &[100.0, 400.0], 200.0);
-        assert!((w[0] - 55.0).abs() < 0.01 && (w[1] - 145.0).abs() < 0.01, "{w:?}");
-        assert!((w.iter().sum::<f32>() - 200.0).abs() < 0.01);
-    }
-
-    #[test]
-    fn columns_that_do_not_fit_keep_their_words_and_scroll() {
-        // the doc's six columns in a 430 px pane: never below a column's longest word
-        let mins = [44.0, 120.0, 110.0, 180.0, 110.0, 180.0];
-        let maxs = [44.0, 300.0, 160.0, 190.0, 600.0, 900.0];
-        let w = column_widths(&mins, &maxs, 430.0);
-        assert!(w.iter().zip(&mins).all(|(w, m)| w >= m), "{w:?}");
-        assert!(w.iter().sum::<f32>() > 430.0, "wider than the pane: it scrolls");
-        assert_eq!(w[0], 44.0, "a short column stays as wide as its text");
-        assert_eq!((w[1], w[4]), (CELL_READ, CELL_READ), "a long text reads in lines of a few words");
-        assert_eq!(w[3], 190.0, "a column that fits on one line in CELL_READ stays on one line");
-    }
-
-    /// `text` in a table cell as wide as its longest word: the rows egui wraps it into.
-    fn cell_rows(text: &str) -> Vec<String> {
-        let ctx = egui::Context::default();
-        crate::install_fonts(&ctx);
-        let p = crate::theme::LIGHT;
-        let mut rows = vec![];
-        let mut frame = ctx.run_ui(Default::default(), |ui| {
-            let mut job = LayoutJob::default();
-            inline(&mut job, text, 14.0, false, Some(20.0), &p);
-            let mut one = job.clone();
-            one.wrap.max_width = f32::INFINITY;
-            let g = ui.fonts_mut(|f| f.layout_job(one));
-            let word = longest_word(g.rows.iter().flat_map(|r| r.row.glyphs.iter().map(|g| (g.chr, g.pos.x, g.advance_width))));
-            job.wrap.max_width = word + 1.0;
-            let g = ui.fonts_mut(|f| f.layout_job(job));
-            rows = g.rows.iter().map(|r| r.row.glyphs.iter().map(|g| g.chr).collect::<String>().trim_end().to_string()).collect();
-        });
-        frame.textures_delta.clear();
-        rows
-    }
-
-    #[test]
-    fn a_cell_at_its_minimum_breaks_only_between_words() {
-        // the bug: `"` alone on a row above `Indústrias`, and `/setor/fabricas` cut in letters
-        let rows = cell_rows("Word \"Indústrias / Setores — Fábricas\"");
-        assert!(rows.contains(&"\"Indústrias".to_string()), "{rows:?}");
-        let rows = cell_rows("URL `/setor/fabricas` no padrão");
-        assert!(rows.iter().any(|r| r.contains("/setor/fabricas")), "{rows:?}");
-    }
-
-    #[test]
-    fn leading_width_counts_a_tab_as_four() {
-        assert_eq!((leading_width("- a"), leading_width("  - a"), leading_width("\t- a")), (0, 2, 4));
-    }
-}
-
-#[cfg(test)]
-mod thread_chip_tests {
-    use super::*;
-
-    const ROOM: &str = "room123";
-    const ID: &str = "86f0a8a7";
-
-    /// The open room `room123` with its thread `86f0a8a7`, "Construção do Dex", owned by Ana Souza.
-    fn room() {
-        set_epics(ROOM, [(ID.to_string(), "Construção do Dex".to_string())].into_iter());
-        applinks::set_local(
-            &egui::Context::default(),
-            [(ROOM.to_string(), "Deco".to_string(), None)].into_iter(),
-            [(ROOM.to_string(), ID.to_string(), "Construção do Dex".to_string(), Some("Ana Souza".to_string()))].into_iter(),
-        );
-        LINKS.with(|l| l.borrow_mut().clear());
-        MARKS.with(|m| m.borrow_mut().clear());
-    }
-
-    /// The links laid out (their text, with no-break spaces as spaces, and href) and how many were chips.
-    fn drawn(job: &LayoutJob) -> (Vec<(String, String)>, usize) {
-        let links = LINKS.with(|l| std::mem::take(&mut *l.borrow_mut()));
-        let chips = MARKS.with(|m| std::mem::take(&mut *m.borrow_mut())).len();
-        (links.into_iter().map(|(r, h)| (job.text[r].replace(['\u{a0}', '\u{2007}', '\u{202f}'], " ").trim().to_string(), h)).collect(), chips)
-    }
-
-    fn chip_href() -> String {
-        format!("{}{}", applinks::HREF, applinks::thread_url(ROOM, ID))
-    }
-
-    #[test]
-    fn an_in_room_thread_ref_is_its_chip() {
-        room();
-        let p = crate::theme::LIGHT;
-        let job = person_text("Está aqui: #e86f0a8a7, e #eabcdef12 não", &p);
-        let (links, chips) = drawn(&job);
-        assert_eq!(links, vec![("Construção do Dex · Ana".to_string(), chip_href())]);
-        assert_eq!(chips, 1);
-        assert!(job.sections.iter().any(|s| s.format.color == p.purple_text), "the chip's purple");
-        assert!(job.text.contains("#eabcdef12"), "a thread this room doesn't have stays text");
-    }
-
-    #[test]
-    fn a_labeled_thread_ref_reads_the_threads_title() {
-        room();
-        let p = crate::theme::LIGHT;
-        let mut job = LayoutJob::default();
-        inline(&mut job, "Está aqui: [Construção](#e86f0a8a7) e [velho](#eabcdef12)", 14.0, false, None, &p);
-        let (links, chips) = drawn(&job);
-        assert_eq!(links, vec![("Construção do Dex · Ana".to_string(), chip_href()), ("velho".to_string(), "#eabcdef12".to_string())]);
-        assert_eq!(chips, 1);
-    }
-
-    #[test]
-    fn a_thread_url_chips_with_or_without_a_label() {
-        room();
-        let p = crate::theme::LIGHT;
-        let url = "https://chat.decocms.com/b/room123?t=86f0a8a7";
-        for text in [url.to_string(), format!("[Dex]({url})"), format!("[{url}]({url})")] {
-            let mut job = LayoutJob::default();
-            inline(&mut job, &text, 14.0, false, None, &p);
-            let (links, chips) = drawn(&job);
-            assert_eq!(links, vec![("Construção do Dex · Ana".to_string(), format!("{}{url}", applinks::HREF))], "{text}");
-            assert_eq!(chips, 1);
-            // a person's message too
-            let job = person_text(&text, &p);
-            assert_eq!(drawn(&job).1, 1, "{text}");
-        }
-    }
-
-    #[test]
-    fn rooms_and_messages_chip_only_as_the_bare_link() {
-        room();
-        let p = crate::theme::LIGHT;
-        let room_url = "https://chat.decocms.com/b/room123";
-        let mut job = LayoutJob::default();
-        inline(&mut job, &format!("[a sala]({room_url}) [{room_url}]({room_url}) [os botões](#m12)"), 14.0, false, None, &p);
-        let (links, chips) = drawn(&job);
-        assert_eq!(
-            links,
-            vec![
-                ("a sala".to_string(), room_url.to_string()),
-                ("Deco".to_string(), format!("{}{room_url}", applinks::HREF)),
-                ("os botões".to_string(), "#m12".to_string()),
-            ]
-        );
-        assert_eq!(chips, 1);
-    }
-
-    #[test]
-    fn which_links_chip() {
-        room();
-        let thread = applinks::thread_url(ROOM, ID);
-        assert_eq!(chip_url("x", "#e86f0a8a7"), Some(thread));
-        assert_eq!(chip_url("x", "#eabcdef12"), None);
-        assert_eq!(chip_url("x", "https://chat.decocms.com/b/other1?t=abc"), Some("https://chat.decocms.com/b/other1?t=abc".into()));
-        assert_eq!(chip_url("x", "https://chat.decocms.com/b/other1#ebe7c4b3e"), Some("https://chat.decocms.com/b/other1#ebe7c4b3e".into()));
-        assert_eq!(chip_url("x", "https://chat.decocms.com/b/other1?t=abc#m4"), None, "a message keeps its label");
-        assert_eq!(chip_url("x", "https://chat.decocms.com/b/other1"), None);
-        assert_eq!(chip_url("x", "https://example.com/b/other1?t=abc"), None);
-        assert!(room_ref("#m12") && !room_ref("#m") && !room_ref("#mx"));
-    }
-}
-
-#[cfg(test)]
-mod github_chip_tests {
-    use super::*;
-
-    const PR: &str = "https://github.com/decocms/studio/pull/8871";
-
-    /// The links laid out (their text, with no-break spaces as spaces, and href) and the GitHub chips among them.
-    fn drawn(job: &LayoutJob) -> (Vec<(String, String)>, usize) {
-        let links = LINKS.with(|l| std::mem::take(&mut *l.borrow_mut()));
-        let chips = GITHUB.with(|g| std::mem::take(&mut *g.borrow_mut())).len();
-        (links.into_iter().map(|(r, h)| (job.text[r].replace('\u{a0}', " ").trim().to_string(), h)).collect(), chips)
-    }
-
-    #[test]
-    fn a_bare_github_url_is_its_chip() {
-        let p = crate::theme::LIGHT;
-        let text = format!("A hero ainda depende do {PR} (Studio lê o image_path), em revisão.");
-        // a person's message and an agent's Markdown
-        for person in [true, false] {
-            let job = if person {
-                person_text(&text, &p)
-            } else {
-                let mut job = LayoutJob::default();
-                inline(&mut job, &text, 14.0, false, None, &p);
-                job
-            };
-            let (links, chips) = drawn(&job);
-            assert_eq!(links, vec![("decocms/studio #8871".to_string(), PR.to_string())]);
-            assert_eq!(chips, 1);
-            assert!(job.text.contains(" (Studio"), "the words after it stay");
-        }
-    }
-
-    #[test]
-    fn a_labeled_github_link_keeps_its_words_unless_they_are_a_url() {
-        let p = crate::theme::LIGHT;
-        let commit = "https://github.com/decocms/chat/commit/1a2b3c4d5e6f";
-        let mut job = LayoutJob::default();
-        inline(&mut job, &format!("[o PR do França]({PR}) e [{commit}]({commit}) e [x](https://github.com/settings/profile)"), 14.0, false, None, &p);
-        let (links, chips) = drawn(&job);
-        assert_eq!(
-            links,
-            vec![
-                ("o PR do França".to_string(), PR.to_string()),
-                ("decocms/chat@1a2b3c4".to_string(), commit.to_string()),
-                ("x".to_string(), "https://github.com/settings/profile".to_string()),
-            ]
-        );
-        assert_eq!(chips, 2, "GitHub's own pages stay links");
-    }
-
-    #[test]
-    fn other_links_are_not_github_chips() {
-        let p = crate::theme::LIGHT;
-        let job = person_text("veja https://github.com/decocms/studio/pull/8871/files e https://example.com/a/b/pull/1", &p);
-        let (links, chips) = drawn(&job);
-        assert_eq!(links.len(), 2);
-        assert_eq!(chips, 0);
-    }
-}
-
-#[cfg(test)]
-mod selection_tests {
-    use super::*;
-    use egui::{Event, Modifiers, PointerButton, Pos2, Rect, pos2, vec2};
-
-    const TEXT: &str = "Me conta se o login segura depois de uma hora.";
-
-    /// A message as the chat draws it (its name, then its text in md::label, in a scroll area), one pass at `t`, with
-    /// `clear_on_click` first as App::ui calls it. The text's rect and what a ⌘C in `events` copied.
-    fn pass(ctx: &egui::Context, t: f64, events: Vec<Event>) -> (Rect, Option<String>) {
-        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600.0, 400.0))), time: Some(t), events, ..Default::default() };
-        let mut text = Rect::NOTHING;
-        let mut out = ctx.run_ui(input, |ui| {
-            clear_on_click(ui.ctx());
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                ui.spacing_mut().item_spacing = vec2(8.0, 4.0);
-                ui.add(egui::Label::new(RichText::new("Bia Teste").size(14.0)));
-                text = label(ui, person_text(TEXT, &crate::theme::LIGHT)).rect;
-                ui.add_space(300.0);
-            });
-        });
-        out.textures_delta.clear();
-        let copied = out.platform_output.commands.iter().find_map(|c| match c {
-            egui::OutputCommand::CopyText(s) => Some(s.clone()),
-            _ => None,
-        });
-        (text, copied)
-    }
-
-    fn button(at: Pos2, pressed: bool) -> Event {
-        Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }
-    }
-
-    /// Presses at `from`, moves to `to` (the same point: a click) and lets go; then ⌘C. What it copied.
-    fn press_and_copy(ctx: &egui::Context, t: &mut f64, from: Pos2, to: Pos2) -> Option<String> {
-        let mut step = |events| {
-            *t += 0.05;
-            pass(ctx, *t, events).1
-        };
-        step(vec![Event::PointerMoved(from)]);
-        step(vec![button(from, true)]);
-        step(vec![Event::PointerMoved(to)]);
-        step(vec![button(to, false)]);
-        step(vec![]);
-        step(vec![Event::Copy])
-    }
-
-    #[test]
-    fn a_click_on_a_message_leaves_nothing_selected() {
-        let ctx = egui::Context::default();
-        let mut t = 0.0;
-        let (text, _) = pass(&ctx, t, vec![]);
-        let row = text.top() + text.height() / 2.0;
-        // a drag selects (and ⌘C copies) what it went over
-        let dragged = press_and_copy(&ctx, &mut t, pos2(text.left() + 1.0, row), pos2(text.left() + 60.0, row));
-        assert!(dragged.as_deref().is_some_and(|s| !s.is_empty() && TEXT.starts_with(s) && s.len() < TEXT.len()), "{dragged:?}");
-        // a click on the message clears it: nothing left to copy (egui alone kept a caret there, and ⌘C copied the
-        // whole message, as if the click had selected it)
-        t += 1.0;
-        let at = pos2(text.left() + 120.0, row);
-        assert_eq!(press_and_copy(&ctx, &mut t, at, at), None);
-        // a click just over its first line (the gap under the name) selects nothing either
-        t += 1.0;
-        let at = pos2(text.left() + 120.0, text.top() - 2.0);
-        assert_eq!(press_and_copy(&ctx, &mut t, at, at), None);
-        // a click in the empty area clears a selection too
-        t += 1.0;
-        press_and_copy(&ctx, &mut t, pos2(text.left() + 1.0, row), pos2(text.left() + 60.0, row));
-        t += 1.0;
-        let empty = pos2(text.left() + 120.0, text.bottom() + 80.0);
-        assert_eq!(press_and_copy(&ctx, &mut t, empty, empty), None);
-    }
-
-    #[test]
-    fn a_double_click_still_selects_a_word() {
-        let ctx = egui::Context::default();
-        let (text, _) = pass(&ctx, 0.0, vec![]);
-        let at = pos2(text.left() + 4.0, text.top() + text.height() / 2.0);
-        let mut t = 1.0;
-        let mut step = |events| {
-            t += 0.05;
-            pass(&ctx, t, events).1
-        };
-        step(vec![Event::PointerMoved(at)]);
-        for _ in 0..2 {
-            step(vec![button(at, true)]);
-            step(vec![button(at, false)]);
-        }
-        step(vec![]);
-        assert_eq!(step(vec![Event::Copy]).as_deref(), Some("Me"));
-    }
 }

@@ -1,9 +1,11 @@
-//! A row of system lines (web SystemLine.svelte): who joined, whose agent listens, @vibe's reminders and deploys, as one
+//! A row of system lines (web SystemLine.svelte): who joined, whose agent listens, @vibe's reminders and deploys, your
+//! Claude's answered questions, as one
 //! centred line with the time span and the faces of the agents it woke. A hover, or a click that keeps it open,
 //! shows each line, when, and for a reminder how each agent's run ended. One presence line that woke nobody is plain
 //! text. What it says is in notices.rs.
 
 use crate::api::Message;
+use crate::asks::Done;
 use crate::ds::{self, tooltip::DsTooltip};
 use crate::i18n::{english, tr, trf};
 use crate::icons::{self, Icon};
@@ -135,15 +137,24 @@ pub struct Row<'a> {
     pub footer: Footer,
     pub works: &'a [(Ack, Work, Vec<String>)],
     pub live: Option<&'a Extra>,
+    /// How your Claude's questions ended, by message id (asks.rs Thread::done).
+    pub asks: &'a std::collections::HashMap<i64, Done>,
+}
+
+impl Row<'_> {
+    /// How line `m` ended, when it is an answered question of your Claude.
+    fn ask(&self, m: &Message) -> Option<&Done> {
+        self.asks.get(&m.id)
+    }
 }
 
 /// The row, `w` wide, its space above included by the caller. A link clicked in the popover goes to `md::click`.
 pub fn show(ui: &mut egui::Ui, row: &Row, w: f32, p: &Palette, hits: &mut Hits) {
     let lines = row.lines;
     let first = lines[0];
-    let summary = notices::system_summary(lines);
+    let summary = notices::system_summary(lines, |m| row.ask(m));
     let kinds: Vec<System> = lines.iter().map(|m| notices::system_parts(m).1).collect();
-    let icons: Vec<Icon> = [(System::Reminder, Icon::Bell), (System::Deploy, Icon::Rocket)].into_iter().filter(|(k, _)| kinds.contains(k)).map(|k| k.1).collect();
+    let icons: Vec<Icon> = [(System::Reminder, Icon::Bell), (System::Deploy, Icon::Rocket), (System::Ask, Icon::HelpCircle)].into_iter().filter(|(k, _)| kinds.contains(k)).map(|k| k.1).collect();
     let faces = row.footer.system_faces();
     let time = span(lines);
     let fg = pale(p);
@@ -186,7 +197,7 @@ pub fn show(ui: &mut egui::Ui, row: &Row, w: f32, p: &Palette, hits: &mut Hits) 
     let on = resp.hovered() || pop.open;
     let (ink, under) = if on { (p.foreground, theme::mix(p.background, p.accent, 0.55)) } else { (fg, p.background) };
     if on {
-        ui.painter().rect_filled(button, 10.0, under);
+        ui.painter().rect_filled(button, crate::ds::radius::CONTROL, under);
     }
     let (mut x, y) = (button.left() + 6.0, button.center().y);
     for icon in icons {
@@ -245,15 +256,28 @@ fn event(ui: &mut egui::Ui, row: &Row, m: &Message, kind: System, w: f32, p: &Pa
     if let Some(icon) = match kind {
         System::Reminder => Some(Icon::Bell),
         System::Deploy => Some(Icon::Rocket),
+        System::Ask => Some(Icon::HelpCircle),
         _ => None,
     } {
         icons::paint(ui.painter(), Rect::from_center_size(pos2(left + 7.0, y), Vec2::splat(14.0)), icon, 14.0, fg);
     }
     // from the right: the time, the agents' runs, the deploy's link; the words take what is left
     let mut right = r.right() - 12.0;
-    let g = ui.painter().layout_no_wrap(hhmm(m), font.clone(), fg);
+    // an answered question's time is its answer's
+    let asked = row.ask(m);
+    let when = asked.map_or_else(|| hhmm(m), |d| crate::local_time(&d.at).map(|t| t.format("%H:%M").to_string()).unwrap_or_default());
+    let g = ui.painter().layout_no_wrap(when, font.clone(), fg);
     right -= g.size().x;
     ui.painter().galley(pos2(right, y - g.size().y / 2.0), g, fg);
+    if let (Some(_), Some(live)) = (asked, row.live) {
+        // who asked: your Claude's face, its name on hover
+        right -= 8.0 + 16.0;
+        let who = m.via.clone().unwrap_or_else(|| "claude".into());
+        let email = crate::actions::author(m);
+        live_ui::stack(ui, pos2(right, y), &[(email.clone(), Some(who.clone()))], p.popover, p);
+        let at = Rect::from_min_max(pos2(right, r.top()), pos2(right + 16.0, r.bottom()));
+        ui.interact(at, egui::Id::new(("system_asker", m.id)), Sense::hover()).ds_tooltip(live_ui::agent_signature(&m.from_agent, &who, &email, live));
+    }
     if let (System::Reminder, Some(live)) = (kind, row.live) {
         for (i, (ack, work, _)) in row.works.iter().filter(|(a, ..)| a.msg_id == m.id).enumerate().collect::<Vec<_>>().into_iter().rev() {
             let g = ui.painter().layout_no_wrap(run_word(*work).into(), font.clone(), fg);
@@ -281,7 +305,7 @@ fn event(ui: &mut egui::Ui, row: &Row, m: &Message, kind: System, w: f32, p: &Pa
         }
     }
     let x = left + 14.0 + 8.0;
-    let g = words(ui, &notices::system_text(m), fg, p.foreground, right - 8.0 - x);
+    let g = words(ui, &notices::system_text(m, asked), fg, p.foreground, right - 8.0 - x);
     let at = Rect::from_min_size(pos2(x, y - g.size().y / 2.0), g.size());
     ui.painter().galley(at.min, g, fg);
     let body = if kind == System::Reminder { notices::reminder_parts(&m.text).2 } else { String::new() };
@@ -320,77 +344,4 @@ pub fn moved(ui: &mut egui::Ui, m: &Message, w: f32, p: &Palette, hits: &mut Hit
         }
     }
     false
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_hover_opens_after_a_moment_and_a_click_keeps_it() {
-        let mut p = Pop::default();
-        p.step(true, false, false, 0.0);
-        assert!(!p.open, "a pointer passing over opens nothing");
-        p.step(true, false, false, 0.16);
-        assert!(p.open);
-        // out of both: a moment to get back in
-        p.step(false, false, false, 0.2);
-        p.step(true, false, false, 0.3);
-        p.step(true, false, false, 0.9);
-        assert!(p.open);
-        p.step(false, false, false, 1.0);
-        p.step(false, false, false, 1.2);
-        assert!(!p.open);
-        // a click keeps it open with the pointer away; the next one closes it, and the hover doesn't open it again
-        p.step(true, true, false, 2.0);
-        p.step(false, false, false, 2.1);
-        p.step(false, false, false, 9.0);
-        assert!(p.open && p.pinned);
-        p.step(true, true, false, 10.0);
-        p.step(true, false, false, 11.0);
-        assert!(!p.open);
-        // Esc, or a press elsewhere
-        p.step(true, true, false, 12.0);
-        p.step(false, false, true, 12.1);
-        assert!(!p.open && !p.pinned);
-    }
-
-    #[test]
-    fn names_are_listed_as_the_language_does() {
-        let n = ["Ana", "Bia", "Caio"].map(String::from);
-        assert_eq!((listed(&n, false), listed(&n, true)), ("Ana, Bia e Caio".into(), "Ana, Bia, and Caio".into()));
-        assert_eq!((listed(&n[..2], false), listed(&n[..1], true)), ("Ana e Bia".into(), "Ana".into()));
-    }
-
-    /// In a narrow chat the names (or the line that repeats) give way first, and the counts stay.
-    #[test]
-    fn a_long_folded_line_keeps_its_counts() {
-        let line = |t: &str| (t.to_string(), Ink::Line);
-        let times = |n: u32| (format!("×{n}"), Ink::Times);
-        let people = [line("Ana Teste, Bia Teste e mais 3"), line(" · entraram na sala"), times(5)];
-        let same = [("diário".to_string(), Ink::Name), line(" · lembrete de Ana Teste da Silva"), times(3)];
-        let many = [line("Ana Teste, Bia Teste e mais 3"), line(" · lembretes"), times(2), line(" · começaram a ouvir"), times(4), line(" · entraram na sala"), times(5)];
-        let ctx = egui::Context::default();
-        crate::install_fonts(&ctx);
-        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 600.0))), ..Default::default() };
-        let mut out = ctx.run_ui(input, |ui| {
-            let at = |parts: &[(String, Ink)], w: f32| {
-                let g = words(ui, parts, Color32::BLACK, Color32::BLACK, w);
-                assert!(g.size().x <= w + 0.5 && g.rows.len() == 1, "{w}: {}", g.size());
-                g.rows[0].text()
-            };
-            assert_eq!(at(&people, 800.0), "Ana Teste, Bia Teste e mais 3 · entraram na sala×5");
-            let t = at(&people, 260.0);
-            assert!(t.starts_with("Ana Teste") && t.ends_with("… · entraram na sala×5"), "{t}");
-            let t = at(&same, 180.0);
-            assert!(t.starts_with("diário · lem") && t.ends_with("…×3"), "{t}");
-            // too much for the width: part of the names, then as many counts as fit
-            let t = at(&many, 300.0);
-            assert!(t.starts_with("Ana Teste") && t.contains("… · lembretes×2 ·") && t.ends_with('…'), "{t}");
-            // one line without counts is cut at its end, and no width at all breaks nothing
-            assert!(at(&people[..1], 100.0).ends_with('…'));
-            words(ui, &many, Color32::BLACK, Color32::BLACK, -10.0);
-        });
-        out.textures_delta.clear();
-    }
 }

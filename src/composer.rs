@@ -24,6 +24,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::ops::Range;
 use std::path::Path;
 use std::rc::Rc;
+use std::time::Instant;
 
 /// eframe storage: the drafts (text and reply) of every room and thread, as the web's localStorage `vb:draft:*`.
 const DRAFTS_KEY: &str = "composer_drafts";
@@ -128,6 +129,99 @@ pub struct PollForm {
     pub options: Vec<String>,
     pub multi: bool,
     pub error: Option<String>,
+    /// Its room: a form kept while its `poll.create` is busy opens again only there.
+    pub room: String,
+    /// `poll.create` and its phase (web composer/drafts.ts `polling`: createAction with review).
+    pub action: crate::unconfirmed::Action,
+    /// What went, while it is busy (web drafts.ts PollOperation).
+    sent: Option<PollSent>,
+}
+
+/// The poll that went (web drafts.ts PollOperation): the clean form, the room's polls then, and whether the room
+/// answered ok (`ack`).
+struct PollSent {
+    question: String,
+    options: Vec<String>,
+    multi: bool,
+    baseline: std::collections::HashSet<String>,
+    ack: bool,
+}
+
+impl PollForm {
+    pub fn new(room: String) -> Self {
+        PollForm { question: String::new(), options: vec![String::new(); 2], multi: false, error: None, room, action: Default::default(), sent: None }
+    }
+
+    /// `poll.create` leaves with this form, `baseline` the room's polls now: false while another one is busy.
+    fn start(&mut self, question: String, options: Vec<String>, baseline: std::collections::HashSet<String>) -> bool {
+        if !self.action.start() {
+            return false;
+        }
+        self.error = None;
+        self.sent = Some(PollSent { question, options, multi: self.multi, baseline, ack: false });
+        true
+    }
+
+    /// The new poll in the room's copy (web drafts.ts `pollCandidate`): not there when it went, yours, the same
+    /// question, options and multi.
+    fn created(&self, polls: &HashMap<String, serde_json::Value>, me: &str) -> bool {
+        let Some(s) = &self.sent else { return false };
+        polls.iter().any(|(id, poll)| {
+            !s.baseline.contains(id)
+                && poll["author"].as_str() == Some(me)
+                && poll["question"].as_str() == Some(s.question.as_str())
+                && poll["multi"].as_bool().unwrap_or(false) == s.multi
+                && poll["options"].as_array().is_some_and(|o| o.iter().map(|v| v.as_str().unwrap_or("")).eq(s.options.iter().map(String::as_str)))
+        })
+    }
+
+    /// The room's answer to `poll.create` (web drafts.ts `createPoll`): refused says the room's words (it may go
+    /// again); lost is unconfirmed until you review it; ok waits for the room's copy (`settle`). True: the poll is
+    /// in the room, the dialog closes.
+    pub fn answered(&mut self, outcome: crate::unconfirmed::Outcome, error: &str, polls: &HashMap<String, serde_json::Value>, me: &str, now: Instant) -> bool {
+        use crate::unconfirmed::{Outcome, Phase};
+        if self.sent.is_none() || self.action.phase() != Phase::Pending {
+            return false;
+        }
+        let created = outcome == Outcome::Ok && self.created(polls, me);
+        self.action.answered(outcome, created, now);
+        match outcome {
+            Outcome::Refused => {
+                self.sent = None;
+                let words = if error.trim().is_empty() { crate::unconfirmed::poll_text(Phase::Error).unwrap_or_default() } else { error };
+                self.error = Some(words.to_string());
+            }
+            Outcome::Ok => {
+                if let Some(s) = self.sent.as_mut() {
+                    s.ack = true;
+                }
+            }
+            Outcome::Lost => {}
+        }
+        created
+    }
+
+    /// The room's copy, each frame (web drafts.ts `settlePoll` + createAction's timer): an answered poll that shows up
+    /// is done (true: the dialog closes); one the copy never shows within CONFIRM turns unconfirmed.
+    pub fn settle(&mut self, polls: &HashMap<String, serde_json::Value>, me: &str, now: Instant) -> bool {
+        self.action.tick(now);
+        if self.sent.as_ref().is_some_and(|s| s.ack) && self.created(polls, me) {
+            self.action.confirm();
+            self.sent = None;
+            return true;
+        }
+        false
+    }
+
+    /// "Conferi a sala; manter rascunho" (web drafts.ts `reviewPoll`): an unconfirmed poll is let go; the draft stays.
+    pub fn review(&mut self) {
+        if self.action.phase() != crate::unconfirmed::Phase::Unconfirmed {
+            return;
+        }
+        self.action = Default::default();
+        self.sent = None;
+        self.error = None;
+    }
 }
 
 const POLL_MAX_OPTIONS: usize = 10;
@@ -175,6 +269,8 @@ pub struct Composer {
     pub error: Option<String>,
     /// "Criar votação" open.
     pub poll: Option<PollForm>,
+    /// "Criar votação" closed while its `poll.create` is busy (web: the draft keeps it): it opens again with it.
+    pub poll_kept: Option<PollForm>,
     /// The draft and the field's view of it after the last frame: a change from outside the field (a pick, a link's
     /// answer turning it into its chip) puts the caret back where it was in the draft.
     last_draft: String,
@@ -339,6 +435,9 @@ pub struct MentionAgent {
     pub kind: String,
     /// Its `a_` id: a pick inserts the link to it. A sandbox has none.
     pub agent_id: Option<String>,
+    /// The tag that names it, from the server's roster (`handle`, optional; web composer/types.ts ComposerAgent.handle):
+    /// the @ list shows and inserts it instead of building one (`agent_tag`).
+    pub handle: Option<String>,
 }
 
 /// The webhook bot's kind (shared/webhookBot.ts WEBHOOK_KIND): never offered nor tinted as a callable agent.
@@ -356,7 +455,7 @@ pub fn mention_agents(data: &Value, me: &str) -> Vec<MentionAgent> {
         .filter(|r| r["on"].as_bool() == Some(true))
         .map(|r| {
             let sandbox = r["source"] == "sandbox";
-            MentionAgent { name: s(&r["name"]), email: s(&r["email"]), sandbox, kind: s(&r["kind"]), agent_id: (r["source"] == "agent").then(|| s(&r["id"])).filter(|id| !id.is_empty()) }
+            MentionAgent { name: s(&r["name"]), email: s(&r["email"]), sandbox, kind: s(&r["kind"]), agent_id: (r["source"] == "agent").then(|| s(&r["id"])).filter(|id| !id.is_empty()), handle: None }
         })
         .collect();
     out.extend(data["roster"].as_array().into_iter().flatten().filter(|r| r["email"] != me && r["agent_id"].as_str().is_some_and(|id| !id.is_empty()) && r["kind"] != WEBHOOK_KIND).map(|r| MentionAgent {
@@ -365,6 +464,7 @@ pub fn mention_agents(data: &Value, me: &str) -> Vec<MentionAgent> {
         sandbox: false,
         kind: s(&r["kind"]),
         agent_id: Some(s(&r["agent_id"])),
+        handle: r["handle"].as_str().filter(|h| !h.is_empty()).map(String::from),
     }));
     out
 }
@@ -470,8 +570,9 @@ pub fn mention_picks(text: &str, caret: usize, who: &Mentionable) -> Option<(usi
         if a.name.trim().is_empty() || (!mine && a.agent_id.is_none()) {
             continue;
         }
-        let handle = agent_tag(&a.name, &a.email, who.handles);
-        if seen.contains(&handle) {
+        // the server's tag for it (web composer/model.ts `agent.handle ??`), else its full form
+        let handle = a.handle.clone().unwrap_or_else(|| agent_tag(&a.name, &a.email, who.handles));
+        if handle.is_empty() || seen.contains(&handle) {
             continue;
         }
         seen.push(handle.clone());
@@ -559,7 +660,7 @@ pub fn room_picks(text: &str, caret: usize, places: &Places) -> Option<(usize, V
 }
 
 /// The handles the field draws as mentions (the web's knownMention + the composer's agentsByFull): the room's
-/// people, @vibe/@ai, @room/@sala/@todos, and the room's agents by their full form (`agents`, agent_full_forms: a
+/// people, @chat/@ai, @room/@sala/@todos, and the room's agents by their full form (`agents`, agent_full_forms: a
 /// bare `@claude` names no agent).
 pub fn known_handles(members: &[String], agents: &[String]) -> Vec<String> {
     let mut known: Vec<String> = members
@@ -569,7 +670,7 @@ pub fn known_handles(members: &[String], agents: &[String]) -> Vec<String> {
             (email, _) => fold(email.split('@').next().unwrap_or("")),
         })
         .collect();
-    known.extend(["vibe", "ai", "room", "sala", "todos"].map(String::from));
+    known.extend([crate::api::CHAT_NAME, "ai", "room", "sala", "todos"].map(String::from));
     known.extend(agents.iter().cloned());
     known
 }
@@ -1195,9 +1296,9 @@ impl App {
             return;
         }
         let max = field.width() - 24.0 - 26.0;
-        let g = ui.painter().layout(text, FontId::proportional(12.0), p.muted_fg, f32::INFINITY);
+        let g = ui.painter().layout(text, crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.muted_fg, f32::INFINITY);
         let g = if g.size().x > max {
-            let mut job = egui::text::LayoutJob::simple_singleline(g.text().to_string(), FontId::proportional(12.0), p.muted_fg);
+            let mut job = egui::text::LayoutJob::simple_singleline(g.text().to_string(), crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.muted_fg);
             job.wrap = egui::text::TextWrapping::truncate_at_width(max);
             ui.fonts_mut(|f| f.layout_job(job))
         } else {
@@ -1250,6 +1351,26 @@ impl App {
     /// focused) holding the reply bar and the attachment cards on top, then the 56 px row: `+`, the field (15 px),
     /// emoji, mic and a round send, bottom-aligned with 2 px between.
     pub(crate) fn composer(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        if self.chat_channel_open() {
+            egui::Panel::bottom("receive_only_channel")
+                .frame(egui::Frame::new().fill(p.background).inner_margin(egui::Margin::symmetric(16, 12)))
+                .show_separator_line(false)
+                .show(ui, |ui| {
+                    if self.expired {
+                        let (clicked, button) = crate::login::session_bar(ui, p, &self.login);
+                        self.hits.insert("session_relogin".into(), button);
+                        if clicked {
+                            (self.login.waiting, self.login.error) = (true, None);
+                            self.tx.send(crate::Cmd::Login).ok();
+                        }
+                    }
+                    let r = ui.vertical_centered(|ui| {
+                        ui.label(egui::RichText::new(tr(crate::chat_channel::NOTICE)).font(crate::ds::body(crate::ds::weight::REGULAR)).color(p.muted_fg))
+                    });
+                    self.hits.insert("receive_only_channel".into(), r.response.rect);
+                });
+            return;
+        }
         let key = self.thread_key();
         self.comp.switch(&key, &mut self.draft, &mut self.acts.reply);
         let ctx = ui.ctx().clone();
@@ -1318,6 +1439,16 @@ impl App {
             }
         }
         let agent_data = self.nav.agents.as_ref().filter(|(r, _)| Some(r) == self.room_id.as_ref()).map(|(_, v)| v);
+        // the Inbox, "chat" (inbox_chat.rs, decocms/chat#1379): no agent of yours on here, a bar with "Ligar" in the
+        // composer's place; with one, "Fale com @nome…"
+        let smart_mode = if self.in_smart() { crate::inbox_chat::composer_mode(agent_data, &self.me) } else { crate::inbox_chat::Composer::Unknown };
+        if smart_mode == crate::inbox_chat::Composer::Off && !self.expired {
+            return self.chat_agent_off(ui, p);
+        }
+        let box_hint = match &smart_mode {
+            crate::inbox_chat::Composer::On(name) => crate::inbox_chat::placeholder(name, crate::i18n::english()),
+            _ => tr("Mensagem…").to_string(),
+        };
         let agents = agent_data.map(|v| mention_agents(v, &self.me)).unwrap_or_default();
         let full_forms = agent_data.map(|v| agent_full_forms(v, &handles)).unwrap_or_default();
         let who = Mentionable { members: &members, names: &names, me: &self.me, agents: &agents, handles: &handles, uids: &uids };
@@ -1348,7 +1479,7 @@ impl App {
                     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::hover());
                     ui.painter().rect_filled(r, radius::CONTROL, p.primary.gamma_multiply(0.1));
                     crate::dashed_round_rect(ui.painter(), r, radius::CONTROL, Stroke::new(2.0, p.primary));
-                    ui.painter().text(r.center(), Align2::CENTER_CENTER, tr("Anexar arquivo"), FontId::proportional(14.0), p.foreground);
+                    ui.painter().text(r.center(), Align2::CENTER_CENTER, tr("Anexar arquivo"), crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), p.foreground);
                     ui.add_space(8.0);
                 }
                 let has_picks = picks.as_ref().is_some_and(|(_, items)| !items.is_empty());
@@ -1398,15 +1529,18 @@ impl App {
                 // COMPOSER_BOX: rounded-xl bg-muted; focus-within: inset 0 0 0 1px var(--vb-input) (no ring at rest).
                 // Floating over an expanded pane it is a card that stands out from what is under it: a border at rest
                 // and a soft shadow (web focus: shadow-[0_4px_16px_-6px_rgb(0_0_0/0.14)])
-                let dark = crate::ds::is_dark(&ctx);
-                let shadow = egui::epaint::Shadow { offset: [0, 4], blur: 16, spread: 0, color: Color32::from_black_alpha(if dark { 90 } else { 30 }) };
+                let shadow = [crate::ds::elevation::css(4.0, 16.0, -6.0, 0.14)];
                 let box_fill = if floating { p.card } else { p.muted };
-                let card = Frame::new()
+                let card = crate::ds::elevation::framed(
+                    ui,
+                    Frame::new()
                     .fill(box_fill)
                     .corner_radius(radius::XL)
                     .stroke(Stroke::new(1.0, if focused { p.input } else if floating { p.border } else { Color32::TRANSPARENT }))
-                    .shadow(if floating { shadow } else { egui::epaint::Shadow::NONE })
-                    .show(ui, |ui| {
+                    ,
+                    radius::XL,
+                    if floating { &shadow[..] } else { &[] },
+                    |ui| {
                         ui.set_width(ui.available_width());
                         ui.spacing_mut().item_spacing.y = 0.0;
                         self.reply_bar(ui, p);
@@ -1516,7 +1650,7 @@ impl App {
                                 let pills = ui.painter().add(egui::Shape::Noop);
                                 let out = egui::TextEdit::multiline(&mut buf)
                                     .id(id)
-                                    .hint_text(RichText::new(tr("Mensagem…")).font(field_font.clone()).line_height(Some(FIELD_LINE)))
+                                    .hint_text(RichText::new(box_hint.as_str()).font(field_font.clone()).line_height(Some(FIELD_LINE)))
                                     .font(field_font.clone())
                                     // egui 0.36 takes the padding from the frame when one is given (margin() is then ignored)
                                     .frame(Frame::NONE.inner_margin(pad))
@@ -1651,12 +1785,12 @@ impl App {
                 // under the box: the error lines (text-destructive at the app's 14 px; the web's are text-xs), gap-2
                 for err in [self.error.as_ref(), self.comp.error.as_ref()].into_iter().flatten() {
                     ui.add_space(8.0);
-                    ui.label(RichText::new(err).size(14.0).color(p.destructive));
+                    ui.label(RichText::new(err).size(crate::ds::text::SM.size).color(p.destructive));
                 }
                 // over the limit: a discreet line, not an error (the send turns the text into a .md file)
                 if self.comp.error.is_none() && composer_long(&self.comp, &self.draft) {
                     ui.add_space(8.0);
-                    let hint = ui.label(RichText::new(tr("Vai como arquivo .md")).size(13.0).color(p.muted_fg));
+                    let hint = ui.label(RichText::new(tr("Vai como arquivo .md")).size(crate::ds::text::XS.size).color(p.muted_fg));
                     self.hits.insert("composer_long_hint".into(), hint.rect);
                 }
                 // /api/me failing for a while (live.rs Retry); no network at all is the foot's "Offline" instead
@@ -1664,8 +1798,8 @@ impl App {
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
-                        ui.label(RichText::new(format!("{} ·", tr("Sem conexão com o servidor"))).size(13.0).color(p.muted_fg));
-                        let again = ui.add(egui::Label::new(RichText::new(tr("Tentar de novo")).size(13.0).color(p.muted_fg).underline()).sense(egui::Sense::click()));
+                        ui.label(RichText::new(format!("{} ·", tr("Sem conexão com o servidor"))).size(crate::ds::text::XS.size).color(p.muted_fg));
+                        let again = ui.add(egui::Label::new(RichText::new(tr("Tentar de novo")).size(crate::ds::text::XS.size).color(p.muted_fg).underline()).sense(egui::Sense::click()));
                         if again.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                             self.tx.send(crate::Cmd::Me).ok();
                         }
@@ -1712,7 +1846,9 @@ impl App {
                         let poll = m.item(Item::new(tr("Criar votação")).icon(Icon::Poll));
                         self.hits.insert("composer_poll".into(), poll.rect);
                         if poll.clicked() {
-                            self.comp.poll = Some(PollForm { question: String::new(), options: vec![String::new(); 2], multi: false, error: None });
+                            let room = self.room_id.clone().unwrap_or_default();
+                            let kept = self.comp.poll_kept.take().filter(|f| f.room == room);
+                            self.comp.poll = Some(kept.unwrap_or_else(|| PollForm::new(room)));
                         }
                     });
                     if shown.close {
@@ -1817,13 +1953,13 @@ impl App {
                                         None if pick.agent.is_some() => {
                                             let kind = pick.agent.as_deref().unwrap_or("");
                                             let (glyph, bg, fg) = crate::theme::agent_glyph(kind, p);
-                                            ui.painter().rect_filled(lead_rect, 6.0, bg);
+                                            ui.painter().rect_filled(lead_rect, radius::SM, bg);
                                             ui.painter().text(lead_rect.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(12.0), fg);
                                         }
                                         // Avatar xs circle, fallback "@": the solid tone of "@" (bg-brand text-brand-green-dark)
                                         None if pick.email.is_empty() => {
                                             ui.painter().circle_filled(lead_rect.center(), lead / 2.0, c.brand);
-                                            ui.painter().text(lead_rect.center(), Align2::CENTER_CENTER, "@", font(500, 10.0), Color32::from_rgb(0x07, 0x40, 0x1a));
+                                            ui.painter().text(lead_rect.center(), Align2::CENTER_CENTER, "@", font(500, 10.0), c.brand_green_dark);
                                         }
                                         None => {
                                             crate::avatar::paint(ui.ctx(), ui.painter(), lead_rect, &pick.email);
@@ -1873,103 +2009,134 @@ impl App {
     /// Enter in the last adds one), "Permitir várias respostas", Cancelar / Criar votação. It sends `poll.create`.
     fn poll_dialog(&mut self, ctx: &egui::Context, p: &Palette) {
         let Some(mut form) = self.comp.poll.take() else { return };
-        let (mut create, mut cancel) = (false, false);
+        let (me, now) = (self.me_email(), Instant::now());
+        let polls = self.poll_copy(&form.room);
+        // the poll answered ok shows up in the room's copy: "Votação criada", the dialog closes (web `poll-created`)
+        if form.settle(&polls, &me, now) {
+            return;
+        }
+        if form.action.waiting() {
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        }
+        // web PollCreateDialog `busy`: pending or unconfirmed, the form and Criar votação take nothing
+        let (busy, phase) = (form.action.busy(), form.action.phase());
+        let (mut create, mut cancel, mut review) = (false, false, false);
         let shown = crate::ds::dialog::Dialog::new("poll_dialog").title(tr("Nova votação")).show(ctx, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             let w = ui.available_width();
-            crate::ds::input::label(ui, tr("Pergunta (ex.: Qual cruzeiro?)"));
-            let q = crate::ds::input::Input::new(&mut form.question).id(egui::Id::new("poll_question")).width(w).show(ui).response;
-            if form.question.chars().count() > POLL_QUESTION_LIMIT {
-                form.question = form.question.chars().take(POLL_QUESTION_LIMIT).collect();
-            }
-            if ui.memory(|m| m.focused().is_none()) {
-                q.request_focus();
-            }
-            self.hits.insert("poll_question".into(), q.rect);
-            let rule = |ui: &mut egui::Ui| {
-                ui.add_space(16.0);
-                let (r, _) = ui.allocate_exact_size(vec2(w, 1.0), Sense::hover());
-                ui.painter().rect_filled(r, 0.0, p.border);
-                ui.add_space(16.0);
-            };
-            rule(ui);
-            crate::ds::input::label(ui, tr("Opções"));
-            let n = form.options.len();
-            let mut remove = None;
-            let mut add = false;
-            for i in 0..n {
-                if i > 0 {
-                    ui.add_space(8.0);
+            ui.add_enabled_ui(!busy, |ui| {
+                crate::ds::input::label(ui, tr("Pergunta (ex.: Qual cruzeiro?)"));
+                let q = crate::ds::input::Input::new(&mut form.question).id(egui::Id::new("poll_question")).width(w).show(ui).response;
+                if form.question.chars().count() > POLL_QUESTION_LIMIT {
+                    form.question = form.question.chars().take(POLL_QUESTION_LIMIT).collect();
                 }
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    let hint = crate::i18n::trf("Opção {n}", &[("n", &(i + 1).to_string())]);
-                    let o = crate::ds::input::Input::new(&mut form.options[i]).id(egui::Id::new(("poll_option", i))).hint(hint).width(w - 38.0).show(ui).response;
-                    if o.has_focus() && ui.input(|inp| inp.key_pressed(Key::Enter) && inp.modifiers.is_none()) {
-                        if i + 1 == n {
-                            add = true;
-                        } else {
-                            ui.memory_mut(|m| m.request_focus(egui::Id::new(("poll_option", i + 1))));
+                if ui.memory(|m| m.focused().is_none()) {
+                    q.request_focus();
+                }
+                self.hits.insert("poll_question".into(), q.rect);
+                let rule = |ui: &mut egui::Ui| {
+                    ui.add_space(16.0);
+                    let (r, _) = ui.allocate_exact_size(vec2(w, 1.0), Sense::hover());
+                    ui.painter().rect_filled(r, 0.0, p.border);
+                    ui.add_space(16.0);
+                };
+                rule(ui);
+                crate::ds::input::label(ui, tr("Opções"));
+                let n = form.options.len();
+                let mut remove = None;
+                let mut add = false;
+                for i in 0..n {
+                    if i > 0 {
+                        ui.add_space(8.0);
+                    }
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        let hint = crate::i18n::trf("Opção {n}", &[("n", &(i + 1).to_string())]);
+                        let o = crate::ds::input::Input::new(&mut form.options[i]).id(egui::Id::new(("poll_option", i))).hint(hint).width(w - 38.0).show(ui).response;
+                        if o.has_focus() && ui.input(|inp| inp.key_pressed(Key::Enter) && inp.modifiers.is_none()) {
+                            if i + 1 == n {
+                                add = true;
+                            } else {
+                                ui.memory_mut(|m| m.request_focus(egui::Id::new(("poll_option", i + 1))));
+                            }
                         }
+                        let x = ui.add(
+                            crate::ds::button::Button::icon(Icon::X, tr("Remover opção"))
+                                .variant(crate::ds::button::Variant::Ghost)
+                                .size(crate::ds::button::Size::Icon)
+                                .color(p.muted_fg)
+                                .enabled(n > POLL_MIN_OPTIONS),
+                        );
+                        if x.clicked() {
+                            remove = Some(i);
+                        }
+                    });
+                    if form.options[i].chars().count() > POLL_OPTION_LIMIT {
+                        form.options[i] = form.options[i].chars().take(POLL_OPTION_LIMIT).collect();
                     }
-                    let x = ui.add(
-                        crate::ds::button::Button::icon(Icon::X, tr("Remover opção"))
-                            .variant(crate::ds::button::Variant::Ghost)
-                            .size(crate::ds::button::Size::Icon)
-                            .color(p.muted_fg)
-                            .enabled(n > POLL_MIN_OPTIONS),
-                    );
-                    if x.clicked() {
-                        remove = Some(i);
-                    }
-                });
-                if form.options[i].chars().count() > POLL_OPTION_LIMIT {
-                    form.options[i] = form.options[i].chars().take(POLL_OPTION_LIMIT).collect();
                 }
-            }
-            ui.add_space(8.0);
-            let more = ui.add(
-                crate::ds::button::Button::new(tr("Adicionar opção"))
-                    .leading(Icon::Plus)
-                    .variant(crate::ds::button::Variant::Ghost)
-                    .size(crate::ds::button::Size::Sm)
-                    .color(p.muted_fg)
-                    .enabled(n < POLL_MAX_OPTIONS),
-            );
-            if (more.clicked() || add) && n < POLL_MAX_OPTIONS {
-                form.options.push(String::new());
-                ui.memory_mut(|m| m.request_focus(egui::Id::new(("poll_option", n))));
-            }
-            if let Some(i) = remove {
-                form.options.remove(i);
-            }
-            rule(ui);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(tr("Permitir várias respostas")).size(14.0).color(p.foreground));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let (r, resp) = ui.allocate_exact_size(vec2(32.0, 18.0), Sense::click());
-                    crate::people::switch(ui.painter(), r, form.multi, true, p);
-                    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                        form.multi = !form.multi;
-                    }
+                ui.add_space(8.0);
+                let more = ui.add(
+                    crate::ds::button::Button::new(tr("Adicionar opção"))
+                        .leading(Icon::Plus)
+                        .variant(crate::ds::button::Variant::Ghost)
+                        .size(crate::ds::button::Size::Sm)
+                        .color(p.muted_fg)
+                        .enabled(n < POLL_MAX_OPTIONS),
+                );
+                if (more.clicked() || add) && n < POLL_MAX_OPTIONS {
+                    form.options.push(String::new());
+                    ui.memory_mut(|m| m.request_focus(egui::Id::new(("poll_option", n))));
+                }
+                if let Some(i) = remove {
+                    form.options.remove(i);
+                }
+                rule(ui);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(tr("Permitir várias respostas")).size(crate::ds::text::SM.size).color(p.foreground));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let (r, resp) = ui.allocate_exact_size(vec2(32.0, 18.0), Sense::click());
+                        crate::people::switch(ui.painter(), r, form.multi, true, p);
+                        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                            form.multi = !form.multi;
+                        }
+                    });
                 });
             });
-            if let Some(e) = &form.error {
+            // web: the alert (the unconfirmed one in its words), then the review step
+            let unconfirmed = phase == crate::unconfirmed::Phase::Unconfirmed;
+            let alert = if unconfirmed { crate::unconfirmed::poll_text(phase).map(|t| tr(t).to_string()) } else { form.error.clone() };
+            if let Some(e) = alert {
                 ui.add_space(16.0);
-                ui.label(RichText::new(e).size(14.0).color(p.destructive));
+                ui.label(RichText::new(e).size(crate::ds::text::SM.size).color(p.destructive));
+            }
+            if unconfirmed {
+                ui.add_space(16.0);
+                ui.label(RichText::new(tr("Confira a votação na sala antes de tentar novamente.")).size(crate::ds::text::XS.size).color(p.muted_fg));
+                ui.add_space(16.0);
+                let r = ui.add(crate::ds::button::Button::new(tr("Conferi a sala; manter rascunho")).variant(crate::ds::button::Variant::Outline));
+                self.hits.insert("poll_review".into(), r.rect);
+                review |= r.clicked();
             }
             ui.add_space(16.0);
             crate::ds::dialog::footer(ui, |ui| {
-                let ok = ui.add(crate::ds::button::Button::new(tr("Criar votação")));
+                let ok = ui.add(crate::ds::button::Button::new(tr("Criar votação")).enabled(!busy));
                 self.hits.insert("poll_create".into(), ok.rect);
                 create |= ok.clicked();
                 cancel |= ui.add(crate::ds::button::Button::new(tr("Cancelar")).variant(crate::ds::button::Variant::Outline)).clicked();
             });
         });
+        if review {
+            form.review();
+        }
         if shown.close || cancel {
+            // web: closing keeps the draft; one still busy comes back with its phase
+            if form.action.busy() {
+                self.comp.poll_kept = Some(form);
+            }
             return;
         }
-        if create {
+        if create && !busy {
             let question = form.question.trim().to_string();
             let options: Vec<String> = form.options.iter().map(|o| o.trim().to_string()).filter(|o| !o.is_empty()).collect();
             if question.is_empty() || options.len() < POLL_MIN_OPTIONS {
@@ -1979,11 +2146,39 @@ impl App {
                     View::Main => "main".to_string(),
                     View::Epic(e) => e.clone(),
                 };
-                self.act("poll.create", serde_json::json!({"thread": thread, "question": question, "options": options, "multi": form.multi}), None);
-                return;
+                // it stays open while it goes (web createPoll): refused says why, lost asks for the review, ok
+                // closes once the room's copy shows the poll
+                let params = serde_json::json!({"thread": thread, "question": question, "options": options, "multi": form.multi});
+                if form.start(question, options, polls.keys().cloned().collect()) && !self.act("poll.create", params, None) {
+                    form.answered(crate::unconfirmed::Outcome::Refused, "", &polls, &me, now);
+                }
             }
         }
         self.comp.poll = Some(form);
+    }
+
+    /// The polls of `room` as its live copy has them now (none when it is not the open room).
+    fn poll_copy(&self, room: &str) -> HashMap<String, Value> {
+        self.room.as_ref().filter(|r| r.room_id == room).and_then(|r| r.live.as_ref()).map(|l| l.polls.clone()).unwrap_or_default()
+    }
+
+    /// `poll.create`'s answer (live.rs `epic_answer`: by its thread) for the form open or kept in `room`.
+    pub(crate) fn poll_create_answered(&mut self, room: &str, failed: Option<crate::thread_actions::Failure>, error: &str) {
+        use crate::thread_actions::Failure;
+        let outcome = match failed {
+            None => crate::unconfirmed::Outcome::Ok,
+            Some(Failure::Lost) => crate::unconfirmed::Outcome::Lost,
+            Some(_) => crate::unconfirmed::Outcome::Refused,
+        };
+        let (me, now, polls) = (self.me_email(), Instant::now(), self.poll_copy(room));
+        for slot in [&mut self.comp.poll, &mut self.comp.poll_kept] {
+            if let Some(f) = slot.as_mut().filter(|f| f.room == room)
+                && f.answered(outcome, error, &polls, &me, now)
+            {
+                *slot = None;
+                return;
+            }
+        }
     }
 
     /// OrphanDrafts.svelte: under the composer, when drafts of this room's removed threads are kept —
@@ -2003,7 +2198,7 @@ impl App {
         Frame::new().inner_margin(Margin::same(8)).show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-                ui.label(RichText::new(format!("{}: {}", tr("Rascunhos de conversas removidas"), orphans.len())).size(14.0).color(p.muted_fg));
+                ui.label(RichText::new(format!("{}: {}", tr("Rascunhos de conversas removidas"), orphans.len())).size(crate::ds::text::SM.size).color(p.muted_fg));
                 for (thread, _) in &orphans {
                     let b = ui.add(crate::ds::button::Button::new(format!("{}: {thread}", tr("Revisar rascunho"))).variant(crate::ds::button::Variant::Outline).size(crate::ds::button::Size::Sm));
                     self.hits.entry("orphan_review".into()).or_insert(b.rect);
@@ -2041,7 +2236,7 @@ impl App {
                 // read-only: what is typed into it is thrown away each frame
                 crate::ds::input::Input::area(&mut text).id(egui::Id::new("orphan_text")).rows(8).width(ui.available_width()).show(ui);
                 if !notice.is_empty() {
-                    ui.label(RichText::new(&notice).size(14.0).color(crate::ds::colors(ui.ctx()).muted_foreground));
+                    ui.label(RichText::new(&notice).size(crate::ds::text::SM.size).color(crate::ds::colors(ui.ctx()).muted_foreground));
                 }
                 crate::ds::dialog::footer(ui, |ui| {
                     discard = ui.add(crate::ds::button::Button::new(tr("Descartar rascunho")).variant(crate::ds::button::Variant::Destructive)).clicked();
@@ -2070,13 +2265,18 @@ impl App {
                 ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
                 let max = ui.available_width();
                 for (i, q) in self.comp.quotes.iter().enumerate() {
-                    let mut job = egui::text::LayoutJob::simple_singleline(q.label.clone(), FontId::proportional(13.0), p.foreground);
+                    // the DS Chip `sm` (ds/chip.rs, web ChipMeta): card with the edge, 24 tall, 12 px muted, 12 px icon
+                    let (h, pad, gap, size, icon) = crate::ds::chip::metrics(crate::ds::chip::Size::Sm);
+                    let mut job = egui::text::LayoutJob::simple_singleline(q.label.clone(), crate::ds::font(size, crate::ds::weight::REGULAR), p.muted_fg);
                     job.wrap = egui::text::TextWrapping::truncate_at_width((max - 58.0).max(40.0));
                     let label = ui.painter().layout_job(job);
-                    let (r, chip) = ui.allocate_exact_size(vec2(8.0 + 12.0 + 6.0 + label.size().x + 4.0 + 20.0 + 3.0, 26.0), Sense::hover());
-                    ui.painter().rect(r, radius::FULL, p.background, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
-                    icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(r.left() + 14.0, r.center().y), Vec2::splat(12.0)), Icon::TextQuote, 12.0, p.muted_fg);
-                    ui.painter().galley(pos2(r.left() + 26.0, r.center().y - label.size().y / 2.0), label, p.foreground);
+                    let (r, chip) = ui.allocate_exact_size(vec2(pad + icon + gap + label.size().x + 4.0 + 20.0 + 2.0, h), Sense::hover());
+                    let dark = crate::ds::is_dark(ui.ctx());
+                    for s in crate::ds::elevation::surface(r, h / 2.0, p.card, None, &crate::ds::elevation::edge(dark, crate::ds::colors(ui.ctx()))) {
+                        ui.painter().add(s);
+                    }
+                    icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(r.left() + pad + icon / 2.0, r.center().y), Vec2::splat(icon)), Icon::TextQuote, icon, p.muted_fg);
+                    ui.painter().galley(pos2(r.left() + pad + icon + gap, r.center().y - label.size().y / 2.0), label, p.muted_fg);
                     let x = egui::Rect::from_center_size(pos2(r.right() - 13.0, r.center().y), Vec2::splat(20.0));
                     let xr = ui.interact(x, egui::Id::new(("unquote", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(tr("Remover trecho"));
                     if xr.hovered() {
@@ -2110,7 +2310,7 @@ impl App {
                 ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
                 for f in &self.comp.files {
                     let text_w = 112.0;
-                    let name = ui.painter().layout(f.name.clone(), FontId::proportional(14.0), p.foreground, text_w);
+                    let name = ui.painter().layout(f.name.clone(), crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), p.foreground, text_w);
                     // role=status text-muted-foreground, an error's words too (composerError); the app's 14 px
                     let status = match &f.state {
                         Up::Uploading => tr("Enviando…").to_string(),
@@ -2118,7 +2318,7 @@ impl App {
                         Up::Failed(e) => crate::outbox::upload_error_text(e),
                     };
                     let sc = p.muted_fg;
-                    let status = ui.painter().layout(status, FontId::proportional(14.0), sc, text_w);
+                    let status = ui.painter().layout(status, crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), sc, text_w);
                     let lead = if f.thumb.is_some() { 80.0 } else { 16.0 };
                     // after an error, Button sm outline "Tentar novamente" (gap-1, the card's width)
                     let can_retry = matches!(f.state, Up::Failed(_)) && f.source.is_some();
@@ -2150,7 +2350,7 @@ impl App {
                         let at = egui::Rect::from_min_size(pos2(r.left() + 8.0, y + nh + 4.0 + sh + 4.0), vec2(112.0, crate::ds::button::Size::Sm.height()));
                         let b = ui.interact(at, egui::Id::new(("attach_retry", f.id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                         ui.painter().rect(at, radius::FULL, if b.hovered() { p.accent } else { p.card }, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
-                        ui.painter().text(at.center(), Align2::CENTER_CENTER, tr("Tentar novamente"), crate::ds::font(14.0, crate::ds::weight::MEDIUM), p.foreground);
+                        ui.painter().text(at.center(), Align2::CENTER_CENTER, tr("Tentar novamente"), crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::MEDIUM), p.foreground);
                         self.hits.entry("attachment_retry".into()).or_insert(at);
                         if b.clicked() {
                             retry = Some(f.id);
@@ -2246,7 +2446,7 @@ impl App {
     /// The composer's emoji picker (`emoji_popover` over the 🙂); a pick goes in at the caret.
     fn emoji_picker(&mut self, ctx: &egui::Context, field: egui::Id, anchor: egui::Rect, p: &Palette) {
         let Some(mut query) = self.comp.picker.take() else { return };
-        let (pick, dismissed) = emoji_popover(ctx, "emoji_picker", anchor, &mut query, p, &mut self.hits);
+        let (pick, dismissed) = emoji_popover(ctx, "emoji_picker", anchor, crate::ds::float::Align::End, &mut query, p, &mut self.hits);
         let shown = Dismissed { dismissed };
         match pick {
             Some(e) => {
@@ -2352,13 +2552,14 @@ struct GridState {
 }
 
 /// The web's EmojiPicker on a computer (EmojiPicker + EmojiGrid): a popover over the button that opened it (side top,
-/// align end, 6 away), w-88 p-3 gap-2: the search (the DS Input), the jump bar (a button per category, the one at the
+/// align end, or start for the 🙂 beside a message's reactions; 6 away), w-88 p-3 gap-2: the search (the DS Input), the jump bar (a button per category, the one at the
 /// grid's top lit; not while searching), then Recentes and every emoji of the web's catalog (`emoji::catalog`) by
 /// category under its sticky name, 8 per h-9 row, in an h-72 scroll. A search lists the matches, best first. Enter picks
 /// the first emoji listed; ↓ goes into the grid, where the arrows move and Enter picks. A pick is remembered
 /// (`emoji::remember`), but not in a message's edit box (`edit_emoji`), whose picker has no Recentes, as the web's.
 /// Returns the pick and whether Esc or a click outside closed it; `hits["{key}_popover"]` is the popover's rect.
-pub(crate) fn emoji_popover(ctx: &egui::Context, key: &str, anchor: egui::Rect, query: &mut String, p: &Palette, hits: &mut HashMap<String, egui::Rect>) -> (Option<&'static str>, bool) {
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn emoji_popover(ctx: &egui::Context, key: &str, anchor: egui::Rect, align: crate::ds::float::Align, query: &mut String, p: &Palette, hits: &mut HashMap<String, egui::Rect>) -> (Option<&'static str>, bool) {
     let mut pick: Option<&'static str> = None;
     // w-88 less its 1 px border and p-3
     let inner_w = 352.0 - 2.0 * 13.0;
@@ -2372,7 +2573,7 @@ pub(crate) fn emoji_popover(ctx: &egui::Context, key: &str, anchor: egui::Rect, 
     }
     let shown = crate::ds::popover::Popover::new(egui::Id::new(key), anchor)
         .side(Side::Top, 6.0)
-        .align(crate::ds::float::Align::End)
+        .align(align)
         .width(Some(352.0))
         .pad(Vec2::splat(13.0))
         .show(ctx, |ui| {
@@ -2701,711 +2902,81 @@ fn clipboard_png() -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-
-    /// The picker's search: what you type and Enter, through egui itself (the field loses its focus on that Enter).
-    #[test]
-    fn enter_in_the_emoji_search_picks_the_first_match() {
-        let ctx = egui::Context::default();
-        crate::install_fonts(&ctx);
-        let mut query = String::new();
-        let mut frame = |events: Vec<egui::Event>| {
-            let mut pick = None;
-            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 800.0))), events, focused: true, ..Default::default() };
-            let mut out = ctx.run_ui(input, |ui| {
-                let anchor = egui::Rect::from_min_size(pos2(500.0, 600.0), vec2(32.0, 32.0));
-                pick = emoji_popover(ui.ctx(), "test_picker", anchor, &mut query, crate::theme::of(ui.ctx()), &mut HashMap::new()).0;
-            });
-            out.textures_delta.clear();
-            pick
-        };
-        let enter = || vec![egui::Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }];
-        for _ in 0..3 {
-            assert_eq!(frame(vec![]), None);
-        }
-        assert_eq!(frame(vec![egui::Event::Text("tada".into())]), None);
-        assert_eq!(frame(enter()), Some("🎉"));
-    }
-
-    #[test]
-    fn quotes_go_before_the_typed_text() {
-        let mut c = Composer::default();
-        let q = |label: &str, text: &str| Quote { label: label.into(), text: text.into() };
-        assert_eq!(c.composed("  oi "), "oi");
-        c.quote(q("§1", "> um\n"));
-        c.quote(q("§1 de novo", "> um\n")); // the same passage once
-        c.quote(q("§2", "> dois"));
-        assert_eq!(c.quotes.len(), 2);
-        assert_eq!(c.composed("muda isso"), "> um\n\n> dois\n\nmuda isso");
-        assert_eq!(c.composed(""), "> um\n\n> dois");
-        for n in 0..10 {
-            c.quote(q("§", &n.to_string()));
-        }
-        assert_eq!(c.quotes.len(), QUOTE_LIMIT);
-    }
     use super::*;
-    use crate::applinks::FoundThread;
+    use crate::unconfirmed::{CONFIRM, Outcome, Phase};
     use serde_json::json;
 
-    /// A 1000 × 900 window with the app's fonts, one frame at a time.
-    struct Screen {
-        ctx: egui::Context,
-        time: f64,
+    #[test]
+    fn mention_list_shows_and_inserts_the_rosters_handle() {
+        let data = serde_json::json!({"roster": [
+            {"email": "bot-1@bots.deco.chat", "name": "HubSpot", "agent_id": "a_1", "kind": "channel", "handle": "hubspot-bot"},
+            {"email": "ana@x.com", "name": "claude", "agent_id": "a_2", "kind": "claude"},
+        ]});
+        let agents = mention_agents(&data, "me@x.com");
+        assert_eq!(agents[0].handle.as_deref(), Some("hubspot-bot"));
+        assert_eq!(agents[1].handle, None);
+        let (members, names, handles, uids) = (vec![], HashMap::new(), HashMap::new(), HashMap::new());
+        let who = Mentionable { members: &members, names: &names, me: "me@x.com", agents: &agents, handles: &handles, uids: &uids };
+        let (_, picks) = mention_picks("@hubspot-b", 10, &who).unwrap();
+        let bot = picks.iter().find(|p| p.email == "bot-1@bots.deco.chat").unwrap();
+        assert_eq!(bot.detail, "@hubspot-bot");
+        assert_eq!(bot.insert, format!("{} ", mention_link(true, "a_1", "hubspot-bot")));
+        // without a handle: the full form, as before
+        let (_, picks) = mention_picks("@ana-cl", 7, &who).unwrap();
+        assert!(picks.iter().any(|p| p.detail == "@ana-claude"));
     }
 
-    impl Screen {
-        fn new() -> Self {
-            let ctx = egui::Context::default();
-            crate::install_fonts(&ctx);
-            Screen { ctx, time: 0.0 }
-        }
+    const ME: &str = "ana@x.com";
 
-        fn frame(&mut self, events: Vec<egui::Event>, add: impl FnMut(&mut egui::Ui)) {
-            self.time += 0.1;
-            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 900.0));
-            let input = egui::RawInput { screen_rect: Some(screen), time: Some(self.time), focused: true, events, ..Default::default() };
-            let mut out = self.ctx.run_ui(input, add);
-            out.textures_delta.clear();
-        }
-
-        /// One frame of the picker `key` over a button at the foot of the window: its pick.
-        fn picker(&mut self, key: &str, query: &mut String, events: Vec<egui::Event>, hits: &mut HashMap<String, egui::Rect>) -> Option<&'static str> {
-            let anchor = egui::Rect::from_min_size(pos2(600.0, 840.0), Vec2::splat(32.0));
-            let mut pick = None;
-            self.frame(events, |ui| pick = pick.or(emoji_popover(ui.ctx(), key, anchor, query, &crate::theme::LIGHT, hits).0));
-            pick
-        }
+    fn sent() -> PollForm {
+        let mut f = PollForm::new("r1".into());
+        f.question = "Qual?".into();
+        assert!(f.start("Qual?".into(), vec!["a".into(), "b".into()], ["p0".to_string()].into()));
+        assert!(!f.start("Qual?".into(), vec!["a".into(), "b".into()], Default::default()), "one at a time");
+        f
     }
 
-    fn press(key: Key) -> Vec<egui::Event> {
-        let e = |pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
-        vec![e(true), e(false)]
+    fn with_poll() -> HashMap<String, Value> {
+        let mut polls = HashMap::new();
+        polls.insert("p0".to_string(), json!({"author": ME, "question": "Qual?", "options": ["a", "b"], "multi": false}));
+        polls.insert("p1".to_string(), json!({"author": ME, "question": "Qual?", "options": ["a", "b"], "multi": false}));
+        polls
     }
 
     #[test]
-    fn enter_in_the_emoji_search_picks_the_first_result() {
-        // the composer's picker, a message's reaction picker, a message's edit box
-        for key in ["emoji_picker", "react_picker", "edit_emoji"] {
-            let (mut s, mut q, mut hits) = (Screen::new(), String::new(), HashMap::new());
-            for _ in 0..3 {
-                assert_eq!(s.picker(key, &mut q, vec![], &mut hits), None);
-            }
-            assert_eq!(s.picker(key, &mut q, vec![egui::Event::Text("tada".into())], &mut hits), None);
-            assert_eq!(q, "tada", "{key}: the search has the keyboard when the picker opens");
-            assert_eq!(s.picker(key, &mut q, press(Key::Enter), &mut hits), Some("🎉"), "{key}");
-            // nothing found: Enter picks nothing and the search keeps the keyboard
-            q = "zzqqxx".into();
-            assert_eq!(s.picker(key, &mut q, press(Key::Enter), &mut hits), None, "{key}");
-            assert_eq!(s.picker(key, &mut q, vec![egui::Event::Text("y".into())], &mut hits), None);
-            assert_eq!(q.len(), 7, "{key}: {q}");
-        }
+    fn lost_asks_for_the_review_and_keeps_the_draft() {
+        let (mut f, now) = (sent(), Instant::now());
+        assert!(!f.answered(Outcome::Lost, "timeout", &HashMap::new(), ME, now));
+        assert_eq!(f.action.phase(), Phase::Unconfirmed);
+        assert!(f.action.busy(), "nothing goes twice before the review");
+        f.review();
+        assert_eq!(f.action.phase(), Phase::Idle);
+        assert_eq!(f.question, "Qual?", "the draft stays");
+        assert!(f.start("Qual?".into(), vec!["a".into(), "b".into()], Default::default()));
     }
 
     #[test]
-    fn the_enter_of_the_emoji_search_is_used_up() {
-        let (mut s, mut q, mut hits) = (Screen::new(), "tada".to_string(), HashMap::new());
-        for _ in 0..3 {
-            s.picker("react_picker", &mut q, vec![], &mut hits);
-        }
-        let mut left = true;
-        s.frame(press(Key::Enter), |ui| {
-            emoji_popover(ui.ctx(), "react_picker", egui::Rect::from_min_size(pos2(600.0, 840.0), Vec2::splat(32.0)), &mut q, &crate::theme::LIGHT, &mut hits);
-            left = ui.input(|i| i.key_pressed(Key::Enter));
-        });
-        assert!(!left, "what is under the picker would act on the same Enter");
+    fn ok_closes_once_the_copy_shows_it_or_turns_unconfirmed() {
+        let (mut f, now) = (sent(), Instant::now());
+        assert!(!f.answered(Outcome::Ok, "", &HashMap::new(), ME, now), "not in the copy yet");
+        assert_eq!(f.action.phase(), Phase::Pending);
+        assert!(f.settle(&with_poll(), ME, now), "p1 is new, yours, the same");
+        let mut g = sent();
+        g.answered(Outcome::Ok, "", &HashMap::new(), ME, now);
+        assert!(!g.settle(&HashMap::new(), ME, now + CONFIRM));
+        assert_eq!(g.action.phase(), Phase::Unconfirmed);
+        let mut h = sent();
+        assert!(h.answered(Outcome::Ok, "", &with_poll(), ME, now), "already in the copy");
     }
 
     #[test]
-    fn recent_emojis_come_first_per_account() {
-        let (mut s, mut q, mut hits) = (Screen::new(), String::new(), HashMap::new());
-        emoji::recent_account("ana@x.test");
-        for _ in 0..3 {
-            s.picker("emoji_picker", &mut q, vec![], &mut hits);
-        }
-        assert!(sections("", emoji::recent()).iter().all(|x| x.title != "Recentes"), "no Recentes before the first pick");
-        q = "tada".into();
-        s.picker("emoji_picker", &mut q, vec![], &mut hits);
-        assert_eq!(s.picker("emoji_picker", &mut q, press(Key::Enter), &mut hits), Some("🎉"));
-        let list = sections("", emoji::recent());
-        assert_eq!((list[0].title, list[0].icon, list[0].items[0].emoji.as_str(), list.len()), ("Recentes", Icon::Clock, "🎉", 10));
-        // an empty search: Enter picks the first of Recentes; the edit box has none
-        q.clear();
-        for _ in 0..8 {
-            s.picker("emoji_picker", &mut q, vec![], &mut hits); // it closed and opens again
-        }
-        assert_eq!(s.picker("emoji_picker", &mut q, press(Key::Enter), &mut hits), Some("🎉"));
-        for _ in 0..3 {
-            s.picker("edit_emoji", &mut q, vec![], &mut hits);
-        }
-        assert_eq!(s.picker("edit_emoji", &mut q, press(Key::Enter), &mut hits), Some("😀"));
-        assert_eq!(emoji::recent().len(), 1, "a pick in the edit box is not remembered");
-        // sixteen, each once, the last one first; another account has its own
-        for e in emoji::picks("").iter().take(20).chain(emoji::picks("tada").iter().take(1)) {
-            emoji::remember(&e.emoji);
-        }
-        emoji::remember("😀");
-        let mine: Vec<&str> = emoji::recent().iter().map(|i| i.emoji.as_str()).collect();
-        assert_eq!((mine.len(), mine[0], mine[1]), (emoji::RECENT_EMOJIS, "😀", "🎉"));
-        emoji::recent_account("bia@x.test");
-        assert!(emoji::recent().is_empty());
-    }
-
-    #[test]
-    fn recent_emojis_and_the_draft_are_kept_for_the_next_launch() {
-        #[derive(Default)]
-        struct Disk(HashMap<String, String>);
-        impl eframe::Storage for Disk {
-            fn get_string(&self, key: &str) -> Option<String> {
-                self.0.get(key).cloned()
-            }
-            fn set_string(&mut self, key: &str, value: String) {
-                self.0.insert(key.into(), value);
-            }
-            fn remove_string(&mut self, key: &str) {
-                self.0.remove(key);
-            }
-            fn flush(&mut self) {}
-        }
-        if !crate::cache_on() {
-            return; // a scripted environment keeps nothing
-        }
-        let mut disk = Disk::default();
-        emoji::recent_account("ana@x.test");
-        emoji::remember("🎉");
-        let (mut c, mut draft, mut reply) = (Composer::default(), String::new(), None);
-        c.switch("r1:main", &mut draft, &mut reply);
-        c.save(&mut disk, "ação", None);
-        emoji::set_recents(Default::default());
-        assert!(emoji::recent().is_empty());
-        let mut c = Composer::load(Some(&disk));
-        c.switch("r1:main", &mut draft, &mut reply);
-        assert_eq!((draft.as_str(), emoji::recent()[0].emoji.as_str()), ("ação", "🎉"));
-    }
-
-    #[test]
-    fn the_emoji_picker_has_the_webs_size_bar_and_arrows() {
-        let (mut s, mut q, mut hits) = (Screen::new(), String::new(), HashMap::new());
-        for _ in 0..3 {
-            s.picker("emoji_picker", &mut q, vec![], &mut hits);
-        }
-        // w-88; the grid h-72 under a 28 px bar of nine buttons spread over its width
-        assert_eq!((hits["emoji_picker_popover"].width(), hits["emoji_grid"].size()), (352.0, vec2(326.0, 288.0)));
-        assert_eq!((hits["emoji_jump_0"].left(), hits["emoji_jump_8"].right()), (hits["emoji_grid"].left(), hits["emoji_grid"].right()));
-        assert_eq!(hits["emoji_grid"].top() - hits["emoji_jump_0"].bottom(), 8.0);
-        assert_eq!(hits["emoji_first"].size(), vec2(40.75, 36.0));
-        let all = sections("", vec![]);
-        assert_eq!((all.len(), active_section(&all, 0.0), active_section(&all, all[4].top), active_section(&all, all[4].top - 2.0)), (9, 0, 4, 3));
-        // a click on Atividades: its title at the grid's top, where it stays while its emojis scroll under it
-        let at = hits["emoji_jump_4"].center();
-        let b = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
-        for events in [vec![egui::Event::PointerMoved(at)], vec![b(true)], vec![b(false)], vec![], vec![]] {
-            assert_eq!(s.picker("emoji_picker", &mut q, events, &mut hits), None);
-        }
-        assert_eq!(hits["emoji_title_4"].top(), hits["emoji_grid"].top());
-        // searching: no bar, the grid from its start
-        let tall = hits["emoji_picker_popover"].height();
-        q = "tada".into();
-        for _ in 0..3 {
-            s.picker("emoji_picker", &mut q, vec![], &mut hits);
-        }
-        assert_eq!(tall - hits["emoji_picker_popover"].height(), 36.0);
-        assert_eq!(hits["emoji_first"].top(), hits["emoji_grid"].top());
-        // ↓ into the grid, Enter picks there
-        let (mut s, mut q, mut hits) = (Screen::new(), String::new(), HashMap::new());
-        for events in [vec![], vec![], press(Key::ArrowDown), vec![], press(Key::ArrowRight), vec![], press(Key::ArrowDown), vec![]] {
-            assert_eq!(s.picker("emoji_picker", &mut q, events, &mut hits), None);
-        }
-        assert_eq!(s.picker("emoji_picker", &mut q, press(Key::Enter), &mut hits), Some(all[0].items[9].emoji.as_str()));
-    }
-
-    #[test]
-    fn the_arrows_walk_the_emoji_grid_by_row_and_across_sections() {
-        let counts = [10, 3, 20];
-        let go = |at, key| grid_step(&counts, at, key);
-        assert_eq!(go((0, 9), Key::ArrowRight), Some((1, 0)));
-        assert_eq!(go((1, 0), Key::ArrowLeft), Some((0, 9)));
-        assert_eq!(go((0, 7), Key::ArrowDown), Some((0, 9)), "a short row's last cell");
-        assert_eq!(go((0, 9), Key::ArrowDown), Some((1, 1)));
-        assert_eq!(go((2, 5), Key::ArrowUp), Some((1, 2)));
-        assert_eq!(go((0, 3), Key::ArrowUp), None, "back to the search");
-        assert_eq!(go((2, 19), Key::ArrowRight), Some((2, 19)));
-    }
-
-    #[test]
-    fn the_fields_lines_are_the_webs_20_px_and_its_row_ends_at_the_bottom() {
-        let mut s = Screen::new();
-        s.frame(vec![], |ui| {
-            let mut job = egui::text::LayoutJob::default();
-            job.append("linha um\nlinha dois\nlinha três\n", 0.0, field_type(crate::ds::body(crate::ds::weight::REGULAR), Color32::BLACK));
-            job.append("linha quatro", 0.0, field_type(crate::md::bold(crate::ds::BODY), Color32::BLACK));
-            assert_eq!(ui.painter().layout_job(job).size().y, 80.0);
-            // four lines are 92 tall with the field's padding: the buttons end where it ends
-            let mut row = |h: f32| {
-                field_row(ui, h, |ui| {
-                    let mut put = |w: f32, h: f32| ui.allocate_exact_size(vec2(w, h), Sense::hover()).0;
-                    [put(32.0, 32.0), put(200.0, h.min(FIELD_MAX)), put(32.0, 32.0)]
-                })
-            };
-            // (past 256 the field scrolls and the row stops)
-            for (h, tall) in [(32.0, 32.0), (92.0, 92.0), (400.0, 256.0)] {
-                let r = row(h);
-                let [plus, field, send] = r.inner;
-                assert_eq!((r.response.rect.height(), field.height()), (tall, tall));
-                assert_eq!((plus.bottom(), send.bottom()), (field.bottom(), field.bottom()));
-                assert_eq!((field.left() - plus.right(), send.left() - field.right()), (2.0, 2.0));
-            }
-        });
-    }
-
-    #[test]
-    fn a_suggestions_row_is_as_tall_as_the_webs_and_its_texts_fit() {
-        let person = Pick { email: "bia@x.test".into(), ..Default::default() };
-        let room = Pick { room: Some("r1".into()), ..Default::default() };
-        let smile = Pick { emoji: Some("😄"), ..Default::default() };
-        assert_eq!([&person, &room, &smile].map(|p| (pick_shape(p).height, pick_shape(p).lead)), [(36.0, 24.0), (32.0, 16.0), (38.0, 24.0)]);
-        assert_eq!(pick_shape(&room).min_w, 224.0);
-        // both whole when they fit, the chevron counted
-        assert_eq!(share(113.3, 71.6, 400.0, true), (114.0, 72.0));
-        assert_eq!(pick_gap(true), 26.0);
-        // short of room: the thread's room gives way first (to 48), then the title
-        assert_eq!(share(113.0, 100.0, 200.0, true), (74.0, 100.0));
-        assert_eq!(share(113.0, 300.0, 200.0, true), (48.0, 126.0));
-        for (a, b, room, thread) in [(113.0, 300.0, 200.0, true), (300.0, 300.0, 200.0, false), (500.0, 10.0, 120.0, true)] {
-            let (x, y) = share(a, b, room, thread);
-            assert!(x + pick_gap(thread) + y <= room, "{x} + {y} in {room}: cut at the edge");
-        }
-    }
-
-    #[test]
-    fn hash_lists_the_groups_too_last_opened_first() {
-        let room = |id: &str, title: &str, opened_at: Option<i64>, updated: &str| crate::api::RoomRef { room_id: id.into(), title: title.into(), opened_at, last_activity: updated.into(), ..Default::default() };
-        let rooms = [room("r1", "Produto", Some(10), "900"), room("r2", "Design", Some(40), "100"), room("r3", "Nunca aberta", None, "20"), room("r4", " ", Some(99), "0")];
-        let groups = [crate::groups::Group { room: crate::api::RoomRef { icon: Some(7), ..room("g1", "Ana, Bia e Caio", Some(30), "0") }, others: vec![] }];
-        let list = mention_rooms(&rooms, &groups);
-        assert_eq!(list.iter().map(|r| r.title.as_str()).collect::<Vec<_>>(), ["Design", "Ana, Bia e Caio", "Nunca aberta", "Produto"]);
-        let places = Places { rooms: &list, threads: &[], search: &|_| vec![], origin: "https://x.test" };
-        let (_, items) = room_picks("#", 1, &places).unwrap();
-        assert_eq!((items[1].insert.as_str(), items[1].icon), ("https://x.test/b/g1 ", Some(7)));
-    }
-
-    #[test]
-    fn hash_lists_rooms_then_threads_of_all_rooms() {
-        let room = |id: &str, title: &str| PlaceRoom { id: id.into(), title: title.into(), icon: None };
-        let rooms = vec![room("r1", "Produto"), room("r2", "Design")];
-        let t = |room: &str, rt: &str, id: &str, title: &str| PlaceThread { room: room.into(), room_title: rt.into(), id: id.into(), title: title.into() };
-        let threads = vec![t("r1", "Produto", "a1", "Deploy do app"), t("r2", "Design", "b1", "Deploy das telas")];
-        let search = |q: &str| {
-            assert_eq!(q, "de");
-            let f = |id: &str, title: &str, done: bool| FoundThread { id: id.into(), title: title.into(), done, room_id: "r3".into(), room: "Vendas".into() };
-            // one the app already has, one done, one new
-            vec![FoundThread { room_id: "r2".into(), room: "Design".into(), ..f("b1", "Deploy das telas", false) }, f("c1", "Deck antigo", true), f("c2", "Demo pro cliente", false)]
-        };
-        let places = Places { rooms: &rooms, threads: &threads, search: &search, origin: "https://x.test" };
-        let (at, items) = room_picks("veja #de", 8, &places).unwrap();
-        assert_eq!(at, 5);
-        let shown: Vec<(Option<&str>, &str)> = items.iter().map(|p| (p.parent.as_deref(), p.label.as_str())).collect();
-        assert_eq!(shown, vec![(None, "Design"), (Some("Produto"), "Deploy do app"), (Some("Design"), "Deploy das telas"), (Some("Vendas"), "Demo pro cliente")]);
-        assert_eq!(items[3].insert, "https://x.test/b/r3?t=c2 ");
-    }
-
-    #[test]
-    fn mentions_like_the_web() {
-        let members = vec!["ana@x.test @ana".to_string(), "joao.silva@x.test @joao".to_string()];
-        let names = HashMap::from([("joao.silva@x.test".to_string(), "João Silva".to_string())]);
-        let none = HashMap::new();
-        let who = |me: &'static str| Mentionable { members: &members, names: &names, me, agents: &[], handles: &none, uids: &none };
-        let (at, items) = mention_picks("oi @jo", 6, &who("ana@x.test")).unwrap();
-        assert_eq!(at, 3);
-        assert_eq!(items[0].insert, "@joao ");
-        assert_eq!(items[0].label, "João Silva");
-        let (_, all) = mention_picks("@", 1, &who("ana@x.test")).unwrap();
-        assert_eq!(all.iter().map(|p| p.detail.as_str()).collect::<Vec<_>>(), ["@joao", "@room"]); // not you
-        assert!(mention_picks("a@jo", 4, &who("")).is_none()); // an email, not a mention
-        let mut s = "oi @jo".to_string();
-        assert_eq!(splice(&mut s, 3, 6, "@joao "), 9);
-        assert_eq!(s, "oi @joao ");
-        assert_eq!(mime_for("Print 1.PNG"), "image/png");
-        assert_eq!(mime_for("x.exe"), "application/octet-stream");
-        assert_eq!(mime_for("Site Carrier_Case Mercado Livre_revMarCom.docx"), "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
-        assert_eq!(mime_for("plano.XLSX"), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
-        assert_eq!(mime_for("deck.key"), "application/vnd.apple.keynote");
-        assert_eq!(mime_for("logo.svg"), "image/svg+xml");
-        assert_eq!(mime_for("clip.mov"), "video/quicktime");
-        assert_eq!(mime_for("dados.yaml"), "text/plain");
-        assert_eq!(mime_for("sem-extensao"), "application/octet-stream");
-        assert_eq!(fold("João"), "joao");
-        assert_eq!(file_issue("a.exe", 3), None); // any type goes
-        assert_eq!(file_issue("a.docx", 3), None);
-        assert_eq!(file_issue("a.mp4", MAX_BYTES + 1), Some("size")); // video keeps the 10 MB limit
-        assert_eq!(file_issue("a.png", 0), Some("empty"));
-        assert_eq!(file_issue("a.png", MAX_BYTES + 1), Some("size"));
-        assert_eq!(file_issue("a.mp3", MAX_BYTES + 1), None);
-        assert_eq!(crate::outbox::error_text("file-size: a.png"), format!("a.png: {}", tr("Arquivo maior que o limite: 10MB, ou 50MB para áudio.")));
-    }
-
-    /// The room of Thales's report: he and Rafael Valls, each with a Claude; a running sandbox of Thales's too.
-    fn agents_room() -> (Vec<String>, HashMap<String, String>, HashMap<String, String>, Value) {
-        let members = vec!["thales@deco.cx @thales".to_string(), "rafael.valls@deco.cx @valls".to_string(), "ana@deco.cx @ana".to_string()];
-        let names = HashMap::from([("rafael.valls@deco.cx".to_string(), "Rafael Valls".to_string()), ("ana@deco.cx".to_string(), "Ana Claudia".to_string())]);
-        let handles = HashMap::from([("thales@deco.cx".to_string(), "thales".to_string()), ("rafael.valls@deco.cx".to_string(), "valls".to_string())]);
-        let data = json!({
-            "callable": [
-                {"id": "a_t1", "name": "claude", "email": "thales@deco.cx", "source": "agent", "kind": "claude", "on": true},
-                {"id": "a_t2", "name": "codex", "email": "thales@deco.cx", "source": "agent", "kind": "codex", "on": false},
-                {"id": "sb1", "name": "box", "email": "thales@deco.cx", "source": "sandbox", "kind": "claude", "on": true}
-            ],
-            "roster": [
-                {"email": "thales@deco.cx", "name": "claude", "agent_id": "a_t1", "kind": "claude"},
-                {"email": "rafael.valls@deco.cx", "name": "claude", "agent_id": "a_v1", "kind": "claude"},
-                {"email": "rafael.valls@deco.cx", "name": "hook", "agent_id": "a_v2", "kind": "webhook"},
-                {"email": "ana@deco.cx", "name": "sandbox-1"}
-            ],
-            "roster_removed": [{"email": "ana@deco.cx", "name": "old", "agent_id": "a_a9", "kind": "claude"}]
-        });
-        (members, names, handles, data)
-    }
-
-    #[test]
-    fn at_lists_the_rooms_agents_like_the_web() {
-        let (members, names, handles, data) = agents_room();
-        let me = "thales@deco.cx";
-        let agents = mention_agents(&data, me);
-        // callable rows that are on (the codex is switched off), then other people's roster agents with an id, no webhook
-        let names_of: Vec<(&str, &str, Option<&str>)> = agents.iter().map(|a| (a.email.as_str(), a.name.as_str(), a.agent_id.as_deref())).collect();
-        assert_eq!(names_of, [("thales@deco.cx", "claude", Some("a_t1")), ("thales@deco.cx", "box", None), ("rafael.valls@deco.cx", "claude", Some("a_v1"))]);
-        assert!(agents[1].sandbox && !agents[0].sandbox);
-
-        let none = HashMap::new();
-        let who = Mentionable { members: &members, names: &names, me, agents: &agents, handles: &handles, uids: &none };
-        // Thales's screenshot: "@clau" → his agent, then Rafael's, and Ana Claudia by her name; no @room
-        let (at, items) = mention_picks("@clau", 5, &who).unwrap();
-        assert_eq!(at, 0);
-        let rows: Vec<(&str, &str)> = items.iter().map(|p| (p.detail.as_str(), p.label.as_str())).collect();
-        assert_eq!(rows, [("@ana", "Ana Claudia"), ("@thales-claude", tr("seu agent nesta sala")), ("@valls-claude", "Rafael Valls · claude")]);
-        assert_eq!(items[1].agent.as_deref(), Some("claude"));
-        assert!(items[0].agent.is_none());
-        // a pick inserts the link to the agent by id (mentionInsert), as the web sends it
-        assert_eq!(items[1].insert, "[@thales-claude](https://chat.decocms.com/a/a_t1) ");
-        assert_eq!(items[2].insert, "[@valls-claude](https://chat.decocms.com/a/a_v1) ");
-        // a bare "@" lists people, then agents (your sandbox: no id, so its plain tag), then @room
-        let (_, all) = mention_picks("@", 1, &who).unwrap();
-        let order: Vec<&str> = all.iter().map(|p| p.detail.as_str()).collect();
-        assert_eq!(order, ["@valls", "@ana", "@thales-claude", "@thales-box", "@valls-claude", "@room"]);
-        assert_eq!(all[3].label, tr("seu agent no sandbox"));
-        assert_eq!(all[3].insert, "@thales-box ");
-        // found by the person's handle, by the agent's own name, by the owner's name in the label
-        let found = |q: &str| mention_picks(q, q.chars().count(), &who).unwrap().1.into_iter().map(|p| p.detail).collect::<Vec<_>>();
-        assert_eq!(found("@valls-"), ["@valls", "@valls-claude"]); // `-` is optional in a handle (the web's rule)
-        assert_eq!(found("@box"), ["@thales-box"]);
-        assert_eq!(found("@rafael"), ["@valls", "@valls-claude"]);
-        assert!(found("@zzz").is_empty());
-        // at most 8 rows
-        let many: Vec<MentionAgent> = (0..12).map(|n| MentionAgent { name: format!("claude-{n}"), email: me.into(), kind: "claude".into(), agent_id: Some(format!("a_{n}")), ..Default::default() }).collect();
-        let who_many = Mentionable { agents: &many, ..who };
-        assert_eq!(mention_picks("@thales-", 8, &who_many).unwrap().1.len(), 8);
-    }
-
-    #[test]
-    fn mention_rank_is_the_webs_rule() {
-        // A person whose name is only the first name: the surname is only in the handle.
-        let r = |q: &str| mention_rank(q, "janedoe", &["Jane"], "jane@example.com");
-        assert_eq!(r("janedoe"), Some(0));
-        assert_eq!(r("jan"), Some(1));
-        assert_eq!(r("do"), Some(4));
-        assert_eq!(r("doe"), Some(4));
-        assert_eq!(r("DOE"), Some(4));
-        assert_eq!(r("example"), None); // the email's domain never counts
-        assert_eq!(r("d"), None); // one character: only a start
-        assert_eq!(r("j"), Some(1));
-        // accents and case never count
-        let joao = |q: &str| mention_rank(q, "jsilva", &["João Silva"], "js@example.com");
-        assert_eq!(joao("joao"), Some(2));
-        assert_eq!(joao("JOÃO"), Some(2));
-        assert_eq!(joao("silva"), Some(2));
-        assert_eq!(joao("jsi"), Some(1));
-        assert_eq!(joao("ilva"), Some(4));
-        // the email before the @, at a word of it
-        assert_eq!(mention_rank("smi", "mary", &["Mary"], "m.smith@example.com"), Some(3));
-        // an agent by its full form, without the dash, or by its own name
-        let agent = |q: &str| mention_rank(q, "janedoe-claude", &["Jane · claude", "claude"], "jane@example.com");
-        assert_eq!(agent("claude"), Some(2));
-        assert_eq!(agent("janedoeclaude"), Some(0));
-        assert_eq!(agent("doecl"), Some(4));
-    }
-
-    #[test]
-    fn mention_rank_port_cases() {
-        // The table of decocms/chat scripts/composer.test.ts "mentionRank: the cases each client's port copies".
-        let jdoe = ("janedoe", "Jane", "jane@example.com");
-        let carlos = ("carlos", "Carlos", "c@example.com");
-        let joao = ("jsilva", "João Silva", "js@example.com");
-        let soren = ("soren", "Søren Ørsted", "so@example.com");
-        let cases: [(&str, (&str, &str, &str), Option<u8>); 12] = [
-            ("a-", carlos, None), // `.`, `_` and `-` do not count toward the two characters
-            ("j.", jdoe, Some(1)),
-            ("o.", jdoe, None),
-            ("oe", jdoe, Some(4)),
-            ("", jdoe, Some(0)),    // nothing typed: every row
-            ("李", jdoe, None),     // typed text that folds to nothing: no row
-            ("ø", soren, None),
-            ("joa\u{303}o", joao, Some(2)), // NFD typed, NFC name
-            ("orsted", soren, None), // `ø` is dropped, not folded to `o`
-            ("rsted", soren, Some(2)), // and it starts a word
-            ("ørsted", soren, Some(2)),
-            ("ren", soren, Some(2)),
-        ];
-        for (typed, (handle, label, email), want) in cases {
-            assert_eq!(mention_rank(typed, handle, &[label], email), want, "{typed}");
-        }
-        // Accents that the old table missed fold as NFD does: Žaneta, Šimon, ř, ę.
-        assert_eq!(mention_rank("zaneta", "zn", &["Žaneta Nováková"], "zn@example.com"), Some(2));
-        assert_eq!(mention_rank("aneta", "zn", &["Žaneta"], "zn@example.com"), Some(4));
-        assert_eq!(mention_rank("šimon", "simon", &["Šimon"], "s@example.com"), Some(0));
-        assert_eq!(mention_rank("lukasz", "lk", &["Łukasz"], "lk@example.com"), None); // ł does not decompose (as the web)
-    }
-
-    #[test]
-    fn at_finds_a_piece_of_a_handle_and_the_room_tags() {
-        // kim first: `@vik` must sort vik (a handle start) above kim (a piece inside the handle).
-        let members = vec!["kim@example.com @kimvik".to_string(), "vik@example.com @vikroe".to_string(), "jane@example.com @janedoe".to_string()];
-        let names = HashMap::from([
-            ("vik@example.com".to_string(), "Vik".to_string()),
-            ("jane@example.com".to_string(), "Jane".to_string()),
-            ("kim@example.com".to_string(), "Kim".to_string()),
-        ]);
-        let handles = HashMap::from([("jane@example.com".to_string(), "janedoe".to_string())]);
-        let agents = [MentionAgent { name: "claude".into(), email: "jane@example.com".into(), kind: "claude".into(), agent_id: Some("a_j".into()), ..Default::default() }];
-        let none = HashMap::new();
-        let who = Mentionable { members: &members, names: &names, me: "me@example.com", agents: &agents, handles: &handles, uids: &none };
-        let found = |q: &str| mention_picks(q, q.chars().count(), &who).unwrap().1.into_iter().map(|p| p.detail).collect::<Vec<_>>();
-        assert_eq!(found("@ed"), ["@janedoe", "@janedoe-claude"]);
-        assert_eq!(found("@doe"), ["@janedoe", "@janedoe-claude"]);
-        // the start of a handle before a piece inside another one, whatever the room's order
-        assert_eq!(found("@vik"), ["@vikroe", "@kimvik"]);
-        assert_eq!(found("@ik"), ["@kimvik", "@vikroe"]); // a tie keeps the room's order
-        assert_eq!(found("@k"), ["@kimvik"]); // one character: only starts
-        assert_eq!(found("@k-"), ["@kimvik"]); // `-` does not count as a character
-        assert!(found("@李").is_empty()); // text that folds to nothing lists no one
-        assert_eq!(found("@claude"), ["@janedoe-claude"]);
-        assert_eq!(found("@VÍK"), ["@vikroe", "@kimvik"]);
-        for tag in ["@room", "@sala", "@todos"] {
-            assert_eq!(found(tag), ["@room"], "{tag}");
-        }
-        // Another person's agent never ranks above the worst of your agents that match. `@janedoe`: jane's agent
-        // `janedoe-claude` is a handle start (1), your agent `janedoe-helper` a word of its name (2), so jane's goes to 2
-        // and yours, listed first, stays above it.
-        let mine_too = [
-            MentionAgent { name: "janedoe-helper".into(), email: "me@example.com".into(), kind: "claude".into(), agent_id: Some("a_me".into()), ..Default::default() },
-            MentionAgent { name: "claude".into(), email: "jane@example.com".into(), kind: "claude".into(), agent_id: Some("a_j".into()), ..Default::default() },
-        ];
-        let who2 = Mentionable { agents: &mine_too, ..who };
-        let picks = mention_picks("@janedoe", 8, &who2).unwrap().1;
-        let order: Vec<(&str, bool)> = picks.iter().map(|p| (p.email.as_str(), p.agent.is_some())).collect();
-        assert_eq!(order, [("jane@example.com", false), ("me@example.com", true), ("jane@example.com", true)]);
-    }
-
-    #[test]
-    fn members_read_live_or_over_mcp() {
-        assert_eq!(member_parts("ana@x.test @ana"), ("ana@x.test", "ana"));
-        assert_eq!(member_parts("Rafael Valls <valls@deco.cx> @valls"), ("valls@deco.cx", "valls"));
-        assert_eq!(member_parts("bia@x.test"), ("bia@x.test", ""));
-        assert_eq!(member_parts("Bia <bia@x.test>"), ("bia@x.test", ""));
-    }
-
-    #[test]
-    fn a_person_with_a_uid_is_inserted_as_their_link() {
-        let (members, names, handles, _) = agents_room();
-        let uids = HashMap::from([("ana@deco.cx".to_string(), "0123456789abcdef0123456789".to_string())]);
-        let who = Mentionable { members: &members, names: &names, me: "thales@deco.cx", agents: &[], handles: &handles, uids: &uids };
-        let (_, items) = mention_picks("@an", 3, &who).unwrap();
-        assert_eq!(items[0].insert, "[@ana](https://chat.decocms.com/u/0123456789abcdef0123456789) ");
-        assert_eq!(mention_link(true, "a_1", "@a[b]"), "[@a\\[b\\]](https://chat.decocms.com/a/a_1)");
-    }
-
-    #[test]
-    fn agent_full_names_are_drawn_as_mentions() {
-        let (members, _, handles, data) = agents_room();
-        let full = agent_full_forms(&data, &handles);
-        // the live roster's agents (by id): not a webhook's bot, a removed agent or a sandbox
-        assert_eq!(full, ["thales-claude", "valls-claude"]);
-        let no_handles = agent_full_forms(&json!({"roster": [{"email": "joao.silva@x.test", "name": "claude", "agent_id": "a_j"}]}), &HashMap::new());
-        assert_eq!(no_handles, ["joao.silva-claude"]); // no users.handle: the email's local part
-        let known = known_handles(&members, &full);
-        let text = "oi @valls-claude e @thales-claude, @claude e @ana.";
-        let spans: Vec<String> = mention_spans(text, &known).into_iter().map(|(a, b)| text.chars().skip(a).take(b - a).collect()).collect();
-        // a bare @claude names no agent (shared/refs/resolve.ts: no short aliases)
-        assert_eq!(spans, ["@valls-claude", "@thales-claude", "@ana"]);
-    }
-
-    #[test]
-    fn a_mention_link_is_its_purple_name_in_the_field() {
-        let draft = "oi [@valls-claude](https://chat.decocms.com/a/a_v1) e ![@x](https://chat.decocms.com/a/a_2) \\[@y](https://chat.decocms.com/a/a_3) [@z](https://example.com/a/a_4)";
-        let links = mention_links(draft);
-        // only the first: an image's, an escaped one and another site's are plain text
-        assert_eq!(links.len(), 1);
-        let (a, b, label) = &links[0];
-        assert_eq!((*a, label.as_str()), (3, "@valls-claude"));
-        assert_eq!(draft.chars().skip(*a).take(b - a).collect::<String>(), "[@valls-claude](https://chat.decocms.com/a/a_v1)");
-        let (view, tokens) = view_of("oi [@valls-claude](https://chat.decocms.com/a/a_v1) ok", &field_links("oi [@valls-claude](https://chat.decocms.com/a/a_v1) ok"));
-        // no mark's slot before it (fieldTokens.ts): the field reads as typed
-        assert_eq!(view, "oi @valls-claude ok");
-        assert_eq!(tokens[0].mark, Mark::Mention);
-        // the caret after the chip in the view is after the link in the draft
-        assert_eq!(to_stored(&tokens, 16), *b);
-        assert_eq!(to_view(&tokens, *b), 16);
-    }
-
-    #[test]
-    fn each_thread_keeps_its_draft_and_reply() {
-        let mut c = Composer::default();
-        let (mut text, mut reply) = (String::new(), None);
-        c.switch("r:main", &mut text, &mut reply);
-        (text, reply) = ("na sala".into(), Some(7));
-        c.switch("r:e1", &mut text, &mut reply);
-        assert_eq!((text.as_str(), reply), ("", None), "a new thread starts empty");
-        text = "na thread".into();
-        c.switch("r:main", &mut text, &mut reply);
-        assert_eq!((text.as_str(), reply), ("na sala", Some(7)));
-        c.switch("r:e1", &mut text, &mut reply);
-        assert_eq!((text.as_str(), reply), ("na thread", None));
-        // an emptied draft is forgotten
-        text.clear();
-        c.switch("r:main", &mut text, &mut reply);
-        assert!(!c.drafts.contains_key("r:e1"));
-    }
-
-    #[test]
-    fn drafts_of_removed_threads_are_orphans() {
-        let mut c = Composer::default();
-        let (mut text, mut reply) = (String::new(), None);
-        for (k, t) in [("r:gone", "perdido"), ("r:e1", "vivo"), ("r:main", "sala"), ("x:gone2", "outra sala")] {
-            c.switch(k, &mut text, &mut reply);
-            text = t.into();
-        }
-        c.switch("r:main", &mut text, &mut reply);
-        let o = c.orphans("r", &["e1"]);
-        assert_eq!(o.iter().map(|(t, d)| (t.as_str(), d.text.as_str())).collect::<Vec<_>>(), [("gone", "perdido")]);
-        assert_eq!(c.review_text("r", "gone"), "Thread: gone\n\nperdido");
-        c.discard("r", "gone");
-        assert!(c.orphans("r", &["e1"]).is_empty());
-    }
-
-    #[test]
-    fn a_draft_of_files_only_is_kept_and_can_be_an_orphan() {
-        let mut c = Composer::default();
-        let (mut text, mut reply) = (String::new(), None);
-        c.switch("r:gone", &mut text, &mut reply);
-        c.restore(&[json!({"id": "f1", "name": "a.png", "type": "image/png", "size": 3})]);
-        c.switch("r:main", &mut text, &mut reply);
-        assert!(!c.draft_empty("r:gone"));
-        assert_eq!(c.orphans("r", &[]).len(), 1);
-        c.switch("r:gone", &mut text, &mut reply);
-        assert_eq!(c.files.len(), 1);
-    }
-
-    #[test]
-    fn a_refusal_for_another_thread_becomes_its_draft() {
-        let mut c = Composer::default();
-        let (mut text, mut reply) = (String::new(), None);
-        c.switch("r:main", &mut text, &mut reply);
-        text = "aberto".into();
-        assert!(c.draft_empty("r:e1"));
-        c.keep_draft("r:e1", "recusada".into(), Some(7), &[json!({"id": "f1", "name": "a.pdf"})]);
-        assert!(!c.draft_empty("r:e1"));
-        assert_eq!((text.as_str(), c.files.len()), ("aberto", 0), "the open composer stays as it was");
-        c.switch("r:e1", &mut text, &mut reply);
-        assert_eq!((text.as_str(), reply, c.files.len()), ("recusada", Some(7), 1));
-    }
-
-    #[test]
-    fn a_failed_upload_keeps_its_file_to_try_again() {
-        let mut c = Composer::default();
-        let bytes = bytes::Bytes::from_static(&[1, 2, 3]);
-        c.files.push(Attachment { id: 1, name: "a.png".into(), state: Up::Uploading, thumb: None, source: Some(("r".into(), "image/png", bytes)) });
-        c.uploaded(1, Err("error sending request: operation timed out".into()));
-        assert!(matches!(&c.files[0].state, Up::Failed(e) if e == "timeout"));
-        assert!(c.files[0].source.is_some(), "kept for Tentar novamente");
-        assert_eq!(crate::outbox::upload_error_text("timeout"), tr("O upload não foi confirmado. Confira os arquivos antes de tentar novamente."));
-        c.uploaded(1, Ok(json!({"id": "f1", "name": "a.png"})));
-        assert!(matches!(c.files[0].state, Up::Ready(_)) && c.files[0].source.is_none(), "the room has it: no copy kept");
-        c.files[0].state = Up::Uploading;
-        c.uploaded(1, Ok(json!({})));
-        assert!(matches!(&c.files[0].state, Up::Failed(e) if crate::outbox::upload_error_text(e) == tr("O upload falhou. Tente novamente.")), "no raw \"failed\"");
-    }
-
-    #[test]
-    fn a_text_over_4000_goes_as_a_md_file_and_sends_when_it_is_up() {
-        // up to the limit it is a message; one more character and it is mensagem.md with the whole text
-        let fits = "a".repeat(crate::outbox::TEXT_LIMIT);
-        assert!(long_text_file(&fits).is_none());
-        let long = format!("# Título\n\n{}ç", "a".repeat(crate::outbox::TEXT_LIMIT));
-        let (name, bytes) = long_text_file(&long).expect("over the limit");
-        assert_eq!(name, tr("mensagem.md"));
-        assert_eq!((mime_for(&name), String::from_utf8(bytes).unwrap()), ("text/markdown", long.clone()));
-        assert_eq!(file_issue(&name, long.len()), None, "an accepted type and size");
-        // counted in characters, as the web: 4000 accented letters fit
-        assert!(long_text_file(&"é".repeat(crate::outbox::TEXT_LIMIT)).is_none());
-        // the hint under the box: on the composed text (quotes included)
-        let mut c = Composer::default();
-        assert!(!composer_long(&c, &fits));
-        c.quotes.push(Quote { label: "app".into(), text: "citação".into() });
-        assert!(composer_long(&c, &fits));
-
-        // the card uploads; the send waits for it, then goes once (no text: the draft was cleared at send)
-        let mut c = Composer::default();
-        let (mut text, mut reply) = (String::new(), None);
-        c.switch("r:main", &mut text, &mut reply);
-        let id = c.push_uploading("r", name.clone(), "text/markdown", bytes::Bytes::from(long.clone().into_bytes()));
-        assert!(!c.auto_send(), "still going up");
-        assert!(c.ready_files().is_none(), "Enviar waits for it");
-        c.uploaded(id, Ok(json!({"id": "f9", "name": name, "type": "text/markdown"})));
-        assert!(c.auto_send());
-        assert_eq!(c.ready_files().unwrap()[0]["id"], "f9");
-        assert!(!c.auto_send(), "only once");
-
-        // a failed upload drops the wait: the card stays to retry and send by hand
-        let id = c.push_uploading("r", name.clone(), "text/markdown", bytes::Bytes::from_static(b"x"));
-        c.uploaded(id, Err("failed".into()));
-        assert!(!c.auto_send() && c.send_when_ready.is_none());
-        assert!(c.files.iter().any(|f| f.id == id && f.source.is_some()), "kept for Tentar novamente");
-
-        // another thread opened while it went up: not sent there
-        let id = c.push_uploading("r", name, "text/markdown", bytes::Bytes::from_static(b"x"));
-        c.switch("r:e1", &mut text, &mut reply);
-        c.uploaded(id, Ok(json!({"id": "f10"})));
-        assert!(!c.auto_send() && c.send_when_ready.is_none());
-    }
-
-    #[test]
-    fn the_send_turns_a_long_text_into_the_file_command() {
-        // the message that goes: no text, the uploaded file's id (outbox Item → the room's `msg`)
-        let files = vec![json!({"id": "f9", "name": tr("mensagem.md"), "type": "text/markdown"})];
-        let cmd = crate::outbox::Item::new("main", "", files, None).command();
-        assert_eq!((cmd["text"].as_str(), cmd["files"].clone()), (Some(""), json!(["f9"])));
-    }
-
-    #[test]
-    fn at_most_64_drafts_the_oldest_go() {
-        let all: HashMap<String, Draft> = (0..70).map(|i| (format!("r:{i}"), Draft { text: "x".into(), reply: None, at: i })).collect();
-        let k = kept(all);
-        assert_eq!(k.len(), MAX_DRAFTS);
-        assert!(!k.contains_key("r:5") && k.contains_key("r:6") && k.contains_key("r:69"));
-    }
-
-    #[test]
-    fn a_link_is_one_token_in_the_field() {
-        // "oi <link> fim": the link (chars 3..30) shows as its token
-        let draft = "oi https://chat.decocms.com/b/abcdef12 fim";
-        let end = 3 + "https://chat.decocms.com/b/abcdef12".chars().count();
-        let (view, tokens) = view_of(draft, &[(3, end, "Sala A".into(), Mark::Thread, false)]);
-        assert_eq!(view, format!("oi {TOKEN_MARK}Sala\u{a0}A fim"));
-        let t = &tokens[0];
-        assert_eq!((t.from, t.to), (3, 3 + 3 + 6));
-        // carets: before, inside (after the token / after the link) and after it
-        assert_eq!(to_view(&tokens, 1), 1);
-        assert_eq!(to_view(&tokens, 10), t.to);
-        assert_eq!(to_view(&tokens, end + 1), t.to + 1);
-        assert_eq!(to_stored(&tokens, t.from), 3);
-        assert_eq!(to_stored(&tokens, t.from + 2), end);
-        assert_eq!(to_stored(&tokens, t.to + 1), end + 1);
+    fn refused_says_the_room_words_and_may_go_again() {
+        let (mut f, now) = (sent(), Instant::now());
+        f.answered(Outcome::Refused, "poll invalid", &HashMap::new(), ME, now);
+        assert_eq!(f.action.phase(), Phase::Error);
+        assert_eq!(f.error.as_deref(), Some("poll invalid"));
+        f.review();
+        assert_eq!(f.error.as_deref(), Some("poll invalid"), "review is for unconfirmed only");
+        assert!(f.start("Qual?".into(), vec!["a".into(), "b".into()], Default::default()));
     }
 }

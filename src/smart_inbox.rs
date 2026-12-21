@@ -6,21 +6,30 @@
 //! flag here: the server decides.
 //!
 //! In that room (`is_id`: "si" + 20 hex, shared/dm.ts isSmartInboxId):
-//! - the sidebar is "Pra você | DMs" (web SmartSidebar's label), as a room sidebar's chips (`smart_tabs`, no number
-//!   on them: Pamela, Dec 2026): Pra você one flat list, newest first, of your threads (`/api/inbox/threads`, the
-//!   home's read, kept while the list shows) and your rooms; a thread's row has the face of who opened it with its
-//!   room's icon in the corner, a room's row its icon. DMs the same pattern: one list of the DM rows by time, "Você"
-//!   among them (`dm_tab`, DmNav without its header). A DM opened while the Inbox is known keeps the same sidebar.
-//! - no Equipe (a room of one person); the top bar says "Inbox · Só você e seus agents veem".
-//! - the doc "Hoje" opens beside the chat with "Uso da semana" (your plans' week: bars, the pace as quiet text, red
-//!   only when the week runs out first) and "Precisa de você" (what waits for you in your other rooms, from /api/me's
-//!   waits, by what you do: Responder, Aprovar, Revisar, Decidir) over the doc your agent keeps.
+//! - the sidebar is "Pra você | DMs" (web SmartSidebar, web d38765e6), as a room sidebar's chips (`smart_tabs`, no
+//!   number on them: Pamela, Dec 2026): Pra você one flat
+//!   list, newest first, of the threads you follow (`/api/inbox/threads`, the home's read, kept while the list shows;
+//!   no rooms: being in one is not following its threads) and your DMs and groups, newest first (a red number or bold moves nothing: thread 000df478, df22340d msg 4594,
+//!   decocms/chat#1556);
+//!   DMs the same rows in one list by time, "Você" among them once written in (`dm_tab`, DmNav without its header), with the + of a
+//!   new DM. A thread's row has the face
+//!   of who opened it with its room's icon in the corner, and its unsent draft ("Rascunho: …") over the last line. A
+//!   row opens beside the list (the sidebar stays: `beside`), and keeps its place while open (`hold_open`). The list
+//!   slides in from the side of the tab you went to (200 ms, fading; still with reduced motion). The tab picked is kept
+//!   for the next launch (`TAB_KEY`, web AppShell `SMART_SIDEBAR_KEY`).
+//! - no Equipe (a room of one person); the Inbox is the conversation "chat" (inbox_chat.rs, decocms/chat#1379): its
+//!   top bar, "chat" pinned on top of both tabs (not a row of either), chat's pills in the chat and the composer
+//!   without an agent.
+//! - chat's summary of the day in the chat (brief.rs, decocms/chat#1355): what needs you, what looks done, what is
+//!   stuck, and its triage. The doc "Hoje" opens beside the chat with "Uso da semana" (your plans' week: bars, the pace
+//!   as quiet text, red only when the week runs out first) over the doc your agent keeps; no "Precisa de você" there
+//!   and no agent hint (the summary needs no agent).
 //! - the "Seu agent" box over your name opens "Seus agents": Agents (the app's own list, agents.rs `picker_body`, with
 //!   each agent's logo and switch, then "Ligar como @nome" for an agent installed on an open computer that never
 //!   joined) and "Uso e ritmo" (one card per plan: the week, the mark of what the pace would have used by now, what is
 //!   left at the week's end, the 5-hour window).
 //!
-//! The pure parts (`waits_by_action`, `usage_pace`, `usage_lines`, `pace_text`, `ligar`, `conversas`) port the web's
+//! The pure parts (`usage_pace`, `usage_lines`, `pace_text`, `ligar`, `todas`, `hold_open`) port the web's
 //! smart-inbox/groups.ts, shared/usagePace.ts, smart-inbox/usage.ts and agents.ts, and are unit-tested here.
 //! `DECO_SMART=1|dms|agents|usage` opens it on launch (screenshots: scripts/screenshots.sh `smart*`).
 
@@ -35,72 +44,16 @@ use crate::{App, Cmd, Item, LastWho, Signal, View};
 use chrono::{Datelike, Local, TimeZone, Timelike};
 use egui::{Align2, Rect, Sense, Stroke, Vec2, pos2, vec2};
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// The web's isSmartInboxId: "si" + 20 hex.
 pub fn is_id(id: &str) -> bool {
     id.len() == 22 && id.starts_with("si") && id[2..].bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// What you do about a wait (groups.ts ACTIONS), in the approved mock's order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Action {
-    /// m/r/u: asks, answers to what you asked, unread conversations.
-    Reply,
-    /// a/b: your agent asks.
-    Approve,
-    /// t: a task in review.
-    Review,
-    /// e: a thread ready to close or that stood still.
-    Decide,
-}
-
-const ACTIONS: [Action; 4] = [Action::Reply, Action::Approve, Action::Review, Action::Decide];
-
-impl Action {
-    pub fn label(self) -> &'static str {
-        match self {
-            Action::Reply => tr("Responder"),
-            Action::Approve => tr("Aprovar"),
-            Action::Review => tr("Revisar"),
-            Action::Decide => tr("Decidir"),
-        }
-    }
-
-    fn has(self, w: &Wait) -> bool {
-        let r = w.r#ref.as_str();
-        match self {
-            Action::Reply => r.starts_with(['m', 'r', 'u']),
-            Action::Approve => r.starts_with(['a', 'b']),
-            Action::Review => r.starts_with('t'),
-            Action::Decide => r.starts_with('e'),
-        }
-    }
-}
-
-/// groups.ts waitsByAction, flattened: what waits for you in your other rooms, by what you do about it, the newest
-/// first inside each kind. A thread wait only when it is for you now (ready to close, or stood still); an unread
-/// conversation that already has a wait is listed once, under that wait.
-pub fn waits_by_action(waits: &[Wait]) -> Vec<(Action, &Wait)> {
-    let here: Vec<&Wait> = waits
-        .iter()
-        .filter(|w| !is_id(&w.book_id) && (!w.r#ref.starts_with('e') || crate::inbox::thread_wait(w).is_some_and(|t| t.ready || t.stale)))
-        .collect();
-    let asked: HashSet<(&str, &str)> = here.iter().filter(|w| !w.r#ref.starts_with('u')).map(|w| (w.book_id.as_str(), w.thread.as_str())).collect();
-    let mut out = Vec::new();
-    for a in ACTIONS {
-        let mut group: Vec<&Wait> = here.iter().copied().filter(|w| a.has(w) && !(w.r#ref.starts_with('u') && asked.contains(&(w.book_id.as_str(), w.thread.as_str())))).collect();
-        group.sort_by(|x, y| y.ts.cmp(&x.ts));
-        out.extend(group.into_iter().map(|w| (a, w)));
-    }
-    out
-}
-
 pub const WEEK_MS: f64 = 7.0 * 24.0 * 3_600_000.0;
 /// Before this part of the week has passed a projection says too little (usagePace.ts EARLY).
 const EARLY: f64 = 0.03;
-/// Older than a day: its word shows in red (WaitsForYou LATE_MS).
-const LATE_MS: i64 = 86_400_000;
 
 /// shared/usagePace.ts UsagePace: % of the week used, what the same pace would have used by now, what is left at the
 /// week's end at this pace (0 when it runs out first), when it runs out (before the reset), the reset, the 5-hour window.
@@ -252,11 +205,11 @@ pub fn ligar(v: &Value) -> Vec<Ligar> {
     out
 }
 
-/// One row of Conversas: a thread for you, or one of your rooms.
+/// One row of Todas: a thread you follow, or one of your DMs and group conversations.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Conv<'a> {
     Thread(&'a InboxThread),
-    Room(&'a RoomRef),
+    Convo(crate::groups::Convo<'a>),
 }
 
 /// A time in ms (a server's seconds read as such, as main.rs short_ago).
@@ -268,18 +221,160 @@ impl Conv<'_> {
     pub fn at(&self) -> i64 {
         match self {
             Conv::Thread(t) => ms(t.ts as i64),
-            Conv::Room(r) => r.last_activity.parse::<i64>().map(ms).unwrap_or(0),
+            Conv::Convo(c) => c.room().last_activity.parse::<i64>().map(ms).unwrap_or(0),
+        }
+    }
+
+    /// Its time with your send over it (`sent`, by key): the newer of the two, so a read without the send yet cannot
+    /// move it back down (web threadInbox.ts threadInboxRows `activity`, max only).
+    pub fn at_sent(&self, sent: &HashMap<String, i64>) -> i64 {
+        sent.get(&self.key()).map_or(self.at(), |&s| s.max(self.at()))
+    }
+
+    /// The row's key: "room/thread" for a thread, "dm:room" for a DM or group (web ThreadInbox's keys).
+    pub fn key(&self) -> String {
+        match self {
+            Conv::Thread(t) => format!("{}/{}", t.book_id, t.thread),
+            Conv::Convo(c) => format!("dm:{}", c.room().room_id),
         }
     }
 }
 
+/// web home/personal.ts ACTIVITY_MS: how long your send's time stays drawn over the server's (by then the Inbox's
+/// read has it).
+pub const SENT_SECS: u64 = 30;
+
+/// web personal.ts `bump`: when you sent in a thread, newer than every row drawn (`rows`, ms) and every other send,
+/// so it goes to the top of the read rows at once, even when this clock is behind the server's.
+pub fn sent_at(now: i64, rows: impl IntoIterator<Item = i64>, sent: impl IntoIterator<Item = i64>) -> i64 {
+    rows.into_iter().chain(sent).map(|t| t + 1).fold(now, i64::max)
+}
+
+/// The DMs of Todas and the DMs tab (web roomRows "dms", decocms/chat#1517): your own ("Você") only once something is
+/// written there.
+fn inbox_dms(talked: &[(RoomRef, String)], own: Option<&RoomRef>, me: &str) -> Vec<(RoomRef, String)> {
+    with_own_dm(talked, own.filter(|r| !r.last_text.is_empty()), me)
+}
+
+/// The DMs tab's conversations (Pamela, Dec 2026: Pra você's pattern, one list): the DMs you talked in and your own
+/// ("Você") once something is written there, as every list has it (web DmNav `flat` on roomRows "dms", decocms/chat#1517:
+/// no stand-in before), each placed by its time with the groups (groups.rs `conversations`).
+pub fn dm_tab(talked: &[(RoomRef, String)], own_ref: Option<&RoomRef>, me: &str) -> Vec<(RoomRef, String)> {
+    // the Inbox is the pinned "chat" on top (inbox_chat.rs, web DmNav isOwnerOnlyId), not a DM row
+    let talked: Vec<(RoomRef, String)> = talked.iter().filter(|(r, _)| !crate::inbox_chat::is_owner_only(&r.room_id)).cloned().collect();
+    inbox_dms(&talked, own_ref, me)
+}
+
+fn with_own_dm(talked: &[(RoomRef, String)], own: Option<&RoomRef>, me: &str) -> Vec<(RoomRef, String)> {
+    let mut entries = talked.to_vec();
+    if let Some(room) = own.filter(|r| !r.room_id.is_empty() && !me.is_empty()) {
+        entries.retain(|(r, _)| r.room_id != room.room_id);
+        let mut row = room.clone();
+        row.title = tr("Você").to_string();
+        entries.insert(0, (row, me.to_string()));
+    }
+    entries
+}
+
+/// The DM lists' rows (groups.rs `conversations`, by time) with your sends over the server's times (`sent`, by row key
+/// "dm:room"): a conversation you just wrote in goes to the top at once, as Todas' (web intents.ts `sent` moves the
+/// room's `updated_at`, which orders the DM list).
+pub fn by_sent<'a>(mut convos: Vec<crate::groups::Convo<'a>>, sent: &HashMap<String, i64>) -> Vec<crate::groups::Convo<'a>> {
+    convos.sort_by_cached_key(|c| std::cmp::Reverse(Conv::Convo(*c).at_sent(sent)));
+    convos
+}
+
 /// Conversas (web SmartSidebar `chats`): the open threads for you (the Inbox's own too) and your rooms (not DMs, not
-/// group conversations) in one list, the newest first.
-pub fn conversas<'a>(threads: &'a [InboxThread], rooms: &'a [RoomRef]) -> Vec<Conv<'a>> {
-    let mut out: Vec<Conv> = threads.iter().filter(|t| !crate::inbox::is_done(t)).map(Conv::Thread).collect();
-    out.extend(rooms.iter().filter(|r| !r.group && !is_id(&r.room_id) && !crate::live::is_dm_id(&r.room_id)).map(Conv::Room));
-    out.sort_by_key(|c| std::cmp::Reverse(c.at()));
+/// group conversations) in one list was Conversas. Todas now (web InboxNav, Gimenes #12773, #12814): the open threads
+/// you follow and your DMs and group conversations, the newest first. No rooms: being in a room is not following its
+/// threads. `sent`: your sends of the last SENT_SECS by row key (`sent_at`), over the server's times.
+pub fn todas<'a>(threads: &'a [InboxThread], waits: &[Wait], convos: Vec<crate::groups::Convo<'a>>, sent: &HashMap<String, i64>) -> Vec<Conv<'a>> {
+    // the Inbox's rule for its threads (inbox.rs `followed_threads`): no done thread, none you dismissed
+    let mut out: Vec<Conv> = crate::inbox::followed_threads(threads, waits).into_iter().map(Conv::Thread).collect();
+    // the Inbox is the pinned "chat" on top (inbox_chat.rs), not a row here
+    out.extend(convos.into_iter().filter(|c| !crate::inbox_chat::is_owner_only(&c.room().room_id)).map(Conv::Convo));
+    out.sort_by_key(|c| std::cmp::Reverse(c.at_sent(sent)));
     out
+}
+
+#[derive(Debug, PartialEq)]
+enum Speaker<'a> {
+    Person(&'a str),
+    Agent(&'a str),
+}
+
+// ThreadInbox.svelte: the creator is the fallback only until the first message.
+fn thread_speaker<'a>(t: &'a InboxThread, me: &str) -> (Speaker<'a>, Option<LastWho>) {
+    let Some(last) = &t.last else {
+        let face = match &t.creator_agent {
+            Some(agent) => Speaker::Agent(agent.via.as_deref().unwrap_or("")),
+            None => Speaker::Person(t.creator.as_deref().unwrap_or("")),
+        };
+        return (face, None);
+    };
+    let owner = last.author_name.as_deref().filter(|n| !n.is_empty()).unwrap_or_else(|| last.author.split('@').next().unwrap_or(""));
+    if last.kind.as_deref() == Some("agent") {
+        let agent = last.name.as_deref().filter(|n| !n.is_empty()).unwrap_or("agent");
+        let name = if last.author.is_empty() || last.author == me || last.author == "ai" {
+            agent.to_owned()
+        } else {
+            trf("{agent} de {name}", &[("agent", agent), ("name", owner)])
+        };
+        (Speaker::Agent(last.via.as_deref().unwrap_or("")), Some(LastWho::Name(name)))
+    } else {
+        let who = if last.author == me { LastWho::You } else { LastWho::Name(owner.to_owned()) };
+        (Speaker::Person(&last.author), Some(who))
+    }
+}
+
+/// Match the room sidebar: counts cover every unread thread, while waits can be capped and include other actions.
+fn thread_unread(counts: &crate::live::ThreadCounts, t: &InboxThread) -> u64 {
+    counts.get(&t.book_id).and_then(|room| room.get(&t.thread)).copied().unwrap_or(0).into()
+}
+
+/// The order drawn last, kept while the list's page is on its way (web ThreadInbox `holding`, decocms/chat#1516): the
+/// rows in `drawn` (key → place) keep their order among themselves; a row that was not drawn goes to its sorted place.
+/// The list moves once, when the page comes, not by /api/me first and by the page a moment later.
+pub fn hold_order<T>(rows: &mut Vec<T>, key_of: impl Fn(&T) -> String, drawn: &HashMap<String, usize>) {
+    let mut held: Vec<(usize, usize)> = rows.iter().enumerate().filter_map(|(i, r)| drawn.get(&key_of(r)).map(|at| (i, *at))).collect();
+    let slots: Vec<usize> = held.iter().map(|(i, _)| *i).collect();
+    held.sort_by_key(|(_, at)| *at);
+    let mut taken: Vec<Option<T>> = std::mem::take(rows).into_iter().map(Some).collect();
+    let moved: Vec<T> = held.iter().map(|(i, _)| taken[*i].take().expect("each row once")).collect();
+    for (slot, row) in slots.into_iter().zip(moved) {
+        taken[slot] = Some(row);
+    }
+    *rows = taken.into_iter().flatten().collect();
+}
+
+/// The conversation open beside the list keeps its place while it is open (web holdOpen.ts, Gimenes #12846): put the
+/// row `key` back at `index`, the others in their order. Once another one opens it takes its normal place.
+pub fn hold_open<T>(rows: &mut Vec<T>, key_of: impl Fn(&T) -> String, anchor: Option<&(String, usize)>) {
+    let Some((key, index)) = anchor else { return };
+    let Some(at) = rows.iter().position(|r| &key_of(r) == key) else { return };
+    let open = rows.remove(at);
+    let to = (*index).min(rows.len());
+    rows.insert(to, open);
+}
+
+/// The row open beside the list and the place it had when it opened (web threadInbox.ts `openPlace`): kept while it
+/// stays open; another opens: its place in `drawn` (the list as last drawn, key → index). Nothing open, or a row not
+/// drawn yet: none.
+pub fn open_place(held: Option<(String, usize)>, open: Option<&str>, drawn: &HashMap<String, usize>) -> Option<(String, usize)> {
+    let open = open?;
+    if held.as_ref().is_some_and(|(key, _)| key == open) {
+        return held;
+    }
+    drawn.get(open).map(|&index| (open.to_string(), index))
+}
+
+pub fn hold_dm<T>(rows: &mut Vec<T>, key: impl Fn(&T) -> String, current: Option<&str>, anchor: &mut Option<(String, usize)>) {
+    if let Some((id, _)) = anchor.as_ref() {
+        if Some(id.as_str()) != current || !rows.iter().any(|r| key(r) == *id) {
+            *anchor = None;
+        }
+    }
+    hold_open(rows, key, anchor.as_ref());
 }
 
 /// The modal's tabs.
@@ -287,6 +382,89 @@ pub fn conversas<'a>(threads: &'a [InboxThread], rooms: &'a [RoomRef]) -> Vec<Co
 pub enum Tab {
     Agents,
     Usage,
+}
+
+/// An item of a Pra você thread row's menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MenuPick {
+    Link,
+    Dismiss,
+    Done,
+}
+
+/// A Pra você row's "Não tenho interesse" (web inbox.ts `ThreadDismissal`): pending until the room answers
+/// `thread.dismiss`, then confirmed at the server's `dismiss_revision` (None: the server named none).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Dismissal {
+    pub confirmed: bool,
+    pub revision: Option<i64>,
+}
+
+/// eframe storage: the sidebar's tab last picked, "dms" or "all" (web AppShell.svelte `SMART_SIDEBAR_KEY`
+/// "vb:smart-sidebar", localStorage: this device's, every account, kept through a sign-out).
+pub const TAB_KEY: &str = "smart_sidebar";
+
+/// The kept tab (web AppShell `smartPick`): DMs only when "dms" was saved; nothing saved or anything else is Pra você.
+pub fn kept_dms(v: Option<&str>) -> bool {
+    v == Some("dms")
+}
+
+/// What `TAB_KEY` keeps for the tab shown (web `pickSmart`).
+pub fn tab_value(dms: bool) -> &'static str {
+    if dms { "dms" } else { "all" }
+}
+
+/// The rows dismissed here ("room/thread"), as the web's `dismissals` (inbox.ts `dismiss`, `confirmFollowing`): out of
+/// the list while pending or confirmed; a failed dismissal lets its row back at once; a confirmed one lets it back
+/// when a later read shows the row with `follow_revision` above the dismissal's revision.
+#[derive(Default)]
+pub struct Dismissals(HashMap<String, Dismissal>);
+
+impl Dismissals {
+    pub fn hides(&self, key: &str) -> bool {
+        self.0.contains_key(key)
+    }
+
+    /// The rows dismissed here, pending or confirmed ("room/thread"): in no number (App::hidden_threads).
+    pub fn keys(&self) -> impl Iterator<Item = &String> {
+        self.0.keys()
+    }
+
+    /// The menu's choice: pending now. False when that row has one already (nothing is sent again).
+    pub fn start(&mut self, key: &str) -> bool {
+        if self.0.contains_key(key) {
+            return false;
+        }
+        self.0.insert(key.into(), Dismissal { confirmed: false, revision: None });
+        true
+    }
+
+    /// The room's answer for a pending one: `Ok(revision)` confirms it at the server's `dismiss_revision`, `Err` drops
+    /// it (the row comes back). A confirmed one stays as it is.
+    pub fn answered(&mut self, key: &str, answer: Result<Option<i64>, ()>) {
+        if self.0.get(key).is_none_or(|d| d.confirmed) {
+            return;
+        }
+        match answer {
+            Ok(revision) => {
+                self.0.insert(key.into(), Dismissal { confirmed: true, revision });
+            }
+            Err(()) => {
+                self.0.remove(key);
+            }
+        }
+    }
+
+    /// web `confirmFollowing`: an Inbox read's rows; a confirmed dismissal whose row came back with a newer
+    /// `follow_revision` is dropped (the row shows again).
+    pub fn following(&mut self, rows: &[InboxThread]) {
+        for row in rows {
+            let key = format!("{}/{}", row.book_id, row.thread);
+            if self.0.get(&key).is_some_and(|d| d.confirmed && d.revision.is_some_and(|r| row.follow_revision.unwrap_or(0) > r)) {
+                self.0.remove(&key);
+            }
+        }
+    }
 }
 
 /// The Inbox's state in the app.
@@ -298,25 +476,42 @@ pub struct Smart {
     pub want: bool,
     /// `POST /api/smart-inbox` on its way.
     pub asking: bool,
-    /// The sidebar shows the DMs (else Conversas).
+    /// The sidebar shows the DMs (else Todas).
     pub dms: bool,
+    /// The room of a thread opened from Todas: the list stays beside it (web `?inbox=1`) while it is open.
+    pub beside: Option<String>,
+    /// The last tab switch (seconds) and whether the list comes in from the right: it slides in, fading.
+    pub switched: Option<(f64, bool)>,
+    /// The row open beside the list and where it was drawn when it opened (`hold_open`).
+    pub hold: Option<(String, usize)>,
+    /// DMs has its own order, independent of Todas and its unread-first setting.
+    pub dm_hold: Option<(String, usize)>,
     /// "Seus agents" open, on this tab.
     pub modal: Option<Tab>,
     /// "Ligar como" failed: "Não ligou. Tente de novo."
     pub ligar_failed: bool,
-    /// The home's Inbox read was asked for Conversas (live.rs `In::Home`).
+    /// The home's Inbox read was asked for Todas (live.rs `In::Home`).
     pub told: bool,
     /// `DECO_SMART` ran.
     pub started: bool,
-    /// The room of a thread opened from the list: the list stays beside it (web `?inbox=1`) while it is open.
-    pub beside: Option<String>,
+    /// Pra você's thread rows marked done from their menu ("room/thread"): out of the list, as the web's `markDone`.
+    pub gone: HashSet<String>,
+    /// Pra você's thread rows dismissed from their menu (web inbox.ts `dismissals`).
+    pub dismissals: Dismissals,
+    /// Your sends ("room/thread" → when, `sent_at`) and when they were made: drawn over the server's order for
+    /// SENT_SECS (web personal.ts `activity`).
+    pub sent: HashMap<String, (i64, std::time::Instant)>,
+    /// The Inbox's page is on its way after the server's waits changed (`Ev::HomeInboxLoading`): Todas keeps `drawn`.
+    pub holding: bool,
+    /// Todas' rows in the order drawn last ("key" → place), for `hold_order`.
+    pub drawn: HashMap<String, usize>,
 }
 
 /// A usage bar (web PaceMeter): a grey track, the used part in ink, a warning mark taller than the track where the
 /// same pace each day would be by now.
 fn meter(painter: &egui::Painter, r: Rect, value: f64, expected: Option<f64>, p: &Palette) {
     let track = Rect::from_center_size(r.center(), vec2(r.width(), 6.0));
-    painter.rect_filled(track, 3.0, theme::mix(p.card, p.foreground, 0.1));
+    painter.rect_filled(track, radius::FULL, theme::mix(p.card, p.foreground, 0.1));
     let w = (value.clamp(0.0, 100.0) / 100.0) as f32 * track.width();
     if w > 0.0 {
         painter.rect_filled(Rect::from_min_size(track.min, vec2(w.max(6.0), track.height())), 3.0, p.primary);
@@ -325,40 +520,6 @@ fn meter(painter: &egui::Painter, r: Rect, value: f64, expected: Option<f64>, p:
         let x = track.left() + (e.clamp(0.0, 100.0) / 100.0) as f32 * track.width();
         painter.rect_filled(Rect::from_center_size(pos2(x - 1.0, r.center().y), vec2(2.0, 12.0)), 1.0, p.warning);
     }
-}
-
-/// The DMs tab's conversations (Pamela, Dec 2026: Pra você's pattern, one list): the DMs you talked in and your own
-/// ("Você", always: the tab is its shortcut), each placed by its time with the groups (groups.rs `conversations`).
-/// Before you ever wrote in "Você" it has no room (`own_ref` None) and no time: it goes at the bottom (web DmNav `flat`,
-/// decocms/chat#1328: `updated_at ?? 0`).
-pub fn dm_tab(talked: &[(RoomRef, String)], own: &str, own_ref: Option<&RoomRef>, me: &str) -> Vec<(RoomRef, String)> {
-    let mut entries = talked.to_vec();
-    let room = own_ref.cloned().or_else(|| (!own.is_empty()).then(|| RoomRef { room_id: own.to_string(), ..Default::default() }));
-    if let Some(mut row) = room.filter(|r| !r.room_id.is_empty() && !me.is_empty()) {
-        entries.retain(|(r, _)| r.room_id != row.room_id);
-        row.title = tr("Você").to_string();
-        entries.insert(0, (row, me.to_string()));
-    }
-    entries
-}
-
-/// The sidebar's tabs, "Pra você" and "DMs" (Pamela, Dec 2026: the pattern of a room's sidebar, not a segmented
-/// control): the room's filter chips (main.rs `filter_chip`), two separate pills from `at`, the chosen one inverted.
-/// No number on them: what is unread is on its row. Answers the tab clicked (never the one chosen) and the bar's rect.
-pub(crate) fn smart_tabs(ui: &mut egui::Ui, at: egui::Pos2, h: f32, dms: bool, p: &Palette) -> (Option<bool>, Rect) {
-    let mut x = at.x;
-    let mut bar = Rect::NOTHING;
-    let mut hit = None;
-    for (i, label) in [tr("Pra você"), tr("DMs")].into_iter().enumerate() {
-        let on = (i == 1) == dms;
-        let resp = crate::filter_chip(ui, pos2(x, at.y), h, label, on, egui::Id::new(("smart_tab", i)), p);
-        x = resp.rect.right() + 4.0;
-        bar = bar.union(resp.rect);
-        if resp.clicked() && !on {
-            hit = Some(i == 1);
-        }
-    }
-    (hit, bar)
 }
 
 /// A segmented control (web ToggleGroup `segmented`): a muted track, the chosen one on a card. Answers the index
@@ -383,6 +544,25 @@ fn segmented(ui: &mut egui::Ui, r: Rect, labels: &[&str], chosen: usize, salt: &
     hit
 }
 
+/// The sidebar's tabs, "Pra você" and "DMs" (Pamela, Dec 2026: the pattern of a room's sidebar, not a segmented
+/// control): the room's filter chips (main.rs `filter_chip`), two separate pills from `at`, the chosen one inverted.
+/// No number on them: what is unread is on its row. Answers the tab clicked (never the one chosen) and the bar's rect.
+pub(crate) fn smart_tabs(ui: &mut egui::Ui, at: egui::Pos2, h: f32, dms: bool, p: &Palette) -> (Option<bool>, Rect) {
+    let mut x = at.x;
+    let mut bar = Rect::NOTHING;
+    let mut hit = None;
+    for (i, label) in [tr("Pra você"), tr("DMs")].into_iter().enumerate() {
+        let on = (i == 1) == dms;
+        let resp = crate::filter_chip(ui, pos2(x, at.y), h, label, on, egui::Id::new(("smart_tab", i)), p);
+        x = resp.rect.right() + 4.0;
+        bar = bar.union(resp.rect);
+        if resp.clicked() && !on {
+            hit = Some(i == 1);
+        }
+    }
+    (hit, bar)
+}
+
 /// A bordered card (rounded-surface border bg-card).
 fn card_frame(p: &Palette) -> egui::Frame {
     egui::Frame::new().fill(p.card).stroke(Stroke::new(1.0, p.border)).corner_radius(radius::SURFACE).inner_margin(egui::Margin::same(12))
@@ -403,30 +583,20 @@ fn row_fit(row: f32, text: f32, end: f32, gap: f32) -> RowFit {
     if text + gap + end <= row { RowFit::Inline } else { RowFit::Stacked }
 }
 
-/// A card's text and its action button: one row with the button on the right when both fit, else the text wraps and
-/// the button goes under it, on the left (`row_fit`). Answers the button's response.
-fn text_and_button(ui: &mut egui::Ui, text: egui::RichText, button: crate::ds::button::Button) -> egui::Response {
-    let row = ui.available_width();
-    let gap = ui.spacing().item_spacing.x;
-    let one_line = egui::WidgetText::from(text.clone()).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body).size().x;
-    let end = button.measure(ui);
-    match row_fit(row, one_line, end.x, gap) {
-        RowFit::Inline => {
-            ui.horizontal(|ui| {
-                ui.add(egui::Label::new(text).extend());
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.add(button)).inner
-            })
-            .inner
-        }
-        RowFit::Stacked => {
-            ui.add(egui::Label::new(text).wrap());
-            ui.add_space(8.0);
-            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| ui.add(button)).inner
-        }
-    }
-}
-
 impl App {
+    /// A thread row's bold in a list across rooms (`inbox::thread_bold`, the one rule, decocms/chat#1535): the open room
+    /// is newer than the page, and its unread says whether you saw the newest line (web shared/state/facts.ts); else
+    /// the page's `read_id`, raised by a read here (`thread_reads`) until the page catches up.
+    pub(crate) fn thread_bold(&self, t: &InboxThread) -> bool {
+        let red = thread_unread(&self.thread_counts, t);
+        if let Some(room) = self.room.as_ref().filter(|r| r.room_id == t.book_id) {
+            let unread = room.live.as_ref().is_some_and(|l| l.unread.contains(&t.thread));
+            return crate::inbox::thread_bold(red, 1, i64::from(!unread), room.dismissed(&t.thread));
+        }
+        let read = t.read_point(&self.me).max(self.thread_reads.get(&format!("{}/{}", t.book_id, t.thread)).copied().unwrap_or(0));
+        crate::inbox::thread_bold(red, t.last.as_ref().map_or(0, |l| l.id), read, false)
+    }
+
     /// The Inbox is the open room.
     pub(crate) fn in_smart(&self) -> bool {
         self.room_id.as_deref().is_some_and(is_id)
@@ -509,8 +679,12 @@ impl App {
         }
     }
 
-    /// Once a frame (panels.rs inbox_frame): `DECO_SMART` on launch, and the home's Inbox read while Conversas shows.
+    /// Once a frame (panels.rs inbox_frame): `DECO_SMART` on launch, and the home's Inbox read while Todas shows.
     pub(crate) fn smart_frame(&mut self) {
+        // a thread opened beside the list: another room (the rail, a link) takes the room's own sidebar back
+        if self.smart.beside.is_some() && self.smart.beside != self.room_id {
+            self.smart.beside = None;
+        }
         if !self.smart.started && self.live {
             if let Ok(v) = std::env::var("DECO_SMART") {
                 self.smart.started = true;
@@ -527,10 +701,6 @@ impl App {
         if let Some(id) = self.room_id.clone().filter(|id| is_id(id) && self.smart.id.as_deref() != Some(id.as_str())) {
             self.smart.id = Some(id);
         }
-        // a thread opened beside the list: another room (the rail, a link) takes the room's own sidebar back
-        if self.smart.beside.is_some() && self.smart.beside != self.room_id {
-            self.smart.beside = None;
-        }
         let want = self.smart_reads();
         if want != self.smart.told {
             self.smart.told = want;
@@ -538,190 +708,439 @@ impl App {
         }
     }
 
-    /// Conversas shows (the home's Inbox read, live.rs `In::Home`, feeds it).
+    /// Todas shows (the home's Inbox read, live.rs `In::Home`, feeds it).
     pub(crate) fn smart_reads(&self) -> bool {
         !self.nav.home && self.smart_sidebar_here() && !self.smart.dms
     }
 
-    /// The sidebar is the Inbox's (Pra você | DMs): in the Inbox, and in a DM or group once the Inbox is known.
+    /// The sidebar is the Inbox's (Pra você | DMs): in the Inbox, in a DM or group once the Inbox is known, and beside a
+    /// thread opened from Todas.
     pub(crate) fn smart_sidebar_here(&self) -> bool {
-        // also beside a thread opened from the list (`beside`)
         self.in_smart()
             || (self.smart.id.is_some() && self.room_id.as_deref().is_some_and(|id| self.is_conversation(id) || self.smart.beside.as_deref() == Some(id)) && !self.nav.home)
     }
 
     /// The sidebar's list part (web SmartSidebar): the chips Pra você | DMs (`smart_tabs`, a room sidebar's look, no
-    /// number) and +, then the list picked.
+    /// number), the + of a new DM on both tabs; then the list picked, sliding in from the side of the tab you went to.
     pub(crate) fn smart_nav(&mut self, ui: &mut egui::Ui, area: Rect, p: &Palette) {
         let head = Rect::from_min_max(area.min, pos2(area.right(), area.top() + 52.0));
-        let plus = Rect::from_center_size(pos2(area.right() - 20.0, head.center().y), Vec2::splat(24.0));
-        // 12 in from the sidebar's edge and 30 high, as a room's chips (main.rs `sidebar`)
-        let (tab, seg) = smart_tabs(ui, pos2(area.left() + 12.0, head.center().y - 15.0), 30.0, self.smart.dms, p);
-        self.hits.insert("smart_tabs".into(), seg);
-        if let Some(dms) = tab {
-            self.smart.dms = dms;
-        }
-        self.hits.insert("new_dm".into(), plus);
-        let pr = ui.interact(plus, egui::Id::new("smart_new_dm"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-        if pr.hovered() {
-            ui.painter().rect_filled(plus, 12.0, p.accent);
-        }
-        icons::paint(ui.painter(), plus, Icon::Plus, 16.0, p.foreground);
-        if crate::ds::tooltip::DsTooltip::ds_tooltip(pr, tr("Nova mensagem")).clicked() {
-            self.nav.dialog = Some(crate::panels::Dialog::NewDm { query: String::new(), to: None, text: String::new(), picked: Default::default() });
+        // + then 🔍, 30 pt as the chips, 12 in from the edge: search is always the bar's last button (decocms/chat#1402,
+        // #1414, #1429). Its scope: the open DM or group, else the Inbox (a thread the Inbox opened too).
+        let search_r = Rect::from_center_size(pos2(area.right() - 12.0 - 15.0, head.center().y), Vec2::splat(30.0));
+        let plus = search_r.translate(vec2(-32.0, 0.0));
+        let current = self.room_id.clone();
+        let convo = current.as_deref().is_some_and(|id| self.is_conversation(id));
+        let ptr = egui::CursorIcon::PointingHand;
+        if self.inbox_search {
+            self.sidebar_search_open(ui, area, head, p);
+        } else {
+            // 12 in from the sidebar's edge and 30 high, as a room's chips (main.rs `sidebar`)
+            let (tab, seg) = smart_tabs(ui, pos2(area.left() + 12.0, head.center().y - 15.0), 30.0, self.smart.dms, p);
+            self.hits.insert("smart_tabs".into(), seg);
+            if let Some(dms) = tab {
+                self.smart.dms = dms;
+                let now = ui.input(|i| i.time);
+                self.smart.switched = (!crate::ds::motion::reduce_motion()).then_some((now, self.smart.dms));
+            }
+            self.hits.insert("new_dm".into(), plus);
+            let pr = ui.interact(plus, egui::Id::new("smart_new_dm"), Sense::click()).on_hover_cursor(ptr);
+            self.hits.insert("smart_new_dm".into(), plus);
+            if pr.hovered() {
+                ui.painter().rect_filled(plus, radius::LG, p.sidebar_accent);
+            }
+            icons::paint(ui.painter(), Rect::from_center_size(plus.center(), Vec2::splat(16.0)), Icon::Plus, 16.0, p.foreground);
+            if crate::ds::tooltip::DsTooltip::ds_tooltip(pr, tr("Nova mensagem")).clicked() {
+                self.nav.dialog = Some(crate::panels::Dialog::NewDm { query: String::new(), to: None, text: String::new(), picked: Default::default() });
+            }
+            self.sidebar_search_button(ui, search_r, convo, p);
         }
         ui.painter().hline(area.x_range(), head.bottom() - 0.5, Stroke::new(1.0, p.border));
-        let list = Rect::from_min_max(pos2(area.left(), head.bottom() + 8.0), area.max);
-        if self.smart.dms {
-            let current = self.room_id.clone();
-            return self.dm_nav_in(ui, list, current.as_deref(), false, p);
+        // "chat", the Inbox, pinned on top of both tabs (inbox_chat.rs, web ChatPinned)
+        let top = head.bottom() + 8.0;
+        let pinned = self.chat_pinned(ui, Rect::from_min_max(pos2(area.left(), top), area.max), p);
+        let list = Rect::from_min_max(pos2(area.left(), top + pinned), area.max);
+        let mut list = self.welcome_dm_row(ui, list, p); // your DM with @chat, under the pinned Inbox (welcome.rs)
+        // the tab switch: 0.75rem from the tab's side to its place in 200 ms, ease-out, fading in (web #12852)
+        let mut lui = ui.new_child(egui::UiBuilder::new().id_salt("smart_list").max_rect(list));
+        lui.set_clip_rect(list.intersect(ui.clip_rect()));
+        if let Some((at, right)) = self.smart.switched {
+            let t = (((ui.input(|i| i.time) - at) / 0.2) as f32).clamp(0.0, 1.0);
+            if t >= 1.0 {
+                self.smart.switched = None;
+            } else {
+                let e = 1.0 - (1.0 - t).powi(3);
+                list = list.translate(vec2(if right { 12.0 } else { -12.0 } * (1.0 - e), 0.0));
+                lui.multiply_opacity(e);
+                ui.ctx().request_repaint();
+            }
         }
-        self.conversas_list(ui, list, p);
+        // searching the Inbox: its results in place of the list (web InboxList `searching`)
+        if self.inbox_search
+            && let Some(inbox) = self.inbox_search_room()
+        {
+            return self.inbox_search_results(&mut lui, list, &inbox, p);
+        }
+        if self.smart.dms {
+            return self.dm_nav_in(&mut lui, list, current.as_deref(), false, p);
+        }
+        self.conversas_list(&mut lui, list, p);
+    }
+
+
+    /// The sidebar bar's 🔍 (last button), with its scope's tooltip; a click or "/" opens the field over the bar.
+    pub(crate) fn sidebar_search_button(&mut self, ui: &mut egui::Ui, search_r: Rect, convo: bool, p: &Palette) {
+        let ptr = egui::CursorIcon::PointingHand;
+        let tip = if convo { tr("Buscar na conversa (/)") } else { tr("Buscar no Inbox (/)") };
+        let sr = ui.interact(search_r, egui::Id::new("smart_search_btn"), Sense::click()).on_hover_cursor(ptr);
+        if sr.hovered() {
+            ui.painter().rect_filled(search_r, radius::LG, p.sidebar_accent);
+        }
+        icons::paint(ui.painter(), Rect::from_center_size(search_r.center(), Vec2::splat(16.0)), Icon::Search, 16.0, if sr.hovered() { p.foreground } else { p.muted_fg });
+        self.hits.insert("smart_search".into(), search_r);
+        // "/" opens it too, as a room's (not while typing somewhere or under a dialog)
+        let slash = !self.keys_elsewhere(ui.ctx()) && ui.input_mut(|i| {
+            let at = i.events.iter().position(|e| matches!(e, egui::Event::Text(t) if t == "/"));
+            at.map(|n| i.events.remove(n)).is_some()
+        });
+        if crate::ds::tooltip::DsTooltip::ds_tooltip(sr, tip).clicked() || slash {
+            self.inbox_search = true;
+            ui.memory_mut(|m| m.request_focus(egui::Id::from("search")));
+        }
+    }
+
+    /// The open field over the sidebar's bar (`head`): its words search the open DM or group in the Search pane beside
+    /// the chat, as a room's (convo_search.rs); anywhere else (the Inbox, a thread it opened) they search the Inbox
+    /// room, with the results in the sidebar (`inbox_search_results`, web #1429). Closing it gives the column back.
+    pub(crate) fn sidebar_search_open(&mut self, ui: &mut egui::Ui, area: Rect, head: Rect, p: &Palette) {
+        let field = Rect::from_min_max(pos2(area.left() + 12.0, head.center().y - 18.0), pos2(area.right() - 12.0, head.center().y + 18.0));
+        self.inbox_search = self.sidebar_search_field(ui, field, p);
+        let inbox = self.inbox_search_room();
+        let pane = inbox.is_none();
+        let room = inbox.or_else(|| self.room_id.clone()).unwrap_or_default();
+        let f = self.csearch.of(&room);
+        let next = if self.inbox_search { crate::convo_search::Filter { text: self.inbox_query.clone(), person: f.person.clone() } } else { Default::default() };
+        if next != f && !room.is_empty() {
+            self.convo_search_set_in(&room, next, pane);
+        }
+        self.convo_search_frame(ui.ctx());
+    }
+
+    /// The room the sidebar's 🔍 searches when it is the Inbox's (web AppShell `smartSearchRoom`): the Inbox room,
+    /// even beside a thread of another room it opened; None in a DM or group (that conversation is searched).
+    pub(crate) fn inbox_search_room(&self) -> Option<String> {
+        let convo = self.room_id.as_deref().is_some_and(|id| self.is_conversation(id));
+        if convo { None } else { self.smart.id.clone().or_else(|| self.room_id.clone().filter(|id| is_id(id))) }
+    }
+
+    /// You sent in (room, thread) (web composer/drafts.ts `onsent` → home/personal.ts `sent`): its Pra você row goes
+    /// to the top at once, over the server's order for SENT_SECS.
+    pub(crate) fn sent_to(&mut self, room: &str, thread: &str) {
+        let threads = self.inbox.data.as_ref().and_then(|d| d.for_you.as_deref()).unwrap_or(&[]);
+        let dms = inbox_dms(&self.dms, self.own_dm_ref.as_ref(), &self.me);
+        let rows = threads.iter().map(|t| Conv::Thread(t).at()).chain(crate::groups::conversations(&dms, &self.groups).into_iter().map(|c| Conv::Convo(c).at()));
+        let at = sent_at(crate::live_ui::now_ms(), rows, self.smart.sent.values().map(|s| s.0));
+        // the thread's row, and its room's for the DM lists (web intents.ts `activity`: the room's `updated_at` too)
+        self.smart.sent.insert(format!("{room}/{thread}"), (at, std::time::Instant::now()));
+        self.smart.sent.insert(format!("dm:{room}"), (at, std::time::Instant::now()));
+    }
+
+    /// Your sends of the last SENT_SECS by row key, as `sent_at` made them (older ones dropped).
+    pub(crate) fn sent_now(&mut self) -> HashMap<String, i64> {
+        self.smart.sent.retain(|_, (_, made)| made.elapsed().as_secs() < SENT_SECS);
+        self.smart.sent.iter().map(|(k, (at, _))| (k.clone(), *at)).collect()
     }
 
     fn conversas_list(&mut self, ui: &mut egui::Ui, list: Rect, p: &Palette) {
         let mut lui = ui.new_child(egui::UiBuilder::new().id_salt("smart_conversas").max_rect(list));
-        lui.set_clip_rect(list);
+        lui.set_clip_rect(list.intersect(ui.clip_rect()));
         let threads: Vec<InboxThread> = self.inbox.data.as_ref().and_then(|d| d.for_you.clone()).unwrap_or_default();
         let rooms = self.rooms.clone();
-        let waits = self.waits.clone();
         let now = crate::live_ui::now_ms();
         let me = self.me.clone();
         let current = (self.room_id.clone(), self.view.clone());
-        let mut open: Option<(String, String)> = None;
-        let rows = conversas(&threads, &rooms);
+        let mut open: Option<(String, String, String, usize)> = None;
+        let mut menu_pick: Option<(MenuPick, String, String, i64)> = None;
+        let en = crate::i18n::english();
+        let (dms, groups) = (inbox_dms(&self.dms, self.own_dm_ref.as_ref(), &me), self.groups.clone());
+        let sent = self.sent_now();
+        let mut rows = todas(&threads, &self.waits, crate::groups::conversations(&dms, &groups), &sent);
+        rows.retain(|c| !self.smart.gone.contains(&c.key()) && !self.smart.dismissals.hides(&c.key()));
+        // no row before the Inbox's first page (web ThreadInbox `loading`, decocms/chat#1516): the DMs alone would draw
+        // rows that the page then moves; while a page is on its way, the order drawn last stays (`hold_order`)
+        let loading = self.inbox.data.is_none() && self.inbox.error.is_none();
+        if loading {
+            rows.clear();
+        }
+        if self.smart.holding {
+            hold_order(&mut rows, Conv::key, &self.smart.drawn);
+        }
+        // the row open beside the list keeps the place it was drawn at when it opened, however it opened, until
+        // another opens (web threadInbox.ts openPlace / keepOpen): a new message in it would move it while you read it
+        let open_key = match (&current.0, &current.1) {
+            (Some(r), View::Epic(t)) => Some(format!("{r}/{t}")),
+            (Some(r), _) => Some(format!("dm:{r}")),
+            _ => None,
+        };
+        self.smart.hold = open_place(self.smart.hold.take(), open_key.as_deref(), &self.smart.drawn);
+        hold_open(&mut rows, Conv::key, self.smart.hold.as_ref());
+        self.smart.drawn = rows.iter().enumerate().map(|(i, c)| (c.key(), i)).collect();
+        let drafts: Vec<Option<String>> = rows
+            .iter()
+            .map(|c| match c {
+                Conv::Thread(t) => self.comp.unsent(&t.book_id, &t.thread).map(str::to_string),
+                Conv::Convo(_) => None,
+            })
+            .collect();
+        let online = self.online_now();
+        let draft_who = LastWho::Draft;
         egui::ScrollArea::vertical().id_salt("smart_conversas_scroll").auto_shrink(false).show(&mut lui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            if rows.is_empty() {
+            if loading {
+                crate::panels::loading_rows(ui, list.width(), p);
+            } else if rows.is_empty() {
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
                     ui.add_space(16.0);
                     ui.label(egui::RichText::new(tr("Nada por aqui ainda.")).color(p.muted_fg));
                 });
             }
+            // a row whose place changed slides there (web InboxList's flipList, as the room's list: flip.rs)
+            let (flip, origin, layer) = (egui::Id::new("smart_conversas_flip"), ui.min_rect().top(), ui.layer_id());
+            crate::flip::Flip::begin(ui.ctx(), flip, "todas");
             for (i, c) in rows.iter().enumerate() {
+                let dy = crate::flip::Flip::row(ui.ctx(), flip, &c.key(), ui.cursor().top() - origin);
+                let mark = crate::flip::Flip::mark(ui.ctx(), layer);
                 match c {
                     Conv::Thread(t) => {
-                        let n = waits.iter().filter(|w| w.book_id == t.book_id && w.thread == t.thread).count() as u64;
+                        let n = thread_unread(&self.thread_counts, t);
+                        // web badge.ts stateBadge (decocms/chat#1545): an unread m<message> wait is the red @, in place
+                        // of the number; else the number, at every level; at Nada nothing (mute.rs)
+                        let level = self.notify.level(&t.book_id);
+                        let mention = self.waits.iter().any(|w| w.book_id == t.book_id && w.thread == t.thread && w.r#ref.starts_with('m'));
+                        let signal = crate::state_badge(mention, n, level);
                         let last = t.last.as_ref();
-                        let who_name = last.map(|l| {
-                            if l.author == me {
-                                tr("Você").to_string()
-                            } else if l.kind.as_deref() == Some("agent") {
-                                l.name.clone().unwrap_or_else(|| "agent".into())
-                            } else {
-                                l.author_name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| l.author.split('@').next().unwrap_or("").to_string())
-                            }
-                        });
-                        let who = LastWho::Name(match &who_name {
-                            Some(n) => format!("{} · {n}", t.room),
-                            None => t.room.clone(),
-                        });
+                        let (face, who) = thread_speaker(t, &me);
                         let text = last.map(|l| l.text.as_str()).unwrap_or("");
                         let title = if t.title.is_empty() { tr("Thread sem título") } else { t.title.as_str() };
-                        // an unsent draft takes the last line (web InboxRow `draft`, Gimenes #12809)
-                        let draft = self.comp.unsent(&t.book_id, &t.thread).map(|d| (LastWho::Draft, d.to_string()));
+                        // web ThreadInbox: a row that waits on you says why in the preview's place (the draft and the
+                        // last message after it), its request and next action in the tooltip; no priority pill
+                        let ask = crate::inbox_ask::inbox_ask(self.waits.iter().filter(|w| w.book_id == t.book_id && w.thread == t.thread));
+                        let reason = ask.as_ref().map(|a| LastWho::Reason(crate::inbox_ask::view(a, en).0));
                         let it = Item {
                             title,
-                            time: Some(crate::short_ago(c.at(), now)),
-                            strong: n > 0,
+                            time: Some(crate::inbox::since(c.at_sent(&sent) as f64, now as f64)),
+                            strong: self.thread_bold(t),
                             muted: false,
                             done: false,
-                            preview: Some(match &draft {
-                                Some((d, line)) => (Some(d), line.as_str()),
-                                None => (Some(&who), text),
+                            preview: Some(match (&reason, &drafts[i]) {
+                                (Some(r), _) => (Some(r), ""),
+                                (None, Some(d)) => (Some(&draft_who), d.as_str()),
+                                (None, None) => (who.as_ref(), text),
                             }),
-                            signal: if n > 0 { Signal::Unread(n) } else { Signal::None },
+                            signal,
                             count: crate::Count::None,
                             selected: current.0.as_deref() == Some(t.book_id.as_str()) && current.1 == View::Epic(t.thread.clone()),
                             action: false,
                             quiet: false,
                         };
-                        let face = t.creator.clone().filter(|c| !c.is_empty()).or_else(|| last.map(|l| l.author.clone())).unwrap_or_default();
                         let icon = rooms.iter().find(|r| r.room_id == t.book_id).and_then(|r| r.icon);
                         let (book, room_title) = (t.book_id.clone(), t.room.clone());
-                        let resp = crate::inbox_item(
+                        let resp = crate::inbox_item_at(
                             ui,
                             &it,
+                            &room_title,
                             |painter, rect| {
-                                crate::avatar::paint(painter.ctx(), painter, rect, &face);
+                                match face {
+                                    Speaker::Agent(via) => crate::agents::logo(painter, rect, via, false, p),
+                                    Speaker::Person(email) => { crate::avatar::paint(painter.ctx(), painter, rect, email); }
+                                }
                                 // the room's icon in the face's corner (the web's composite avatar)
                                 let small = Rect::from_center_size(rect.right_bottom() - vec2(3.0, 3.0), Vec2::splat(16.0));
-                                painter.rect_filled(small.expand(2.0), 6.0, p.sidebar);
+                                painter.rect_filled(small.expand(2.0), radius::SM, p.sidebar);
                                 crate::avatar::paint_room(painter.ctx(), painter, small, &room_title, 4.0, icon.map(|v| (book.as_str(), v)));
                             },
                             p,
                         );
+                        let resp = match &ask {
+                            Some(a) => resp.on_hover_text(crate::inbox_ask::tip(title, a, en)),
+                            None => resp,
+                        };
                         self.hits.insert(format!("smart_row_{i}"), resp.rect);
                         if resp.clicked() {
-                            open = Some((t.book_id.clone(), t.thread.clone()));
+                            // the one open rule (web #1502 inboxTarget, no `#m`): its read point under the unread
+                            // line, else the end, not the asking message
+                            open = Some((t.book_id.clone(), t.thread.clone(), c.key(), i));
                         }
-                    }
-                    Conv::Room(r) => {
-                        let who = (!r.last_text.is_empty()).then(|| {
-                            if r.last_agent {
-                                LastWho::Name(if r.last_agent_name.is_empty() { "agent".into() } else { r.last_agent_name.clone() })
-                            } else if r.last_by == me {
-                                LastWho::You
-                            } else {
-                                LastWho::Name(if r.last_by_name.is_empty() { r.last_by.split('@').next().unwrap_or("").to_string() } else { r.last_by_name.clone() })
+                        // a right click: the thread's menu (web ThreadInbox `openMenu` → ThreadMenu): Copiar link da
+                        // thread, Não tenho interesse, Marcar como feita
+                        let seen = crate::inbox_ask::dismiss_seen(ask.as_ref(), drafts[i].is_some(), last.map(|l| l.id));
+                        // Shift+F10 on the focused row, or on the open one (web roomMenuTrigger): the same menu, under it
+                        let selected = it.selected;
+                        crate::ds::menu::ContextMenu::new(&resp).kind(crate::ds::menu::Kind::Dropdown).width(crate::thread_menu::WIDTH).keys(selected).show(|m| {
+                            use crate::ds::menu::Item as MItem;
+                            let picks = [
+                                (MenuPick::Link, MItem::new(tr("Copiar link da thread")).icon(Icon::Link), "inbox_menu_link"),
+                                (MenuPick::Dismiss, MItem::new(tr("Não tenho interesse")).icon(Icon::BellOff), "inbox_menu_dismiss"),
+                                (MenuPick::Done, MItem::new(tr("Marcar como feita")).icon(Icon::CircleCheck), "inbox_menu_status"),
+                            ];
+                            for (pick, item, hit) in picks {
+                                let r = m.item(item);
+                                self.hits.insert(hit.into(), r.rect);
+                                if r.clicked() {
+                                    menu_pick = Some((pick, t.book_id.clone(), t.thread.clone(), seen));
+                                }
                             }
                         });
-                        let (signal, strong) = if r.waits > 0 { (Signal::Unread(r.waits as u64), true) } else { crate::news_signal(r) };
+                    }
+                    Conv::Convo(cv) => {
+                        // the DM list's row (DmNav): the face with its presence dot, or a group's two faces
+                        let r = cv.room();
+                        let here = current.0.as_deref() == Some(r.room_id.as_str());
+                        // no dot without a number (#243): unread with no count is only bold
+                        let (signal, strong) = if here { (Signal::None, false) } else { crate::news_signal(r) };
+                        // bold is the row's unread, as the DM list's (crate::live::row_unread, decocms/chat#1517)
+                        let strong = strong || crate::live::row_unread(r, here);
+                        let group = matches!(cv, crate::groups::Convo::Group(_));
+                        let who = (!r.last_text.is_empty())
+                            .then(|| {
+                                if r.last_agent {
+                                    Some(LastWho::Name(if r.last_agent_name.is_empty() { "agent".into() } else { r.last_agent_name.clone() }))
+                                } else if r.last_by == me {
+                                    Some(LastWho::You)
+                                } else if group {
+                                    Some(LastWho::Name(if r.last_by_name.is_empty() { r.last_by.split('@').next().unwrap_or("").to_string() } else { r.last_by_name.clone() }))
+                                } else {
+                                    None
+                                }
+                            })
+                            .flatten();
+                        let title = match cv {
+                            crate::groups::Convo::Group(g) => g.title(),
+                            crate::groups::Convo::Dm(r, _) => r.title.clone(),
+                        };
                         let at = c.at();
                         let it = Item {
-                            title: &r.title,
+                            title: &title,
                             time: (at > 0).then(|| crate::short_ago(at, now)),
                             strong,
                             muted: false,
                             done: false,
-                            preview: who.as_ref().map(|w| (Some(w), r.last_text.as_str())),
+                            preview: (!r.last_text.is_empty()).then(|| (who.as_ref(), r.last_text.as_str())),
                             signal,
                             count: crate::Count::None,
-                            selected: current.0.as_deref() == Some(r.room_id.as_str()) && current.1 == View::Main,
+                            selected: here,
                             action: false,
                             quiet: false,
                         };
-                        let resp = crate::inbox_item(ui, &it, |painter, rect| {
-                            crate::avatar::paint_room(painter.ctx(), painter, rect, &r.title, radius::LG, r.icon.map(|v| (r.room_id.as_str(), v)));
-                        }, p);
+                        let resp = match cv {
+                            crate::groups::Convo::Group(g) => crate::inbox_item(ui, &it, |painter, rect| crate::avatar::paint_group(painter.ctx(), painter, rect, &g.faces(), p.sidebar), p),
+                            crate::groups::Convo::Dm(_, email) => {
+                                let on = online.contains(&email.to_lowercase());
+                                crate::inbox_item(
+                                    ui,
+                                    &it,
+                                    |painter, rect| {
+                                        crate::avatar::paint(painter.ctx(), painter, rect, email);
+                                        let dot = rect.right_bottom() - vec2(2.0, 2.0);
+                                        painter.circle_filled(dot, 6.0, p.sidebar);
+                                        painter.circle_filled(dot, 4.0, if on { p.brand } else { p.subtle_fg });
+                                    },
+                                    p,
+                                )
+                            }
+                        };
                         self.hits.insert(format!("smart_row_{i}"), resp.rect);
                         if resp.clicked() {
-                            open = Some((r.room_id.clone(), "main".into()));
+                            open = Some((r.room_id.clone(), "main".into(), c.key(), i));
                         }
                     }
                 }
+                crate::flip::Flip::shift(ui.ctx(), layer, mark, dy);
             }
         });
-        if let Some((room, thread)) = open {
-            // a thread opens beside the list (web `?inbox=1`): the sidebar stays the Inbox's while that room is open
+        if let Some((room, thread, key, at)) = open {
+            // it opens beside the list (web `?inbox=1`): the sidebar stays the Inbox's while it is open
             self.smart.beside = (thread != "main").then(|| room.clone());
+            self.smart.hold = Some((key, at));
             self.open_room_at(&room, &thread);
+        }
+        if let Some((pick, room, thread, seen)) = menu_pick {
+            self.inbox_menu(pick, &room, &thread, seen);
         }
     }
 
-    /// The doc "Hoje"'s top (approved mock v5, item 5): the daily review's hint without an agent, "Uso da semana",
-    /// then "Precisa de você"; the doc your agent keeps follows.
+    /// An item of a Pra você row's menu (web ThreadInbox's ThreadMenu): the link on the clipboard; the thread's
+    /// notifications dismissed in its room (`epic.dismiss`, as the room's own menu) and the row out at once; or the
+    /// thread done (`POST /api/books/:id/threads/:epic/done`, web InboxNav `markDone`).
+    fn inbox_menu(&mut self, pick: MenuPick, room: &str, thread: &str, seen: i64) {
+        match pick {
+            MenuPick::Link => self.copy_thread_link(room, thread),
+            MenuPick::Dismiss => self.dismiss_thread(room, thread, seen),
+            MenuPick::Done => {
+                let path = format!("/api/books/{}/threads/{}/done", crate::person::url_encode(room), crate::person::url_encode(thread));
+                let back = json!({"room": room, "thread": thread});
+                self.person_write("inbox_thread_done", format!("{room} {thread}"), move |pe| {
+                    pe.api_post(&path, json!({}))?;
+                    Ok(back)
+                });
+            }
+        }
+    }
+
+    /// "Não tenho interesse" from any menu (Pra você's, the room's row, the open thread's title; web state/threads.ts
+    /// `dismissThread`, decocms/chat#1534): the thread leaves every list and number at once, pending until the room
+    /// answers (`inbox_dismiss_answered`); one at a time per thread, as the web's.
+    pub(crate) fn dismiss_thread(&mut self, room: &str, thread: &str, seen: i64) {
+        if self.smart.dismissals.start(&format!("{room}/{thread}")) {
+            self.thread_cmd(room, crate::thread_actions::dismiss(thread, seen));
+            self.recount();
+        }
+    }
+
+    /// `thread.dismiss` answered (web inbox.ts `dismiss`): done, the row's dismissal is confirmed at the server's
+    /// `dismiss_revision` and the rows read so far are checked against it (`confirmFollowing`); not done, the row comes
+    /// back at once. What the notice says is thread_actions.rs `answered`'s.
+    pub(crate) fn inbox_dismiss_answered(&mut self, room: &str, thread: &str, ok: Result<Option<i64>, ()>) {
+        let done = ok.is_ok();
+        self.smart.dismissals.answered(&format!("{room}/{thread}"), ok);
+        self.recount();
+        if done && let Some(rows) = self.inbox.data.as_ref().and_then(|d| d.for_you.as_ref()) {
+            self.smart.dismissals.following(rows);
+        }
+    }
+
+    /// "Marcar como feita" answered: done, the row leaves the list and the thread open beside it closes with it (the
+    /// Inbox again, web `navigate("/?inbox")`); else the web's words to try again.
+    pub(crate) fn inbox_done_answered(&mut self, r: Result<Value, String>) {
+        self.nav.busy = false;
+        match r {
+            Ok(v) => {
+                let (room, thread) = (v["room"].as_str().unwrap_or(""), v["thread"].as_str().unwrap_or(""));
+                self.smart.gone.insert(format!("{room}/{thread}"));
+                self.recount();
+                let open_here = self.room_id.as_deref() == Some(room) && self.view == View::Epic(thread.to_string());
+                if open_here && self.smart.beside.as_deref() == Some(room) {
+                    if let Some(id) = self.smart.id.clone() {
+                        self.open_smart(&id);
+                    }
+                }
+                self.say(tr("Thread marcada como feita"));
+            }
+            Err(e) => {
+                eprintln!("POST threads/done: {e}");
+                self.say(tr("Não deu pra marcar como feita. Tente de novo."));
+            }
+        }
+    }
+
+    /// The doc "Hoje"'s top (approved mock v5, item 5): "Uso da semana"; the doc your agent keeps follows. No "Precisa
+    /// de você" and no agent hint here (decocms/chat#1355, Pamela "Tira os repetidos"): chat's summary in the chat has
+    /// what needs you (brief.rs) and needs no agent; the "Seu agent" box at the sidebar's foot connects one.
     pub(crate) fn smart_today(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let w = ui.available_width();
         let data = self.room_id.as_ref().and_then(|r| self.nav.agents.as_ref().filter(|(x, _)| x == r)).map(|(_, v)| v.clone());
         let en = crate::i18n::english();
         let now = crate::live_ui::now_ms();
-        // no agent of yours on here: nothing wakes for the day's review (SmartReviewHint)
-        if let Some(v) = &data
-            && !crate::agents::yours(v).iter().any(|a| a["on"] == true)
-        {
-            card_frame(p).show(ui, |ui| {
-                ui.set_width(w - 26.0);
-                let text = egui::RichText::new(tr("Ligue um agent para receber a revisão do dia")).color(p.foreground);
-                let b = text_and_button(ui, text, crate::ds::button::Button::new(tr("Ligar agent")).size(crate::ds::button::Size::Sm));
-                self.hits.insert("smart_review_hint_button".into(), b.rect);
-                if b.clicked() {
-                    self.smart.modal = Some(Tab::Agents);
-                }
-            });
-            ui.add_space(12.0);
-        }
         // Uso da semana: one line per plan; a click opens "Seus agents" on Uso e ritmo
         let lines = data.as_ref().map(|v| usage_lines(v, now)).unwrap_or_default();
         let renews = lines.iter().find_map(|l| l.pace.as_ref().map(|p| p.resets_at).filter(|r| *r > 0));
@@ -773,51 +1192,6 @@ impl App {
             self.smart.modal = Some(Tab::Usage);
         }
         ui.add_space(16.0);
-        // Precisa de você (WaitsForYou): one line per item, the most urgent kind first
-        ui.label(egui::RichText::new(tr("Precisa de você")).font(crate::ds::body(crate::ds::weight::SEMIBOLD)).color(p.foreground));
-        ui.add_space(8.0);
-        let waits = self.waits.clone();
-        let items = waits_by_action(&waits);
-        if items.is_empty() {
-            ui.label(egui::RichText::new(tr("Nada espera você agora.")).color(p.muted_fg));
-        } else {
-            let row_h = 40.0;
-            let (list, _) = ui.allocate_exact_size(vec2(w, row_h * items.len() as f32), Sense::hover());
-            ui.painter().rect_filled(list, radius::SURFACE, p.card);
-            let mut open = None;
-            for (i, (a, wt)) in items.iter().enumerate() {
-                let r = Rect::from_min_size(pos2(list.left(), list.top() + i as f32 * row_h), vec2(w, row_h));
-                let resp = ui.interact(r, egui::Id::new(("smart_wait", &wt.book_id, &wt.r#ref)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-                if resp.hovered() {
-                    ui.painter().rect_filled(r.shrink(1.0), radius::SURFACE, theme::mix(p.card, p.accent, 0.4));
-                }
-                if i > 0 {
-                    ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, p.border));
-                }
-                let icon = self.rooms.iter().find(|x| x.room_id == wt.book_id).and_then(|x| x.icon);
-                let tile = Rect::from_center_size(pos2(r.left() + 22.0, r.center().y), Vec2::splat(20.0));
-                crate::avatar::paint_room(ui.ctx(), ui.painter(), tile, &wt.room, radius::SM, icon.map(|v| (wt.book_id.as_str(), v)));
-                let late = now - wt.ts > LATE_MS;
-                let word = a.label().to_lowercase();
-                let wg = ui.painter().layout_no_wrap(word, crate::ds::meta(), if late { p.destructive } else { p.muted_fg });
-                let wx = r.right() - 12.0 - wg.size().x;
-                ui.painter().galley(pos2(wx, r.center().y - wg.size().y / 2.0), wg, p.muted_fg);
-                let title = wt.topic.clone().filter(|t| !t.is_empty()).unwrap_or_else(|| wt.room.clone());
-                let mut job = egui::text::LayoutJob::simple_singleline(title, crate::ds::body(crate::ds::weight::REGULAR), p.foreground);
-                job.wrap = egui::text::TextWrapping::truncate_at_width(wx - 8.0 - (tile.right() + 10.0));
-                let g = ui.painter().layout_job(job);
-                ui.painter().galley(pos2(tile.right() + 10.0, r.center().y - g.size().y / 2.0), g, p.foreground);
-                self.hits.insert(format!("smart_wait_{i}"), r);
-                if resp.clicked() {
-                    open = Some((wt.book_id.clone(), if wt.thread.is_empty() { "main".to_string() } else { wt.thread.clone() }));
-                }
-            }
-            ui.painter().rect_stroke(list, radius::SURFACE, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
-            if let Some((room, thread)) = open {
-                self.open_room_at(&room, &thread);
-            }
-        }
-        ui.add_space(20.0);
     }
 
     /// "Seus agents" (web SmartAgents): Agents | Uso e ritmo. Drawn over the window while open (panels.rs overlays).
@@ -973,239 +1347,106 @@ impl App {
 }
 
 #[cfg(test)]
-mod tests {
+mod dismissal_tests {
     use super::*;
 
-    fn wait(book: &str, r: &str, thread: &str, ts: i64, text: &str, author: &str) -> Wait {
-        Wait { book_id: book.into(), r#ref: r.into(), thread: thread.into(), ts, text: text.into(), author: author.into(), room: "Sala".into(), ..Default::default() }
-    }
-
-    /// Cecilia (Dec 2026): in a narrow window "Ligar agent" was drawn over "Ligue um agent para receber a revisão do
-    /// dia". The button stays on the text's row only when both fit; else it goes under the text.
-    #[test]
-    fn a_card_button_goes_under_its_text_when_they_do_not_fit() {
-        // the hint card in her print: ~330 px of text, an Sm button of ~100 px, an inner width of ~370
-        assert_eq!(row_fit(370.0, 330.0, 100.0, 8.0), RowFit::Stacked);
-        assert_eq!(row_fit(900.0, 330.0, 100.0, 8.0), RowFit::Inline);
-        // exactly enough room is one row; a point less is not
-        assert_eq!(row_fit(438.0, 330.0, 100.0, 8.0), RowFit::Inline);
-        assert_eq!(row_fit(437.0, 330.0, 100.0, 8.0), RowFit::Stacked);
-        // the gap counts
-        assert_eq!(row_fit(430.0, 330.0, 100.0, 0.0), RowFit::Inline);
-        assert_eq!(row_fit(430.0, 330.0, 100.0, 8.0), RowFit::Stacked);
-    }
-
-    /// The helper lays it out that way: with a narrow card the button's left edge is the text's and it sits below it;
-    /// in a wide one it is on the same row, at the right edge.
-    #[test]
-    fn text_and_button_stacks_in_a_narrow_card_and_not_in_a_wide_one() {
-        let lay = |width: f32| {
-            let ctx = egui::Context::default();
-            crate::install_fonts(&ctx);
-            let mut out = (Rect::NOTHING, Rect::NOTHING);
-            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 600.0))), ..Default::default() };
-            let mut frame = ctx.run_ui(input, |ui| {
-                let (left, top) = (ui.cursor().left(), ui.cursor().top());
-                let b = text_and_button(ui, egui::RichText::new("Ligue um agent para receber a revisão do dia"), crate::ds::button::Button::new("Ligar agent").size(crate::ds::button::Size::Sm));
-                out = (Rect::from_min_max(pos2(left, top), pos2(width, b.rect.top())), b.rect.translate(vec2(-left, -top)));
-            });
-            frame.textures_delta.clear();
-            out
-        };
-        let (above, b) = lay(260.0);
-        assert!(b.left().abs() <= 0.5, "narrow: the button on the left, {b:?}");
-        assert!(above.height() > 30.0, "narrow: the button under the wrapped text, {above:?} {b:?}");
-        assert!(b.right() <= 260.0);
-        let (above, b) = lay(900.0);
-        assert!((b.right() - (900.0 - above.left())).abs() <= 0.5 + above.left(), "wide: the button at the right edge, {b:?}");
-        assert!(b.left() > 400.0, "wide: right of the text, {b:?}");
-        assert!(b.top() < 8.0, "wide: on the text's row, {b:?}");
+    fn row(follow: Option<i64>) -> InboxThread {
+        InboxThread { book_id: "r1".into(), thread: "e1".into(), follow_revision: follow, ..Default::default() }
     }
 
     #[test]
-    fn ids() {
-        assert!(is_id("si0123456789abcdef0123"));
-        assert!(!is_id("si0123456789abcdef012")); // short
-        assert!(!is_id("dm0123456789abcdef0123"));
-        assert!(!is_id("si0123456789ABCDEF0123"));
+    fn a_dismissal_is_the_webs() {
+        let mut d = Dismissals::default();
+        assert!(d.start("r1/e1") && d.hides("r1/e1"), "pending: out at once");
+        assert!(!d.start("r1/e1"), "one at a time");
+        d.following(&[row(Some(9))]);
+        assert!(d.hides("r1/e1"), "a pending one waits for its answer");
+        d.answered("r1/e1", Ok(Some(5)));
+        d.following(&[row(Some(5))]);
+        assert!(d.hides("r1/e1"), "not newer than the dismissal");
+        d.following(&[row(Some(6))]);
+        assert!(!d.hides("r1/e1"), "followed again after it: back");
+        // a failure lets the row back at once; a confirmed one ignores a late answer
+        assert!(d.start("r1/e1"));
+        d.answered("r1/e1", Err(()));
+        assert!(!d.hides("r1/e1"));
+        assert!(d.start("r1/e1"));
+        d.answered("r1/e1", Ok(None));
+        d.answered("r1/e1", Err(()));
+        d.following(&[row(Some(100))]);
+        assert!(d.hides("r1/e1"), "no revision from the server: hidden for the session, as the web's");
+    }
+}
+
+#[cfg(test)]
+mod hold_tests {
+    use super::*;
+
+    #[test]
+    fn a_page_on_its_way_keeps_the_order_drawn() {
+        // decocms/chat#1516: /api/me moved 5 up (unread now); its page is on its way, so 1..4 and 5 keep their places;
+        // a row that was not drawn (6) goes where it sorts
+        let drawn: HashMap<String, usize> = ["1", "2", "3", "4", "5"].iter().enumerate().map(|(i, k)| (k.to_string(), i)).collect();
+        let mut rows = vec!["5", "6", "1", "2", "3", "4"];
+        hold_order(&mut rows, |r| r.to_string(), &drawn);
+        assert_eq!(rows, ["1", "6", "2", "3", "4", "5"]);
+        // nothing drawn: the sorted order
+        let mut rows = vec!["5", "6"];
+        hold_order(&mut rows, |r| r.to_string(), &HashMap::new());
+        assert_eq!(rows, ["5", "6"]);
+    }
+}
+
+#[cfg(test)]
+mod sent_tests {
+    use super::*;
+
+    fn row(thread: &str, ts: f64) -> InboxThread {
+        InboxThread { book_id: "r1".into(), thread: thread.into(), ts, ..Default::default() }
     }
 
-    /// The DMs tab is Pra você's pattern (Pamela, Dec 2026): one list by time, "Você" among the others where its time
-    /// puts it (not pinned over a "Conversas" header), even before anything was written there (the tab is its shortcut).
     #[test]
-    fn the_dms_tab_is_one_list_by_time_with_you_in_it() {
-        let room = |id: &str, at: &str| RoomRef { room_id: id.into(), last_activity: at.into(), ..Default::default() };
-        let talked = vec![(room("new", "3000"), "bia@x".into()), (room("old", "1000"), "caio@x".into())];
-        let own = room("self", "2000");
-        let entries = dm_tab(&talked, "self", Some(&own), "me@x");
-        let rows = crate::groups::conversations(&entries, &[]);
-        assert_eq!(rows.iter().map(|c| c.room().room_id.as_str()).collect::<Vec<_>>(), ["new", "self", "old"]);
-        assert_eq!(rows[1].room().title, tr("Você"));
-        assert_eq!(dm_tab(&entries, "self", Some(&own), "me@x").len(), 3, "never twice");
-        assert_eq!(dm_tab(&talked, "", None, "me@x").len(), 2, "no own DM known: nothing to add");
+    fn the_tab_is_kept_as_the_webs() {
+        // web AppShell `smartPick`: "dms" is DMs, nothing or anything else Pra você
+        assert!(!kept_dms(None));
+        assert!(!kept_dms(Some("all")));
+        assert!(!kept_dms(Some("unread")));
+        assert!(kept_dms(Some("dms")));
+        for dms in [false, true] {
+            assert_eq!(kept_dms(Some(tab_value(dms))), dms);
+        }
+        assert_eq!(tab_value(true), "dms");
+        assert_eq!(tab_value(false), "all");
     }
 
-    /// Never written in "Você" (no room for it in /api/me yet, live.rs `dms` gives its id and no RoomRef): the DMs tab
-    /// is still the one flat list, and "Você" is in it, at the bottom (no time), as the web's DmNav `flat`.
     #[test]
-    fn the_dms_tab_has_you_at_the_bottom_before_you_ever_wrote_there() {
-        let room = |id: &str, at: &str| RoomRef { room_id: id.into(), last_activity: at.into(), ..Default::default() };
-        let talked = vec![(room("new", "3000"), "bia@x".into()), (room("old", "1000"), "caio@x".into())];
-        let group = crate::groups::Group { room: room("g1", "2000"), ..Default::default() };
-        let entries = dm_tab(&talked, "self", None, "me@x");
-        let groups = [group];
-        let rows = crate::groups::conversations(&entries, &groups);
-        assert_eq!(rows.iter().map(|c| c.room().room_id.as_str()).collect::<Vec<_>>(), ["new", "g1", "old", "self"]);
-        assert_eq!(rows[3].room().title, tr("Você"));
-        assert!(matches!(rows[3], crate::groups::Convo::Dm(_, "me@x")), "your own DM, with your email");
+    fn a_send_is_newer_than_every_row_and_send() {
+        // personal.ts bump: past the rows and the other sends even with this clock behind the server's
+        assert_eq!(sent_at(1_000, [5_000, 2_000], [7_000]), 7_001);
+        assert_eq!(sent_at(9_000, [5_000], []), 9_000);
     }
 
-    /// The Inbox's tabs are a room sidebar's chips (main.rs `filter_chip`): two pills apart, the chosen one inverted,
-    /// the other muted, the same shapes as a room's chip; only "Pra você" and "DMs" as text, no number.
     #[test]
-    fn the_inbox_tabs_are_the_rooms_chips_with_no_number() {
-        let ctx = egui::Context::default();
-        crate::install_fonts(&ctx);
-        let p = &theme::LIGHT;
-        let draw = |f: &dyn Fn(&mut egui::Ui)| {
-            let mut out = ctx.run_ui(Default::default(), |ui| f(ui));
-            out.textures_delta.clear();
-            let mut pills = vec![];
-            let mut texts = vec![];
-            for c in out.shapes {
-                match c.shape {
-                    egui::Shape::Rect(r) => pills.push((r.rect, r.fill, r.corner_radius)),
-                    egui::Shape::Text(t) => texts.push(t.galley.job.text.clone()),
-                    _ => {}
-                }
-            }
-            (pills, texts)
-        };
-        let (pills, texts) = draw(&|ui| {
-            smart_tabs(ui, pos2(12.0, 11.0), 30.0, false, p);
-        });
-        assert_eq!(texts, [tr("Pra você"), tr("DMs")], "no count beside the labels");
-        assert_eq!(pills.len(), 2);
-        assert_eq!((pills[0].1, pills[1].1), (p.foreground, p.muted), "the chosen one inverted, the other muted");
-        assert!(pills[1].0.left() > pills[0].0.right(), "two pills apart, not one track");
-        assert!(pills.iter().all(|(r, _, c)| r.height() == 30.0 && *c == egui::CornerRadius::same(15)), "round pills");
-        let (dms, _) = draw(&|ui| {
-            smart_tabs(ui, pos2(12.0, 11.0), 30.0, true, p);
-        });
-        assert_eq!((dms[0].1, dms[1].1), (p.muted, p.foreground));
-        // a room's chip with the same label and state draws the same pill
-        let (room, _) = draw(&|ui| {
-            crate::filter_chip(ui, pos2(12.0, 11.0), 30.0, tr("Pra você"), true, egui::Id::new("room_chip"), p);
-        });
-        assert_eq!(room[0], pills[0]);
+    fn a_send_puts_its_dm_on_top_of_the_dm_list() {
+        let dm = |id: &str, at: &str| RoomRef { room_id: id.into(), last_activity: at.into(), ..Default::default() };
+        let talked = vec![(dm("a", "300"), "a@x".to_string()), (dm("b", "200"), "b@x".to_string()), (dm("c", "100"), "c@x".to_string())];
+        let ids = |v: Vec<crate::groups::Convo>| v.iter().map(|c| c.room().room_id.clone()).collect::<Vec<_>>();
+        let none = HashMap::new();
+        assert_eq!(ids(by_sent(crate::groups::conversations(&talked, &[]), &none)), ["a", "b", "c"]);
+        let at = sent_at(0, crate::groups::conversations(&talked, &[]).into_iter().map(|c| Conv::Convo(c).at()), []);
+        let sent = HashMap::from([("dm:c".to_string(), at)]);
+        assert_eq!(ids(by_sent(crate::groups::conversations(&talked, &[]), &sent)), ["c", "a", "b"]);
     }
 
-    /// groups.ts: by kind in the mock's order, newest first; the Inbox's own waits out; a thread wait only when it is
-    /// for you now; an unread conversation that already has a wait listed once.
     #[test]
-    fn waits_grouped_by_action() {
-        let w = vec![
-            wait("r1", "u1", "e1", 10, "", "bia"),
-            wait("r1", "m5", "e1", 20, "", "bia"),
-            wait("r2", "a7", "main", 30, "", "me"),
-            wait("r2", "t3", "e2", 40, "", "me"),
-            wait("r3", "ee4", "e4", 50, "review|3/3", ""),
-            wait("r3", "ee5", "e5", 60, "doing|1/3", ""),
-            wait("r3", "ee6", "e6", 70, "todo|0/1", "ai"),
-            wait("r4", "u9", "e9", 80, "", "bia"),
-            wait("r4", "m6", "e8", 15, "", "bia"),
-            wait("si0123456789abcdef0123", "m1", "main", 90, "", "bia"),
-        ];
-        let got: Vec<(Action, &str)> = waits_by_action(&w).into_iter().map(|(a, w)| (a, w.r#ref.as_str())).collect();
-        assert_eq!(
-            got,
-            vec![
-                (Action::Reply, "u9"),
-                (Action::Reply, "m5"),
-                (Action::Reply, "m6"),
-                (Action::Approve, "a7"),
-                (Action::Review, "t3"),
-                (Action::Decide, "ee6"),
-                (Action::Decide, "ee4"),
-            ]
-        );
-    }
-
-    /// usagePace.ts: the week, the pace's mark, what is left, when it runs out; nothing past the reset or too early.
-    #[test]
-    fn pace_of_a_week() {
-        let now = 1_000_000_000_000i64;
-        let day = 86_400_000i64;
-        // 4 of 7 days passed, 41% used: 72% projected, 28 left
-        let u = json!({"seven_day": {"pct": 41, "resets_at": (now + 3 * day) / 1000}, "five_hour": {"pct": 20, "resets_at": (now + 3_600_000) / 1000}, "at": 1});
-        let p = usage_pace(&u, now).unwrap();
-        assert_eq!((p.week, p.expected, p.left, p.out_at), (41.0, Some(57.0), Some(28.0), None));
-        assert_eq!(p.five, Some((20.0, now + 3_600_000)));
-        assert_eq!(tone(Some(&p)), Tone::Ok);
-        assert_eq!(pace_text(Some(&p), false, false), "no ritmo, sobra 28%");
-        assert_eq!(pace_text(Some(&p), true, true), "at this pace, 28% left");
-        // 62% in 4 days: it runs out before the reset (in red, the day named)
-        let u = json!({"seven_day": {"pct": 62, "resets_at": (now + 3 * day) / 1000}, "at": 1});
-        let p = usage_pace(&u, now).unwrap();
-        assert_eq!(p.left, Some(0.0));
-        let out = p.out_at.unwrap();
-        assert!(out > now && out < now + 3 * day);
-        assert_eq!(tone(Some(&p)), Tone::Tight);
-        assert_eq!(pace_text(Some(&p), true, false), format!("no ritmo atual, acaba {}", weekday(out, false)));
-        // the week reset already: no reading; the first hour: too early to say
-        assert_eq!(usage_pace(&json!({"seven_day": {"pct": 5, "resets_at": (now - day) / 1000}}), now), None);
-        let early = usage_pace(&json!({"seven_day": {"pct": 1, "resets_at": (now + 7 * day - 3_600_000) / 1000}}), now).unwrap();
-        assert_eq!((early.left, tone(Some(&early))), (None, Tone::None));
-        assert_eq!(pace_text(Some(&early), false, false), "cedo pra saber o ritmo");
-        assert_eq!(pace_text(None, false, false), "sem dado");
-        assert_eq!(usage_pace(&json!({}), now), None);
-    }
-
-    /// usage.ts: one line per computer and client; the agents read's `mine`.
-    #[test]
-    fn usage_lines_one_per_plan() {
-        let v = json!({"mine": [
-            {"name": "claude", "kind": "claude", "machine": "m1", "usage": {"seven_day": {"pct": 10, "resets_at": 0}}},
-            {"name": "claude-2", "kind": "claude", "machine": "m1"},
-            {"name": "codex", "kind": "codex", "machine": "m1"},
-        ]});
-        let l = usage_lines(&v, 0);
-        assert_eq!(l.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["claude", "codex"]);
-        assert_eq!(l[0].pace.as_ref().map(|p| p.week), Some(10.0));
-        assert_eq!(l[1].pace, None);
-    }
-
-    /// agents.ts ligarOptions: each agent installed on an open computer that has no agent of its kind here, with the
-    /// next free name; offline computers and agents already here are not offered.
-    #[test]
-    fn ligar_offers_the_never_connected() {
-        let v = json!({
-            "mine": [{"id": "a1", "name": "claude", "kind": "claude", "machine": "m1"}],
-            "machines": [
-                {"id": "m1", "name": "MacBook", "online": true, "kinds": {"claude": "2.1", "codex": "0.5"}},
-                {"id": "m2", "name": "Mac mini", "online": true, "kinds": {"claude": "2.1"}},
-                {"id": "m3", "name": "Velho", "online": false, "kinds": {"claude": "2.1"}},
-                {"id": "s1", "name": "sandbox", "kind": "sandbox", "online": true},
-            ]
-        });
-        let got: Vec<(String, &str, String)> = ligar(&v).into_iter().map(|o| (o.machine, o.kind, o.name)).collect();
-        assert_eq!(got, vec![("m1".into(), "codex", "codex".into()), ("m2".into(), "claude", "claude-2".into())]);
-    }
-
-    /// Conversas: threads (the Inbox's too) and rooms in one list, newest first; done threads, DMs and groups out.
-    #[test]
-    fn conversas_newest_first() {
-        let t = |book: &str, thread: &str, ts: f64, done: bool| InboxThread { book_id: book.into(), thread: thread.into(), ts, done, status: if done { "done".into() } else { "doing".into() }, ..Default::default() };
-        let threads = vec![t("r1", "e1", 3_000_000_000_000.0, false), t("r1", "e2", 5_000_000_000_000.0, true), t("si0123456789abcdef0123", "e3", 9_000_000_000_000.0, false)];
-        let room = |id: &str, at: &str, group: bool| RoomRef { room_id: id.into(), title: id.into(), last_activity: at.into(), group, ..Default::default() };
-        let rooms = vec![room("r1", "4000000000000", false), room("r2", "1000000000", false), room("g1", "8000000000000", true), room("dm000000000000000000b1", "9500000000000", false)];
-        let got: Vec<String> = conversas(&threads, &rooms)
-            .iter()
-            .map(|c| match c {
-                Conv::Thread(t) => format!("{}/{}", t.book_id, t.thread),
-                Conv::Room(r) => r.room_id.clone(),
-            })
-            .collect();
-        assert_eq!(got, ["si0123456789abcdef0123/e3", "r1", "r1/e1", "r2"]);
+    fn todas_draws_the_send_over_the_servers_time() {
+        let threads = [row("a", 3_000.0), row("b", 2_000.0), row("c", 1_000.0)];
+        let keys = |sent: &HashMap<String, i64>| todas(&threads, &[], vec![], sent).iter().map(Conv::key).collect::<Vec<_>>();
+        assert_eq!(keys(&HashMap::new()), ["r1/a", "r1/b", "r1/c"]);
+        let sent = HashMap::from([("r1/c".to_string(), sent_at(0, threads.iter().map(|t| Conv::Thread(t).at()), []))]);
+        assert_eq!(keys(&sent), ["r1/c", "r1/a", "r1/b"]);
+        // max only: a read with a newer time keeps it
+        let late = HashMap::from([("r1/a".to_string(), 1)]);
+        assert_eq!(keys(&late), ["r1/a", "r1/b", "r1/c"]);
     }
 }

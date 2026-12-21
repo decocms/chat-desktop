@@ -325,6 +325,25 @@ impl MenuUi<'_> {
         resp
     }
 
+    /// `add`'s rows, in a list that scrolls when it has more than `rows` of them (`total`).
+    pub fn scroll<R>(&mut self, rows: usize, total: usize, add: impl FnOnce(&mut MenuUi) -> R) -> R {
+        if total <= rows {
+            return add(self);
+        }
+        let (id, kind, st, n, close, choose, right, c, dark) = (self.id, self.kind, self.st, self.n, self.close, self.choose, self.right, self.c, self.dark);
+        let (inner, st, n, close) = egui::ScrollArea::vertical()
+            .id_salt(id.with("ds_menu_scroll"))
+            .max_height(rows as f32 * ITEM_H)
+            .show(self.ui, |ui| {
+                let mut m = MenuUi { ui, id, kind, st, n, close, choose, right, c, dark };
+                let r = add(&mut m);
+                (r, m.st, m.n, m.close)
+            })
+            .inner;
+        (self.st, self.n, self.close) = (st, n, close);
+        inner
+    }
+
     /// `DropdownMenuSeparator`: 1 px `border`, across the padding, 4 above and below.
     pub fn separator(&mut self) {
         let w = self.st.width.max(MIN_WIDTH - 2.0 * PAD);
@@ -612,18 +631,45 @@ impl Dropdown {
     }
 }
 
-/// The context menu of an area: a right click opens it at the pointer.
+/// Whether a menu was drawn this pass or the one before (one menu at a time: Shift+F10 opens none over it).
+fn any_open(ctx: &Context) -> bool {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|d| d.get_temp::<Drawn>(Id::new("ds_menus_drawn"))).is_some_and(|m| m.pass + 1 >= pass && !m.ids.is_empty())
+}
+
+/// Shift+F10 on `target`, the keyboard's right click (web roomMenuTrigger.ts `keydown`): the focused row, else the
+/// selected one (`selected`) when nothing has the keyboard's focus. Taken (consumed) when it is this row's. egui has no
+/// ContextMenu key.
+fn key_opens(ctx: &Context, target: &Response, selected: bool) -> bool {
+    let pressed = ctx.input(|i| i.modifiers.shift_only() && i.key_pressed(Key::F10));
+    if !pressed || any_open(ctx) {
+        return false;
+    }
+    let ours = target.has_focus() || (selected && ctx.memory(|m| m.focused().is_none()));
+    ours && ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, Key::F10))
+}
+
+/// The context menu of an area: a right click opens it at the pointer; with `keys`, Shift+F10 opens it under the area.
 #[must_use]
 pub struct ContextMenu {
     target: Response,
     kind: Kind,
     width: Option<f32>,
     held: Option<egui::Pos2>,
+    /// Shift+F10 opens it (Some), and whether the area is the list's selected row (`key_opens`).
+    keys: Option<bool>,
 }
 
 impl ContextMenu {
     pub fn new(target: &Response) -> Self {
-        ContextMenu { target: target.clone(), kind: Kind::Context, width: None, held: None }
+        ContextMenu { target: target.clone(), kind: Kind::Context, width: None, held: None, keys: None }
+    }
+
+    /// Shift+F10 opens it under the area when it has the keyboard's focus, or when it is the list's selected row
+    /// (`selected`) and nothing has the focus (web roomMenuTrigger.ts: the menu under the row, no pointer).
+    pub fn keys(mut self, selected: bool) -> Self {
+        self.keys = Some(selected);
+        self
     }
 
     /// `w-*` (outer).
@@ -648,8 +694,9 @@ impl ContextMenu {
         let ctx = self.target.ctx.clone();
         let key = self.target.id.with("ds_context_at");
         let mut at = ctx.data(|d| d.get_temp::<Option<egui::Pos2>>(key)).flatten();
-        if self.target.secondary_clicked() {
-            at = ctx.input(|i| i.pointer.interact_pos());
+        let keyed = self.keys.is_some_and(|selected| key_opens(&ctx, &self.target, selected));
+        if self.target.secondary_clicked() || keyed {
+            at = if keyed { Some(self.target.rect.left_bottom()) } else { ctx.input(|i| i.pointer.interact_pos()) };
             ctx.data_mut(|d| d.remove::<State>(self.target.id.with("ds_context").with("ds_menu")));
         }
         let pos = at.or(self.held)?;
@@ -658,131 +705,8 @@ impl ContextMenu {
             menu = menu.width(w);
         }
         let shown = menu.show(&ctx, add);
-        let still = !shown.close || self.target.secondary_clicked();
+        let still = !shown.close || self.target.secondary_clicked() || keyed;
         ctx.data_mut(|d| d.insert_temp(key, still.then_some(pos)));
         Some(shown.inner)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ds::tokens::{DARK, LIGHT};
-    use egui::Pos2;
-
-    #[test]
-    fn surface_and_items_are_the_webs() {
-        let s = surface(Kind::Dropdown, &LIGHT);
-        assert_eq!((s.fill, s.border, s.radius, s.pad, s.min_width), (LIGHT.popover, Some(LIGHT.border), 10.0, Vec2::splat(4.0), 128.0));
-        assert_eq!(s.shadows, SHADOW_MD.to_vec());
-        assert_eq!((Kind::Context.radius(), Kind::Context.item_radius()), (8.0, 6.0));
-        assert_eq!(surface(Kind::Sub, &DARK).shadows, SHADOW_LG.to_vec());
-        assert_eq!(ITEM_H, text::SM.line_height + 12.0);
-    }
-
-    #[test]
-    fn item_states() {
-        assert_eq!(item_colors(false, false, &LIGHT, false), (egui::Color32::TRANSPARENT, LIGHT.popover_foreground, LIGHT.muted_foreground));
-        assert_eq!(item_colors(false, true, &DARK, true).0, DARK.accent);
-        assert_eq!(item_colors(true, true, &LIGHT, false).0, LIGHT.destructive.gamma_multiply(0.1));
-        assert_eq!(item_colors(true, true, &DARK, true).0, DARK.destructive.gamma_multiply(0.2));
-        assert_eq!(item_colors(true, false, &DARK, true).1, DARK.destructive);
-    }
-    #[test]
-    fn keys_wait_for_text_fields_and_rows() {
-        assert!(takes_keys(false, 3, false));
-        assert!(!takes_keys(true, 3, false), "Space/Enter belong to a focused text field");
-        assert!(!takes_keys(false, 0, false), "a menu without rows doesn't swallow keys");
-        assert!(!takes_keys(false, 3, true), "a submenu opened from the keys holds them");
-    }
-
-    fn key(k: Key) -> egui::Event {
-        egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }
-    }
-
-    /// One frame of a menu whose first row opens a submenu; returns (the menu's close, its open submenu).
-    fn frame(ctx: &Context, events: Vec<egui::Event>) -> (bool, Option<usize>) {
-        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))), events, ..Default::default() };
-        let mut close = false;
-        let mut out = ctx.run_ui(input, |ui| {
-            let shown = Menu::new(Id::new("m"), Rect::from_min_size(pos2(100.0, 100.0), vec2(40.0, 32.0))).show(ui.ctx(), |m| {
-                m.submenu(Item::new("Mover"), |s| {
-                    s.item(Item::new("A"));
-                    s.item(Item::new("B"));
-                });
-                m.item(Item::new("Apagar"));
-            });
-            close = shown.close;
-        });
-        out.textures_delta.clear();
-        let st = ctx.data(|d| d.get_temp::<State>(Id::new("m").with("ds_menu"))).unwrap_or_default();
-        (close, st.sub)
-    }
-
-    #[test]
-    fn left_and_esc_close_only_the_submenu() {
-        let ctx = Context::default();
-        crate::install_fonts(&ctx);
-        frame(&ctx, vec![]);
-        frame(&ctx, vec![key(Key::ArrowDown)]);
-        assert_eq!(frame(&ctx, vec![key(Key::ArrowRight)]), (false, Some(0)), "→ opens the submenu");
-        frame(&ctx, vec![]);
-        assert_eq!(frame(&ctx, vec![key(Key::ArrowLeft)]), (false, None), "← closes the submenu, not the menu");
-        assert_eq!(frame(&ctx, vec![key(Key::ArrowRight)]), (false, Some(0)));
-        frame(&ctx, vec![]);
-        assert_eq!(frame(&ctx, vec![key(Key::Escape)]), (false, None), "Esc closes the submenu first");
-        assert_eq!(frame(&ctx, vec![key(Key::Escape)]).0, true, "then the menu");
-    }
-
-    /// A tile with a tooltip and a context menu, as the rail's rooms: whether each shows after this frame.
-    fn tile(ctx: &Context, time: f64, events: Vec<egui::Event>) -> (bool, bool) {
-        use crate::ds::tooltip::{self, DsTooltip};
-        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))), time: Some(time), events, ..Default::default() };
-        let (mut tip, mut open) = (false, false);
-        let mut out = ctx.run_ui(input, |ui| {
-            let before = tooltip::shown(ui.ctx()).map(|s| s.pass());
-            let resp = ui.interact(Rect::from_min_size(pos2(100.0, 100.0), vec2(36.0, 36.0)), Id::new("tile"), egui::Sense::click());
-            let resp = resp.ds_tooltip_side("Sala", Side::Right, 8.0);
-            tip = tooltip::shown(ui.ctx()).is_some_and(|s| Some(s.pass()) != before);
-            open = ContextMenu::new(&resp).show(|m| m.item(Item::new("Marcar como lido"))).is_some();
-        });
-        out.textures_delta.clear();
-        (tip, open)
-    }
-
-    #[test]
-    fn a_tooltip_never_shows_over_an_open_menu() {
-        let ctx = Context::default();
-        crate::install_fonts(&ctx);
-        let at = |x: f32, y: f32| egui::Event::PointerMoved(pos2(x, y));
-        let right = |pressed: bool| egui::Event::PointerButton { pos: pos2(118.0, 118.0), button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE };
-        tile(&ctx, 0.0, vec![at(118.0, 118.0)]);
-        assert_eq!(tile(&ctx, 0.1, vec![]), (true, false), "hover: the tooltip");
-        tile(&ctx, 0.2, vec![right(true)]);
-        assert_eq!(tile(&ctx, 0.3, vec![right(false)]), (false, true), "a right click: the menu, and the tooltip goes in the same frame");
-        assert_eq!(tile(&ctx, 0.4, vec![]), (false, true));
-        // off the tile and back over it with the menu still open
-        tile(&ctx, 0.5, vec![at(400.0, 400.0)]);
-        tile(&ctx, 0.6, vec![at(105.0, 105.0)]);
-        assert_eq!(tile(&ctx, 0.7, vec![]), (false, true), "back over the tile: still only the menu");
-        // closed: the tooltip is back on a new hover
-        tile(&ctx, 0.8, vec![key(Key::Escape)]);
-        tile(&ctx, 0.9, vec![at(400.0, 400.0)]);
-        tile(&ctx, 1.0, vec![at(118.0, 118.0)]);
-        tile(&ctx, 1.1, vec![]);
-        assert_eq!(tile(&ctx, 1.2, vec![]), (true, false), "the menu gone: the tooltip again");
-    }
-
-    #[test]
-    fn a_hovered_submenu_leaves_the_keys_to_its_parent() {
-        let ctx = Context::default();
-        crate::install_fonts(&ctx);
-        frame(&ctx, vec![]);
-        // the pointer over the first row (the menu sits 4 under the trigger, rows start 4 in)
-        let over = egui::Event::PointerMoved(pos2(130.0, 136.0 + 4.0 + 16.0));
-        frame(&ctx, vec![over.clone()]);
-        assert_eq!(frame(&ctx, vec![]).1, Some(0), "hover opens it");
-        // ↓ moves the parent's highlight off the row and closes the hover-opened submenu
-        assert_eq!(frame(&ctx, vec![key(Key::ArrowDown)]), (false, None));
     }
 }

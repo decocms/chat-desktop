@@ -30,6 +30,7 @@ pub enum Job {
     /// An app's call through the MCP Apps bridge (bridge.rs), for the app opened as this generation: the answer to
     /// send to its page.
     App(u64),
+    AppShare(crate::app_share::Target, crate::app_share::Request),
     /// The home's ✓ once its Undo window closed: these waits / held mentions, `POST /api/waits/resolve(-many)`.
     Resolve(Vec<crate::inbox::Clear>),
     /// An item's room command from the home (Aprovar, Reprovar, a choice, Concluir).
@@ -80,6 +81,11 @@ impl Jobs {
     /// A write as the person (person::with: the saved session, else a login in the browser).
     pub fn write(&self, job: Job, origin: String, f: impl FnOnce(&mut crate::person::Person) -> Result<Value> + Send + 'static) {
         self.run(job, move || crate::person::with(&origin, f));
+    }
+
+    /// A frame after `d` (a debounced read that must go even if nothing else repaints).
+    pub fn repaint_after(&self, d: std::time::Duration) {
+        self.ctx.request_repaint_after(d);
     }
 
     pub fn drain(&self) -> Vec<(Job, Result<Value, String>)> {

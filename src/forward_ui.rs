@@ -426,20 +426,8 @@ impl App {
         let modal = egui::Modal::new(id).area(area).frame(palette::frame(p)).show(ctx, |ui| {
             ui.set_width(w);
             ui.spacing_mut().item_spacing = Vec2::ZERO;
-            let (head, _) = ui.allocate_exact_size(vec2(w, 48.0), Sense::hover());
-            icons::paint(ui.painter(), Rect::from_center_size(pos2(head.left() + 24.0, head.center().y), Vec2::splat(16.0)), Icon::Search, 16.0, p.muted_fg);
-            let field = Rect::from_min_max(pos2(head.left() + 40.0, head.top()), pos2(head.right() - 16.0, head.bottom()));
-            let mut fui = ui.new_child(UiBuilder::new().max_rect(field).layout(Layout::left_to_right(Align::Center)));
-            fui.visuals_mut().weak_text_color = Some(p.muted_fg);
-            let body = ds::body(ds::weight::REGULAR);
-            let edit = fui.add(
-                egui::TextEdit::singleline(&mut pick.query)
-                    .id(egui::Id::new("forward_input"))
-                    .hint_text(egui::RichText::new(tr("Encaminhar para…")).font(body.clone()))
-                    .font(body)
-                    .frame(Frame::NONE)
-                    .desired_width(field.width()),
-            );
+            // web ForwardPicker: CommandDialog → CommandInput, CommandList, CommandGroup, CommandItem size lg, CommandEmpty
+            let edit = ds::command::input(ui, w, &mut pick.query, egui::Id::new("forward_input"), tr("Encaminhar para…"));
             if !edit.has_focus() {
                 edit.request_focus();
             }
@@ -447,14 +435,13 @@ impl App {
                 pick.edited(Instant::now());
             }
             hits.insert("forward_input".into(), edit.rect);
-            ui.painter().hline(head.x_range(), head.bottom(), Stroke::new(1.0, p.border));
             let line = |ui: &mut egui::Ui, text: &str, spin: bool| {
                 let (r, _) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
                 let g = ui.painter().layout_no_wrap(text.into(), ds::meta(), p.muted_fg);
                 let lead = if spin { 22.0 } else { 0.0 };
                 let x = r.center().x - (g.size().x + lead) / 2.0;
                 if spin {
-                    ui.put(Rect::from_center_size(pos2(x + 7.0, r.center().y), Vec2::splat(14.0)), egui::Spinner::new().size(14.0).color(p.muted_fg));
+                    ui.put(Rect::from_center_size(pos2(x + 7.0, r.center().y), Vec2::splat(14.0)), crate::ds::spinner::Spinner::new().size(14.0).color(p.muted_fg));
                 }
                 ui.painter().galley(ds::text_pos(x + lead, r.center().y, &g), g, p.muted_fg);
             };
@@ -467,13 +454,13 @@ impl App {
                 for (i, d) in rows.iter().enumerate() {
                     if last != Some(d.group) {
                         last = Some(d.group);
-                        let (h, _) = ui.allocate_exact_size(vec2(w, 28.0), Sense::hover());
-                        ui.painter().text(pos2(h.left() + 12.0, h.center().y), Align2::LEFT_CENTER, tr(d.group.label()), ds::font(12.0, ds::weight::MEDIUM), p.muted_fg);
+                        ds::command::heading(ui, w, tr(d.group.label()));
                     }
                     let busy = pick.busy.as_ref().map(|k| *k == d.key());
                     let h = if d.detail.is_empty() { 44.0 } else { 52.0 };
-                    let (row, resp) = ui.allocate_exact_size(vec2(w, h), if busy.is_none() { Sense::click() } else { Sense::hover() });
-                    let inner = row.shrink2(vec2(4.0, 0.0));
+                    let (resp, inner) = ds::command::item(ui, w, h, ds::command::Size::Lg, i == pick.selected, if busy.is_none() { Sense::click() } else { Sense::hover() });
+                    let row = resp.rect;
+                    ds::name(&resp, &d.title);
                     if resp.hovered() && ui.input(|i| i.pointer.delta() != Vec2::ZERO) {
                         pick.selected = i;
                     }
@@ -481,13 +468,10 @@ impl App {
                         if busy == Some(false) {
                             ui.multiply_opacity(0.5);
                         }
-                        if i == pick.selected {
-                            ui.painter().rect_filled(inner, radius::LG, p.accent);
-                            if std::mem::take(&mut pick.scroll) {
-                                ui.scroll_to_rect(row, None);
-                            }
+                        if i == pick.selected && std::mem::take(&mut pick.scroll) {
+                            ui.scroll_to_rect(row, None);
                         }
-                        let face = Rect::from_center_size(pos2(inner.left() + 8.0 + 16.0, inner.center().y), Vec2::splat(32.0));
+                        let face = Rect::from_center_size(pos2(inner.left() + 16.0, inner.center().y), Vec2::splat(32.0));
                         if d.thread != "main" {
                             ui.painter().rect_filled(face, radius::LG, p.muted);
                             icons::paint(ui.painter(), face, Icon::Target, 16.0, p.muted_fg);
@@ -501,7 +485,7 @@ impl App {
                         let x = face.right() + 12.0;
                         let text = |ui: &egui::Ui, s: &str, font: egui::FontId, color: Color32, y: f32| {
                             let mut job = LayoutJob::simple_singleline(s.into(), font, color);
-                            job.wrap = TextWrapping::truncate_at_width(inner.right() - 36.0 - x);
+                            job.wrap = TextWrapping::truncate_at_width(inner.right() - 26.0 - x);
                             let g = ui.painter().layout_job(job);
                             ui.painter().galley(ds::text_pos(x, y, &g), g, color);
                         };
@@ -511,7 +495,7 @@ impl App {
                             text(ui, &d.detail, ds::meta(), p.muted_fg, cy + 10.0);
                         }
                         if busy == Some(true) {
-                            ui.put(Rect::from_center_size(pos2(inner.right() - 16.0, cy), Vec2::splat(16.0)), egui::Spinner::new().size(16.0).color(p.muted_fg));
+                            ui.put(Rect::from_center_size(pos2(inner.right() - 8.0, cy), Vec2::splat(16.0)), crate::ds::spinner::Spinner::new().size(16.0).color(p.muted_fg));
                         }
                     });
                     if ui.clip_rect().contains(row.center()) {
@@ -524,7 +508,7 @@ impl App {
                 if pick.searching {
                     line(ui, tr("Buscando threads…"), true);
                 } else if rows.is_empty() {
-                    line(ui, tr("Nada com esse nome."), false);
+                    ds::command::empty(ui, w, tr("Nada com esse nome."));
                 }
                 ui.add_space(4.0);
             });

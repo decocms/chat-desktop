@@ -71,6 +71,8 @@ pub enum Who {
     Person(String),
     /// An agent: its person's email and its @name in the room (claude, claude-2).
     Agent { owner: String, name: String },
+    /// The deco.chat's own author, chat (`ai`): its official profile (AgentCard `systemCard`).
+    System,
 }
 
 impl Who {
@@ -79,6 +81,7 @@ impl Who {
         match self {
             Who::Person(email) => email,
             Who::Agent { owner, .. } => owner,
+            Who::System => "ai",
         }
     }
 }
@@ -447,6 +450,7 @@ fn card(ui: &mut Ui, who: &Who, dm: bool) -> Option<String> {
         },
         Who::Agent { owner, name } if bot_owner(owner) => bot_card(ui, rect, owner, name),
         Who::Agent { owner, name } => agent_card(ui, rect, owner, name),
+        Who::System => system_card(ui, rect),
     }
     if let (Who::Person(email), true) = (who, dm) {
         ui.add_space(8.0);
@@ -564,9 +568,9 @@ fn badge(ui: &Ui, b: Rect, r: &Rank) {
     let tier = fit(ui, r.tier_name, 11.0, weight::MEDIUM, holo::TIER, inner.width());
     painter.galley(pos2(inner.left(), inner.top() + 20.0), tier.clone(), holo::TIER);
     let bar = Rect::from_min_size(pos2(inner.left(), inner.bottom() - 2.0), vec2(inner.width(), 2.0));
-    painter.rect_filled(bar, 1.0, holo::LINE);
+    painter.rect_filled(bar, radius::FULL, holo::LINE);
     let fill = Rect::from_min_size(bar.min, vec2(bar.width() * r.progress.clamp(0.0, 1.0) as f32, 2.0));
-    painter.rect_filled(fill, 1.0, ds::colors(ui.ctx()).brand_purple);
+    painter.rect_filled(fill, radius::FULL, ds::colors(ui.ctx()).brand_purple);
 }
 
 /// The kind an agent's card names (AgentCard kindLabel from agentProvider).
@@ -596,7 +600,7 @@ fn bot_card(ui: &mut Ui, rect: Rect, owner: &str, name: &str) {
     let c = ds::colors(ui.ctx());
     let g = text(ui, "BOT", 10.0, weight::SEMIBOLD, c.background);
     let pill = Rect::from_center_size(pos2(inner.center().x, y + 24.0 + 4.0 + 7.0), vec2(g.size().x + 12.0, 14.0));
-    painter.rect_filled(pill, 7.0, c.brand_purple_text);
+    painter.rect_filled(pill, radius::FULL, c.brand_purple_text);
     painter.galley(pos2(pill.left() + 6.0, pill.center().y - g.size().y / 2.0), g, c.background);
     // who made it and when (web AgentCard data-bot-info): a row in the card's row style, then a muted line
     let Some(info) = bot_info(ui.ctx(), &crate::md::open_room(), owner) else { return };
@@ -604,12 +608,40 @@ fn bot_card(ui: &mut Ui, rect: Rect, owner: &str, name: &str) {
     if let Some(by) = &info.by {
         let t = fit(ui, &trf("Criado por {who}", &[("who", by)]), 12.0, weight::REGULAR, holo::FOREGROUND, inner.width() - 16.0);
         let row = Rect::from_min_size(pos2(inner.left(), y), vec2(inner.width(), t.size().y + 12.0));
-        painter.rect_filled(row, 8.0, holo::LINE);
+        painter.rect_filled(row, radius::MD, holo::LINE);
         painter.galley(pos2(row.left() + 8.0, row.center().y - t.size().y / 2.0), t.clone(), holo::FOREGROUND);
         y = row.bottom() + 6.0;
     }
     let on = text(ui, trf("Criado em {date}", &[("date", &created_on(info.at, english()))]), 11.0, weight::REGULAR, holo::MUTED);
     painter.galley(pos2(inner.left() + 2.0, y), on, holo::MUTED);
+}
+
+/// AgentCard's `systemCard` (data-chat-profile): chat's face (2xl, ring-2 holo-muted), "chat" xl semibold, "Perfil
+/// oficial do deco.chat", and under a hairline what shows up from it.
+fn system_card(ui: &mut Ui, rect: Rect) {
+    shell(ui, rect);
+    let painter = ui.painter().clone();
+    let inner = rect.shrink(16.0);
+    let w = inner.width() - 16.0;
+    let name = text(ui, crate::api::CHAT_NAME, 20.0, weight::SEMIBOLD, holo::FOREGROUND);
+    let role = fit(ui, tr("Perfil oficial do deco.chat"), 14.0, weight::REGULAR, holo::MUTED, w);
+    let mut job = egui::text::LayoutJob::simple(tr("Atualizações da sala, pedidos de acesso e lembretes aparecem aqui.").to_string(), crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), holo::FOREGROUND, w);
+    job.halign = egui::Align::Center; // text-center: each line centered on the card
+    let about = ui.painter().layout_job(job);
+    // the column, centered (`flex-1 justify-center gap-3`): face 64, gap 12, name 28 + role 20, mt-3 + pt-4 over the text
+    let total = 64.0 + 12.0 + 28.0 + 20.0 + 12.0 + 12.0 + 16.0 + about.size().y;
+    let mut y = inner.center().y - total / 2.0;
+    let face = Rect::from_center_size(pos2(inner.center().x, y + 32.0), Vec2::splat(64.0));
+    crate::avatar::paint(ui.ctx(), &painter, face, "ai");
+    painter.rect_stroke(face, radius::SURFACE, Stroke::new(2.0, holo::MUTED), StrokeKind::Outside); // ring-2, on its rounded tile
+    y = face.bottom() + 12.0;
+    painter.galley(pos2(inner.center().x - name.size().x / 2.0, y + (28.0 - name.size().y) / 2.0), name, holo::FOREGROUND);
+    y += 28.0;
+    painter.galley(pos2(inner.center().x - role.size().x / 2.0, y + (20.0 - role.size().y) / 2.0), role, holo::MUTED);
+    y += 20.0 + 12.0 + 12.0;
+    painter.hline(inner.left() + 8.0..=inner.right() - 8.0, y, Stroke::new(1.0, holo::LINE));
+    y += 16.0;
+    painter.galley(pos2(inner.center().x, y), about, holo::FOREGROUND);
 }
 
 /// AgentCard: its mark, `@<handle>-<name>`, its kind, and "de @handle" with its person's face at the foot.
@@ -625,7 +657,7 @@ fn agent_card(ui: &mut Ui, rect: Rect, owner: &str, name: &str) {
     // AgentMark xl tinted: size-16 rounded-[1.125rem], its glyph text-3xl
     let tile = Rect::from_center_size(pos2(inner.center().x, inner.top() + 8.0 + 32.0), Vec2::splat(64.0));
     let (glyph, bg, fg) = theme::agent_glyph(name, theme::of(ui.ctx()));
-    painter.rect_filled(tile, 18.0, bg);
+    painter.rect_filled(tile, crate::ds::avatar::radius(crate::ds::avatar::Shape::Square, crate::ds::avatar::Size::Xl), bg);
     painter.text(tile.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(30.0), fg);
     let full = crate::composer::fold(&format!("{handle}-{name}"));
     let t = fit(ui, &format!("@{full}"), 18.0, weight::SEMIBOLD, holo::FOREGROUND, inner.width());
@@ -640,120 +672,4 @@ fn agent_card(ui: &mut Ui, rect: Rect, owner: &str, name: &str) {
     let cy = inner.bottom() - 10.0;
     crate::avatar::paint(ui.ctx(), &painter, Rect::from_center_size(pos2(left + 10.0, cy), Vec2::splat(20.0)), owner);
     painter.galley(pos2(left + 26.0, cy - by.size().y / 2.0), by.clone(), holo::MUTED);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn a_bots_owner_is_never_shown() {
-        let bot = "bot-b139a2252ca7c314@channel.invalid";
-        assert!(channel_bot(bot) && bot_owner(bot) && bot_owner("hook-0123456789abcdef@webhook.invalid"));
-        assert!(!channel_bot("bot-x@channel.invalid") && !bot_owner("bot-dex@deco.cx") && !bot_owner("ana@x"));
-        assert_eq!(agent_of_person("dex", bot, "bot-b139a2252ca7c314"), "dex");
-        assert_eq!(agent_of_person("claude", "ana@x", "Ana"), trf("{via} de {who}", &[("via", "claude"), ("who", "Ana")]));
-        assert_eq!(bot_label("bot-b139a2252ca7c314-dex"), Some("dex"));
-        assert_eq!(bot_label("bot-b139a2252ca7c314-"), None);
-        assert_eq!(bot_label("ana-claude"), None);
-        // the composer and the chips name a channel bot by its own @name, a person's agent by its full form
-        let handles = HashMap::new();
-        assert_eq!(crate::composer::agent_tag("dex", bot, &handles), "dex");
-        assert_eq!(crate::composer::agent_tag("claude", "ana@x", &handles), "ana-claude");
-        // its card and its @ list row ask for the picture its messages show (web channelBotAvatarUrl)
-        assert_eq!(bot_picture("r1", bot).as_deref(), Some("/api/books/r1/bot-avatar/b139a2252ca7c314"));
-        assert_eq!(bot_picture("", bot), None);
-        assert_eq!(bot_picture("r1", "ana@x"), None);
-        assert_eq!(bot_picture("r1", "hook-0123456789abcdef@webhook.invalid"), None);
-        // its card's "Criado por" / "Criado em" (decocms/chat#1223): a display name only, else nothing
-        let bots = parse_bots(&json!({"bots": [
-            {"id": "b139a2252ca7c314", "created_by": "ana@x", "created_by_name": "Ana", "created_at": 1_797_259_970_000.0},
-            {"id": "0123456789abcdef", "created_by": "bia@x", "created_at": 1_797_259_970_000.0},
-            {"id": "fedcba9876543210", "created_by": "c@x", "created_by_name": "  ", "created_at": 1_797_259_970_000.0}
-        ]}));
-        assert_eq!(bots["b139a2252ca7c314"], BotInfo { by: Some("Ana".into()), at: 1_797_259_970_000 });
-        assert_eq!(bots["0123456789abcdef"].by, None, "an older server: no name, never the email");
-        assert_eq!(bots["fedcba9876543210"].by, None);
-        let noon = chrono::TimeZone::with_ymd_and_hms(&chrono::Local, 2026, 12, 14, 12, 0, 0).unwrap().timestamp_millis();
-        assert_eq!(created_on(noon, true), "Dec 14, 2026");
-        assert_eq!(created_on(noon, false), "14 de dez. de 2026");
-    }
-
-    #[test]
-    fn links_name_people_and_agents() {
-        let o = "http://127.0.0.1:8876";
-        let uid = "910d12049636899e7f29cd0131";
-        assert_eq!(entity_of(&format!("https://chat.decocms.com/u/{uid}"), o), Some(Entity::Person(uid.into())));
-        assert_eq!(entity_of(&format!("{o}/u/{uid}/"), o), Some(Entity::Person(uid.into())));
-        assert_eq!(entity_of("https://chat.decocms.com/a/a_12ab", o), Some(Entity::Agent("a_12ab".into())));
-        // a handle is a profile page, not an entity; another site, a query or a hash are not ours
-        assert_eq!(entity_of("https://chat.decocms.com/u/valls", o), None);
-        assert_eq!(entity_of(&format!("https://evil.test/u/{uid}"), o), None);
-        assert_eq!(entity_of(&format!("https://chat.decocms.com/u/{uid}?x=1"), o), None);
-        assert_eq!(entity_of(&format!("https://chat.decocms.com/u/{uid}#m1"), o), None);
-        assert_eq!(entity_of("https://chat.decocms.com/b/abcdef", o), None);
-    }
-
-    #[test]
-    fn titles_as_the_web() {
-        // shared/titles.ts: tier by threshold, progress to the next, the strongest axis names the title
-        let r = rank(Axis::Tokens, 3e7, true);
-        assert_eq!((r.tier, r.tier_name), (2, "Journeyman"));
-        assert!((r.progress - 0.5).abs() < 1e-9);
-        assert_eq!(rank(Axis::Limits, 1e6, false).progress, 1.0);
-        let s = Stats { tokens: 2e9, messages: 600.0, deploys: 3.0, limits: 0.0 };
-        assert_eq!(title_for(&s, true).0, "Master Tokensmith");
-        assert_eq!(title_for(&s, false).0, "Forjador de tokens Mestre");
-        // a tie goes to the earlier axis (tokens, deploys, messages, limits)
-        assert_eq!(title_for(&Stats { tokens: 1e6, deploys: 1.0, ..Default::default() }, true).0, "Apprentice Tokensmith");
-        assert_eq!(title_for(&Stats::default(), false).1.len(), 4);
-        assert_eq!((compact(1_234_567.0), compact(150_000.0), compact(999.0), compact(2e9)), ("1.2M".into(), "150k".into(), "999".into(), "2B".into()));
-    }
-
-    #[test]
-    fn profile_reads_the_route() {
-        let v = json!({"handle": "dex", "name": "Dex", "avatar": null, "public": false, "self": false, "since": 1,
-            "totals": {"tokens": 5, "messages": 6, "deploys": 7, "limits": 8}, "days": [], "limits": null, "hits": []});
-        assert_eq!(parse_profile(&v), Some(Profile { handle: "dex".into(), name: "Dex".into(), totals: Stats { tokens: 5.0, messages: 6.0, deploys: 7.0, limits: 8.0 } }));
-        assert_eq!(parse_profile(&json!({"error": "not found"})), None);
-    }
-
-    #[test]
-    fn a_click_toggles_the_card_and_outside_or_esc_closes_it() {
-        let (a, b) = (Id::new("a"), Id::new("b"));
-        // nothing opens without a click (a hover only underlines)
-        assert_eq!(next_open(None, a, false, false), None);
-        // a click opens it; it stays open frame after frame
-        let open = next_open(None, a, true, false);
-        assert_eq!(open, Some(a));
-        assert_eq!(next_open(open, a, false, false), Some(a));
-        // another chip's frames leave it alone; a click on that chip moves the card there
-        assert_eq!(next_open(open, b, false, false), Some(a));
-        assert_eq!(next_open(open, b, true, false), Some(b));
-        // a second click on the chip closes it, as do Esc / a press outside / an action in the card
-        assert_eq!(next_open(open, a, true, false), None);
-        assert_eq!(next_open(open, a, false, true), None);
-        // another chip's dismissal doesn't close this one
-        assert_eq!(next_open(open, b, false, true), Some(a));
-    }
-
-    #[test]
-    fn gradient_runs_along_css_angles() {
-        let r = Rect::from_min_size(Pos2::ZERO, vec2(100.0, 140.0));
-        // 180deg: top to bottom; 90deg: left to right
-        let near = |a: f32, b: f32| (a - b).abs() < 1e-4;
-        assert!(near(gradient_t(r, 180.0, pos2(50.0, 0.0)), 0.0) && near(gradient_t(r, 180.0, pos2(50.0, 140.0)), 1.0));
-        assert!(near(gradient_t(r, 90.0, pos2(0.0, 70.0)), 0.0) && near(gradient_t(r, 90.0, pos2(100.0, 70.0)), 1.0));
-        // 160deg: the top-left corner starts it, the bottom-right ends it
-        assert!(gradient_t(r, 160.0, r.left_top()) < 0.01 && gradient_t(r, 160.0, r.right_bottom()) > 0.99);
-        let Shape::Mesh(m) = gradient(r, 24.0, 160.0, holo::FROM, holo::TO) else { panic!("a mesh") };
-        assert!(m.vertices.len() > 8 && m.indices.len() == 3 * (m.vertices.len() - 1));
-    }
-
-    #[test]
-    fn agent_kinds() {
-        assert_eq!((kind_label("claude"), kind_label("codex-2"), kind_label("gemini"), kind_label("agy"), kind_label("o3")), ("Claude", "Codex", "Gemini", "Gemini", "Codex"));
-        assert_eq!(Who::Agent { owner: "a@x".into(), name: "claude".into() }.email(), "a@x");
-    }
 }

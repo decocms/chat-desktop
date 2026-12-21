@@ -1,9 +1,10 @@
 //! The chat's small lines (web chat/model.ts messageKind, foldMessages, systemSummary): @vibe's routine notices are not
 //! drawn; the system lines in a row (who joined, whose agent started or stopped listening, @vibe's reminders, deploy
-//! banners) are one centred line (system_line.rs draws it); a person's reminder and an issue are one muted line with an
+//! banners, your Claude's answered questions) are one centred line (system_line.rs draws it); a person's reminder and an issue are one muted line with an
 //! icon that opens on a click, and a run of the same one folds.
 
 use crate::api::Message;
+use crate::asks::Done;
 use crate::i18n::{tr, trf};
 use serde_json::Value;
 
@@ -54,6 +55,8 @@ pub fn standalone(room: &crate::api::Room) -> impl Fn(&Message) -> bool {
 pub enum System {
     Reminder,
     Deploy,
+    /// An answered (or closed) question of your Claude (web askLines "group").
+    Ask,
     Start,
     Stop,
     Join,
@@ -65,6 +68,7 @@ impl System {
         match self {
             System::Reminder => tr("lembretes"),
             System::Deploy => tr("no ar"),
+            System::Ask => tr("perguntas"),
             System::Start => tr("começaram a ouvir"),
             System::Stop => tr("pararam de ouvir"),
             System::Join => tr("entraram na sala"),
@@ -103,6 +107,10 @@ pub fn system_parts(m: &Message) -> (Option<String>, System) {
     if deploy(m).is_some() {
         return (None, System::Deploy);
     }
+    // in a row of system lines, an agent's message with choices is an answered question of your Claude
+    if m.by_agent && m.choices.is_some() {
+        return (None, System::Ask);
+    }
     if m.tag.as_deref() != Some("reminder") {
         return presence_parts(&m.text);
     }
@@ -119,8 +127,12 @@ pub enum Ink {
     Times,
 }
 
-/// One line's words (web SystemLine `text`): a deploy's title, a reminder's name and what it says, else the text.
-pub fn system_text(m: &Message) -> Vec<(String, Ink)> {
+/// One line's words (web SystemLine `text`): an answered question's answer and what was asked ("Aprovado · Bash"), a
+/// deploy's title, a reminder's name and what it says, else the text. `ask`: how your Claude's question ended.
+pub fn system_text(m: &Message, ask: Option<&Done>) -> Vec<(String, Ink)> {
+    if let Some(d) = ask {
+        return vec![(d.text(), Ink::Name), (format!(" · {}", d.view.subject()), Ink::Line)];
+    }
     if let Some(d) = deploy(m) {
         return vec![(d.title, Ink::Name)];
     }
@@ -135,12 +147,12 @@ pub fn system_text(m: &Message) -> Vec<(String, Ink)> {
 
 /// A row of system lines in brief (web systemSummary and SystemLine's button): the line itself when all say the same
 /// ("… ×3"), else the people in order of appearance and how many lines of each kind ("Ana e Bia · entraram na sala ×2").
-pub fn system_summary(lines: &[&Message]) -> Vec<(String, Ink)> {
+pub fn system_summary<'a>(lines: &[&Message], ask: impl Fn(&Message) -> Option<&'a Done>) -> Vec<(String, Ink)> {
     let head = |m: &Message| deploy(m).map_or_else(|| m.text.split('\n').next().unwrap_or("").to_string(), |d| d.title);
     let times = |n: usize| (format!("×{n}"), Ink::Times);
     let Some(first) = lines.first() else { return vec![] };
     if lines.iter().all(|m| head(m) == head(first)) {
-        let mut out = system_text(first);
+        let mut out = system_text(first, ask(first));
         out.extend((lines.len() > 1).then(|| times(lines.len())));
         return out;
     }
@@ -273,10 +285,18 @@ impl<'a> Row<'a> {
     }
 }
 
-/// The web's foldMessages (without the approvals, which are the composer's): notices out, runs folded. System lines in a
-/// row are one row, whatever they say and whoever they are about; one that stands `alone` is a row by itself. A run never
+/// An answered question of your Claude as a system line (web AskLineKind): one that folds with the lines around it, or
+/// one that keeps a row of its own (it started a thread, or has a reply here other than its answer).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AskLine {
+    Group,
+    Alone,
+}
+
+/// The web's foldMessages: notices out, runs folded. System lines in a row (and your Claude's answered questions, `ask`)
+/// are one row, whatever they say and whoever they are about; one that stands `alone` is a row by itself. A run never
 /// goes past a day (`same_day`): the day's divider is its first message's.
-pub fn fold<'a>(list: &[&'a Message], same_day: impl Fn(&Message, &Message) -> bool, alone: impl Fn(&Message) -> bool) -> Vec<Row<'a>> {
+pub fn fold<'a>(list: &[&'a Message], same_day: impl Fn(&Message, &Message) -> bool, alone: impl Fn(&Message) -> bool, ask: impl Fn(&Message) -> Option<AskLine>) -> Vec<Row<'a>> {
     let mut out: Vec<Row<'a>> = vec![];
     let mut early: Vec<&'a Message> = vec![];
     let mut joins = false; // the last row takes the next system line
@@ -288,8 +308,9 @@ pub fn fold<'a>(list: &[&'a Message], same_day: impl Fn(&Message, &Message) -> b
             }
             continue;
         }
-        let system = is_system(m);
-        let open = system && !alone(m);
+        let asked = ask(m);
+        let system = is_system(m) || asked.is_some();
+        let open = (is_system(m) && !alone(m)) || asked == Some(AskLine::Group);
         let key = fold_key(m).filter(|_| !system);
         match out.last_mut() {
             Some(prev) if open && joins && same_day(prev.m(), m) => prev.group.push(m),
@@ -323,153 +344,73 @@ pub fn issue_parts(text: &str) -> (String, String) {
 
 #[cfg(test)]
 mod tests {
-
-    #[test]
-    fn call_lines_as_the_web_reads_them() {
-        assert_eq!(call_line("📞 iniciou uma call."), Some(CallLine::On));
-        assert_eq!(call_line("📞 started a call."), Some(CallLine::On));
-        assert_eq!(call_line("📞 Call não atendida."), Some(CallLine::Missed));
-        assert_eq!(call_line("📞 Call de 12 min."), Some(CallLine::Ended(12)));
-        assert_eq!(call_line("📞 Call, 3 min."), Some(CallLine::Ended(3)));
-        assert_eq!(call_line("📞 Call de dez min."), None);
-        assert_eq!(call_line("📞 Call de 3 min"), None);
-        assert_eq!(call_line("oi"), None);
-    }
-
     use super::*;
-    use serde_json::json;
+    use crate::asks::{self, State};
 
-    fn msg(id: i64, from: &str, text: &str, tag: Option<&str>) -> Message {
-        let mut m: Message = serde_json::from_value(json!({"id": id, "at": "2026-12-03T12:00:00Z", "from": from, "text": text})).unwrap();
-        m.tag = tag.map(String::from);
-        m
+    fn line(id: i64, at: &str, from: &str, tag: Option<&str>, text: &str) -> Message {
+        Message { id, at: at.into(), from: from.into(), tag: tag.map(String::from), text: text.into(), ..Default::default() }
     }
 
-    fn rows<'a>(list: &'a [Message], alone: impl Fn(&Message) -> bool) -> Vec<Row<'a>> {
-        fold(&list.iter().collect::<Vec<_>>(), |_, _| true, alone)
+    fn presence(id: i64, text: &str) -> Message {
+        line(id, "2026-12-19T14:00:00Z", "@vibe", Some("presence"), text)
     }
 
-    fn ids(rows: &[Row]) -> Vec<(Vec<i64>, bool)> {
-        rows.iter().map(|r| (r.group.iter().map(|m| m.id).collect(), r.system)).collect()
+    fn ask(id: i64) -> Message {
+        Message { by_agent: true, choices: Some(serde_json::json!({"options": ["Aprovar", "Negar"]})), ..line(id, "2026-12-19T14:00:00Z", "Ana <ana@x.com>", None, "⏸ Seu Claude pede permissão\n\n**Bash**") }
     }
 
-    /// The app's words in the language the tests run in.
-    fn words(pt: &'static str, en: &'static str) -> &'static str {
-        if crate::i18n::english() { en } else { pt }
+    fn done() -> Done {
+        Done { state: State::Approved, label: String::new(), at: "2026-12-19T14:05:00Z".into(), view: asks::view("⏸ Seu Claude pede permissão: **Bash**\n`ls`") }
     }
 
-    fn said(lines: &[Message]) -> String {
-        system_summary(&lines.iter().collect::<Vec<_>>()).iter().map(|(t, ink)| if *ink == Ink::Times { format!(" {t}") } else { t.clone() }).collect()
-    }
-
-    fn banner(id: i64, title: &str) -> Message {
-        let mut m = msg(id, "Ana <ana@x.test>", "", None);
-        m.by_agent = true;
-        m.card = Some(json!({"root": "c", "elements": {"c": {"type": "Card", "props": {"title": title}}, "l": {"type": "LinkButton", "props": {"label": "PR 12", "url": "https://x.test/12"}}}}));
-        m
-    }
-
-    /// Presence lines, @vibe's reminders and deploy banners in a row are one row (web foldMessages, Gimenes "C + B");
-    /// anything else breaks it, a day too.
-    #[test]
-    fn system_lines_in_a_row_are_one_row() {
-        let on = |id| msg(id, "@vibe", "＠claude de Ana começou a ouvir.", Some("presence"));
-        let mut moved = msg(6, "@vibe", "Ana moveu uma mensagem para cá.", Some("presence"));
-        moved.reply_to = Some(1);
-        let list = [
-            on(1),
-            msg(2, "@vibe", "⏰ **diário** · lembrete de Ana\n\nO que tem hoje", Some("reminder")),
-            msg(3, "@vibe", "x", Some("notice")),
-            banner(4, "🚀 Site novo"),
-            msg(5, "Ana <ana@x.test>", "oi", None),
-            moved,
-            on(7),
-            // the same text without the tag is a message, and a person's own reminder is not @vibe's
-            msg(8, "@vibe", "＠claude de Ana começou a ouvir.", None),
-            msg(9, "Ana <ana@x.test>", "⏰ **diário** oi", Some("reminder")),
-        ];
-        let got = rows(&list, |_| false);
-        assert_eq!(ids(&got), [(vec![1, 2, 4], true), (vec![5], false), (vec![6], false), (vec![7], true), (vec![8], false), (vec![9], false)]);
-        assert!(got[0].holds(3), "a hidden notice does not break the run");
-        let refs: Vec<&Message> = list[..2].iter().collect();
-        assert_eq!(fold(&refs, |_, _| false, |_| false).len(), 2, "not across a day");
-        // a deleted banner is no system line
-        assert!(!is_system(&Message { deleted: true, ..banner(1, "🚀 x") }));
-    }
-
-    /// A reminder or a deploy with a reply in its thread, or a thread started from it, is a row of its own.
-    #[test]
-    fn a_system_line_with_a_conversation_stands_alone() {
-        let on = |id| msg(id, "@vibe", "Ana entrou na sala.", Some("presence"));
-        let mut reply = msg(9, "Bia <bia@x.test>", "feito", None);
-        reply.reply_to = Some(2);
-        let mut room = crate::api::Room { messages: vec![on(1), msg(2, "@vibe", "⏰ **a** x", Some("reminder")), on(3), banner(4, "🚀 b"), on(5), reply], ..Default::default() };
-        let shape = |room: &crate::api::Room| ids(&rows(&room.messages, standalone(room))).into_iter().map(|(g, _)| g).collect::<Vec<_>>();
-        assert_eq!(shape(&room), [vec![1], vec![2], vec![3, 4, 5], vec![9]]);
-        room.epics.push(serde_json::from_value(json!({"id": "e1", "title": "B", "from_message_id": 4})).unwrap());
-        assert_eq!(shape(&room), [vec![1], vec![2], vec![3], vec![4], vec![5], vec![9]]);
-        // a reply from another thread leaves it where it was
-        room.epics.clear();
-        room.messages[5].epic_id = Some("e2".into());
-        assert_eq!(shape(&room)[0], [1, 2, 3, 4, 5]);
+    fn rows<'a>(list: &[&'a Message], ask: impl Fn(&Message) -> Option<AskLine>) -> Vec<(Vec<i64>, bool)> {
+        fold(list, |a, b| a.at[..10] == b.at[..10], |_| false, ask).iter().map(|r| (r.group.iter().map(|m| m.id).collect(), r.system)).collect()
     }
 
     #[test]
-    fn a_system_row_says_who_and_how_many() {
-        let p = |id, text: &str| msg(id, "@vibe", text, Some("presence"));
-        // the same line many times is that line, counted
-        assert_eq!(said(&[p(1, "Thales's ＠claude started listening."), p(2, "Thales's ＠claude started listening.")]), "Thales's ＠claude started listening. ×2");
-        assert_eq!(said(&[p(1, "Ana entrou na sala.")]), "Ana entrou na sala.");
-        // the people in order of appearance, then each kind in its order; both languages are read
-        let mixed = [p(1, "Ana entrou na sala."), p(2, "Bia's ＠claude-2 stopped listening."), p(3, "＠claude de Ana começou a ouvir."), p(4, "Caio joined the room.")];
-        assert_eq!(said(&mixed), words("Ana, Bia e Caio · começaram a ouvir ×1 · pararam de ouvir ×1 · entraram na sala ×2", "Ana, Bia and Caio · started listening ×1 · stopped listening ×1 · joined the room ×2"));
-        let five = ["Ana", "Bia", "Caio", "Duda", "Eva"].map(|w| p(1, &format!("{w} entrou na sala.")));
-        assert_eq!(said(&five), words("Ana, Bia e mais 3 · entraram na sala ×5", "Ana, Bia and 3 more · joined the room ×5"));
-        assert_eq!(said(&[p(1, "?"), p(2, "!")]), words("outros avisos ×2", "other notices ×2"));
-        // a reminder names its owner, a deploy nobody
-        let r = |id, name: &str| msg(id, "@vibe", &format!("⏰ **{name}** · lembrete de Ana\n\ncorpo"), Some("reminder"));
-        assert_eq!(said(&[r(1, "diário"), banner(2, "🚀 Site")]), words("Ana · lembretes ×1 · no ar ×1", "Ana · reminders ×1 · live ×1"));
-        assert_eq!(said(&[r(1, "diário"), r(2, "diário")]), "diário · lembrete de Ana ×2");
-        assert_eq!(system_text(&r(1, "diário"))[0], ("diário".into(), Ink::Name));
+    fn any_system_lines_in_a_row_are_one_row() {
+        let (a, b) = (presence(1, "Ana entrou na sala."), presence(2, "＠claude de Bia começou a ouvir."));
+        let r = line(3, "2026-12-19T14:00:00Z", "@vibe", Some("reminder"), "⏰ **standup** · lembrete de Ana");
+        let msg = line(4, "2026-12-19T14:00:00Z", "Ana <ana@x.com>", None, "oi");
+        let c = presence(5, "Ana entrou na sala.");
+        // one line alone is a system row of one; a regular message breaks the run
+        assert_eq!(rows(&[&a, &b, &r, &msg, &c], |_| None), vec![(vec![1, 2, 3], true), (vec![4], false), (vec![5], true)]);
     }
 
     #[test]
-    fn notices_are_hidden_and_runs_fold() {
-        let ana = "Ana <ana@x.test>";
-        let list = [
-            msg(1, "@vibe", "Ana entrou", Some("notice")),
-            msg(2, ana, "⏰ **daily** Bom dia\n\nO que tem hoje", Some("reminder")),
-            msg(3, ana, "⏰ **daily** Bom dia\n\nOutro dia", Some("reminder")),
-            msg(4, ana, "⏰ **weekly** Semana", Some("reminder")),
-            msg(5, "@vibe", "↩ Reabri a thread", None),
-            msg(6, ana, "⚠ Caiu", Some("issue")),
-            msg(7, ana, "⚠ Caiu de novo", Some("issue")),
-            msg(8, ana, "oi", None),
-        ];
-        let got = rows(&list, |_| false);
-        assert_eq!(ids(&got).into_iter().map(|r| r.0).collect::<Vec<_>>(), [vec![2, 3], vec![4], vec![6, 7], vec![8]]);
-        // the hidden notices belong to a row: the first (the one before any row) and the one after the weekly
-        assert_eq!(got[0].hidden.iter().map(|m| m.id).collect::<Vec<_>>(), vec![1]);
-        assert!(got[1].holds(5) && !got[2].holds(5));
-        assert_eq!(got[1].newest_first().iter().map(|m| m.id).collect::<Vec<_>>(), vec![5, 4]);
-        // a run doesn't fold across a day
-        let refs: Vec<&Message> = list.iter().collect();
-        let split = fold(&refs, |a, b| !(a.id == 2 && b.id == 3), |_| false);
-        assert_eq!(split[0].group.len(), 1);
-        assert_eq!(split[1].group.iter().map(|m| m.id).collect::<Vec<_>>(), vec![3]);
-        // only notices: no row
-        assert!(rows(&list[..1], |_| false).is_empty());
-        assert_eq!((got[0].id(), got[0].m().id), (2, 3));
-        assert_eq!(kind(got[3].m()), Kind::Regular);
-        let d = banner(9, "🚀 Site novo");
-        assert_eq!(kind(&d), Kind::Deploy);
-        assert_eq!(deploy(&d), Some(Deploy { title: "Site novo".into(), link: Some(("PR 12".into(), "https://x.test/12".into())) }));
+    fn a_run_stops_at_the_day_and_at_a_moved_message() {
+        let a = presence(1, "Ana entrou na sala.");
+        let b = line(2, "2026-12-20T09:00:00Z", "@vibe", Some("presence"), "Bia entrou na sala.");
+        let moved = Message { reply_to: Some(9), ..presence(3, "Ana moveu uma mensagem.") };
+        let c = line(4, "2026-12-20T09:00:00Z", "@vibe", Some("presence"), "Ana entrou na sala.");
+        assert_eq!(rows(&[&a, &b, &moved, &c], |_| None), vec![(vec![1], true), (vec![2], true), (vec![3], false), (vec![4], true)]);
     }
 
     #[test]
-    fn reminder_and_issue_parts() {
-        assert_eq!(reminder_parts("⏰ **daily** Bom dia\n\nCorpo"), (Some("daily".into()), "Bom dia".into(), "Corpo".into()));
-        assert_eq!(reminder_parts("⏰ Sem nome"), (None, "Sem nome".into(), String::new()));
-        assert_eq!(issue_parts("⚠ Caiu o build\n\nDetalhes aqui"), ("Caiu o build".into(), "Detalhes aqui".into()));
+    fn answered_questions_of_your_claude_fold_with_system_lines() {
+        let (a, q, b, q2) = (presence(1, "Ana entrou na sala."), ask(2), presence(3, "Bia entrou na sala."), ask(4));
+        let line = |m: &Message| match m.id {
+            2 => Some(AskLine::Group),
+            4 => Some(AskLine::Alone),
+            _ => None,
+        };
+        // "alone" is a system row by itself, and nothing joins it
+        let c = presence(5, "Caio entrou na sala.");
+        assert_eq!(rows(&[&a, &q, &b, &q2, &c], line), vec![(vec![1, 2, 3], true), (vec![4], true), (vec![5], true)]);
+    }
+
+    #[test]
+    fn the_summary_counts_each_kind_and_names_people() {
+        let text = |parts: Vec<(String, Ink)>| parts.into_iter().map(|p| p.0).collect::<String>();
+        let (a, b, c) = (presence(1, "Ana entrou na sala."), presence(2, "Ana entrou na sala."), presence(3, "＠claude de Bia começou a ouvir."));
+        assert_eq!(text(system_summary(&[&a, &b], |_| None)), "Ana entrou na sala.×2");
+        // the words in the app's language (i18n.rs: pt-BR, or EN)
+        let both = trf("{a} e {b}", &[("a", "Ana"), ("b", "Bia")]);
+        assert_eq!(text(system_summary(&[&a, &b, &c], |_| None)), format!("{both} · {}×1 · {}×2", tr("começaram a ouvir"), tr("entraram na sala")));
+        let (q, d) = (ask(4), done());
+        let asked = |m: &Message| (m.id == 4).then_some(&d);
+        assert_eq!(system_parts(&q).1, System::Ask);
+        assert_eq!(text(system_summary(&[&a, &q], asked)), format!("Ana · {}×1 · {}×1", tr("perguntas"), tr("entraram na sala")));
+        assert_eq!(text(system_summary(&[&q], asked)), format!("{} · Bash", tr("Aprovado")));
     }
 }

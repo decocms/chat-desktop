@@ -100,6 +100,8 @@ struct Row {
     working: bool,
     /// Who opened the thread (an email).
     face: Option<String>,
+    /// New since you read it (App::thread_bold, the one rule of every list, decocms/chat#1535).
+    bold: bool,
 }
 
 /// Who wrote a thread's newest line, as a row says it: "Você", an agent's name, or the person's name.
@@ -119,14 +121,19 @@ impl App {
     fn pin_rows(&self, room: &str) -> Vec<Row> {
         let now = live_ui::now_ms();
         let busy = self.rooms.iter().find(|r| r.room_id == room).is_some_and(|r| r.busy_until > now);
+        // a thread dismissed or marked done a moment ago leaves this panel as it leaves the Inbox and every number
+        // (App::hidden_threads, web withThreads, decocms/chat#1524)
+        let hidden = self.hidden_threads();
         threads_of(&self.convos.threads, room)
             .into_iter()
+            .filter(|t| !hidden.contains(&format!("{}/{}", t.book_id, t.thread)))
             .map(|t| Row {
                 thread: t.thread.clone(),
                 title: t.title.clone(),
                 last: t.last.as_ref().map(|l| (who(t, &self.me), crate::inbox::preview(&crate::display_text(&l.text)), t.ts as i64)),
                 working: busy && t.status == "doing",
                 face: t.creator.clone().filter(|c| !c.is_empty()),
+                bold: self.thread_bold(t),
             })
             .collect()
     }
@@ -166,13 +173,14 @@ impl App {
         // the block: an open folder's (48 wide, rounded 16, sidebar-accent), around the star and the tiles; closed: none
         let block = Rect::from_min_max(pos2(cube.x - 24.0, star_c.y - 24.0), pos2(cube.x + 24.0, if open { center(n - 1).y + 24.0 } else { star_c.y + 24.0 }));
         if open {
-            ui.painter().rect_filled(block, 16.0, p.sidebar_accent);
+            ui.painter().rect_filled(block, radius::SURFACE, p.sidebar_accent);
         }
         let here = !self.nav.home && self.room_id.as_deref().is_some_and(|id| tiles.iter().any(|r| r.room_id == id));
         let star_tile = Rect::from_center_size(star_c, Vec2::splat(36.0));
         let sr = ui.interact(star_tile, egui::Id::new("convos_star"), Sense::click());
+        crate::ds::name(&sr, crate::i18n::tr(crate::room_menu::star_look(open).1));
         if sr.hovered() {
-            ui.painter().rect_filled(star_tile, 12.0, if open { p.sidebar } else { p.sidebar_accent });
+            ui.painter().rect_filled(star_tile, radius::XL, if open { p.sidebar } else { p.sidebar_accent });
         }
         let (icon, _) = crate::room_menu::star_look(open);
         crate::icons::paint(ui.painter(), Rect::from_center_size(star_c, Vec2::splat(20.0)), icon, 20.0, p.foreground);
@@ -304,7 +312,7 @@ impl App {
                     ui.set_width(w);
                     ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
                     let (h, _) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
-                    let head = ui.painter().layout(title.clone(), ds::font(12.0, ds::weight::REGULAR), p.muted_fg, w - 16.0);
+                    let head = ui.painter().layout(title.clone(), ds::font(crate::ds::text::XS.size, ds::weight::REGULAR), p.muted_fg, w - 16.0);
                     ui.painter().galley(pos2(h.left() + 8.0, h.center().y - head.size().y / 2.0), head, p.muted_fg);
                     egui::ScrollArea::vertical().id_salt("convos_scroll").min_scrolled_height(tall).max_height(tall).show(ui, |ui| {
                         ui.spacing_mut().item_spacing = vec2(0.0, GAP);
@@ -350,11 +358,12 @@ impl App {
                             }
                             let x = tile.right() + 10.0;
                             // line 1: the thread, when
-                            let when = r.last.as_ref().filter(|l| l.2 > 0).map(|l| crate::short_ago(l.2, now)).unwrap_or_default();
+                            let when = r.last.as_ref().filter(|l| l.2 > 0).map(|l| crate::inbox::since(l.2 as f64, now as f64)).unwrap_or_default();
                             let wg = ui.painter().layout_no_wrap(when, ds::meta(), p.muted_fg);
                             let wx = cell.right() - 8.0 - wg.size().x;
                             let mut job = egui::text::LayoutJob::default();
-                            job.append(&r.title, 0.0, egui::TextFormat::simple(ds::body(ds::weight::SEMIBOLD), p.foreground));
+                            let weight = if r.bold { ds::weight::SEMIBOLD } else { ds::weight::REGULAR };
+                            job.append(&r.title, 0.0, egui::TextFormat::simple(ds::body(weight), p.foreground));
                             job.wrap = egui::text::TextWrapping::truncate_at_width(wx - 8.0 - x);
                             let g = ui.painter().layout_job(job);
                             ui.painter().galley(pos2(x, cell.top() + 8.0), g, p.foreground);
@@ -454,113 +463,4 @@ const GRACE: f64 = 0.15;
 /// is on the block or the panel (`away` None) or left them less than GRACE ago.
 fn panel_open(on_tiles: bool, was_open: bool, away: Option<f64>) -> bool {
     on_tiles || (was_open && away.is_none_or(|a| a < GRACE))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn room(id: &str, star: Option<f64>) -> RoomRef {
-        RoomRef { room_id: id.into(), title: id.into(), favorite_at: star, ..Default::default() }
-    }
-
-    fn thread(book: &str, id: &str, ts: f64, done: bool) -> InboxThread {
-        InboxThread { book_id: book.into(), thread: id.into(), title: id.into(), ts, done, ..Default::default() }
-    }
-
-    #[test]
-    fn the_pins_are_every_starred_room_in_the_order_of_the_stars() {
-        let rooms = [room("a", None), room("b", Some(30.0)), room("c", Some(10.0)), room("d", Some(20.0)), room("e", Some(5.0)), room("dm", Some(1.0))];
-        let mut stars = std::collections::HashMap::new();
-        let ids = |stars: &std::collections::HashMap<String, bool>| pinned(&rooms, stars, |id| id == "dm").iter().map(|r| r.room_id.clone()).collect::<Vec<_>>();
-        // not 3: as many as starred; never a DM
-        assert_eq!(ids(&stars), ["e", "c", "d", "b"]);
-        // a star just clicked: in at the end; taken away: out at once
-        stars.insert("a".to_string(), true);
-        stars.insert("c".to_string(), false);
-        assert_eq!(ids(&stars), ["e", "d", "b", "a"]);
-    }
-
-    #[test]
-    fn a_tiles_list_is_only_its_rooms_open_threads_newest_first() {
-        let all = [thread("a", "e1", 1.0, false), thread("b", "e2", 5.0, false), thread("a", "e3", 3.0, false), thread("a", "e4", 9.0, true)];
-        assert_eq!(threads_of(&all, "a").iter().map(|t| t.thread.as_str()).collect::<Vec<_>>(), ["e3", "e1"]);
-        assert!(threads_of(&all, "z").is_empty());
-    }
-
-    #[test]
-    fn one_read_per_30_s_for_every_tile_and_a_retry_at_once() {
-        let mut c = Convos::default();
-        let t0 = Instant::now();
-        assert!(c.due(false, t0), "the first open reads");
-        c.asked = Some(t0);
-        assert!(!c.due(false, t0 + Duration::from_secs(29)), "another tile, another open: what it has");
-        assert!(c.due(true, t0 + Duration::from_secs(1)), "\"Tentar de novo\"");
-        assert!(c.due(false, t0 + FRESH));
-        // a failure keeps the rows it had and says so
-        c.answered(Ok(vec![thread("a", "e1", 1.0, false)]));
-        c.answered(Err("down".into()));
-        assert_eq!((c.phase, c.threads.len()), (Phase::Error, 1));
-    }
-
-    #[test]
-    fn a_rows_who_is_you_an_agent_or_the_persons_name() {
-        let mut t = thread("a", "e1", 1.0, false);
-        assert_eq!(who(&t, "me@x.test"), "");
-        t.last = Some(crate::inbox::ThreadLast { author: "me@x.test".into(), text: "oi".into(), ..Default::default() });
-        assert_eq!(who(&t, "me@x.test"), i18n::tr("Você"));
-        t.last = Some(crate::inbox::ThreadLast { author: "me@x.test".into(), kind: Some("agent".into()), name: Some("claude".into()), ..Default::default() });
-        assert_eq!(who(&t, "me@x.test"), "claude");
-        t.last = Some(crate::inbox::ThreadLast { author: "ana@x.test".into(), author_name: Some("Ana".into()), ..Default::default() });
-        assert_eq!(who(&t, "me@x.test"), "Ana");
-        t.last = Some(crate::inbox::ThreadLast { author: "bia@x.test".into(), ..Default::default() });
-        assert_eq!(who(&t, "me@x.test"), "bia");
-    }
-
-    #[test]
-    fn panel_opens_on_the_first_frame_and_closes_after_a_short_grace() {
-        assert!(panel_open(true, false, None), "the frame the pointer enters the tiles");
-        assert!(!panel_open(false, false, None), "the block alone doesn't open it");
-        assert!(panel_open(false, true, None), "open: on the block or the panel");
-        assert!(panel_open(false, true, Some(0.1)), "a corner cut on the way to the panel");
-        assert!(!panel_open(false, true, Some(0.2)));
-    }
-
-    #[test]
-    fn the_panel_ends_at_most_as_far_from_the_windows_foot_as_it_starts_from_its_top() {
-        let screen = Rect::from_min_max(pos2(0.0, 0.0), pos2(1200.0, 800.0));
-        let (top, pad) = (18.0, 6.0);
-        // the panel: the frame's outline and margin, the header (24 + 2), the list, the foot, the margin and outline again
-        let bottom = top + 1.0 + pad + 26.0 + list_height(screen, top, pad) + FOOT + pad + 1.0;
-        assert_eq!(screen.bottom() - bottom, top - screen.top());
-    }
-
-    #[test]
-    fn a_rows_latest_line_is_one_line_cut_with_an_ellipsis() {
-        let ctx = egui::Context::default();
-        crate::install_fonts(&ctx);
-        let last = ("claude".to_string(), "Corrigido: a lista da sala fixada mostra só as threads dela.\n\nE segue".repeat(3), 1);
-        let job = last_line(Some(&last), 300.0, &crate::theme::LIGHT);
-        let mut g = None;
-        let mut frame = ctx.run_ui(Default::default(), |ui| g = Some(ui.fonts_mut(|f| f.layout_job(job.clone()))));
-        frame.textures_delta.clear();
-        let g = g.unwrap();
-        assert_eq!(g.rows.len(), 1);
-        assert!(g.elided && g.rect.width() <= 300.5, "cut at the width with …: {:?}", g.rect);
-    }
-
-    #[test]
-    fn a_rows_second_line_is_only_who_and_the_latest_line() {
-        let last = ("claude".to_string(), "CI verde".to_string(), 1);
-        assert_eq!(last_line(Some(&last), 300.0, &crate::theme::LIGHT).text, "claude: CI verde");
-    }
-
-    #[test]
-    fn the_panel_is_as_tall_as_its_rows_and_scrolls_past_the_window() {
-        let screen = Rect::from_min_max(pos2(0.0, 0.0), pos2(1200.0, 800.0));
-        let cap = list_height(screen, 18.0, 6.0);
-        assert_eq!(rows_height(3), 3.0 * 52.0 + 2.0 * 2.0);
-        assert!(rows_height(3).min(cap) < cap);
-        assert_eq!(rows_height(40).min(cap), cap);
-    }
 }

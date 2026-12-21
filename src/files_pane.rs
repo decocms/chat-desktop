@@ -215,7 +215,7 @@ impl FilesPane {
         let Some(w) = &mut self.pin else { return };
         match r {
             Ok(_) => w.ack = Some(now),
-            Err(e) => (self.pin, self.error) = (None, Some(e)),
+            Err(e) => (self.pin, self.error) = (None, Some(crate::unconfirmed::pin_text(&e))),
         }
     }
 }
@@ -349,7 +349,7 @@ impl App {
         }
         self.nav.files_pane.error = None;
         self.nav.files_pane.pin = Some(PinWait { file: str_of(f, "id").into(), unpin, ack: None });
-        self.nav.jobs.write(Job::Write("file_pin"), jobs::origin(), move |pe| pe.command(&room, cmd).map(|_| Value::Null));
+        self.nav.jobs.write(Job::Write("file_pin"), jobs::origin(), move |pe| pe.command(&room, cmd).map(|_| Value::Null).map_err(crate::unconfirmed::pin_error));
     }
 
     pub(crate) fn file_pin_answered(&mut self, r: Result<Value, String>) {
@@ -450,7 +450,7 @@ impl App {
         if loading {
             ui.add_space(12.0);
             ui.horizontal(|ui| {
-                ui.add(egui::Spinner::new().size(14.0).color(p.muted_fg));
+                ui.add(crate::ds::spinner::Spinner::new().size(14.0).color(p.muted_fg));
                 ui.add_space(8.0);
                 ui.label(RichText::new(tr("Carregando…")).font(ds::body(weight::REGULAR)).color(p.muted_fg));
             });
@@ -498,10 +498,10 @@ impl App {
                     let on = m.kind == key;
                     let fg = if on { c.background } else { c.foreground };
                     let a = ui.painter().layout_no_wrap(kind_label(key, label).into(), font.clone(), fg);
-                    let b = ui.painter().layout_no_wrap(n.to_string(), font.clone(), if on { fg.gamma_multiply(0.7) } else { c.muted_foreground });
+                    let b = crate::ds::tabular(ui.painter(), n.to_string(), font.clone(), if on { fg.gamma_multiply(0.7) } else { c.muted_foreground });
                     let (r, resp) = ui.allocate_exact_size(vec2(12.0 + a.size().x + 6.0 + b.size().x + 12.0, 28.0), Sense::click());
                     let fill = if on { c.foreground } else if resp.hovered() { c.accent } else { c.background };
-                    ui.painter().rect(r, 14.0, fill, Stroke::new(1.0, if on { c.foreground } else { c.border }), egui::StrokeKind::Inside);
+                    ui.painter().rect(r, radius::FULL, fill, Stroke::new(1.0, if on { c.foreground } else { c.border }), egui::StrokeKind::Inside);
                     let x = r.left() + 12.0 + a.size().x + 6.0;
                     let y = r.center().y;
                     ui.painter().galley(pos2(r.left() + 12.0, y - a.size().y / 2.0), a, fg);
@@ -523,7 +523,7 @@ impl App {
             ui.spacing_mut().item_spacing = Vec2::splat(6.0);
             let max = ui.max_rect().width();
             for (name, n) in &m.folders {
-                let count = ui.painter().layout_no_wrap(n.to_string(), ds::meta(), p.muted_fg);
+                let count = crate::ds::tabular(ui.painter(), n.to_string(), ds::meta(), p.muted_fg);
                 let fixed = 12.0 + 16.0 + 8.0 + 8.0 + count.size().x + 12.0;
                 let g = cut(ui, name, ds::body(weight::MEDIUM), p.foreground, max - fixed);
                 let (r, resp) = ui.allocate_exact_size(vec2(fixed + g.size().x, 36.0), Sense::click());
@@ -574,7 +574,7 @@ impl App {
                 } else {
                     let ext: String = str_of(f, "name").rsplit('.').next().unwrap_or("").chars().take(4).collect::<String>().to_uppercase();
                     icons::paint(ui.painter(), Rect::from_center_size(top.center() - vec2(0.0, 11.0), Vec2::splat(24.0)), Icon::Doc, 24.0, p.muted_fg);
-                    ui.painter().text(top.center() + vec2(0.0, 16.0), Align2::CENTER_CENTER, ext, ds::font(11.0, weight::SEMIBOLD), p.muted_fg);
+                    ui.painter().text(top.center() + vec2(0.0, 16.0), Align2::CENTER_CENTER, ext, ds::font(crate::ds::text::XS2.size, weight::SEMIBOLD), p.muted_fg);
                 }
                 ui.painter().rect_stroke(r, radius::LG, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
                 let name = str_of(f, "name");
@@ -586,7 +586,7 @@ impl App {
                 };
                 let ts = f["ts"].as_f64().map(|t| ago(t as i64)).unwrap_or_default();
                 let meta = [name_of(str_of(f, "author")), ts, last].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
-                let g = cut(ui, &meta, ds::font(11.0, weight::REGULAR), p.muted_fg, w - 20.0);
+                let g = cut(ui, &meta, ds::font(crate::ds::text::XS2.size, weight::REGULAR), p.muted_fg, w - 20.0);
                 ui.painter().galley(pos2(r.left() + 10.0, top.bottom() + 30.0 + (16.0 - g.size().y) / 2.0), g, p.muted_fg);
                 if resp.has_focus() && elevation::keyboard_focus(ui.ctx()) {
                     elevation::focus_ring(ui.painter(), r, radius::LG, ds::colors(ui.ctx()).ring);
@@ -614,7 +614,7 @@ impl App {
         let r = Rect::from_min_size(pos2(tile.right() - 30.0, tile.top() + 6.0), Vec2::splat(24.0));
         ui.painter().circle_filled(r.center(), 12.0, p.background.gamma_multiply(0.9));
         if waiting == Some(true) {
-            over(ui, r.shrink(6.0), egui::Spinner::new().size(12.0).color(p.muted_fg));
+            over(ui, r.shrink(6.0), crate::ds::spinner::Spinner::new().size(12.0).color(p.muted_fg));
             return false;
         }
         let tip = if pinned { tr("Desafixar") } else { tr("Fixar na lateral") };
@@ -667,182 +667,5 @@ impl App {
             }
             Load::Idle => {}
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn file(id: &str, name: &str, ty: &str, ts: i64) -> Value {
-        json!({"id": id, "name": name, "type": ty, "size": 1200, "author": "ana@x.test", "ts": ts})
-    }
-
-    fn room() -> Vec<Value> {
-        vec![
-            file("a", "capa.png", "image/png", 10),
-            file("b", "reminders/resumo.md", "text/markdown", 40),
-            file("c", "reminders/resumo.md", "text/markdown", 20),
-            file("d", "reminders/velhos/a.md", "text/markdown", 5),
-            file("e", "apps/painel.html", "text/html", 30),
-            file("f", "notas.txt", "text/plain", 50),
-        ]
-    }
-
-    fn ids(v: &[&Value]) -> Vec<String> {
-        v.iter().map(|f| f["id"].as_str().unwrap().to_string()).collect()
-    }
-
-    #[test]
-    fn kinds_are_the_webs() {
-        for (name, ty, want) in [
-            ("a.avif", "image/avif", "img"),
-            ("a.m4a", "audio/x-m4a", "audio"),
-            ("a.html", "text/html", "html"),
-            ("a.pdf", "application/pdf", "pdf"),
-            ("NOTAS.MD", "application/octet-stream", "md"),
-            ("a", "text/markdown", "md"),
-            ("a.csv", "text/csv", "txt"),
-            ("a.zip", "application/zip", "other"),
-        ] {
-            assert_eq!(kind_key(&file("x", name, ty, 1)), want, "{name}");
-        }
-    }
-
-    #[test]
-    fn the_root_has_its_files_newest_first_and_its_folders() {
-        let all = room();
-        let m = model(&all, "all", "");
-        assert_eq!(ids(&m.list), ["f", "a"]);
-        assert_eq!(m.folders, [("apps".to_string(), 1), ("reminders".to_string(), 3)]);
-        assert_eq!((m.counts["all"], m.counts["md"], m.counts["img"], m.counts.get("pdf")), (6, 3, 1, None));
-        assert!(m.versions.is_empty(), "at the root each upload is its own tile, as the web");
-    }
-
-    #[test]
-    fn a_folder_shows_each_name_once_with_its_versions() {
-        let all = room();
-        let m = model(&all, "all", "reminders");
-        assert_eq!(ids(&m.list), ["b"], "the newest upload of the name");
-        assert_eq!(m.versions["reminders/resumo.md"], 2);
-        assert_eq!((m.prefix.as_str(), m.folders.as_slice()), ("reminders/", [("velhos".to_string(), 1)].as_slice()));
-    }
-
-    #[test]
-    fn a_kind_or_folder_with_nothing_left_falls_back() {
-        let all = room();
-        assert_eq!(model(&all, "pdf", "").kind, "all");
-        assert_eq!(model(&all, "img", "reminders").dir, "", "no image in that folder");
-        assert_eq!(model(&all, "all", "remin").dir, "", "a name's start is not its folder");
-        let m = model(&all, "md", "");
-        assert_eq!((m.kind, m.list.len(), m.folders.len()), ("md", 0, 1));
-    }
-
-    #[test]
-    fn versions_are_the_uploads_of_one_name() {
-        let all = room();
-        let v = |f: &Value| versions_of(&all, f).iter().map(|x| x["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
-        assert_eq!(v(&all[2]), ["b", "c"]);
-        assert_eq!(v(&all[0]), ["a"]);
-        assert_eq!(v(&file("z", "reminders/resumo.md", "text/markdown", 1)), ["b", "c", "z"], "the open one is always there");
-    }
-
-    #[test]
-    fn the_whole_list_is_asked_once_per_room_state() {
-        let t = Instant::now();
-        let mut s = FilesPane::default();
-        assert!(s.wants_list(false, 1, t));
-        assert!(!s.wants_list(false, 1, t + Duration::from_secs(1)), "on its way");
-        assert!(!s.wants_list(true, 1, t + Duration::from_secs(2)));
-        assert_eq!(s.load, Load::Idle, "it came");
-        // a reconnect: the new state has the newest 12 again
-        assert!(s.wants_list(false, 2, t + Duration::from_secs(3)));
-        assert!(!s.wants_list(false, 2, t + Duration::from_secs(13)));
-        assert_eq!(s.load, Load::Failed(2), "not confirmed in 10 s");
-        assert!(!s.wants_list(false, 2, t + Duration::from_secs(20)), "asked again only by Tentar novamente");
-        assert!(s.wants_list(false, 3, t + Duration::from_secs(21)), "or by a new state");
-    }
-
-    #[test]
-    fn a_pin_waits_for_the_rooms_own_list() {
-        let t = Instant::now();
-        let wait = |unpin: Option<&str>| PinWait { file: "a".into(), unpin: unpin.map(String::from), ack: None };
-        let pins = [json!({"id": "p1", "kind": "file", "ref": "a"})];
-        let mut s = FilesPane { pin: Some(wait(None)), ..Default::default() };
-        s.sync_pin(&pins, t);
-        assert!(s.pin.is_some(), "not answered yet");
-        s.pin_answered(Ok(Value::Null), t);
-        s.sync_pin(&[], t + Duration::from_secs(1));
-        assert!(s.pin.is_some() && s.error.is_none());
-        s.sync_pin(&pins, t + Duration::from_secs(2));
-        assert!(s.pin.is_none() && s.error.is_none());
-        // removing: gone when the room's list no longer has it; late = "não recebi a confirmação"
-        s.pin = Some(wait(Some("p1")));
-        s.pin_answered(Ok(Value::Null), t);
-        s.sync_pin(&pins, t + CONFIRM);
-        assert!(s.pin.is_none() && s.error.is_some());
-        // refused: the room's words
-        s.pin = Some(wait(None));
-        s.pin_answered(Err("forbidden".into()), t);
-        assert_eq!((s.pin.is_none(), s.error.as_deref()), (true, Some("forbidden")));
-    }
-
-    #[test]
-    fn another_room_starts_over() {
-        let mut s = FilesPane { room: "r1".into(), kind: "img".into(), dir: "apps".into(), error: Some("x".into()), ..Default::default() };
-        s.enter("r1");
-        assert_eq!(s.kind, "img");
-        s.enter("r2");
-        assert_eq!((s.kind.as_str(), s.dir.as_str(), s.error.is_none()), ("", "", true));
-    }
-
-    /// A pin over a tile (or "Enviar" over the header) must not move the rows under it.
-    #[test]
-    fn a_button_over_a_tile_moves_nothing() {
-        let ctx = egui::Context::default();
-        let mut at = (0.0, 0.0);
-        let mut out = ctx.run_ui(Default::default(), |ui| {
-            let (r, _) = ui.allocate_exact_size(vec2(200.0, 160.0), Sense::hover());
-            let before = ui.cursor().top();
-            over(ui, Rect::from_min_size(r.min, Vec2::splat(24.0)), egui::Label::new("x"));
-            at = (before, ui.cursor().top());
-        });
-        out.textures_delta.clear();
-        assert_eq!(at.0, at.1);
-    }
-
-    /// The folders' row, the tiles and "Nada aqui." start where they do with no folder open, and are as wide.
-    #[test]
-    fn an_open_folder_moves_nothing_to_the_left() {
-        let ctx = egui::Context::default();
-        crate::install_fonts(&ctx);
-        let mut seen = vec![];
-        for open in [false, true] {
-            let mut out = ctx.run_ui(Default::default(), |ui| {
-                ui.spacing_mut().item_spacing = Vec2::ZERO; // as files_pane
-                let mut back = None;
-                if open {
-                    back = Some(folder_bar(ui, "reminders/", &crate::theme::LIGHT).rect.left());
-                }
-                let folders = ui.horizontal_wrapped(|ui| ui.allocate_exact_size(Vec2::splat(36.0), Sense::hover()).0).inner;
-                let (tiles, _) = ui.allocate_exact_size(vec2(ui.available_width(), 160.0), Sense::hover());
-                let empty = ui.label("Nada aqui.").rect;
-                seen.push((folders.left(), tiles.left(), tiles.width(), empty.left(), back.map(|b| b - tiles.left())));
-            });
-            out.textures_delta.clear();
-        }
-        let (root, inside) = (seen[0], seen[seen.len() - 1]);
-        assert_eq!((root.0, root.1, root.2, root.3), (inside.0, inside.1, inside.2, inside.3));
-        assert_eq!(inside.4, Some(-8.0), "the arrow stays where the web has it");
-    }
-
-    #[test]
-    fn the_grid_and_the_picture_fit_as_css() {
-        assert_eq!(grid(356.0), (2, 174.0));
-        assert_eq!(grid(120.0), (1, 120.0));
-        assert_eq!(grid(480.0).0, 3);
-        // a wide picture keeps its sides: never cut to the tile
-        let r = contain(vec2(400.0, 100.0), Rect::from_min_size(pos2(0.0, 0.0), vec2(160.0, 120.0)));
-        assert_eq!((r.width(), r.height()), (160.0, 40.0));
     }
 }

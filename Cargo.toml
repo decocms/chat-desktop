@@ -1,6 +1,6 @@
 [package]
 name = "deco-chat-desktop"
-version = "1.11.155"
+version = "1.11.182"
 license = "MIT"
 edition = "2024"
 
@@ -24,7 +24,8 @@ png = "0.18.1"
 resvg = { version = "0.51", default-features = false }
 reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "json", "form", "rustls"] }
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+# preserve_order: a message's reactions come as an object whose keys are in the order they were given
+serde_json = { version = "1.0.154", features = ["preserve_order"] }
 sha2 = "0.11.2"
 tungstenite = { version = "0.30.0", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
 # Already in the tree through egui-winit's clipboard: image paste (arboard), thumbnails and Twemoji decoding (image).
@@ -46,11 +47,12 @@ default = []
 calls = ["dep:libwebrtc", "dep:tokio", "dep:tokio-stream"]
 
 # The native file picker and the ⌘V watch (paste of an image): AppKit, already in the tree through wry/arboard.
+# NSLocale: the person's preferred languages when the app has no LANG (i18n.rs `system_languages`).
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSEvent", "NSMenu", "NSMenuItem", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSWindow", "NSResponder", "NSRunningApplication", "NSView", "NSApplication", "NSDockTile", "NSSound", "NSScreen", "NSColor", "NSColorSpace", "NSButton", "NSControl", "NSWorkspace", "NSAccessibility"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSArray", "NSURL", "NSString", "NSGeometry", "NSBundle", "NSError", "NSNotification", "NSOperation"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSArray", "NSURL", "NSString", "NSGeometry", "NSBundle", "NSError", "NSNotification", "NSOperation", "NSLocale"] }
 # The main queue (mac.rs place_traffic_lights puts the window's buttons back after AppKit's layout). Already in the
 # tree through glutin; no new crate.
 dispatch2 = { version = "0.3", default-features = false, features = ["std"] }
@@ -69,7 +71,8 @@ objc2-core-text = { version = "0.3", default-features = false, features = ["std"
 wry = { version = "0.58", default-features = false }
 
 # Windows (src/win.rs): the open dialog, the Ctrl+V watch, the one-app event and the chime (MessageBeep); already in
-# the tree (winit's).
+# the tree (winit's). Globalization: the display languages (i18n.rs `system_languages`). Gdi + Com: the taskbar's number
+# (win.rs `taskbar_badge`, ITaskbarList3::SetOverlayIcon).
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
@@ -83,13 +86,16 @@ FileDescription = "deco.chat"
 ProductName = "deco.chat"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Diagnostics_Debug", "Win32_System_Threading", "Win32_UI_Controls_Dialogs", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_Security", "Win32_System_Com", "Win32_System_Diagnostics_Debug", "Win32_System_Threading", "Win32_UI_Controls_Dialogs", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 
 # Linux: X11 and Wayland windows (eframe's own defaults, off above with its other defaults); the tray over D-Bus
 # StatusNotifierItem (ksni: its own thread, no gtk loop, no libappindicator).
 [target.'cfg(target_os = "linux")'.dependencies]
 eframe = { version = "0.36.2", default-features = false, features = ["x11", "wayland"] }
 tray-icon = { version = "0.25", default-features = false, features = ["ksni"] }
+# The launcher's number (src/linux.rs, Unity LauncherEntry over the session bus): zbus is already in the tree (ksni,
+# accesskit); blocking-api adds no crate.
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 
 [profile.release]
 lto = true

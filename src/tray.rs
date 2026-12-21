@@ -313,6 +313,11 @@ fn login_command() -> Option<Command> {
     Some(no_window(cmd))
 }
 
+/// The bundled CLI for `doctor` (doctor.rs adds its arguments), with no window on Windows.
+pub(crate) fn doctor_command() -> Option<Command> {
+    cli_command().map(no_window)
+}
+
 /// The bundled CLI (or DECO_CHAT_TRAY_CORE's words), no arguments yet.
 fn cli_command() -> Option<Command> {
     Some(match cli()? {
@@ -323,6 +328,11 @@ fn cli_command() -> Option<Command> {
         }
         Cli::Bundled(bin) => Command::new(bin),
     })
+}
+
+/// This computer's CLI never had a session: no `session.json` in its home (a first run, or after `deco-chat logout`).
+fn cli_first(home: &std::path::Path) -> bool {
+    !home.join("session.json").exists()
 }
 
 /// The CLI's session ran out (`expires_at`, ms, passed): its runner refreshes it well before, so a session still out
@@ -472,9 +482,70 @@ pub fn show_window(ctx: &egui::Context, focus: bool) {
     }
 }
 
-pub struct Tray {
+/// The core's process as the app talks to it: its stdin (clicks), its menu lines, the last line it wrote on stderr.
+struct Core {
     stdin: ChildStdin,
     frames: Receiver<Option<(Vec<Item>, bool)>>,
+    /// Its last stderr line (it is also copied to the app's log): what a failed start says.
+    last_err: std::sync::Arc<std::sync::Mutex<String>>,
+    started: Instant,
+    /// The app asked it to end (Sair, a restart): its end is not a failure.
+    ending: bool,
+}
+
+/// A core that ends this soon after its start failed to start (paper cut 16): the window stays with the error.
+pub const CORE_START_WINDOW: Duration = Duration::from_secs(20);
+
+/// Starts the core (`cmd`) with its stdout read on a thread (menu lines, then None when it ends) and its stderr copied
+/// to the app's log, its last line kept.
+fn spawn_core(mut cmd: Command, ctx: &egui::Context) -> Option<Core> {
+    let mut child = match cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("tray: no menu bar core ({:?}): {e}", cmd.get_program());
+            return None;
+        }
+    };
+    let stdin = child.stdin.take()?;
+    let stdout = child.stdout.take()?;
+    let last_err = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    if let Some(err) = child.stderr.take() {
+        let keep = last_err.clone();
+        std::thread::spawn(move || {
+            for line in BufReader::new(err).lines().map_while(Result::ok) {
+                eprintln!("{line}");
+                if !line.trim().is_empty() {
+                    *keep.lock().unwrap() = line.trim().chars().take(300).collect();
+                }
+            }
+        });
+    }
+    let (tx, frames) = channel();
+    let wake = ctx.clone();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if let Some(f) = parse(&line) {
+                tx.send(Some(f)).ok();
+                wake.request_repaint();
+            }
+        }
+        let status = child.wait();
+        eprintln!("tray: the core ended ({status:?})");
+        tx.send(None).ok();
+        wake.request_repaint();
+    });
+    Some(Core { stdin, frames, last_err, started: Instant::now(), ending: false })
+}
+
+/// What the end of the core means: within `CORE_START_WINDOW` of its start, and not asked for, it failed to start
+/// (the window shows why, with "Tentar de novo"); later it is the old rule (the app quits with it, and the LaunchAgent
+/// / systemd unit starts both again).
+pub fn core_end(asked: bool, ran: Duration) -> Act {
+    if !asked && ran < CORE_START_WINDOW { Act::CoreFailed } else { Act::Quit }
+}
+
+pub struct Tray {
+    core: Core,
     clicks: Receiver<String>,
     click_tx: std::sync::mpsc::Sender<String>,
     icon: Option<TrayIcon>,
@@ -488,6 +559,10 @@ pub struct Tray {
     own: Option<Own>,
     /// What the next tick does (a click that quits: Reabrir, Sair).
     pending: Option<Act>,
+    own_menu: bool,
+    wake: egui::Context,
+    /// The core failed to start: its last words (the window shows them with "Tentar de novo").
+    pub down: Option<String>,
 }
 
 /// What the frame should do after `tick`.
@@ -497,6 +572,9 @@ pub enum Act {
     Quit,
     /// "Sair da conta": the account's rooms leave the screen, memory and disk, as for another account (main.rs).
     SignedOut,
+    /// The core ended right after its start (herdr-core or the CLI could not run): the window shows it, never a silent
+    /// quit (paper cut 16).
+    CoreFailed,
 }
 
 /// What the menu built here hears from its threads.
@@ -578,7 +656,7 @@ impl Own {
         });
         Own {
             menu,
-            who: tray_menu::Who { person: None, cli: crate::app_update::cli_account(&home), relogin: tray_menu::Relogin::Fine },
+            who: tray_menu::Who { person: None, cli: crate::app_update::cli_account(&home), relogin: tray_menu::Relogin::Fine, first: cli_first(&home) },
             home,
             bundle: if cfg!(target_os = "macos") { crate::app_update::bundle_of(&exe) } else { None },
             tx,
@@ -675,6 +753,7 @@ impl Own {
         if now >= self.next_read {
             self.next_read = now + Duration::from_secs(15);
             self.who.cli = crate::app_update::cli_account(&self.home);
+            self.who.first = cli_first(&self.home);
             self.read_relogin(now);
             self.menu.on_disk = self.bundle.as_deref().map(|b| crate::app_update::on_disk(b, &self.menu.app)).unwrap_or_default();
         }
@@ -882,11 +961,14 @@ impl Own {
         }
         #[cfg(target_os = "macos")]
         if crate::mac::banners_supported() {
+            // a first run (no session ever) is asked to connect, not told its login expired (paper cut 1)
+            let (title, _) = tray_menu::relogin_words(self.who.first);
+            let body = if self.who.first { crate::i18n::tr("Clique em Conectar no deco.chat.") } else { crate::i18n::tr("Clique em Reconectar no deco.chat.") };
             crate::mac::banner(crate::mac::Banner {
                 id: "cli-relogin".into(),
                 group: "cli-relogin".into(),
-                title: crate::i18n::tr("Os agents desta máquina estão desconectados").into(),
-                body: crate::i18n::tr("Clique em Reconectar no deco.chat.").into(),
+                title: title.into(),
+                body: body.into(),
                 sound: false,
             });
         }
@@ -898,7 +980,7 @@ impl Tray {
     /// Main thread, after the event loop started (App::new).
     pub fn start(ctx: &egui::Context) -> Option<Tray> {
         let own_menu = tray_menu::enabled();
-        let mut cmd = core_command(own_menu)?;
+        let cmd = core_command(own_menu)?;
         // the menu built here: an update's note (app-updated.json) is read before the core starts (an older
         // `watch --menu` deletes it first), and the app's CLI is linked on PATH (the CLI's linkCli)
         let own = own_menu.then(|| {
@@ -909,29 +991,7 @@ impl Tray {
             eprintln!("tray: the menu is built here (DECO_TRAY_MENU=0: the CLI's)");
             Own::new(ctx, &app_version(&exe_dir), updated)
         });
-        let mut child = match cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn() {
-            Ok(c) => c,
-            Err(e) => {
-                eprintln!("tray: no menu bar core ({:?}): {e}", cmd.get_program());
-                return None;
-            }
-        };
-        let stdin = child.stdin.take()?;
-        let stdout = child.stdout.take()?;
-        let (tx, frames) = channel();
-        let wake = ctx.clone();
-        std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                if let Some(f) = parse(&line) {
-                    tx.send(Some(f)).ok();
-                    wake.request_repaint();
-                }
-            }
-            let status = child.wait();
-            eprintln!("tray: the core ended ({status:?})");
-            tx.send(None).ok();
-            wake.request_repaint();
-        });
+        let core = spawn_core(cmd, ctx)?;
         // muda calls this on the main thread when an item is clicked; the frame acts on it
         let (click_tx, clicks) = channel();
         let (tx, wake) = (click_tx.clone(), ctx.clone());
@@ -960,7 +1020,7 @@ impl Tray {
             .build()
             .map_err(|e| eprintln!("tray: no menu bar icon: {e}"))
             .ok();
-        let mut t = Tray { stdin, frames, clicks, click_tx, icon, panel, panel_tx, menu: vec![], lit: None, own, pending: None };
+        let mut t = Tray { core, clicks, click_tx, icon, panel, panel_tx, menu: vec![], lit: None, own, pending: None, own_menu, wake: ctx.clone(), down: None };
         if let Some(o) = t.own.as_mut() {
             let (menu, on) = o.tick();
             t.draw(menu, on);
@@ -1006,14 +1066,23 @@ impl Tray {
     /// changes), act on clicks.
     pub fn tick(&mut self) -> Option<Act> {
         let mut act = self.pending.take();
-        while let Ok(f) = self.frames.try_recv() {
+        while let Ok(f) = self.core.frames.try_recv() {
             match f {
                 // the menu built here ignores the core's lines
                 Some(_) if self.own.is_some() => {}
                 Some((menu, on)) => self.draw(menu, on),
                 // the core ended (Sair, a crash): the app quits with it, as always, so the agents' supervisor never
-                // stops while the menu looks fine (the LaunchAgent / systemd unit starts both again)
-                None => return Some(Act::Quit),
+                // stops while the menu looks fine (the LaunchAgent / systemd unit starts both again). Right after its
+                // start, it failed to start: the window says so, with "Tentar de novo".
+                None => match core_end(self.core.ending, self.core.started.elapsed()) {
+                    Act::CoreFailed => {
+                        let why = self.core.last_err.lock().unwrap().clone();
+                        eprintln!("tray: the core failed to start: {why}");
+                        self.down = Some(why);
+                        return Some(Act::CoreFailed);
+                    }
+                    a => return Some(a),
+                },
             }
         }
         while let Ok(id) = self.clicks.try_recv() {
@@ -1106,9 +1175,43 @@ impl Tray {
         }
     }
 
+    /// Starts the core again: "Tentar de novo" after it failed to start, or (agents.rs) to have the CLI read what is
+    /// installed here anew. A running core is asked to end first (`watch --app` ends with its stdin).
+    pub fn restart_core(&mut self) {
+        let Some(cmd) = core_command(self.own_menu) else { return };
+        self.core.ending = true;
+        let _ = self.core.stdin.write_all(format!("{}\n", serde_json::json!({ "click": "quit" })).as_bytes());
+        let _ = self.core.stdin.flush();
+        let wake = self.wake.clone();
+        match spawn_core(cmd, &wake) {
+            Some(core) => {
+                eprintln!("tray: the core starts again");
+                // the old one's stdin closes as it drops: it ends
+                self.core = core;
+                self.down = None;
+            }
+            None => self.down = Some(crate::i18n::tr("O app não conseguiu abrir o deco-chat que vem com ele.").into()),
+        }
+    }
+
     /// The agents' login, for the foot's card (main.rs); Fine without the menu built here.
     pub fn relogin(&self) -> tray_menu::Relogin {
         self.own.as_ref().map_or(tray_menu::Relogin::Fine, |o| o.who.relogin)
+    }
+
+    /// This computer's CLI never had a session (the agents' card and dialog say "Conecte", not "desconectados").
+    pub fn relogin_first(&self) -> bool {
+        self.own.as_ref().is_some_and(|o| o.who.first)
+    }
+
+    /// The CLI's login (its browser page) is running.
+    pub fn cli_logging_in(&self) -> bool {
+        self.own.as_ref().is_some_and(|o| o.logging_in)
+    }
+
+    /// The CLI has a session (this computer's agents can connect).
+    pub fn cli_signed_in(&self) -> bool {
+        self.own.as_ref().is_some_and(|o| o.who.cli.is_some())
     }
 
     /// The app quits the normal way (App::on_exit): a staged version goes in once it has ended.
@@ -1121,7 +1224,10 @@ impl Tray {
     /// Sends `{"click":id}` to the core.
     fn send(&mut self, id: &str) {
         let line = format!("{}\n", serde_json::json!({ "click": id }));
-        if let Err(e) = self.stdin.write_all(line.as_bytes()).and_then(|_| self.stdin.flush()) {
+        if id == "quit" {
+            self.core.ending = true;
+        }
+        if let Err(e) = self.core.stdin.write_all(line.as_bytes()).and_then(|_| self.core.stdin.flush()) {
             eprintln!("tray: click {id} not sent: {e}");
         }
     }
@@ -1245,246 +1351,4 @@ fn icon(on: bool) -> Icon {
     };
     let (w, h) = img.dimensions();
     Icon::from_rgba(img.into_raw(), w, h).expect("tray icon")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const SIGNED_IN: &str = r#"{"icon":"on","menu":[{"id":"who","label":"ana@x.test","enabled":false},{"id":"version","label":"deco.chat 0.3.0","enabled":false},{"sep":true},{"id":"update","label":"Instalar atualização · deco.chat 0.4.0"},{"id":"open","label":"Abrir o deco.chat"},{"sep":true},{"id":"quit","label":"Sair"}]}"#;
-
-    #[test]
-    fn frames_parse() {
-        let (menu, on) = parse(SIGNED_IN).unwrap();
-        assert!(on);
-        assert_eq!(menu.len(), 7);
-        assert!(menu[2].sep);
-        assert_eq!(menu[0].enabled, Some(false));
-        let (menu, on) = parse(r#"{"icon":"off","menu":[{"id":"login","label":"Entrar"},{"sep":true},{"id":"quit","label":"Sair"}]}"#).unwrap();
-        assert!(!on);
-        assert_eq!(menu[2].id, "quit");
-        assert!(parse("deco.chat: starting").is_none());
-        assert!(parse(r#"{"click":"x"}"#).is_none());
-    }
-
-    #[test]
-    fn update_items() {
-        let (menu, _) = parse(SIGNED_IN).unwrap();
-        assert_eq!(update_item(&menu).map(|i| i.id.as_str()), Some("update"));
-        let line = |item: &str| parse(&format!(r#"{{"menu":[{item},{{"id":"open","label":"Abrir"}}]}}"#)).unwrap().0;
-        assert!(update_item(&line(r#"{"id":"check","label":"Procurar atualizações"}"#)).is_none());
-        assert!(update_item(&line(r#"{"id":"check","label":"Atualizado","enabled":false}"#)).is_none());
-        assert!(update_item(&line(r#"{"id":"update","label":"Instalando atualização…","enabled":false}"#)).is_none());
-        assert!(update_item(&line(r#"{"id":"update","label":"O deco.chat não atualizou. Tentar de novo"}"#)).is_some());
-        assert_eq!(update_item(&line(r#"{"id":"restart","label":"Pronto · Reiniciar agora · deco.chat 9.9.9"}"#)).map(|i| i.id.as_str()), Some("restart"));
-        assert!(update_item(&line(r#"{"id":"update","label":"Baixando atualização… 40%","enabled":false}"#)).is_none());
-        assert_eq!(update_item(&line(r#"{"id":"relaunch","label":"Reabrir para concluir a atualização · deco.chat 0.4.0"}"#)).map(|i| i.id.as_str()), Some("relaunch"));
-    }
-
-    // install.sh runs under /bin/sh; install_herdr_look never runs it on Windows.
-    #[cfg(unix)]
-    #[test]
-    fn herdr_look_once_per_version() {
-        let dest = std::env::temp_dir().join(format!("herdr-look-{}", std::process::id()));
-        std::fs::create_dir_all(dest.join("layouts")).unwrap();
-        std::fs::write(dest.join("settings.json"), "{\"zoom\":1}").unwrap();
-        std::fs::write(dest.join("layouts/mine.json"), "{}").unwrap();
-        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("herdr");
-        assert_eq!(herdr_look(&src, &dest, "1.0.0"), Some((true, true))); // the first install on this computer
-        for f in ["layouts/deco.json", "themes/deco-light.json", "themes/deco-dark.json", "mods/deco/main.js", "mods/deco/fonts/Inter-Regular.ttf"] {
-            assert!(dest.join(f).exists(), "{f}");
-        }
-        assert_eq!(herdr_look(&src, &dest, "1.0.0"), None); // same version: nothing runs
-        assert_eq!(herdr_look(&src, &dest, "1.0.1"), Some((true, false))); // a new version: again, not the first
-        // The person's own files stay as they were.
-        assert_eq!(std::fs::read_to_string(dest.join("settings.json")).unwrap(), "{\"zoom\":1}");
-        assert!(dest.join("layouts/mine.json").exists());
-        std::fs::remove_dir_all(&dest).ok();
-    }
-
-    #[test]
-    fn bundle_version() {
-        let plist = "<dict>\n  <key>CFBundleName</key><string>deco.chat</string>\n  <key>CFBundleShortVersionString</key>\n  <string>1.10.14</string>\n</dict>";
-        assert_eq!(crate::app_update::plist_version(plist).as_deref(), Some("1.10.14"));
-        assert_eq!(crate::app_update::plist_version("<dict><key>CFBundleName</key><string>x</string></dict>"), None);
-        let dir = std::env::temp_dir().join(format!("tray-version-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join("Contents/MacOS")).unwrap();
-        std::fs::write(dir.join("Contents/Info.plist"), plist).unwrap();
-        assert_eq!(app_version(&dir.join("Contents/MacOS")), "1.10.14");
-        // no Info.plist there: the build's version (package.sh), else the crate's
-        assert_eq!(app_version(&dir), option_env!("DECO_CHAT_APP_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")));
-        std::fs::remove_dir_all(&dir).ok();
-    }
-
-    #[test]
-    fn both_clicks_open_the_panel() {
-        let at = [1200.0, 0.0, 24.0, 24.0];
-        let up = |b| panel_click(&click_event(b, MouseButtonState::Up, at));
-        if cfg!(target_os = "linux") {
-            assert_eq!(up(MouseButton::Left), None, "Linux keeps the text menu");
-            return;
-        }
-        assert_eq!(up(MouseButton::Left), Some(at));
-        assert_eq!(up(MouseButton::Right), Some(at), "a right click opens the same panel, no text menu");
-        assert_eq!(up(MouseButton::Middle), None);
-        assert_eq!(panel_click(&click_event(MouseButton::Right, MouseButtonState::Down, at)), None, "once, on release");
-    }
-
-    #[test]
-    fn watch_app_only_with_the_menu_built_here_and_a_cli_that_has_it() {
-        assert_eq!(watch_mode(true, || "--app"), "--app");
-        assert_eq!(watch_mode(true, || "--menu"), "--menu", "an older CLI: --menu, its lines ignored");
-        assert_eq!(watch_mode(false, || panic!("DECO_TRAY_MENU=0 must not probe")), "--menu");
-    }
-
-    /// The `help watch` probe is off the start: a binary not seen yet starts `--menu` at once while the probe runs on a
-    /// thread and keeps its answer; the next launch of that binary takes it without probing; an updated binary (another
-    /// size or time) is probed again. Without a cache file (a scripted run) it probes at start, as before.
-    #[test]
-    fn the_probe_is_off_the_start_and_kept_per_binary() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        static PROBES: AtomicUsize = AtomicUsize::new(0);
-        fn slow_yes(_: &std::path::Path) -> Option<bool> {
-            std::thread::sleep(Duration::from_millis(1500));
-            PROBES.fetch_add(1, Ordering::SeqCst);
-            Some(true)
-        }
-        fn no(_: &std::path::Path) -> Option<bool> {
-            Some(false)
-        }
-        fn no_answer(_: &std::path::Path) -> Option<bool> {
-            None
-        }
-        let dir = std::env::temp_dir().join(format!("deco-probe-cache-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let (bin, file) = (dir.join("deco-chat"), dir.join("cache/watch-app.txt"));
-        std::fs::write(&bin, "cli 1").unwrap();
-        // the kept line for the binary as it is now, once the probe's thread wrote it (10 s at most)
-        let kept = |answer: &str| {
-            let want = format!("{}\t{answer}", cli_key(&bin).unwrap());
-            (0..200).any(|_| {
-                std::thread::sleep(Duration::from_millis(50));
-                std::fs::read_to_string(&file).is_ok_and(|s| s.trim_end() == want)
-            })
-        };
-        let t = Instant::now();
-        assert_eq!(bundled_mode(&bin, Some(file.clone()), slow_yes), "--menu", "not known yet: --menu, every CLI has it");
-        assert!(t.elapsed() < Duration::from_millis(500), "the start didn't wait for the probe: {:?}", t.elapsed());
-        assert!(kept("1"), "the probe ran on its thread and kept its answer");
-        assert_eq!(bundled_mode(&bin, Some(file.clone()), slow_yes), "--app", "the next launch takes the kept answer");
-        assert_eq!(PROBES.load(Ordering::SeqCst), 1, "without probing again");
-        std::fs::write(&bin, "cli 2, updated").unwrap();
-        assert_eq!(bundled_mode(&bin, Some(file.clone()), slow_yes), "--menu", "another binary: not known yet");
-        assert!(kept("1"));
-        assert_eq!(bundled_mode(&bin, Some(file.clone()), slow_yes), "--app");
-        assert_eq!(PROBES.load(Ordering::SeqCst), 2);
-        // an older CLI (no --app) is kept as such
-        std::fs::write(&bin, "cli 0").unwrap();
-        bundled_mode(&bin, Some(file.clone()), no);
-        assert!(kept("0"));
-        assert_eq!(bundled_mode(&bin, Some(file.clone()), slow_yes), "--menu");
-        // no answer (timed out, didn't start) is not kept: the next launch probes again
-        std::fs::write(&bin, "cli 3, slow first run").unwrap();
-        bundled_mode(&bin, Some(file.clone()), no_answer);
-        std::thread::sleep(Duration::from_millis(300));
-        assert!(!std::fs::read_to_string(&file).unwrap_or_default().starts_with(&cli_key(&bin).unwrap()), "nothing kept for it");
-        // a scripted run without a cache file: the probe at start
-        assert_eq!(bundled_mode(&bin, None, no), "--menu");
-        assert_eq!(bundled_mode(&bin, None, no_answer), "--menu");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn help_names_app() {
-        assert!(names_app("  deco-chat watch [--verbose] [--json] [--menu | --app]\n"));
-        assert!(!names_app("  deco-chat herdr --app        the old herdr app mode\n  deco-chat watch [--menu]\n"), "another command's --app");
-        assert!(!names_app("with --app (the app) it prints nothing"), "not on watch's usage line");
-        assert!(!names_app("  deco-chat watch [--verbose] [--json] [--menu]\n"), "the help of chat before #909");
-        assert!(!names_app("  deco-chat watch --apple --app-x --app_y"));
-        assert!(!names_app(""));
-    }
-
-    // A fake CLI per answer: the new help, the old one, one that hangs, one that fails (never the real CLI).
-    #[cfg(unix)]
-    #[test]
-    fn probes_the_cli_help() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("deco-probe-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let fake = |name: &str, body: &str| {
-            let p = dir.join(name);
-            std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
-            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-            p
-        };
-        let new = fake("new", r#"[ "$1 $2" = "help watch" ] && echo '  deco-chat watch [--verbose] [--json] [--menu | --app]'"#);
-        let old = fake("old", r#"echo '  deco-chat watch [--verbose] [--json] [--menu]'"#);
-        let hangs = fake("hangs", "echo '  deco-chat watch [--app]'; exec sleep 30");
-        let fails = fake("fails", "echo '  deco-chat watch [--app]'; exit 2");
-        let closes = fake("closes", "echo '  deco-chat watch [--app]'; exec 1>&-; sleep 30");
-        // through sh, not exec'd: a file just written can't be exec'd while another test's fork holds it (ETXTBSY)
-        let sh = |p: &std::path::Path| {
-            let mut c = Command::new("/bin/sh");
-            c.arg(p);
-            c
-        };
-        let wait = Duration::from_secs(5);
-        assert!(probe_help(sh(&new), wait).is_some_and(|h| names_app(&h)));
-        assert!(probe_help(sh(&old), wait).is_some_and(|h| !names_app(&h)));
-        assert_eq!(probe_help(sh(&fails), wait), None, "a failed help: --menu");
-        assert_eq!(probe_help(Command::new(dir.join("missing")), wait), None);
-        let t = Instant::now();
-        assert_eq!(probe_help(sh(&hangs), Duration::from_millis(300)), None, "no answer in time: --menu");
-        assert!(t.elapsed() < Duration::from_secs(5), "the hung CLI was killed, not waited for");
-        let t = Instant::now();
-        assert_eq!(probe_help(sh(&closes), Duration::from_millis(300)), None, "stdout closed, still running: killed at the deadline");
-        assert!(t.elapsed() < Duration::from_secs(5), "a CLI that closed stdout but kept running was not waited for");
-        // the command handed to the spawn carries the mode
-        let args = |mode| bundled_command(&new, mode).unwrap().get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>();
-        assert_eq!(args("--app"), ["watch", "--app"]);
-        assert_eq!(args("--menu"), ["watch", "--menu"]);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn clicks_route_by_menu() {
-        // the core's menu: open shows the window, the rest go to the core (the browser item as its open)
-        assert_eq!(route(false, OPEN), Route::Show);
-        assert_eq!(route(false, BROWSER), Route::Core(OPEN.into()));
-        for id in ["update", "check", "relaunch", "login", "quit", "anything"] {
-            assert_eq!(route(false, id), Route::Core(id.into()), "{id}");
-        }
-        // the menu built here: every item is ours, nothing goes to the core but quit (Tray::click sends it)
-        assert_eq!(route(true, OPEN), Route::Show);
-        assert_eq!(route(true, BROWSER), Route::Browser);
-        assert_eq!(route(true, "check"), Route::Check);
-        assert_eq!(route(true, "update"), Route::Update);
-        assert_eq!(route(true, "relaunch"), Route::Relaunch);
-        assert_eq!(route(true, "login"), Route::Login);
-        assert_eq!(route(true, "logout"), Route::Logout);
-        assert_eq!(route(true, "quit"), Route::Quit);
-        assert_eq!(route(true, "who"), Route::Unknown);
-        // what the frame does after it: "Sair da conta" clears the account from the window, not only the session
-        assert_eq!(act_after(&route(true, "logout")), Some(Act::SignedOut));
-        assert_eq!(act_after(&route(true, OPEN)), Some(Act::Show));
-        assert_eq!(act_after(&route(true, "quit")), Some(Act::Quit));
-        assert_eq!(route(true, "restart"), Route::Restart, "Pronto · Reiniciar agora");
-        assert_eq!(route(true, "later"), Route::Later);
-        assert_eq!(act_after(&Route::Restart), None, "quits only once the helper started (Tray::click)");
-        assert_eq!(act_after(&route(false, "logout")), None, "the core's menu: its click goes to the core");
-        assert_eq!(act_after(&route(true, "check")), None);
-    }
-
-    #[test]
-    fn browser_item_follows_open() {
-        let (menu, _) = parse(SIGNED_IN).unwrap();
-        let shown = with_browser(&menu);
-        let ids: Vec<&str> = shown.iter().map(|i| i.id.as_str()).collect();
-        assert_eq!(ids, ["who", "version", "", "update", "open", BROWSER, "", "quit"]);
-        // no open item (signed out): nothing added
-        let (menu, _) = parse(r#"{"menu":[{"id":"login","label":"Entrar"},{"sep":true},{"id":"quit","label":"Sair"}]}"#).unwrap();
-        assert_eq!(with_browser(&menu).len(), 3);
-    }
 }

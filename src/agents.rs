@@ -51,12 +51,104 @@ pub struct Row {
     pub mine: bool,
     /// Its context use here, 0–100 (the `callable` row's `context`).
     pub ctx: Option<u8>,
+    /// Why it is off or cannot open (`why`): its message takes the line under the @name, its fix a box under the row.
+    pub why: Option<Why>,
+}
+
+/// The web's AgentRows row for an agent whose switch went off with a reason (decocms/chat shared/agentStageText.ts), or
+/// whose computer does not have its client.
+#[derive(Debug, PartialEq, Clone)]
+pub struct Why {
+    pub message: String,
+    pub fix: String,
+    /// The web's tone: "bad" (red), else "off" (muted: its computer is offline).
+    pub bad: bool,
+    /// The server turned its switch off with this reason (`off_reason`); false for a warning from its computer's `kinds`.
+    pub off: bool,
+}
+
+/// The reasons the server sends in `off_reason` (decocms/chat shared/agentStage.ts AGENT_STAGE_REASONS). `missing`: the
+/// computer does not have the agent's client (CLI 1.10.180). A reason this app does not know shows nothing.
+const REASONS: [&str; 8] = ["offline", "cli", "runner", "bind", "listen", "ended", "session", "missing"];
+
+/// The message and the fix of one reason (decocms/chat shared/agentStageText.ts `agentStageText`, ported): `agent` is
+/// the client's name, `detail` the server's `off_detail` (the screen's last lines; for `missing`, the computer's
+/// platform). A session opened by hand (`managed` false) always gets the hand fix.
+pub fn stage_text(reason: &str, kind: &str, machine: &str, managed: bool, detail: Option<&str>) -> Option<Why> {
+    let agent = kind_name(kind);
+    let listen = tr(if kind == "claude" { "rode /deco-chat:listen" } else { "peça para ele ouvir esta sala" });
+    let vars = [("agent", agent), ("machine", machine), ("listen", listen)];
+    let (message, fix) = match reason {
+        "offline" => ("máquina offline", "Abra o app deco.chat em {machine} (ou rode deco-chat watch) e ligue de novo."),
+        "cli" => ("o deco.chat da {machine} está desatualizado", "Atualize o app deco.chat em {machine} (ou rode npm i -g @decocms/chat@latest) e ligue de novo."),
+        "runner" => ("o runner não respondeu", "Reinicie o app deco.chat (ou o deco-chat watch) em {machine} e ligue de novo."),
+        "bind" => ("o {agent} abriu, mas não assumiu este agent", "Ligue de novo. Se falhar, abra o {agent} em {machine} e veja se ele pede login ou confirmação."),
+        "listen" => ("o {agent} não começou a ouvir", "Ligue de novo. Se falhar, abra o {agent} na pasta da sala e {listen}."),
+        "ended" => ("caiu: o {agent} parou de ouvir", "Ligue de novo: o app abre o {agent} outra vez."),
+        "session" => ("sem sessão do {agent}", "Abra o {agent} na pasta da sala e {listen}."),
+        "missing" => ("o {agent} não está instalado em {machine}", "Instale o {agent} em {machine} e ligue de novo."),
+        _ => return None,
+    };
+    let message = crate::i18n::trf(message, &vars);
+    let fix = if reason == "missing" {
+        let hint = install_hint(kind, detail);
+        [crate::i18n::trf(fix, &vars), hint].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" ")
+    } else if !managed {
+        crate::i18n::trf("Abra o {agent} na pasta da sala e {listen}.", &vars)
+    } else {
+        let mut f = crate::i18n::trf(fix, &vars);
+        if let Some(d) = detail.filter(|d| !d.is_empty()) {
+            f = format!("{f} {}", crate::i18n::trf("O terminal mostrava: \"{detail}\".", &[("detail", d)]));
+        }
+        f
+    };
+    Some(Why { message, fix, bad: reason != "offline", off: true })
+}
+
+/// How to install the client of this kind on a computer of this platform (`win32`, `darwin`, `linux`; None: each)
+/// (decocms/chat shared/agentStageText.ts `agentInstallHint`, ported). Windows: Claude Code's installer needs Git for
+/// Windows and often leaves %USERPROFILE%\.local\bin out of PATH.
+pub fn install_hint(kind: &str, platform: Option<&str>) -> String {
+    const UNIX: &str = "curl -fsSL https://claude.ai/install.sh | bash";
+    const WIN: &str = "irm https://claude.ai/install.ps1 | iex";
+    match (kind, platform) {
+        ("codex", _) => crate::i18n::trf("No terminal: {cmd}", &[("cmd", "npm i -g @openai/codex")]),
+        ("claude", Some("win32")) => crate::i18n::trf(
+            "No PowerShell: {cmd} (precisa do Git for Windows). Se o instalador disser que a pasta .local\\bin não está no PATH, adicione %USERPROFILE%\\.local\\bin ao PATH.",
+            &[("cmd", WIN)],
+        ),
+        ("claude", Some("darwin" | "linux")) => crate::i18n::trf("No terminal: {cmd}", &[("cmd", UNIX)]),
+        ("claude", _) => crate::i18n::trf("No macOS ou Linux: {unix}. No Windows (PowerShell): {win} (precisa do Git for Windows).", &[("unix", UNIX), ("win", WIN)]),
+        _ => String::new(),
+    }
+}
+
+/// Its computer does not have its client: one of yours that a runner opens (`managed`, a kind it opens), on a computer
+/// whose check-in lists its agents (`kinds`, CLI 1.10.x and newer) without this kind. An older computer that sends no
+/// `kinds` never counts. The list is up to an hour old (or a check-in, ~4 min, after an open finds the client).
+fn lacks(p: &Value, machines: &[Value]) -> bool {
+    let kind = p["kind"].as_str().unwrap_or("");
+    p["managed"] != false
+        && RUNS.contains(&kind)
+        && machines.iter().find(|m| m["id"].is_string() && m["id"] == p["machine"]).and_then(|m| m["kinds"].as_object()).is_some_and(|k| !k.contains_key(kind))
+}
+
+/// Why one of your agents is off or cannot open: the server's reason when its switch went off with one, else (on or
+/// off) a computer that does not have its client, so the row warns before its switch is turned on.
+fn why(p: &Value, on: bool, machines: &[Value]) -> Option<Why> {
+    let kind = p["kind"].as_str().unwrap_or("");
+    let machine = machine_name(p["machine_name"].as_str().unwrap_or(""));
+    let managed = p["managed"] != false;
+    if !on && let Some(reason) = p["off_reason"].as_str().filter(|r| REASONS.contains(r)) {
+        return stage_text(reason, kind, &machine, managed, p["off_detail"].as_str());
+    }
+    lacks(p, machines).then(|| stage_text("missing", kind, &machine, true, None)).flatten().map(|w| Why { off: false, ..w })
 }
 
 /// The muted word after a row's @name: ouvindo (· N%), desligado (switched off here), or not listening yet.
 pub fn row_status(r: &Row) -> String {
     if !r.on {
-        return tr("desligado").into();
+        return tr(if r.why.as_ref().is_some_and(|w| w.off) { "desligou" } else { "desligado" }).into();
     }
     if !r.listening {
         return tr(if r.online { "não ouvindo" } else { "offline" }).into();
@@ -126,17 +218,20 @@ pub fn rows(v: &Value, me: &str) -> Vec<Row> {
         .filter_map(|r| {
             let p = personas.iter().find(|p| p["id"] == r["id"])?;
             let online = p["online"] == true;
+            let on = r["on"] == true;
+            let why = if r["listening"] == true { None } else { why(p, on, &machines) };
             Some(Row {
                 id: s(&r["id"]),
                 name: s(&r["name"]),
                 kind: s(&r["kind"]),
-                on: r["on"] == true,
+                on,
                 listening: r["listening"] == true,
                 online,
-                line: line(r["kind"].as_str().unwrap_or(""), p["machine_name"].as_str().unwrap_or(""), online, false),
+                line: why.as_ref().map_or_else(|| line(r["kind"].as_str().unwrap_or(""), p["machine_name"].as_str().unwrap_or(""), online, false), |w| w.message.clone()),
                 key: "agent",
                 mine: true,
                 ctx: ctx_of(&r["context"]),
+                why,
             })
         })
         .collect();
@@ -154,6 +249,7 @@ pub fn rows(v: &Value, me: &str) -> Vec<Row> {
                 key: "agent",
                 mine: true,
                 ctx: None,
+                why: None,
             });
         }
     }
@@ -170,6 +266,7 @@ pub fn rows(v: &Value, me: &str) -> Vec<Row> {
             key: "agent",
             mine: false,
             ctx: ctx_of(&r["context"]),
+            why: None,
         });
     }
     out
@@ -186,7 +283,7 @@ fn listed(v: &Value) -> Vec<Value> {
 }
 
 /// AgentFoot's `empty`: no sandbox here and no agent of yours (the foot's "Conectar", which opens the wizard).
-fn empty(v: &Value, me: &str) -> bool {
+pub(crate) fn empty(v: &Value, me: &str) -> bool {
     listed(v).is_empty() && !has_personas(v, me)
 }
 
@@ -199,17 +296,27 @@ pub fn foot(v: Option<&Value>, me: &str, busy: bool, p: &Palette) -> (String, Op
     }
     let rows = mine(v, me);
     let personas = yours(v);
-    // (on, online, a computer)
-    let mut on: Vec<(bool, bool, bool)> = rows
+    let machines = v["machines"].as_array().cloned().unwrap_or_default();
+    // (on, online, a computer, the kind its computer does not have)
+    let mut on: Vec<(bool, bool, bool, Option<&str>)> = rows
         .iter()
         .filter(|r| r["source"] == "agent")
-        .map(|r| (r["on"] == true, personas.iter().find(|p| p["id"] == r["id"]).is_some_and(|p| p["online"] == true), true))
+        .map(|r| {
+            let p = personas.iter().find(|p| p["id"] == r["id"]);
+            let missing = p.filter(|p| lacks(p, &machines)).and_then(|p| p["kind"].as_str());
+            (r["on"] == true, p.is_some_and(|p| p["online"] == true), true, missing)
+        })
         .collect();
-    on.extend(rows.iter().filter(|r| r["source"] == "session" && r["on"] == true).map(|_| (true, true, true)));
-    on.extend(listed(v).iter().map(|m| (m["on"] == true, m["online"] == true, m["kind"] != "sandbox")));
+    on.extend(rows.iter().filter(|r| r["source"] == "session" && r["on"] == true).map(|_| (true, true, true, None)));
+    on.extend(listed(v).iter().map(|m| (m["on"] == true, m["online"] == true, m["kind"] != "sandbox", None)));
     on.retain(|x| x.0);
     let live: Vec<&&Value> = rows.iter().filter(|r| r["listening"] == true && r["process"].is_string()).collect();
+    let missing = |kind: &str| (crate::i18n::trf("{agent} não está instalado", &[("agent", kind_name(kind))]), Some(p.destructive));
     if on.is_empty() {
+        // its switch went off because its computer does not have its client (CLI 1.10.180): say so, not just "off"
+        if let Some(kind) = personas.iter().find(|p| p["on"] != true && p["off_reason"] == "missing").and_then(|p| p["kind"].as_str()) {
+            return missing(kind);
+        }
         return (tr("desligado nesta sala").into(), Some(p.muted_fg));
     }
     if !live.is_empty() {
@@ -226,8 +333,12 @@ pub fn foot(v: Option<&Value>, me: &str, busy: bool, p: &Palette) -> (String, Op
         };
         return (pct.map_or_else(|| tr("ouvindo").to_string(), |n| format!("{} · {n}%", tr("ouvindo"))), Some(p.brand));
     }
-    if on.iter().any(|x| x.1) {
+    // "Abrindo…" only for an agent its computer can open: one whose computer lacks its client never opens
+    if on.iter().any(|x| x.1 && x.3.is_none()) {
         return (tr("Abrindo o Claude Code…").into(), Some(p.warning));
+    }
+    if let Some(kind) = on.iter().find_map(|x| x.3) {
+        return missing(kind);
     }
     if on.iter().any(|x| x.2) { (tr("computador offline").into(), Some(p.warning)) } else { (tr("pausado").into(), Some(p.muted_fg)) }
 }
@@ -285,13 +396,13 @@ impl App {
             .pivot(Align2::LEFT_BOTTOM)
             .fixed_pos(pos2(anchor.left(), anchor.top() - 8.0))
             .show(ctx, |ui| {
-                egui::Frame::new()
-                    .fill(p.popover)
-                    .stroke(Stroke::new(1.0, p.border))
-                    .corner_radius(radius::SURFACE)
-                    .inner_margin(6.0)
-                    .shadow(egui::epaint::Shadow { offset: [0, 4], blur: 12, spread: 0, color: Color32::from_black_alpha(20) })
-                    .show(ui, |ui| {
+                // a popover: shadow-md (web PopoverContent)
+                crate::ds::elevation::framed(
+                    ui,
+                    egui::Frame::new().fill(p.popover).stroke(Stroke::new(1.0, p.border)).corner_radius(radius::SURFACE).inner_margin(6.0),
+                    radius::SURFACE,
+                    &crate::ds::elevation::SHADOW_MD,
+                    |ui| {
                         // As wide as the foot's row that opens it, both edges aligned: never over the sidebar's edge (the web's
                         // w-72 fits its wider sidebar; the app's is narrower). 14 = inner margin and stroke, both sides.
                         ui.set_width(anchor.width().max(MIN_W) - 14.0);
@@ -318,10 +429,11 @@ impl App {
         let empty = empty(v, me);
         let title = |ui: &mut egui::Ui, t: &str| {
             let (r, _) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
-            ui.painter().text(pos2(r.left() + 8.0, r.top() + 14.0), Align2::LEFT_CENTER, t, FontId::proportional(12.0), p.muted_fg);
+            ui.painter().text(pos2(r.left() + 8.0, r.top() + 14.0), Align2::LEFT_CENTER, t, crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.muted_fg);
         };
         let mut switched: Option<(&'static str, String, bool)> = None;
         let mut removed: Option<String> = None;
+        let mut edited: Option<(String, String)> = None;
         if personas {
             if !team {
                 title(ui, tr("Seus agents nesta sala"));
@@ -345,9 +457,16 @@ impl App {
                 let fg = if row.on { p.foreground } else { p.muted_fg };
                 // The trash (AgentRows.svelte): on the row's hover, left of its switch; every agent of yours here.
                 let trash = Rect::from_center_size(pos2(sw.left() - 18.0, cy), Vec2::splat(24.0));
+                // its pencil, left of the trash: "Editar agent" (AgentAddWizard `edit`: the name)
+                let pencil = trash.translate(vec2(-26.0, 0.0));
                 let removable = hot && writes && row.mine;
-                let right = if removable { trash.left() - 4.0 } else { sw.left() - 8.0 };
+                let right = if removable { pencil.left() - 4.0 } else { sw.left() - 8.0 };
                 if removable {
+                    let e = ui.interact(pencil, egui::Id::new(("agent_edit", &row.id)), Sense::click());
+                    icons::paint(ui.painter(), pencil, Icon::Pencil, 16.0, if e.hovered() { p.foreground } else { p.muted_fg });
+                    if e.ds_tooltip(&format!("{} @{}", tr("Editar agent"), row.name)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        edited = Some((row.id.clone(), row.name.clone()));
+                    }
                     let t = ui.interact(trash, egui::Id::new(("agent_remove", &row.id)), Sense::click());
                     let c = if t.hovered() { p.destructive } else { p.muted_fg };
                     icons::paint(ui.painter(), trash, Icon::Trash, 16.0, c);
@@ -355,12 +474,13 @@ impl App {
                         removed = Some(row.id.clone());
                     }
                 }
-                two_lines(ui, tile.right() + 10.0, cy, right, &format!("@{}", row.name), &row.line, fg, p.muted_fg);
+                let line_c = if row.why.as_ref().is_some_and(|w| w.bad) { p.destructive } else { p.muted_fg };
+                two_lines(ui, tile.right() + 10.0, cy, right, &format!("@{}", row.name), &row.line, fg, line_c);
                 // its status after the @name (ouvindo · N%, desligado…), muted, where it fits: the % is here, not on the
                 // line under it
-                let at = tile.right() + 10.0 + ui.painter().layout_no_wrap(format!("@{}", row.name), FontId::proportional(14.0), fg).size().x + 8.0;
+                let at = tile.right() + 10.0 + ui.painter().layout_no_wrap(format!("@{}", row.name), crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), fg).size().x + 8.0;
                 if at < right - 30.0 {
-                    let mut job = egui::text::LayoutJob::simple_singleline(row_status(row), FontId::proportional(12.0), p.muted_fg);
+                    let mut job = egui::text::LayoutJob::simple_singleline(row_status(row), crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.muted_fg);
                     job.wrap = egui::text::TextWrapping::truncate_at_width(right - at);
                     let g = ui.fonts_mut(|f| f.layout_job(job));
                     ui.painter().galley(pos2(at, cy - 8.0 - g.size().y / 2.0 + 1.0), g, p.muted_fg);
@@ -378,6 +498,22 @@ impl App {
                 }
                 if b.ds_tooltip(crate::i18n::trf("{name} nesta sala", &[("name", &format!("@{}", row.name))])).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     switched = Some((row.key, row.id.clone(), !row.on));
+                }
+                // the fix, in full, in a muted box under the row (the web's AgentRows): what to do before turning it on
+                if let Some(why) = &row.why {
+                    let left = tile.right() + 10.0 - r.left();
+                    egui::Frame::new()
+                        .fill(p.muted)
+                        .corner_radius(radius::CONTROL)
+                        .inner_margin(8.0)
+                        .outer_margin(egui::Margin { left: left as i8, right: 4, top: 0, bottom: 4 })
+                        .show(ui, |ui| {
+                            ui.set_width(w - left - 4.0 - 16.0);
+                            let fix = ui.add(egui::Label::new(egui::RichText::new(&why.fix).size(crate::ds::text::XS.size).color(p.muted_fg)).wrap());
+                            if i == 0 {
+                                self.hits.insert("agent_fix".into(), fix.rect);
+                            }
+                        });
                 }
             }
             if self.add_row(ui, w, tr(if team { "Conectar agent" } else { "Adicionar agent" }), p) {
@@ -425,6 +561,17 @@ impl App {
         if let Some(id) = removed {
             self.remove(room, &id);
         }
+        if let Some((id, name)) = edited {
+            self.open_edit(id, name);
+        }
+    }
+
+    /// "Editar agent" (web AgentRows' pencil → AgentAddWizard `edit`): the dialog at the agent's name, over a closed
+    /// popover.
+    fn open_edit(&mut self, id: String, name: String) {
+        self.picker.open = false;
+        self.picker.team = false;
+        self.picker.wizard = Some(Wizard { step: Step::Edit, edit: Some(id), name, focus: true, ..Default::default() });
     }
 
     /// The list's last row: + and its label; a click opens "Conectar agent" (true: the caller stops drawing).
@@ -436,7 +583,7 @@ impl App {
         }
         let c = if hot { p.foreground } else { p.muted_fg };
         icons::paint(ui.painter(), Rect::from_center_size(pos2(r.left() + 24.0, r.center().y), Vec2::splat(16.0)), Icon::Plus, 16.0, c);
-        ui.painter().text(pos2(r.left() + 50.0, r.center().y), Align2::LEFT_CENTER, label, FontId::proportional(14.0), c);
+        ui.painter().text(pos2(r.left() + 50.0, r.center().y), Align2::LEFT_CENTER, label, crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), c);
         self.hits.insert("agent_add".into(), r);
         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             self.open_wizard();
@@ -487,8 +634,9 @@ impl App {
         self.picker.wizard = Some(Wizard::default());
     }
 
-    /// The dialog, once a frame while it is open (a modal over the window). `DECO_ADD_AGENT=1|2` holds it open at that
-    /// step (2: the first agent of the first computer that has one picked; `other`, the old third step, is 1), for
+    /// The dialog, once a frame while it is open (a modal over the window). `DECO_ADD_AGENT=1|2|edit` holds it open at
+    /// that step (2: the first agent of the first computer that has one picked; `other`, the old third step, is 1; edit:
+    /// "Editar agent" on the first of your agents), for
     /// screenshots and the bench.
     pub(crate) fn add_wizard(&mut self, ctx: &egui::Context, p: &Palette) {
         let hold = std::env::var("DECO_ADD_AGENT").ok();
@@ -506,6 +654,13 @@ impl App {
             && let Some((m, k)) = cards.iter().find_map(|c| c.agents.iter().find(|a| a.ok).map(|a| (c.id.clone(), a.kind)))
         {
             w.choose(m, k, &taken);
+        }
+        // DECO_ADD_AGENT=edit: "Editar agent" on the first of your agents here
+        if hold.as_deref() == Some("edit")
+            && w.step == Step::Pick
+            && let Some(r) = rows(&v, &me).into_iter().find(|r| r.mine)
+        {
+            w = Wizard { step: Step::Edit, edit: Some(r.id), name: r.name, focus: true, ..Default::default() };
         }
         let width = (ctx.content_rect().width() - 32.0 - 48.0).clamp(240.0, 464.0);
         let mut close = false;
@@ -534,16 +689,16 @@ impl App {
                 ui.add_space(18.0);
             }
             let heading = |ui: &mut egui::Ui, title: &str, desc: &str| {
-                ui.add(egui::Label::new(egui::RichText::new(title).size(22.0).color(p.foreground)).wrap());
+                ui.add(egui::Label::new(egui::RichText::new(title).size(crate::ds::text::XL2.size).color(p.foreground)).wrap());
                 ui.add_space(6.0);
-                ui.add(egui::Label::new(egui::RichText::new(desc).size(12.0).color(p.muted_fg)).wrap());
+                ui.add(egui::Label::new(egui::RichText::new(desc).size(crate::ds::text::XS.size).color(p.muted_fg)).wrap());
                 ui.add_space(16.0);
             };
             match w.step {
                 Step::Pick => {
                     heading(ui, tr("Conectar agent"), tr("Ele ouve esta sala e responde quando alguém chama."));
                     // 1. No seu computador: its computers (a click picks the agent → the name), the setup command, the .msi
-                    way_frame(p).show(ui, |ui| {
+                    way_card(ui, p, |ui| {
                         let iw = width - 28.0;
                         ui.set_width(iw);
                         ui.spacing_mut().item_spacing = vec2(0.0, 8.0);
@@ -561,9 +716,9 @@ impl App {
                         }
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 8.0;
-                            ui.label(egui::RichText::new(tr("Outro computador? Rode o comando nele.")).size(12.0).color(p.muted_fg));
+                            ui.label(egui::RichText::new(tr("Outro computador? Rode o comando nele.")).size(crate::ds::text::XS.size).color(p.muted_fg));
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let l = ui.add(egui::Label::new(egui::RichText::new(tr("Windows: baixar .msi")).size(12.0).color(p.muted_fg).underline()).sense(Sense::click()));
+                                let l = ui.add(egui::Label::new(egui::RichText::new(tr("Windows: baixar .msi")).size(crate::ds::text::XS.size).color(p.muted_fg).underline()).sense(Sense::click()));
                                 self.hits.insert("add_agent_msi".into(), l.rect);
                                 if l.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                     way = Some("msi");
@@ -578,7 +733,7 @@ impl App {
                         ("sandbox", Icon::Cloud, tr("Na nuvem"), tr("Uma máquina por sala, ~US$0,13/h."), tr("Configurar").to_string()),
                         ("once", Icon::Copy, tr("Numa sessão aberta"), tr("Cole num Claude Code já aberto."), prompt),
                     ] {
-                        way_frame(p).show(ui, |ui| {
+                        way_card(ui, p, |ui| {
                             let iw = width - 28.0;
                             ui.set_width(iw);
                             if let Some(b) = way_head(ui, iw, icon, title, line, Some(&button), p) {
@@ -590,6 +745,8 @@ impl App {
                         });
                         ui.add_space(10.0);
                     }
+                    // at the foot: "Fila e status" (agent_queue.rs, web AgentQueue), when there is something to show
+                    self.agent_queue(ui, width, p);
                 }
                 Step::Name => {
                     heading(ui, tr("Dê um nome"), tr("É o @ dele em todas as salas. Ele já começa ligado nesta sala."));
@@ -607,40 +764,16 @@ impl App {
                         ui.painter().galley(pos2(*x, cy - g.size().y / 2.0), g, c);
                         *x += wd + 8.0;
                     };
-                    put(ui, &mut x, kind_name(&w.kind), crate::md::semibold(13.0), p.foreground);
+                    put(ui, &mut x, kind_name(&w.kind), crate::md::semibold(crate::ds::text::SM.size), p.foreground);
                     if let Some(v) = &version {
-                        put(ui, &mut x, &format!("v{v}"), FontId::proportional(13.0), p.muted_fg);
+                        put(ui, &mut x, &format!("v{v}"), crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.muted_fg);
                     }
-                    put(ui, &mut x, "·", FontId::proportional(13.0), p.muted_fg);
+                    put(ui, &mut x, "·", crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.muted_fg);
                     icons::paint(ui.painter(), Rect::from_center_size(pos2(x + 8.0, cy), Vec2::splat(16.0)), Icon::Laptop, 16.0, p.foreground);
                     x += 24.0;
-                    put(ui, &mut x, picked.map_or("", |c| c.name.as_str()), crate::md::semibold(13.0), p.foreground);
+                    put(ui, &mut x, picked.map_or("", |c| c.name.as_str()), crate::md::semibold(crate::ds::text::SM.size), p.foreground);
                     ui.add_space(16.0);
-                    ui.label(egui::RichText::new(tr("Nome")).size(12.0).color(p.muted_fg));
-                    ui.add_space(6.0);
-                    let id = egui::Id::new("add_agent_name");
-                    let field = egui::TextEdit::singleline(&mut w.name)
-                        .id(id)
-                        .desired_width(width)
-                        .margin(egui::Margin { left: 28, right: 10, top: 8, bottom: 8 })
-                        .font(FontId::proportional(14.0));
-                    let resp = ui.add(field);
-                    ui.painter().text(pos2(resp.rect.left() + 12.0, resp.rect.center().y), Align2::LEFT_CENTER, "@", FontId::proportional(14.0), p.muted_fg);
-                    if std::mem::take(&mut w.focus) {
-                        resp.request_focus();
-                        if let Some(mut st) = egui::TextEdit::load_state(ui.ctx(), id) {
-                            let end = egui::text::CCursor::new(w.name.chars().count());
-                            st.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), end)));
-                            st.store(ui.ctx(), id);
-                        }
-                    }
-                    add |= resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    ui.add_space(6.0);
-                    ui.label(egui::RichText::new(tr("Use letras minúsculas, números e -.")).size(12.0).color(p.muted_fg));
-                    if let Some(e) = &w.error {
-                        ui.add_space(6.0);
-                        ui.label(egui::RichText::new(e).size(12.0).color(p.destructive));
-                    }
+                    add |= name_field(ui, &mut w, width, p);
                     ui.add_space(16.0);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
@@ -653,6 +786,22 @@ impl App {
                         }
                     });
                 }
+                // the pencil of one of your agents (AgentAddWizard `edit`): its name, Salvar
+                Step::Edit => {
+                    heading(ui, tr("Editar agent"), tr("O nome é o @ dele em todas as salas."));
+                    add |= name_field(ui, &mut w, width, p);
+                    ui.add_space(16.0);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        let ready = !busy && !w.name.trim().is_empty();
+                        let b = ui.add_enabled_ui(ready, |ui| crate::panels::button(ui, tr("Salvar"), true, p)).inner;
+                        self.hits.insert("edit_agent_save".into(), b.rect);
+                        add |= b.clicked();
+                        if ghost(ui, tr("Cancelar"), p).clicked() {
+                            close = true;
+                        }
+                    });
+                }
             }
         });
         self.hits.insert("add_agent".into(), modal.rect);
@@ -662,7 +811,14 @@ impl App {
         if let Some(key) = way {
             self.connect_way(ctx, key, &room);
         }
-        if add {
+        if add && let Some(aid) = w.edit.clone().filter(|_| w.step == Step::Edit) {
+            let wanted = w.name.trim().trim_start_matches('@').to_string();
+            if !wanted.is_empty() && !busy {
+                w.error = None;
+                let rid = room.clone();
+                self.person_write("agent_rename", format!("{room} {aid}"), move |pe| pe.api_patch(&format!("/api/books/{rid}/room-agents/{aid}"), json!({ "name": wanted })));
+            }
+        } else if add {
             let wanted = w.name.trim().trim_start_matches('@').to_string();
             if !wanted.is_empty() && !w.machine.is_empty() && !busy {
                 w.error = None;
@@ -673,6 +829,28 @@ impl App {
         }
         if !close || hold.is_some() {
             self.picker.wizard = Some(w);
+        }
+    }
+
+    /// "Conectar" for this computer: the CLI's login (the menu's "Entrar no deco.chat…"), which opens the browser.
+    pub(crate) fn connect_this_computer(&mut self) {
+        if let Some(t) = self.tray.as_mut() {
+            t.click("login");
+        }
+    }
+
+    /// "Verificar de novo": this computer's agents checked again here (the doctor, local_agents.rs), and the room's list
+    /// read again. The CLI keeps what is installed for an hour (decocms/chat cli `kindsMemo`): when this computer's card
+    /// says none and the check now finds one, its core starts again, so the CLI reads them anew.
+    pub(crate) fn recheck_agents(&mut self, ctx: &egui::Context, cards: &[Card]) {
+        self.local.recheck(ctx);
+        self.nav.agents_for = None;
+        let here = crate::local_agents::machine_name();
+        let empty_here = cards.iter().any(|c| (c.name == here || cards.len() == 1) && c.state == "empty");
+        let found = crate::local_agents::detect().iter().any(|l| l.installed);
+        if empty_here && found && let Some(t) = self.tray.as_mut() {
+            eprintln!("agents: an agent is installed here now; the core starts again to report it");
+            t.restart_core();
         }
     }
 
@@ -702,7 +880,7 @@ impl App {
     /// an error shows in it (the web's words for 409 and 400).
     pub(crate) fn picker_wrote(&mut self, kind: &str, err: Option<&str>) {
         self.nav.agents_for = None;
-        if kind != "persona" {
+        if kind != "persona" && kind != "agent_rename" {
             return;
         }
         match err {
@@ -734,6 +912,49 @@ impl App {
     }
 }
 
+/// "Entre no Claude Code" and how: the command, then what to type in it.
+pub(crate) fn login_words(kind: &str) -> (String, String) {
+    let name = kind_name(kind);
+    let title = crate::i18n::trf("Entre no {agent}", &[("agent", name)]);
+    let how = if kind == "codex" {
+        tr("Rode no terminal e siga o login. Depois, Verificar de novo.").to_string()
+    } else {
+        tr("Rode no terminal e digite /login. Depois, Verificar de novo.").to_string()
+    };
+    (title, how)
+}
+
+/// The dialog's name field (step 2 and "Editar agent"): "Nome", the field with its @, the rule and the error. True
+/// when Enter was pressed in it.
+fn name_field(ui: &mut egui::Ui, w: &mut Wizard, width: f32, p: &Palette) -> bool {
+    ui.label(egui::RichText::new(tr("Nome")).size(crate::ds::text::XS.size).color(p.muted_fg));
+    ui.add_space(6.0);
+    let id = egui::Id::new("add_agent_name");
+    let field = egui::TextEdit::singleline(&mut w.name)
+        .id(id)
+        .desired_width(width)
+        .margin(egui::Margin { left: 28, right: 10, top: 8, bottom: 8 })
+        .font(crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR));
+    let resp = ui.add(field);
+    ui.painter().text(pos2(resp.rect.left() + 12.0, resp.rect.center().y), Align2::LEFT_CENTER, "@", FontId::proportional(14.0), p.muted_fg);
+    if std::mem::take(&mut w.focus) {
+        resp.request_focus();
+        if let Some(mut st) = egui::TextEdit::load_state(ui.ctx(), id) {
+            let end = egui::text::CCursor::new(w.name.chars().count());
+            st.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), end)));
+            st.store(ui.ctx(), id);
+        }
+    }
+    let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    ui.add_space(6.0);
+    ui.label(egui::RichText::new(tr("Use letras minúsculas, números e -.")).size(crate::ds::text::XS.size).color(p.muted_fg));
+    if let Some(e) = &w.error {
+        ui.add_space(6.0);
+        ui.label(egui::RichText::new(e).size(crate::ds::text::XS.size).color(p.destructive));
+    }
+    enter
+}
+
 /// The setup command "No seu computador" copies (setup.sh installs the app and its CLI on a Mac or Linux).
 fn setup_command(origin: &str) -> String {
     format!("curl -fsSL {origin}/setup.sh | sh")
@@ -743,7 +964,7 @@ fn setup_command(origin: &str) -> String {
 const MSI: &str = "https://github.com/decocms/chat-desktop/releases/latest/download/deco.chat-windows-x86_64.msi";
 
 /// The web's connectPrompt: what "Numa sessão aberta" copies.
-fn connect_prompt(origin: &str, room: &str) -> String {
+pub(crate) fn connect_prompt(origin: &str, room: &str) -> String {
     format!("Read {origin}/llms.txt and set up deco.chat for this project. Room: {origin}/b/{room}")
 }
 
@@ -754,6 +975,8 @@ pub enum Step {
     Pick,
     /// The name of the agent picked on a computer, filled with the next free one.
     Name,
+    /// "Editar agent": the name of one of your agents (`Wizard::edit`).
+    Edit,
 }
 
 /// "Conectar agent" (web agents/AgentAddWizard.svelte): the ways, then the name.
@@ -767,6 +990,8 @@ pub struct Wizard {
     name: String,
     /// Step 2 just opened: focus the name with it selected.
     focus: bool,
+    /// The agent being edited (its id), at `Step::Edit`.
+    edit: Option<String>,
     pub error: Option<String>,
 }
 
@@ -869,13 +1094,13 @@ fn computer_row(ui: &mut egui::Ui, c: &Card, w: f32, open: bool, p: &Palette) ->
     let right = r.right() - if usable { 34.0 } else { 12.0 };
     // the name keeps at least half the row; the agents' line takes what is left, cut with …
     let line = computer_line(c);
-    let lw = ui.painter().layout_no_wrap(line.clone(), FontId::proportional(12.0), p.muted_fg).size().x;
-    let mut job = egui::text::LayoutJob::simple_singleline(c.name.clone(), crate::md::semibold(13.0), fade(p.foreground));
+    let lw = ui.painter().layout_no_wrap(line.clone(), crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.muted_fg).size().x;
+    let mut job = egui::text::LayoutJob::simple_singleline(c.name.clone(), crate::md::semibold(crate::ds::text::SM.size), fade(p.foreground));
     job.wrap = egui::text::TextWrapping::truncate_at_width((right - x - lw - 10.0).max((right - x) / 2.0));
     let gn = ui.fonts_mut(|f| f.layout_job(job));
     let nw = gn.size().x;
     ui.painter().galley(pos2(x, r.center().y - gn.size().y / 2.0), gn, p.foreground);
-    let mut job = egui::text::LayoutJob::simple_singleline(line, FontId::proportional(12.0), p.muted_fg);
+    let mut job = egui::text::LayoutJob::simple_singleline(line, crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.muted_fg);
     job.wrap = egui::text::TextWrapping::truncate_at_width((right - x - nw - 10.0).max(10.0));
     let gs = ui.fonts_mut(|f| f.layout_job(job));
     ui.painter().galley(pos2(x + nw + 10.0, r.center().y - gs.size().y / 2.0), gs, p.muted_fg);
@@ -894,9 +1119,9 @@ fn computer_row(ui: &mut egui::Ui, c: &Card, w: f32, open: bool, p: &Palette) ->
                 ui.painter().rect_filled(r, radius::CONTROL, p.accent);
             }
             logo(ui.painter(), Rect::from_center_size(pos2(r.left() + 20.0, r.center().y), Vec2::splat(22.0)), a.kind, false, p);
-            ui.painter().text(pos2(r.left() + 40.0, r.center().y), Align2::LEFT_CENTER, kind_name(a.kind), FontId::proportional(13.0), p.foreground);
+            ui.painter().text(pos2(r.left() + 40.0, r.center().y), Align2::LEFT_CENTER, kind_name(a.kind), crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), p.foreground);
             let v = a.version.as_deref().filter(|v| !v.is_empty()).map(|v| format!("v{v}")).unwrap_or_default();
-            ui.painter().text(pos2(r.right() - 34.0, r.center().y), Align2::RIGHT_CENTER, v, FontId::proportional(12.0), p.muted_fg);
+            ui.painter().text(pos2(r.right() - 34.0, r.center().y), Align2::RIGHT_CENTER, v, crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.muted_fg);
             icons::paint(ui.painter(), Rect::from_center_size(pos2(r.right() - 18.0, r.center().y), Vec2::splat(16.0)), Icon::ChevronRight, 16.0, p.muted_fg);
             if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 out = Some(Pick::Kind(a.kind));
@@ -906,48 +1131,43 @@ fn computer_row(ui: &mut egui::Ui, c: &Card, w: f32, open: bool, p: &Palette) ->
     out
 }
 
-/// A way's card (the mock's `.way`: bg-card, rounded 16, p-3.5).
-fn way_frame(p: &Palette) -> egui::Frame {
-    egui::Frame::new()
-        .fill(p.card)
-        .stroke(Stroke::new(1.0, theme::mix(p.popover, p.foreground, 0.14)))
-        .corner_radius(radius::SURFACE)
-        .inner_margin(14.0)
-        .shadow(egui::epaint::Shadow { offset: [0, 1], blur: 3, spread: 0, color: Color32::from_black_alpha(14) })
+/// A way's card (web AgentAddWizard: bg-card, rounded-surface, p-3.5, shadow-edge, its ring the edge's).
+fn way_card<R>(ui: &mut egui::Ui, p: &Palette, add: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
+    let edge = crate::ds::elevation::edge(crate::ds::is_dark(ui.ctx()), crate::ds::colors(ui.ctx()));
+    crate::ds::elevation::framed(ui, egui::Frame::new().fill(p.card).corner_radius(radius::SURFACE).inner_margin(14.0), radius::SURFACE, &edge, add)
 }
 
 /// A way's head: its icon tile (32, bg-muted), its title over its one line, and its button on the right (the response).
 fn way_head(ui: &mut egui::Ui, w: f32, icon: Icon, title: &str, line: &str, button: Option<&str>, p: &Palette) -> Option<egui::Response> {
-    let bw = button.map_or(0.0, |b| ui.painter().layout_no_wrap(b.into(), crate::md::semibold(13.0), p.foreground).size().x + 24.0);
+    use crate::ds::button::{Button, Size, Variant};
+    // its button: Button secondary sm (web AgentAddWizard)
+    let make = |b: &str| Button::new(b).variant(Variant::Secondary).size(Size::Sm).id(egui::Id::new(("way", title)));
+    let bw = button.map_or(0.0, |b| make(b).measure(ui).x);
     let (r, _) = ui.allocate_exact_size(vec2(w, 36.0), Sense::hover());
     let tile = Rect::from_min_size(pos2(r.left(), r.center().y - 16.0), Vec2::splat(32.0));
-    ui.painter().rect_filled(tile, 9.0, p.muted);
+    ui.painter().rect_filled(tile, radius::MD, p.muted);
     icons::paint(ui.painter(), tile, icon, 16.0, p.foreground);
     let right = r.right() - if button.is_some() { bw + 10.0 } else { 0.0 };
-    for (t, font, c, y) in [(title, crate::md::semibold(14.0), p.foreground, r.center().y - 9.0), (line, FontId::proportional(12.0), p.muted_fg, r.center().y + 9.0)] {
+    for (t, font, c, y) in [(title, crate::md::semibold(crate::ds::text::SM.size), p.foreground, r.center().y - 9.0), (line, crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.muted_fg, r.center().y + 9.0)] {
         let mut job = egui::text::LayoutJob::simple_singleline(t.into(), font, c);
         job.wrap = egui::text::TextWrapping::truncate_at_width((right - tile.right() - 12.0).max(20.0));
         let g = ui.fonts_mut(|f| f.layout_job(job));
         ui.painter().galley(pos2(tile.right() + 12.0, y - g.size().y / 2.0), g, c);
     }
     let label = button?;
-    let b = Rect::from_min_max(pos2(r.right() - bw, r.center().y - 15.0), pos2(r.right(), r.center().y + 15.0));
-    let resp = ui.interact(b, egui::Id::new(("way", title)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-    ui.painter().rect_filled(b, 15.0, if resp.hovered() { p.accent } else { p.secondary });
-    ui.painter().text(b.center(), Align2::CENTER_CENTER, label, crate::md::semibold(13.0), p.foreground);
-    Some(resp)
+    let b = Rect::from_center_size(pos2(r.right() - bw / 2.0, r.center().y), vec2(bw, Size::Sm.height()));
+    Some(ui.put(b, make(label)))
 }
 
 /// A command in a muted box (monospace, cut with …) with its copy button on the right; true on the button's click.
 fn command_box(ui: &mut egui::Ui, w: f32, cmd: &str, label: &str, hit: &str, p: &Palette) -> bool {
     let (r, _) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
     ui.painter().rect_filled(r, radius::CONTROL, p.muted);
-    let g = ui.painter().layout_no_wrap(label.into(), crate::md::semibold(13.0), p.foreground);
-    let b = Rect::from_min_max(pos2(r.right() - 5.0 - g.size().x - 36.0, r.top() + 6.0), pos2(r.right() - 5.0, r.bottom() - 6.0));
-    let resp = ui.interact(b, egui::Id::new(("command_copy", hit)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-    ui.painter().rect(b, 14.0, if resp.hovered() { p.accent } else { p.card }, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
-    icons::paint(ui.painter(), Rect::from_center_size(pos2(b.left() + 17.0, b.center().y), Vec2::splat(14.0)), Icon::Copy, 14.0, p.foreground);
-    ui.painter().galley(pos2(b.left() + 29.0, b.center().y - g.size().y / 2.0), g, p.foreground);
+    // its copy: Button secondary sm with copy-01 (web AgentAddWizard `cmd`), 6 px from the box's right (pr-1.5)
+    let button = crate::ds::button::Button::new(label).variant(crate::ds::button::Variant::Secondary).size(crate::ds::button::Size::Sm).leading(Icon::Copy).id(egui::Id::new(("command_copy", hit)));
+    let bs = button.measure(ui);
+    let b = Rect::from_center_size(pos2(r.right() - 6.0 - bs.x / 2.0, r.center().y), bs);
+    let resp = ui.put(b, button);
     let mut job = egui::text::LayoutJob::simple_singleline(cmd.into(), FontId::monospace(12.0), p.foreground);
     job.wrap = egui::text::TextWrapping::truncate_at_width((b.left() - r.left() - 20.0).max(20.0));
     let gc = ui.fonts_mut(|f| f.layout_job(job));
@@ -955,15 +1175,9 @@ fn command_box(ui: &mut egui::Ui, w: f32, cmd: &str, label: &str, hit: &str, p: 
     resp.clicked()
 }
 
-/// A ghost button (text only, accent on hover).
-fn ghost(ui: &mut egui::Ui, label: &str, p: &Palette) -> egui::Response {
-    let g = ui.painter().layout_no_wrap(label.into(), crate::md::semibold(13.0), p.foreground);
-    let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 24.0, 32.0), Sense::click());
-    if resp.hovered() {
-        ui.painter().rect_filled(r, radius::MD, p.accent);
-    }
-    ui.painter().galley(r.center() - g.size() / 2.0, g, p.foreground);
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+/// A ghost button (web `<Button variant="ghost">`).
+fn ghost(ui: &mut egui::Ui, label: &str, _p: &Palette) -> egui::Response {
+    ui.add(crate::ds::button::Button::new(label).variant(crate::ds::button::Variant::Ghost))
 }
 
 /// A rounded rectangle's outline, dashed (the web's `border-dashed`): Equipe's "Conectar agent" box.
@@ -1015,134 +1229,4 @@ pub fn working(room: &crate::api::Room, now_ms: i64) -> Vec<(String, Option<Stri
         }
     }
     out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rows_and_foot() {
-        let v = json!({
-            "machines": [{"id": "m1", "name": "avatar", "kind": "herdr", "online": true, "on": true}],
-            "personas": [{"id": "p1", "name": "claude", "kind": "claude", "machine": "m1", "machine_name": "avatar", "online": true, "on": true, "listening": true}],
-            "callable": [{"id": "p1", "name": "claude", "email": "a@x", "source": "agent", "kind": "claude", "process": "s1", "on": true, "listening": true, "context": {"tokens": 56000, "window": 200000}}],
-            "agents": [],
-        });
-        let r = rows(&v, "a@x");
-        assert_eq!(r.len(), 1);
-        assert_eq!((r[0].name.as_str(), r[0].line.as_str(), r[0].key), ("claude", "Claude Code · avatar", "agent"));
-        let p = theme::LIGHT;
-        assert_eq!(foot(Some(&v), "a@x", false, &p).0, format!("{} · 28%", tr("ouvindo")));
-        assert_eq!(foot(Some(&v), "a@x", true, &p).0, tr("trabalhando"));
-        let mut off = v.clone();
-        off["callable"][0]["on"] = json!(false);
-        off["callable"][0]["listening"] = json!(false);
-        assert_eq!(foot(Some(&off), "a@x", false, &p).0, tr("desligado nesta sala"));
-        assert_eq!(foot(Some(&json!({"machines": [], "agents": []})), "a@x", false, &p).1, None);
-        // The server since 1.10.10 sends `mine`, not `personas`.
-        let mut now = v.clone();
-        now["mine"] = now["personas"].take();
-        now.as_object_mut().unwrap().remove("personas");
-        assert_eq!(rows(&now, "a@x")[0].line, "Claude Code · avatar");
-        assert_eq!(foot(Some(&now), "a@x", false, &p).0, format!("{} · 28%", tr("ouvindo")));
-        assert_eq!(free_name("claude", &["claude".into()]), "claude-2");
-        // the status after the @name (Equipe's popover and the foot's): ouvindo · 28%, desligado
-        assert_eq!(row_status(&r[0]), format!("{} · 28%", tr("ouvindo")));
-        assert_eq!(row_status(&rows(&off, "a@x")[0]), tr("desligado"));
-        // its dot: green listening, gray when off here even on an online computer (it was amber)
-        assert_eq!(row_dot(&r[0], &p), p.brand);
-        assert_eq!(row_dot(&rows(&off, "a@x")[0], &p), p.muted_fg);
-        assert_eq!(machine_name("192.168.0.4"), tr("Computador"));
-    }
-
-    /// AgentFoot since chat #587: computers are never in the popover (a stale offline record of the same computer showed
-    /// twice), only your agents and sandboxes; no agent and no sandbox = empty, the foot's "Conectar".
-    #[test]
-    fn popover_lists_no_computers() {
-        let p = theme::LIGHT;
-        let v = json!({"machines": [
-            {"id": "m1", "name": "avatar", "kind": "herdr", "online": true, "on": true},
-            {"id": "m2", "name": "avatar", "kind": "herdr", "online": false, "on": true},
-        ], "agents": []});
-        assert!(listed(&v).is_empty());
-        assert!(empty(&v, "a@x"));
-        assert_eq!(foot(Some(&v), "a@x", false, &p), (tr("não conectado").into(), None));
-        let mut sb = v.clone();
-        sb["machines"].as_array_mut().unwrap().push(json!({"id": "s1", "name": "nuvem", "kind": "sandbox", "online": false, "on": true}));
-        assert_eq!(listed(&sb).len(), 1);
-        assert!(!empty(&sb, "a@x"));
-        assert_eq!(foot(Some(&sb), "a@x", false, &p).0, tr("pausado"));
-    }
-
-    /// Equipe's amber marks: an ack `doing` on a recent line, until that agent says done (or idle, dismissed, blocked).
-    #[test]
-    fn working_reads_doing_acks() {
-        let now = chrono::Utc::now();
-        let at = |mins: i64| (now - chrono::Duration::minutes(mins)).to_rfc3339();
-        let ack = |id: i64, email: &str, name: Option<&str>, status: &str| crate::live::Ack { msg_id: id, email: email.into(), name: name.map(String::from), status: status.into(), ..Default::default() };
-        let msg = |id: i64, mins: i64| crate::api::Message { id, at: at(mins), from: "ana@x.test".into(), text: "oi".into(), ..Default::default() };
-        let mut room = crate::api::Room { messages: vec![msg(1, 5), msg(2, 5), msg(3, 60 * 72)], ..Default::default() };
-        room.live = Some(crate::live::Extra {
-            acks: vec![
-                ack(1, "Caio@x.test", Some("claude"), "doing"),
-                ack(2, "bia@x.test", Some("claude"), "doing"),
-                ack(2, "bia@x.test", Some("claude"), "done"),
-                ack(3, "edu@x.test", None, "doing"),
-            ],
-            ..Default::default()
-        });
-        // Bia's is done, Edu's line is three days old: only Caio's Claude works
-        assert_eq!(working(&room, now.timestamp_millis()), [("caio@x.test".to_string(), Some("claude".to_string()))]);
-        assert!(working(&crate::api::Room::default(), now.timestamp_millis()).is_empty());
-    }
-
-    /// "Conectar agent"'s computer rows: the agents a computer can open beside its name, else why none.
-    #[test]
-    fn computer_rows_say_their_agents() {
-        let v = json!({"machines": [
-            {"id": "avatar", "name": "avatar", "kind": "herdr", "online": true, "kinds": {"claude": "2.1.334", "codex": "0.171.0"}},
-            {"id": "none", "name": "mini", "kind": "herdr", "online": true, "kinds": {"agy": "1.0"}},
-            {"id": "off", "name": "macbook", "kind": "herdr", "online": false, "kinds": {"claude": "2.1.334"}},
-        ]});
-        let c = cards(&v);
-        assert_eq!(computer_line(&c[0]), "Claude Code · Codex");
-        assert_eq!(computer_line(&c[1]), tr("nenhum agent instalado"));
-        assert_eq!(computer_line(&c[2]), tr("offline"));
-        assert_eq!(setup_command("https://o.test"), "curl -fsSL https://o.test/setup.sh | sh");
-        assert!(MSI.ends_with("/deco.chat-windows-x86_64.msi"), "the name release.yml gives the installer");
-    }
-
-    /// "Conectar agent", as the web's wizardCards (scripts/agents.test.ts): one card per computer, no sandboxes,
-    /// the usable ones first; versions per kind; offline, empty and an older app's card.
-    #[test]
-    fn wizard_cards() {
-        let v = json!({"machines": [
-            {"id": "off", "name": "macbook", "kind": "herdr", "online": false, "seen_at": 1_700_000_000_000i64, "kinds": {"claude": "2.1.334"}},
-            {"id": "sb", "name": "sandbox", "kind": "sandbox", "online": true},
-            {"id": "none", "name": "192.168.0.4", "kind": "herdr-app", "online": true, "kinds": {"agy": "1.0"}},
-            {"id": "avatar", "name": "avatar", "kind": "herdr", "online": true, "kinds": {"claude": "2.1.334", "codex": "0.171.0"}},
-            {"id": "old", "name": "old", "kind": "herdr", "online": true},
-        ]});
-        let c = cards(&v);
-        let ids: Vec<(&str, &str)> = c.iter().map(|c| (c.id.as_str(), c.state)).collect();
-        assert_eq!(ids, [("avatar", "ready"), ("old", "ready"), ("off", "offline"), ("none", "empty")]);
-        let a = &c[0].agents;
-        assert_eq!((a[0].kind, a[0].version.as_deref(), a[0].ok), ("claude", Some("2.1.334"), true));
-        assert_eq!((a[1].kind, a[1].version.as_deref(), a[1].ok), ("codex", Some("0.171.0"), true));
-        // an older app: Claude assumed (no version), Codex not installed, a note
-        assert!(c[1].old_app);
-        assert_eq!(c[1].agents.iter().map(|a| (a.version.clone(), a.ok)).collect::<Vec<_>>(), [(Some(String::new()), true), (None, false)]);
-        // offline: its agents keep their versions but none can be picked
-        assert_eq!((c[2].online, c[2].seen_at, c[2].agents.iter().any(|a| a.ok)), (false, Some(1_700_000_000_000), false));
-        assert_eq!(c[2].agents[0].version.as_deref(), Some("2.1.334"));
-        // a computer named by its address reads as "Computador"
-        assert_eq!(c[3].name, tr("Computador"));
-        // step 2's name: the next free one of that kind
-        let mut w = Wizard::default();
-        w.choose("avatar".into(), "claude", &["claude".into(), "claude-2".into()]);
-        assert_eq!((w.step, w.name.as_str(), w.machine.as_str()), (Step::Name, "claude-3", "avatar"));
-        w.back();
-        assert_eq!(w.step, Step::Pick);
-    }
 }

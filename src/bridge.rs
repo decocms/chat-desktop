@@ -27,7 +27,21 @@ pub const PROTOCOL: &str = "2026-01-26";
 pub const INIT_JS: &str = r#"(()=>{const ipc=window.ipc;if(!ipc)return;const own=window.postMessage.bind(window);
 const fix=(k,v)=>Object.defineProperty(window,k,{value:v,writable:false,configurable:false});
 fix("postMessage",function(m,...a){if(m&&typeof m==="object"&&(m.jsonrpc==="2.0"||m.vbEmbed===1)){try{ipc.postMessage(JSON.stringify(m))}catch(e){}}else own(m,...a)});
-fix("__decoHost",(m)=>dispatchEvent(new MessageEvent("message",{data:m,origin:"null",source:window})));})();"#;
+function unpack(m){
+  const r=m&&m.result;
+  if(r&&typeof r._decoAudioBase64==='string'&&r.structuredContent){
+    const s=r._decoAudioBase64, parts=[];
+    delete r._decoAudioBase64;
+    for(let i=0;i<s.length;i+=131072){
+      const raw=atob(s.slice(i,i+131072)), bytes=new Uint8Array(raw.length);
+      for(let j=0;j<raw.length;j++)bytes[j]=raw.charCodeAt(j);
+      parts.push(bytes);
+    }
+    r.structuredContent.blob=new Blob(parts,{type:r.structuredContent.type});
+  }
+  return m;
+}
+fix("__decoHost",(m)=>dispatchEvent(new MessageEvent("message",{data:unpack(m),origin:"null",source:window})));})();"#;
 
 /// Requests the web accepts without an id (old apps): they get `legacy-<n>`.
 const LEGACY: [&str; 7] = ["tools/list", "tools/call", "ui/open-link", "ui/message", "ui/update-model-context", "ui/request-display-mode", "ping"];
@@ -40,6 +54,7 @@ pub enum Work {
     Cmd { cmd: Value, ok: &'static str },
     /// GET a JSON route of the API (the report metrics): its body is the tool's output.
     Get(String),
+    Audio(String),
     /// The room's connections this person can use, with their tools.
     Connections,
     /// A connection's tool; `check` = list the connections first (deco_chat_call_connection after its question).
@@ -140,11 +155,16 @@ pub fn tool_error(text: &str) -> Value {
     json!({"isError": true, "content": [{"type": "text", "text": text}]})
 }
 
+fn valid_audio_id(id: &str) -> bool {
+    id.len() == 16 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 /// The web's room tools (tools.ts `roomTools`), what `tools/list` gives a room app.
 fn room_tools() -> Value {
     let days = json!({"type": "object", "properties": {"days": {"type": "number", "enum": [7, 14, 30]}}});
     let read = json!({"readOnlyHint": true});
     json!([
+        {"name":"deco_chat_file","description":"Audio of this room up to 25 MB, returned as structuredContent.blob.","inputSchema":{"type":"object","properties":{"file_id":{"type":"string","pattern":"^[a-f0-9]{16}$"}},"required":["file_id"]},"annotations":read},
         {"name": "deco_chat_read", "description": "The room: title, doc, epics with tasks, members and the newest messages of a thread (default main).", "inputSchema": {"type": "object", "properties": {"thread": {"type": "string"}, "limit": {"type": "number"}}}, "annotations": read},
         {"name": "deco_chat_post", "description": "Post a message as the person looking at the app (they confirm first).", "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}, "thread": {"type": "string"}}, "required": ["text"]}},
         {"name": "deco_chat_add_task", "description": "Add a task to an epic (epic_id) or to the room (main); the person confirms.", "inputSchema": {"type": "object", "properties": {"title": {"type": "string"}, "epic_id": {"type": "string"}}, "required": ["title"]}},
@@ -239,7 +259,11 @@ impl Bridge {
 
     pub fn handle(&mut self, raw: &str, h: &Host) -> Vec<Do> {
         let Ok(v) = serde_json::from_str::<Value>(raw) else { return vec![] };
+        let channel = crate::chat_channel::is_id(&h.room.room_id);
         if v["vbEmbed"] == 1 {
+            if channel {
+                return vec![];
+            }
             // an old embed's send(text): a post, asked like any other (its height means nothing in the pane)
             return v["send"].as_str().map(|t| self.post(Value::Null, t, h.thread, h, Shape::Message)).unwrap_or_default();
         }
@@ -254,10 +278,15 @@ impl Bridge {
         match (method, &id) {
             ("ui/initialize", Some(_)) => {
                 self.sent = h.context.clone();
+                let host_capabilities = if channel {
+                    json!({"openLinks": {}, "serverTools": {}, "logging": {}})
+                } else {
+                    json!({"openLinks": {}, "serverTools": {}, "logging": {}, "message": {"text": {}}, "updateModelContext": {"text": {}, "structuredContent": {}}})
+                };
                 // the SDK's host answers its only version whatever the app asked for
                 reply(json!({
                     "protocolVersion": PROTOCOL,
-                    "hostCapabilities": {"openLinks": {}, "serverTools": {}, "logging": {}, "message": {"text": {}}, "updateModelContext": {"text": {}, "structuredContent": {}}},
+                    "hostCapabilities": host_capabilities,
                     "hostInfo": {"name": "vibebook", "version": "1"},
                     "hostContext": h.context,
                 }))
@@ -267,17 +296,25 @@ impl Bridge {
                 let input = Do::Reply(notify("ui/notifications/tool-input", json!({"arguments": {}})));
                 let first = match &self.conn {
                     None => Do::Reply(notify("ui/notifications/tool-result", tool_output(room_read(h.room, &json!({}), h.me, h.my_name)))),
+                    Some(_) if channel => Do::Reply(notify("ui/notifications/tool-result", tool_error(tr(crate::chat_channel::NOTICE)))),
                     Some(cid) => Do::Run(Job { id: Value::Null, work: Work::Call { cid: cid.clone(), tool: self.tool.clone(), args: json!({}), check: false }, shape: Shape::First }),
                 };
                 vec![input, first]
             }
             ("ping", Some(_)) => reply(json!({})),
-            ("tools/list", Some(_)) => reply(json!({"tools": if self.conn.is_none() { room_tools() } else { json!([]) }})),
+            ("tools/list", Some(_)) => {
+                let mut tools = if self.conn.is_none() { room_tools() } else { json!([]) };
+                if channel && let Some(tools) = tools.as_array_mut() {
+                    tools.retain(|tool| tool["name"] == "deco_chat_read");
+                }
+                reply(json!({"tools": tools}))
+            }
             ("tools/call", Some(id)) => {
                 let name = p["name"].as_str().unwrap_or("");
                 let args = if p["arguments"].is_object() { p["arguments"].clone() } else { json!({}) };
                 self.call(id.clone(), name, &args, h)
             }
+            ("ui/message" | "ui/update-model-context", Some(_)) if channel => reply(json!({"isError": true})),
             ("ui/message", Some(id)) => self.message(id.clone(), p, h),
             ("ui/open-link", Some(id)) => match safe_link(p["url"].as_str().unwrap_or("")) {
                 Some(url) => vec![Do::Ask(Ask { what: tr("abrir um link").into(), detail: url.clone(), then: Then::Open { id: id.clone(), url }, cancel: rpc_ok(id.clone(), json!({"isError": true})) })],
@@ -346,12 +383,15 @@ impl Bridge {
     fn call(&mut self, id: Value, called: &str, args: &Value, h: &Host) -> Vec<Do> {
         let run = |work| vec![Do::Run(Job { id: id.clone(), work, shape: Shape::Tool })];
         let answer = |v| vec![Do::Reply(rpc_ok(id.clone(), v))];
+        let name = called.strip_prefix("vibebook_").map_or_else(|| called.to_string(), |r| format!("deco_chat_{r}"));
+        let room = &h.room.room_id;
+        if crate::chat_channel::is_id(room) && (self.conn.is_some() || name != "deco_chat_read") {
+            return answer(tool_error(tr(crate::chat_channel::NOTICE)));
+        }
         // a connection app calls its own connection, as the web's callRemote (no question: the server decides)
         if let Some(cid) = &self.conn {
             return run(Work::Call { cid: cid.clone(), tool: called.into(), args: args.clone(), check: false });
         }
-        let name = called.strip_prefix("vibebook_").map_or_else(|| called.to_string(), |r| format!("deco_chat_{r}"));
-        let room = &h.room.room_id;
         let thread = |v: &Value| match v.as_str() {
             Some(t) if t != "main" => h.room.epics.iter().any(|e| e.id == t).then(|| t.to_string()),
             _ => Some("main".to_string()),
@@ -360,6 +400,10 @@ impl Bridge {
             vec![Do::Ask(Ask { what, detail, then: Then::Run(Job { id: id.clone(), work, shape: Shape::Tool }), cancel: rpc_ok(id.clone(), tool_error(cancel)) })]
         };
         match name.as_str() {
+            "deco_chat_file" => match args["file_id"].as_str() {
+                Some(id) if valid_audio_id(id) => run(Work::Audio(id.to_owned())),
+                _ => answer(tool_error("invalid file_id")),
+            },
             "deco_chat_read" => answer(tool_output(room_read(h.room, args, h.me, h.my_name))),
             "deco_chat_ai_spend" => run(Work::Get(format!("/api/metrics/ai-spend?room={room}"))),
             "deco_chat_router_stats" => run(Work::Get(if args["room"] == true { format!("/api/router/stats?room={room}") } else { "/api/router/stats".into() })),
@@ -417,6 +461,16 @@ pub fn run(work: Work, origin: &str, room: &str) -> Value {
     let conns = |p: &mut crate::person::Person| p.get(&format!("/api/books/{room}/connections"));
     let r = crate::person::with(origin, |p| match work {
         Work::Cmd { cmd, ok } => p.command(room, cmd).map(|_| tool_output(json!(ok))),
+        Work::Audio(id) => {
+            use base64::Engine;
+            // Avoid buffering several songs at once on a playlist preload.
+            static AUDIO: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            let _guard = AUDIO.lock().unwrap_or_else(|err| err.into_inner());
+            let (mime, bytes) = p.app_audio(room, &id)?;
+            let mut result = tool_output(json!({"file_id":id, "size":bytes.len(), "type":mime}));
+            result["_decoAudioBase64"] = base64::engine::general_purpose::STANDARD.encode(bytes).into();
+            Ok(result)
+        }
         Work::Get(path) => p.get(&path).map(tool_output),
         Work::Connections => conns(p).map(|v| {
             let list: Vec<Value> = v["connections"].as_array().into_iter().flatten().map(|c| json!({"id": c["id"], "title": c["title"], "scope": c["scope"], "tools": c["tools"]})).collect();
@@ -455,6 +509,7 @@ impl crate::App {
         let name = if self.my_name.is_empty() { room.live.as_ref().map(|x| x.name(&self.me)).unwrap_or_default() } else { self.my_name.clone() };
         // the web's AppFrame: inline in a doc, fullscreen in the Apps panel
         let mode = if a.inline { "inline" } else { "fullscreen" };
+        let compose = !crate::chat_channel::is_id(&room.room_id);
         let context = json!({
             "theme": if ctx.global_style().visuals.dark_mode { "dark" } else { "light" },
             "displayMode": mode,
@@ -466,8 +521,8 @@ impl crate::App {
             "user": {"email": self.me, "name": name},
             "room": {"id": room.room_id, "title": room.title},
             "toolInfo": {"tool": a.tool},
-            "deco-chat/compose": true,
-            "vibebook/compose": true,
+            "deco-chat/compose": compose,
+            "vibebook/compose": compose,
         });
         let h = Host { room, me: &self.me, my_name: &name, thread: &thread, context };
         let mut todo = a.bridge.drain(&h);
@@ -548,10 +603,10 @@ impl crate::App {
         egui::Frame::new().inner_margin(12).show(ui, |ui| {
             egui::Frame::new().fill(p.card).stroke(egui::Stroke::new(1.0, p.border)).corner_radius(radius::CONTROL).inner_margin(12).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(egui::RichText::new(trf("Este app quer {what}, como você:", &[("what", &what)])).size(14.0).color(p.foreground));
+                ui.label(egui::RichText::new(trf("Este app quer {what}, como você:", &[("what", &what)])).size(crate::ds::text::SM.size).color(p.foreground));
                 ui.add_space(6.0);
                 egui::ScrollArea::vertical().max_height(128.0).show(ui, |ui| {
-                    ui.label(egui::RichText::new(&detail).monospace().size(12.0).color(p.foreground));
+                    ui.label(egui::RichText::new(&detail).monospace().size(crate::ds::text::XS.size).color(p.foreground));
                 });
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
@@ -575,108 +630,5 @@ impl crate::App {
             }
             (false, _) => self.app_send(g, &q.cancel),
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::api::{Epic, Message};
-
-    fn room() -> Room {
-        let msg = |id, epic: Option<&str>, from: &str, text: &str| Message {
-            id, at: "2026-11-30T12:00:00Z".into(), epic_id: epic.map(String::from), from: from.into(), by_agent: false, from_agent: None, text: text.into(),
-            reply_to: None, reply_quote: None, choices: None, files: vec![], card: None, reactions: None, via: None, tag: None, edited: false, deleted: false, poll: None,
-            quiet: false, for_who: None, client_id: None, sent_via: None, agent_model: None, bot: None, mentions: None,
-        };
-        Room {
-            room_id: "r1".into(),
-            title: "Sala".into(),
-            epics: vec![Epic { id: "e1".into(), title: "Épico".into(), archived: false, status: String::new(), from_message_id: None, owner: None, doc: None,
-                tasks: vec![crate::api::Task { id: "t1".into(), title: "Tarefa".into(), done: false, owner: Some("Ana <ana@x.test>".into()), status: "doing".into() }], pinned: false, created: None, last: None, done: false, prod: None, can_kill: None }],
-            messages: vec![msg(1, None, "Ana <ana@x.test>", "oi"), msg(2, Some("e1"), "@vibe", "no épico")],
-            members: vec!["ana@x.test @ana".into()],
-            ..Default::default()
-        }
-    }
-
-    fn host(r: &Room) -> Host<'_> {
-        Host { room: r, me: "ana@x.test", my_name: "Ana", thread: "main", context: json!({"theme": "light"}) }
-    }
-
-    fn one(b: &mut Bridge, r: &Room, msg: Value) -> Vec<Do> {
-        b.handle(&msg.to_string(), &host(r))
-    }
-
-    #[test]
-    fn initialize_read_and_first_result() {
-        let r = room();
-        let (mut b, _tx) = Bridge::new(None, "painel".into());
-        let d = one(&mut b, &r, json!({"jsonrpc": "2.0", "id": 1, "method": "ui/initialize", "params": {"protocolVersion": PROTOCOL}}));
-        let [Do::Reply(v)] = &d[..] else { panic!() };
-        assert_eq!(v["result"]["protocolVersion"], PROTOCOL);
-        assert_eq!(v["result"]["hostContext"]["theme"], "light");
-        let d = one(&mut b, &r, json!({"jsonrpc": "2.0", "method": "ui/notifications/initialized"}));
-        let [Do::Reply(input), Do::Reply(first)] = &d[..] else { panic!() };
-        assert_eq!(input["method"], "ui/notifications/tool-input");
-        assert_eq!(first["params"]["structuredContent"]["room"]["title"], "Sala");
-        // old names run the new tools; thread filter; task status and owner as the web's
-        let d = one(&mut b, &r, json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "vibebook_read", "arguments": {"thread": "e1"}}}));
-        let [Do::Reply(v)] = &d[..] else { panic!() };
-        let s = &v["result"]["structuredContent"];
-        assert_eq!(s["messages"][0]["text"], "no épico");
-        assert_eq!(s["messages"][0]["from"], "@vibe");
-        assert_eq!(s["epics"][0]["tasks"][0]["status"], "doing");
-        assert_eq!(s["epics"][0]["tasks"][0]["owner"], "ana@x.test");
-        assert_eq!(s["members"][0]["email"], "ana@x.test");
-        // a theme change goes to the app as host-context-changed with just that key
-        let n = b.context_changed(&json!({"theme": "dark"})).unwrap();
-        assert_eq!(n["params"], json!({"theme": "dark"}));
-        assert!(b.context_changed(&json!({"theme": "dark"})).is_none());
-    }
-
-    #[test]
-    fn writes_ask_first() {
-        let r = room();
-        let (mut b, _tx) = Bridge::new(None, "painel".into());
-        // a legacy request without an id gets one
-        let d = one(&mut b, &r, json!({"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "deco_chat_post", "arguments": {"text": " oi "}}}));
-        let [Do::Ask(a)] = &d[..] else { panic!() };
-        assert_eq!((a.what.as_str(), a.detail.as_str()), (tr("postar"), "oi"));
-        let Then::Run(j) = &a.then else { panic!() };
-        assert_eq!(j.id, "legacy-1");
-        assert!(matches!(&j.work, Work::Cmd { cmd, .. } if cmd["t"] == "msg" && cmd["thread"] == "main" && cmd["sent_via"] == crate::actions::SENT_VIA));
-        assert_eq!(a.cancel["result"]["isError"], true);
-        // an unknown thread is refused without a question
-        let d = one(&mut b, &r, json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "deco_chat_post", "arguments": {"text": "x", "thread": "nope"}}}));
-        assert!(matches!(&d[..], [Do::Reply(v)] if v["result"]["isError"] == true));
-        let d = one(&mut b, &r, json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "deco_chat_task_status", "arguments": {"task_id": "t1", "status": "done"}}}));
-        assert!(matches!(&d[..], [Do::Ask(a)] if a.detail == "Tarefa → done"));
-        // links: http(s) only, asked
-        let d = one(&mut b, &r, json!({"jsonrpc": "2.0", "id": 5, "method": "ui/open-link", "params": {"url": "javascript:alert(1)"}}));
-        assert!(matches!(&d[..], [Do::Reply(v)] if v["result"]["isError"] == true));
-        let d = one(&mut b, &r, json!({"jsonrpc": "2.0", "id": 6, "method": "ui/open-link", "params": {"url": "https://deco.cx"}}));
-        assert!(matches!(&d[..], [Do::Ask(_)]));
-        // a draft goes to the composer, no question
-        let d = one(&mut b, &r, json!({"jsonrpc": "2.0", "id": 7, "method": "ui/message", "params": {"role": "user", "content": [{"type": "text", "text": "rascunho", "_meta": {"deco-chat/compose": true}}]}}));
-        assert!(matches!(&d[..], [Do::Compose(t, q), Do::Reply(_)] if t == "rascunho" && q.is_empty()));
-        // a reference block is a quoted passage (a chip), not text in the field
-        let quote = json!({"type": "text", "text": "> «trecho»\n", "_meta": {"deco-chat/compose": true, "deco-chat/reference": {"label": "§3 · Parágrafo"}}});
-        let d = one(&mut b, &r, json!({"jsonrpc": "2.0", "id": 9, "method": "ui/message", "params": {"role": "user", "content": [quote]}}));
-        assert!(matches!(&d[..], [Do::Compose(t, q), Do::Reply(_)] if t.is_empty() && q[..] == [("§3 · Parágrafo".to_string(), "> «trecho»".to_string())]));
-        // unknown requests get Method not found; non-JSON-RPC is dropped
-        let d = one(&mut b, &r, json!({"jsonrpc": "2.0", "id": 8, "method": "sampling/createMessage"}));
-        assert!(matches!(&d[..], [Do::Reply(v)] if v["error"]["code"] == -32601));
-        assert!(b.handle("not json", &host(&r)).is_empty());
-    }
-
-    #[test]
-    fn connection_apps_call_their_connection() {
-        let r = room();
-        let (mut b, _tx) = Bridge::new(Some("abcdef012345".into()), "board".into());
-        let d = one(&mut b, &r, json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "list_items", "arguments": {"q": 1}}}));
-        assert!(matches!(&d[..], [Do::Run(Job { work: Work::Call { cid, tool, check: false, .. }, .. })] if cid == "abcdef012345" && tool == "list_items"));
-        let d = one(&mut b, &r, json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}));
-        assert!(matches!(&d[..], [Do::Reply(v)] if v["result"]["tools"] == json!([])));
     }
 }

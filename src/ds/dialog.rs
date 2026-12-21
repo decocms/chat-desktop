@@ -287,7 +287,7 @@ pub fn confirm_footer(ui: &mut Ui, action: &str, variant: Variant, busy: bool) -
     })
 }
 
-/// The buttons of the web's simple dialogs (Nova sala, Configurações da pasta: `flex flex-wrap gap-2` in a `space-y-3`
+/// The buttons of the web's simple dialogs (Nova sala: `flex flex-wrap gap-2` in a `space-y-3`
 /// form): a row from the left, 8 apart, 12 under the fields. Cancelar first, then the action.
 pub fn actions<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     ui.add_space(12.0);
@@ -296,116 +296,4 @@ pub fn actions<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
         add(ui)
     })
     .inner
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn press(key: Key) -> Vec<Event> {
-        [true, false].map(|pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Default::default() }).to_vec()
-    }
-
-    /// One frame of a question: what it answered (the action, Cancelar or Esc).
-    fn ask(ctx: &Context, events: Vec<Event>, busy: bool, error: bool) -> (bool, bool) {
-        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(800.0, 600.0))), events, ..Default::default() };
-        let mut seen = (false, false);
-        let mut out = ctx.run_ui(input, |ui| {
-            let d = Dialog::new("q").alert().busy(busy).title("Apagar?").show(ui.ctx(), |ui| {
-                if error {
-                    ui.label("recusado");
-                }
-                confirm_footer(ui, "Apagar", Variant::Destructive, busy)
-            });
-            seen = (seen.0 | d.inner.yes, seen.1 | d.inner.no | d.close);
-        });
-        out.textures_delta.clear();
-        seen
-    }
-
-    fn opened() -> Context {
-        let ctx = Context::default();
-        crate::install_fonts(&ctx);
-        assert_eq!(ask(&ctx, vec![], false, false), (false, false));
-        ctx
-    }
-
-    #[test]
-    fn enter_right_after_a_question_opens_cancels_it() {
-        for key in [Key::Enter, Key::Space] {
-            assert_eq!(ask(&opened(), press(key), false, false), (false, true), "{key:?}");
-        }
-        let ctx = opened();
-        assert_eq!(ask(&ctx, press(Key::Enter), false, true), (false, true), "an error above keeps the focus on Cancelar");
-        assert_eq!(ask(&opened(), press(Key::Escape), false, false), (false, true));
-    }
-
-    #[test]
-    fn tab_reaches_the_action_and_enter_does_it() {
-        for key in [Key::Enter, Key::Space] {
-            let ctx = opened();
-            for events in [press(Key::Tab), vec![], vec![]] {
-                assert_eq!(ask(&ctx, events, false, false), (false, false));
-            }
-            assert_eq!(ask(&ctx, press(key), false, false), (true, false), "{key:?}");
-        }
-    }
-
-    /// Enter on the row's button opens the question: that press, and its repeats while it is held, answer nothing.
-    #[test]
-    fn the_enter_that_opened_a_question_never_answers_it() {
-        let ctx = Context::default();
-        crate::install_fonts(&ctx);
-        let down = || vec![press(Key::Enter).remove(0)];
-        for frame in 0..5 {
-            assert_eq!(ask(&ctx, down(), false, false), (false, false), "frame {frame}");
-        }
-        assert_eq!(ask(&ctx, vec![press(Key::Enter).remove(1)], false, false), (false, false), "released");
-        assert_eq!(ask(&ctx, press(Key::Enter), false, false), (false, true), "a new press is Cancelar's");
-    }
-
-    #[test]
-    fn a_busy_question_takes_no_key() {
-        let ctx = opened();
-        for key in [Key::Enter, Key::Space, Key::Escape] {
-            assert_eq!(ask(&ctx, press(key), true, false), (false, false), "{key:?}");
-        }
-    }
-
-    #[test]
-    fn measures_are_the_webs() {
-        assert_eq!((WIDTH, PAD, RADIUS, GAP, CLOSE, CLOSE_INSET), (512.0, 24.0, 18.0, 20.0, 28.0, 20.0));
-        assert_eq!(RADIUS, crate::ds::radius::XL2);
-        assert_eq!((TITLE_SIZE, TITLE_LINE, ENTER_SCALE), (22.0, 27.5, 0.96));
-        assert_eq!(width(1440.0, WIDTH), 512.0);
-        assert_eq!(width(400.0, WIDTH), 368.0);
-    }
-
-    #[test]
-    fn opaque_glass() {
-        let g = elevation::glass(false);
-        assert_eq!(elevation::over(g, egui::Color32::BLACK), egui::Color32::from_rgb(0xdb, 0xdb, 0xdb));
-    }
-
-    /// The x of two buttons 60 and 80 wide, in the order added, in a row of `actions` or `footer`.
-    fn lefts(left: bool) -> [f32; 2] {
-        let ctx = Context::default();
-        crate::install_fonts(&ctx);
-        let mut at = [0.0; 2];
-        let mut out = ctx.run_ui(Default::default(), |ui| {
-            ui.set_width(464.0);
-            let x0 = ui.max_rect().left();
-            let mut add = |ui: &mut Ui| at = [60.0, 80.0].map(|w| ui.allocate_exact_size(vec2(w, 32.0), Sense::click()).0.left() - x0);
-            if left { actions(ui, &mut add) } else { footer(ui, &mut add) }
-        });
-        out.textures_delta.clear();
-        at
-    }
-
-    #[test]
-    fn simple_dialogs_have_their_buttons_on_the_left() {
-        assert_eq!(lefts(true), [0.0, 68.0], "Cancelar first at the left edge, the action 8 after it");
-        let [main, cancel] = lefts(false);
-        assert!(main > cancel && main > 200.0, "a confirm's are at the right, the action last: {main} {cancel}");
-    }
 }

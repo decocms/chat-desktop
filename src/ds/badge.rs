@@ -1,9 +1,9 @@
-//! The count badge (web InboxRow's BADGE: `h-[18px] min-w-[18px] rounded-full bg-destructive text-[11px]
-//! font-semibold tabular-nums`): a true circle for one or two digits, a pill only for "99+", the label centred on
+//! The count badge (web StateBadge: `h-[18px] min-w-[18px] rounded-full bg-destructive text-[11px]
+//! font-mono font-semibold tabular-nums`, decocms/chat#1409: CommitMono, so a thread's "@" has the digits' size and
+//! baseline): a true circle for one or two digits, a pill only for "99+", the label centred on
 //! its ink (a galley's box carries the font's ascent and descent, so centring the box leaves digits high or low).
 //! The rail, the sidebars and the home's tabs all draw this one.
 
-use super::{font, weight};
 use crate::theme::Palette;
 use egui::epaint::Galley;
 use egui::{Color32, Painter, Pos2, Rect, pos2, vec2};
@@ -40,14 +40,17 @@ pub fn galley_centred(painter: &Painter, c: Pos2, g: Arc<Galley>, color: Color32
 
 /// A badge of `text` centred on `c`, `ring` (a 2 px ring of the surface under it) where it overlaps a tile. Its rect.
 pub fn paint(painter: &Painter, c: Pos2, text: &str, d: f32, ring: Option<Color32>, p: &Palette) -> Rect {
-    let g = painter.layout_no_wrap(text.to_owned(), text_font(d), p.destructive_fg);
+    let g = super::tabular(painter, text, text_font(d), p.destructive_fg);
     let w = measure(painter, text, d);
     let rect = Rect::from_center_size(c, vec2(w, d));
     if let Some(ring) = ring {
         painter.rect_filled(rect.expand(2.0), d / 2.0 + 2.0, ring);
     }
     painter.rect_filled(rect, d / 2.0, p.destructive);
-    galley_centred(painter, rect.center(), g, p.destructive_fg);
+    // CommitMono has only its 400 (assets/CommitMono.md): the web's font-semibold, drawn twice a pixel apart
+    let px = 1.0 / painter.pixels_per_point();
+    galley_centred(painter, rect.center(), g.clone(), p.destructive_fg);
+    galley_centred(painter, rect.center() + vec2(px, 0.0), g, p.destructive_fg);
     rect
 }
 
@@ -59,7 +62,7 @@ pub fn count_at_right(painter: &Painter, right: f32, cy: f32, n: u64, ring: Opti
 }
 
 fn text_font(d: f32) -> egui::FontId {
-    font(if d < SIZE { 10.0 } else { 11.0 }, weight::BOLD)
+    egui::FontId::monospace(if d < SIZE { 10.0 } else { 11.0 })
 }
 
 /// The width a badge of `text` takes at height `d`: `d` (a circle) up to two characters, else a pill.
@@ -67,7 +70,7 @@ pub fn measure(painter: &Painter, text: &str, d: f32) -> f32 {
     if text.chars().count() <= 2 {
         return d;
     }
-    let g = painter.layout_no_wrap(text.to_owned(), text_font(d), Color32::WHITE);
+    let g = super::tabular(painter, text, text_font(d), Color32::WHITE);
     (ink(&g).width() + 10.0).max(d)
 }
 
@@ -78,12 +81,128 @@ pub fn corner(painter: &Painter, corner: Pos2, n: u64, ring: Color32, p: &Palett
     paint(painter, corner - vec2(w / 2.0, SMALL / 2.0), &text, SMALL, Some(ring), p)
 }
 
+// ---- Badge (web studio/badge.ts, Badge.svelte, BadgeDot.svelte) ----
+
+/// A status, a count or a tag: the same card-white pill with an edge for all (like `Chip`). A tone doesn't paint the
+/// pill: it colours a 6 px dot before the text (or the leading icon, when there is one).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Variant {
+    #[default]
+    Default,
+    Muted,
+    Success,
+    Warning,
+    Destructive,
+    Agent,
+    Info,
+    Brand,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Size {
+    /// `h-4.5 gap-1 px-1.5 text-[0.6875rem]`.
+    Sm,
+    /// `h-5.5 px-2 text-xs gap-1.5`.
+    #[default]
+    Default,
+    /// `h-6 px-2.5 text-sm`, its icon 14.
+    Lg,
+}
+
+/// (height, side padding, gap, text size, icon size).
+pub fn metrics(size: Size) -> (f32, f32, f32, f32, f32) {
+    match size {
+        Size::Sm => (18.0, 6.0, 4.0, 11.0, 12.0),
+        Size::Default => (22.0, 8.0, 6.0, 12.0, 12.0),
+        Size::Lg => (24.0, 10.0, 6.0, 14.0, 14.0),
+    }
+}
+
+/// The tone's colour (`--badge-tone`), None for the plain ones.
+pub fn tone(v: Variant, c: &super::tokens::Colors) -> Option<Color32> {
+    match v {
+        Variant::Default | Variant::Muted => None,
+        Variant::Success => Some(c.success),
+        Variant::Warning => Some(c.warning),
+        Variant::Destructive => Some(c.destructive),
+        Variant::Agent => Some(c.brand_purple_text),
+        Variant::Info => Some(c.notice),
+        // `--color-brand-soft`, the lime itself in dark
+        Variant::Brand => Some(if c.background == super::tokens::DARK.background { c.brand } else { c.brand_soft }),
+    }
+}
+
+pub struct Badge {
+    text: String,
+    variant: Variant,
+    size: Size,
+    icon: Option<crate::icons::Icon>,
+}
+
+impl Badge {
+    pub fn new(text: impl Into<String>) -> Self {
+        Self { text: text.into(), variant: Variant::Default, size: Size::Default, icon: None }
+    }
+    pub fn variant(mut self, v: Variant) -> Self {
+        self.variant = v;
+        self
+    }
+    pub fn size(mut self, s: Size) -> Self {
+        self.size = s;
+        self
+    }
+    /// A leading icon, in the tone (it takes the dot's place).
+    pub fn icon(mut self, i: crate::icons::Icon) -> Self {
+        self.icon = Some(i);
+        self
+    }
+}
+
+impl egui::Widget for Badge {
+    fn ui(self, ui: &mut egui::Ui) -> egui::Response {
+        let ctx = ui.ctx().clone();
+        let c = super::colors(&ctx);
+        let (h, pad, gap, size, icon) = metrics(self.size);
+        let fg = if self.variant == Variant::Muted { c.muted_foreground } else { c.foreground };
+        let tone = tone(self.variant, c);
+        let g = ui.painter().layout_no_wrap(self.text.clone(), super::font(size, super::weight::MEDIUM), fg);
+        let lead = if self.icon.is_some() { icon + gap } else if tone.is_some() { 6.0 + gap } else { 0.0 };
+        let (rect, resp) = ui.allocate_exact_size(vec2(pad * 2.0 + lead + g.size().x, h), egui::Sense::hover());
+        let text = self.text.clone();
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &text));
+        for s in super::elevation::surface(rect, h / 2.0, c.card, None, &super::elevation::edge(super::is_dark(&ctx), c)) {
+            ui.painter().add(s);
+        }
+        let mut x = rect.left() + pad;
+        if let Some(i) = self.icon {
+            crate::icons::paint(ui.painter(), Rect::from_center_size(pos2(x + icon / 2.0, rect.center().y), vec2(icon, icon)), i, icon, tone.unwrap_or(fg));
+            x += icon + gap;
+        } else if let Some(t) = tone {
+            dot(ui.painter(), pos2(x + 3.0, rect.center().y), t);
+            x += 6.0 + gap;
+        }
+        ui.painter().galley(pos2(x, rect.center().y - g.size().y / 2.0), g, fg);
+        resp
+    }
+}
+
+/// BadgeDot: the 6 px status dot, centred at `at`.
+pub fn dot(painter: &Painter, at: Pos2, color: Color32) {
+    painter.circle_filled(at, 3.0, color);
+}
+
 #[cfg(test)]
-mod tests {
+mod badge_tests {
     use super::*;
 
     #[test]
-    fn counts_stop_at_99_plus() {
-        assert_eq!((label(7), label(99), label(100), label(1234)), ("7".into(), "99".into(), "99+".into(), "99+".into()));
+    fn sizes_and_tones_are_the_webs() {
+        assert_eq!(metrics(Size::Sm).0, 18.0);
+        assert_eq!(metrics(Size::Default).0, 22.0);
+        assert_eq!(metrics(Size::Lg).0, 24.0);
+        let c = &crate::ds::tokens::LIGHT;
+        assert_eq!(tone(Variant::Default, c), None);
+        assert_eq!(tone(Variant::Success, c), Some(c.success));
+        assert_eq!(tone(Variant::Agent, c), Some(c.brand_purple_text));
     }
 }

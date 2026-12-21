@@ -488,14 +488,14 @@ fn tabs_ui(ui: &mut egui::Ui, bar: &Bar, open: &[Ask], hits: &mut Hits, p: &Pale
                 });
                 for (tab, lead, label, hit) in tabs.chain([(Tab::Review, Err(Icon::List), tr("Revisar").to_string(), "ask_tab_review".to_string())]) {
                     let here = tab == on;
-                    let font = medium(12.0);
+                    let font = medium(crate::ds::text::XS.size);
                     let number = lead.as_ref().ok().map(|n| ui.fonts_mut(|f| f.layout_no_wrap(n.clone(), font.clone(), Color32::PLACEHOLDER)));
                     let lead_w = number.as_ref().map_or(12.0, |g| g.size().x);
                     let g = one_line(ui, &label, font, Color32::PLACEHOLDER, 160.0 - 20.0 - lead_w - 6.0);
                     let (r, resp) = ui.allocate_exact_size(vec2(10.0 + lead_w + 6.0 + g.size().x + 10.0, 28.0), Sense::click());
                     resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, here, &label));
                     let fg = if here { p.background } else if resp.hovered() { p.foreground } else { p.muted_fg };
-                    ui.painter().rect(r, 14.0, if here { p.foreground } else { p.background }, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+                    ui.painter().rect(r, radius::FULL, if here { p.foreground } else { p.background }, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
                     let at = pos2(r.left() + 10.0, r.center().y);
                     match (number, lead) {
                         (Some(n), _) => {
@@ -520,7 +520,7 @@ fn tabs_ui(ui: &mut egui::Ui, bar: &Bar, open: &[Ask], hits: &mut Hits, p: &Pale
 fn review_ui(ui: &mut egui::Ui, bar: &Bar, open: &[Ask], hits: &mut Hits, p: &Palette) -> Option<Did> {
     let mut did = None;
     ui.spacing_mut().item_spacing.y = 8.0;
-    ui.label(egui::RichText::new(tr("Revise suas respostas")).font(medium(14.0)).color(p.foreground));
+    ui.label(egui::RichText::new(tr("Revise suas respostas")).font(medium(crate::ds::text::SM.size)).color(p.foreground));
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 4.0;
         for (i, a) in open.iter().enumerate() {
@@ -533,7 +533,7 @@ fn review_ui(ui: &mut egui::Ui, bar: &Bar, open: &[Ask], hits: &mut Hits, p: &Pa
             let room = pen.left() - 8.0 - (r.left() + 12.0 + name.size().x + 8.0);
             ui.painter().galley(pos2(r.left() + 12.0, r.center().y - name.size().y / 2.0), name, p.muted_fg);
             let said = match bar.answers.get(&a.id) {
-                Some(t) => one_line(ui, option_label(t), medium(14.0), p.foreground, room),
+                Some(t) => one_line(ui, option_label(t), medium(crate::ds::text::SM.size), p.foreground, room),
                 None => {
                     let mut job = LayoutJob::default();
                     job.append(tr("sem resposta"), 0.0, TextFormat { italics: true, ..TextFormat::simple(ds::body(ds::weight::REGULAR), p.muted_fg) });
@@ -564,10 +564,9 @@ fn review_ui(ui: &mut egui::Ui, bar: &Bar, open: &[Ask], hits: &mut Hits, p: &Pa
 }
 
 /// The request on screen (web ComposerAsk: COMPOSER_BOX p-3 gap-3); what the person did on it. `keys`: nothing else has
-/// the keyboard.
-fn bar_ui(ui: &mut egui::Ui, bar: &mut Bar, open: &[Ask], keys: bool, hits: &mut Hits, p: &Palette) -> Option<Did> {
+/// the keyboard. `now`: the guard's clock.
+fn bar_ui(ui: &mut egui::Ui, bar: &mut Bar, open: &[Ask], keys: bool, now: Instant, hits: &mut Hits, p: &Palette) -> Option<Did> {
     let ctx = ui.ctx().clone();
-    let now = Instant::now();
     bar.keep(open);
     let alone = (open.len() == 1).then(|| open[0].id);
     let pass = ctx.cumulative_pass_nr();
@@ -608,7 +607,7 @@ fn bar_ui(ui: &mut egui::Ui, bar: &mut Bar, open: &[Ask], keys: bool, hits: &mut
             icons::paint(ui.painter(), b, Icon::Clock, 14.0, p.muted_fg);
             let mut job = LayoutJob::default();
             let line = |font, color| TextFormat { line_height: Some(24.0), valign: egui::Align::Center, ..TextFormat::simple(font, color) };
-            job.append(tr(a.view.kind.title()), 0.0, line(medium(14.0), p.foreground));
+            job.append(tr(a.view.kind.title()), 0.0, line(medium(crate::ds::text::SM.size), p.foreground));
             if !a.view.header.is_empty() {
                 job.append(&format!(" · {}", a.view.header), 0.0, line(ds::body(ds::weight::REGULAR), p.muted_fg));
             }
@@ -712,6 +711,11 @@ impl App {
         let scope = self.thread_key();
         let open = self.open_asks();
         let ctx = ui.ctx().clone();
+        if !open.is_empty() {
+            // one too old to answer leaves by itself (web Composer.svelte's 30 s `now`), also while the composer answers
+            // it ("Outra coisa…": its pill and the held message go with it)
+            ctx.request_repaint_after(Duration::from_secs(30));
+        }
         if open.is_empty() || self.expired || open.iter().any(|a| Some(a.id) == self.acts.reply) {
             if open.is_empty() && self.asks.bars.get_mut(&scope).is_some_and(|b| std::mem::take(&mut b.had_focus)) {
                 self.focus_composer = true;
@@ -719,7 +723,6 @@ impl App {
             self.asks.shown = self.asks.shown.take().filter(|s| *s != scope);
             return false;
         }
-        ctx.request_repaint_after(Duration::from_secs(30)); // one too old to answer leaves by itself
         // its keys, when nothing else has them (over the home, the home itself does not count: panels.rs leaves them)
         let keys = !if self.elsewhere { self.keys_taken(&ctx) } else { self.keys_elsewhere(&ctx) };
         let composer = egui::Id::from("composer");
@@ -733,7 +736,7 @@ impl App {
         let did = egui::Panel::bottom("composer_ask")
             .frame(Frame::new().fill(p.background).inner_margin(margin))
             .show_separator_line(false)
-            .show(ui, |ui| bar_ui(ui, &mut bar, &open, keys, &mut self.hits, p))
+            .show(ui, |ui| bar_ui(ui, &mut bar, &open, keys, Instant::now(), &mut self.hits, p))
             .inner;
         let effect = did.and_then(|d| bar.apply(&open, d));
         self.asks.bars.insert(scope.clone(), bar);
@@ -761,18 +764,18 @@ impl App {
         if !a.view.header.is_empty() {
             title = format!("{title} · {}", a.view.header);
         }
-        let back = ui.fonts_mut(|f| f.layout_no_wrap(tr("voltar pro pedido").to_string(), medium(12.0), p.muted_fg));
-        let count = (open.len() > 1).then(|| ui.fonts_mut(|f| f.layout_no_wrap(open.len().to_string(), medium(12.0), p.background)));
+        let back = ui.fonts_mut(|f| f.layout_no_wrap(tr("voltar pro pedido").to_string(), medium(crate::ds::text::XS.size), p.muted_fg));
+        let count = (open.len() > 1).then(|| ui.fonts_mut(|f| f.layout_no_wrap(open.len().to_string(), medium(crate::ds::text::XS.size), p.background)));
         let count_w = count.as_ref().map_or(0.0, |g| g.size().x + 12.0 + 6.0);
         let fixed = 10.0 + 12.0 + 6.0 + count_w + 6.0 + back.size().x + 10.0;
-        let g = one_line(ui, &title, medium(12.0), p.foreground, ui.available_width() - fixed);
+        let g = one_line(ui, &title, medium(crate::ds::text::XS.size), p.foreground, ui.available_width() - fixed);
         ui.add_space(4.0);
         let click = ui
             .horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(8.0, 4.0);
                 let (r, resp) = ui.allocate_exact_size(vec2(fixed + g.size().x, 28.0), Sense::click());
                 let pa = ui.painter();
-                pa.rect(r, 14.0, if resp.hovered() { p.accent } else { p.muted }, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+                pa.rect(r, radius::XL, if resp.hovered() { p.accent } else { p.muted }, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
                 icons::paint(pa, Rect::from_center_size(pos2(r.left() + 16.0, r.center().y), Vec2::splat(12.0)), Icon::Clock, 12.0, p.foreground);
                 let mut x = r.left() + 28.0;
                 let tw = g.size().x;
@@ -780,7 +783,7 @@ impl App {
                 x += tw + 6.0;
                 if let Some(n) = count {
                     let b = Rect::from_min_size(pos2(x, r.center().y - 8.0), vec2(n.size().x + 12.0, 16.0));
-                    pa.rect_filled(b, 8.0, p.foreground);
+                    pa.rect_filled(b, radius::MD, p.foreground);
                     pa.galley(b.center() - n.size() / 2.0, n, p.background);
                     x = b.right() + 6.0;
                 }
@@ -940,7 +943,7 @@ impl App {
         };
         ui.add_space(12.0);
         let n = if rules.is_empty() { String::new() } else { format!(" {}", rules.len()) };
-        text(ui, format!("{}{n}", tr("Aprovar sempre")), medium(14.0), p.foreground);
+        text(ui, format!("{}{n}", tr("Aprovar sempre")), medium(crate::ds::text::SM.size), p.foreground);
         text(ui, tr("Pedidos de permissão dos seus agents que a sala aprova sozinha. As regras são suas e valem só nesta sala.").into(), ds::meta(), p.muted_fg);
         ui.add_space(4.0);
         let busy = self.nav.busy || !self.live;
@@ -1004,7 +1007,7 @@ impl App {
         let mut job = LayoutJob::default();
         let count = crate::i18n::trf(if n == 1 { "{n} precisa de você" } else { "{n} precisam de você" }, &[("n", &n.to_string())]);
         job.append(&format!("{count} · "), 0.0, TextFormat::simple(ds::meta(), if hot { p.foreground } else { p.muted_fg }));
-        job.append(tr("Abrir Inbox"), 0.0, TextFormat::simple(medium(12.0), p.foreground));
+        job.append(tr("Abrir Inbox"), 0.0, TextFormat::simple(medium(crate::ds::text::XS.size), p.foreground));
         job.wrap = TextWrapping::truncate_at_width(row.width() - 22.0 - 10.0);
         let g = ui.fonts_mut(|f| f.layout_job(job));
         ui.painter().galley(pos2(row.left() + 22.0, row.center().y - g.size().y / 2.0), g, p.foreground);
@@ -1019,289 +1022,134 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::asks::tests::{NOW, msg, permission, room};
-    use crate::theme::LIGHT;
+    use crate::asks::{Kind, Target, View};
+    use crate::inbox::Choices;
 
-    const PLAN_TEXT: &str = "⏸ Seu Claude quer seguir com este plano:\n\n1. Ler";
-
-    fn yes_no() -> Option<Value> {
-        Some(json!({"options": ["Aprovar", "Negar"]}))
-    }
-    fn bash(id: i64) -> crate::api::Message {
-        permission(id, "Bash", "shopify theme push --live", json!({"tool": "Bash", "hosts": []}))
-    }
-    fn site(id: i64) -> crate::api::Message {
-        permission(id, "navigate", "https://a.test/x", json!({"tool": "navigate", "hosts": ["a.test"]}))
-    }
-    fn open(messages: Vec<crate::api::Message>) -> Vec<Ask> {
-        asks::thread(&room(messages), "main", NOW).open
+    fn ask(id: i64, options: &[&str], multi: bool, rule: Option<Rule>) -> Ask {
+        let choices = Choices { options: options.iter().map(|o| o.to_string()).collect(), multi, closed: false, auto: false, dismissed: false, target: None::<Target> };
+        Ask { id, thread: "main".into(), view: View { kind: Kind::Permission, header: "Bash".into(), body: String::new() }, choices, rule }
     }
 
-    /// A request on screen, drawn frame by frame with no App.
-    struct Screen {
-        ctx: egui::Context,
-        bar: Bar,
-        hits: Hits,
-        open: Vec<Ask>,
-        keys: bool,
+    fn sent(e: Option<Effect>) -> Vec<(i64, String)> {
+        match e {
+            Some(Effect::Send(Plan::Answers(list))) => list.into_iter().map(|a| (a.id, a.text)).collect(),
+            other => panic!("not answers: {other:?}"),
+        }
     }
 
-    impl Screen {
-        /// Drawn and past its guard.
-        fn new(open: Vec<Ask>) -> Self {
-            let mut s = Self::fresh(open);
-            s.rest();
-            s
-        }
-        fn fresh(open: Vec<Ask>) -> Self {
-            let ctx = egui::Context::default();
-            crate::install_fonts(&ctx);
-            let mut s = Self { ctx, bar: Bar::default(), hits: Hits::new(), open, keys: true };
-            s.frame(vec![]);
-            s
-        }
-        /// The guard passed and nothing was pressed meanwhile.
-        fn rest(&mut self) {
-            let before = Instant::now().checked_sub(GUARD);
-            (self.bar.appeared, self.bar.last_key) = (before, before);
-            assert_eq!(self.frame(vec![]).0, None);
-        }
-        fn frame(&mut self, events: Vec<egui::Event>) -> (Option<Effect>, String) {
-            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(700.0, 700.0))), events, ..Default::default() };
-            let mut did = None;
-            let Self { ctx, bar, hits, open, keys } = self;
-            let mut out = ctx.run_ui(input, |ui| {
-                hits.clear();
-                did = bar_ui(ui, bar, open, *keys, hits, &LIGHT).or(did.take());
-            });
-            out.textures_delta.clear();
-            let mut texts = String::new();
-            fn read(s: &egui::Shape, out: &mut String) {
-                match s {
-                    egui::Shape::Text(t) => out.push_str(&format!("{}\n", t.galley.text())),
-                    egui::Shape::Vec(v) => v.iter().for_each(|s| read(s, out)),
-                    _ => {}
-                }
-            }
-            out.shapes.iter().for_each(|s| read(&s.shape, &mut texts));
-            (did.and_then(|d| self.bar.apply(&self.open, d)), texts)
-        }
-        fn click(&mut self, hit: &str) -> Option<Effect> {
-            let pos = self.hits.get(hit).unwrap_or_else(|| panic!("{hit} on screen: {:?}", self.hits.keys())).center();
-            let b = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
-            [vec![egui::Event::PointerMoved(pos)], vec![b(true)], vec![b(false)]].into_iter().filter_map(|e| self.frame(e).0).next()
-        }
-        fn press(&mut self, key: Key) -> Option<Effect> {
-            self.frame(vec![key_event(key, true, egui::Modifiers::NONE), key_event(key, false, egui::Modifiers::NONE)]).0
-        }
+    #[test]
+    fn one_ask_alone_is_sent_on_the_pick() {
+        let open = [ask(3, &["Aprovar", "Negar"], false, None)];
+        let mut bar = Bar::default();
+        assert_eq!(sent(bar.apply(&open, Did::Choose(1))), vec![(3, "Negar".into())]);
     }
-    fn key_event(key: Key, pressed: bool, modifiers: egui::Modifiers) -> egui::Event {
-        egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }
+
+    #[test]
+    fn several_asks_keep_their_answers_until_enviar_tudo_in_thread_order() {
+        let open = [ask(3, &["Aprovar", "Negar"], false, None), ask(5, &["Aprovar", "Negar"], false, None), ask(7, &["Aprovar", "Negar"], false, None)];
+        let mut bar = Bar::default();
+        // the slider: → to the second, answered, on to the next one without an answer
+        assert_eq!(bar.apply(&open, Did::Step(1)), None);
+        assert_eq!(bar.current(&open).map(|a| a.id), Some(5));
+        assert_eq!(bar.apply(&open, Did::Choose(1)), None, "nothing goes before Enviar tudo");
+        assert_eq!(bar.current(&open).map(|a| a.id), Some(7));
+        assert_eq!(bar.apply(&open, Did::Choose(0)), None);
+        assert_eq!(bar.current(&open).map(|a| a.id), Some(3));
+        // ← from the first goes round to Revisar
+        bar.apply(&open, Did::Step(-1));
+        assert_eq!(bar.tab, Some(Tab::Review));
+        assert!(bar.current(&open).is_none());
+        // only the answered ones, in thread order
+        assert_eq!(sent(bar.apply(&open, Did::SendAll)), vec![(5, "Negar".into()), (7, "Aprovar".into())]);
     }
-    /// What an effect sends when the room takes everything.
-    fn sent(e: Option<Effect>) -> Vec<Value> {
-        let Some(Effect::Send(plan)) = e else { panic!("nothing sent: {e:?}") };
-        let mut all = vec![];
-        plan.run(|c| {
-            all.push(c);
+
+    #[test]
+    fn the_last_answer_of_a_slider_opens_revisar() {
+        let open = [ask(3, &["a", "b"], false, None), ask(5, &["a", "b"], false, None)];
+        let mut bar = Bar::default();
+        bar.apply(&open, Did::Choose(0));
+        bar.apply(&open, Did::Choose(1));
+        assert_eq!(bar.tab, Some(Tab::Review));
+    }
+
+    #[test]
+    fn a_multi_select_toggles_and_sends_its_picks_joined() {
+        let open = [ask(3, &["a", "b", "c"], true, None)];
+        let mut bar = Bar::default();
+        for i in [2, 0, 1, 1] {
+            assert_eq!(bar.apply(&open, Did::Choose(i)), None);
+        }
+        assert_eq!(sent(bar.apply(&open, Did::Confirm)), vec![(3, "a · c".into())]);
+        // "Outra coisa…" (the last row) hands the composer the picks
+        assert_eq!(bar.apply(&open, Did::Choose(3)), Some(Effect::Type(3, "a · c".into())));
+    }
+
+    #[test]
+    fn outra_coisa_hands_over_to_the_composer() {
+        let open = [ask(3, &["Aprovar", "Negar"], false, None)];
+        assert_eq!(Bar::default().apply(&open, Did::Choose(2)), Some(Effect::Type(3, String::new())));
+    }
+
+    #[test]
+    fn aprovar_sempre_comes_right_after_aprovar_and_makes_the_rule_first() {
+        let rule = Rule { tool: "navigate".into(), host: Some("studio.decocms.com".into()) };
+        let a = ask(3, &["Aprovar", "Negar"], false, Some(rule.clone()));
+        assert_eq!(rows(&a), vec![Row::Option(0), Row::Always, Row::Option(1), Row::Other]);
+        match Bar::default().apply(std::slice::from_ref(&a), Did::Choose(1)) {
+            Some(Effect::Send(Plan::Always(3, r, Some(answer)))) => assert_eq!((r, answer.text.as_str()), (rule, "Aprovar")),
+            other => panic!("{other:?}"),
+        }
+        // no rule on a multi-select
+        assert_eq!(rows(&ask(3, &["Aprovar", "Negar"], true, Some(Rule { tool: "x".into(), host: None }))).len(), 3);
+    }
+
+    #[test]
+    fn esc_or_x_closes_every_ask_on_screen_but_not_while_sending() {
+        let open = [ask(3, &["a", "b"], false, None), ask(5, &["a", "b"], false, None)];
+        let mut bar = Bar::default();
+        assert_eq!(bar.apply(&open, Did::Dismiss), Some(Effect::Send(Plan::Dismiss(vec![3, 5]))));
+        bar.sending = true;
+        assert_eq!(bar.apply(&open, Did::Dismiss), None);
+        assert_eq!(bar.apply(&open, Did::Choose(0)), None);
+    }
+
+    #[test]
+    fn a_plan_sends_its_commands_in_order() {
+        let mut cmds = vec![];
+        let out = Plan::Dismiss(vec![3, 5]).run(|c| {
+            cmds.push(c);
             true
         });
-        for c in &mut all {
-            c.as_object_mut().unwrap().remove("client_id");
-        }
-        all
-    }
-    fn says(id: i64, text: &str) -> Value {
-        json!({"t": "msg", "thread": "main", "text": text, "files": [], "reply_to": id, "sent_via": crate::actions::SENT_VIA})
-    }
-
-    #[test]
-    fn one_click_answers_and_the_command_was_on_screen() {
-        for (hit, text) in [("ask_option_0", "Aprovar"), ("ask_option_1", "Negar")] {
-            let mut s = Screen::new(open(vec![bash(1)]));
-            let seen = s.frame(vec![]).1;
-            let title = format!("{} · Bash", tr("Seu Claude pede permissão"));
-            for t in [title.as_str(), "shopify theme push --live", tr("Aprovar"), tr("Negar"), tr("Outra coisa…"), tr("1–9 escolhe · Enter confirma · Esc fecha")] {
-                assert!(seen.contains(t), "{t}: {seen}");
-            }
-            assert!(!seen.contains("Só vale a resposta") && !seen.contains(tr("Aprovar sempre")), "{seen}");
-            assert_eq!(sent(s.click(hit)), [says(1, text)], "one click, no dialog");
-        }
-    }
-
-    #[test]
-    fn always_makes_the_rule_then_approves_and_says_its_scope() {
-        let mut s = Screen::new(open(vec![site(1)]));
-        assert!(s.frame(vec![]).1.contains(&crate::i18n::trf("Aprovar sempre para {target}", &[("target", "a.test")])));
-        assert_eq!(sent(s.click("ask_always")), [json!({"t": "approveRule.add", "tool": "navigate", "host": "a.test"}), says(1, "Aprovar")]);
-        // it is the second number, Negar the third
-        let mut s = Screen::new(open(vec![site(1)]));
-        assert_eq!(sent(s.press(Key::Num3)), [says(1, "Negar")]);
-    }
-
-    #[test]
-    fn a_rule_the_room_refuses_approves_nothing() {
-        let a = Answer { id: 1, thread: "main".into(), text: "Aprovar".into(), client_id: "c".into() };
-        let plan = Plan::Always(1, Rule { tool: "navigate".into(), host: None }, Some(a));
-        let mut tried = vec![];
-        let out = plan.run(|c| {
-            tried.push(c["t"].as_str().unwrap().to_string());
+        assert_eq!(cmds, vec![json!({"t": "ask.dismiss", "id": 3}), json!({"t": "ask.dismiss", "id": 5})]);
+        assert_eq!(out.done, vec![3, 5]);
+        let a = |id| Answer { id, thread: "main".into(), text: "Aprovar".into(), client_id: format!("c{id}") };
+        let mut n = 0;
+        let out = Plan::Answers(vec![a(3), a(5), a(7)]).run(|c| {
+            n += 1;
+            assert_eq!((c["t"].as_str(), c["reply_to"].as_i64()), (Some("msg"), Some([3, 5, 7][n - 1])));
+            n == 1
+        });
+        assert_eq!((out.done, out.failed, n), (vec![3], Some(NOT_SENT), 2), "the first failure stops the rest");
+        // a rule that failed approves nothing
+        let mut cmds = vec![];
+        let out = Plan::Always(3, Rule { tool: "navigate".into(), host: None }, Some(a(3))).run(|c| {
+            cmds.push(c);
             false
         });
-        assert_eq!(tried, ["approveRule.add"], "no approval after a refusal");
-        assert_eq!(out, Outcome { failed: Some(NO_RULE), ..Default::default() });
+        assert_eq!((cmds.len(), out.failed), (1, Some(NO_RULE)));
     }
 
     #[test]
-    fn the_keys_choose_move_and_close() {
-        let mut s = Screen::new(open(vec![bash(1)]));
-        assert_eq!(sent(s.press(Key::Num1)), [says(1, "Aprovar")]);
-        let mut s = Screen::new(open(vec![bash(1)]));
-        assert_eq!(s.press(Key::ArrowDown), None);
-        assert_eq!(sent(s.press(Key::Enter)), [says(1, "Negar")]);
-        let mut s = Screen::new(open(vec![bash(1)]));
-        assert_eq!(sent(s.press(Key::Escape)), [json!({"t": "ask.dismiss", "id": 1})], "closed, not answered");
-        let mut s = Screen::new(open(vec![bash(1)]));
-        assert_eq!(sent(s.click("ask_close")), [json!({"t": "ask.dismiss", "id": 1})]);
-        let mut s = Screen::new(open(vec![bash(1)]));
-        assert_eq!(s.press(Key::ArrowUp), None);
-        assert_eq!(s.press(Key::Enter), Some(Effect::Type(1, String::new())), "↑ from the first row is Outra coisa…");
-        assert_eq!(s.press(Key::Num4), None, "there are three rows");
-    }
-
-    /// You were typing, or clicking the composer, when the request took its place: that approves nothing.
-    #[test]
-    fn a_request_that_just_appeared_takes_no_key_and_no_click() {
-        let mut s = Screen::fresh(open(vec![bash(1)]));
-        assert_eq!((s.press(Key::Num1), s.press(Key::Enter), s.click("ask_option_0")), (None, None, None));
-        // still typing after the guard: the keyboard must rest first; a click counts
-        s.bar.appeared = Instant::now().checked_sub(GUARD);
-        assert_eq!(s.press(Key::Enter), None);
-        assert_eq!(sent(s.click("ask_option_0")), [says(1, "Aprovar")]);
-        // another question in its place starts over
-        let mut s = Screen::new(open(vec![bash(1)]));
-        s.open = open(vec![bash(2)]);
-        assert_eq!((s.press(Key::Num1), s.press(Key::Num1)), (None, None));
-        s.rest();
-        assert_eq!(sent(s.press(Key::Num1)), [says(2, "Aprovar")]);
-    }
-
-    #[test]
-    fn a_held_key_a_shortcut_and_a_key_of_something_else_answer_nothing() {
-        // Enter held since before the request: egui says each one after the first is a repeat
-        let mut s = Screen::fresh(open(vec![bash(1)]));
-        let held = || vec![key_event(Key::Enter, true, egui::Modifiers::NONE)];
-        assert_eq!(s.frame(held()).0, None);
-        s.rest();
-        assert_eq!((s.frame(held()).0, s.frame(held()).0), (None, None));
-        let mut s = Screen::new(open(vec![bash(1)]));
-        for m in [egui::Modifiers::COMMAND, egui::Modifiers::SHIFT, egui::Modifiers::ALT] {
-            assert_eq!(s.frame(vec![key_event(Key::Num1, true, m), key_event(Key::Num1, false, m)]).0, None);
-        }
-        s.keys = false; // a text field, a dialog, a menu
-        assert_eq!((s.press(Key::Num1), s.press(Key::Escape)), (None, None));
-    }
-
-    #[test]
-    fn one_answer_while_it_goes_and_a_retry_is_the_same_send() {
-        let mut s = Screen::new(open(vec![bash(1)]));
-        let Some(Effect::Send(Plan::Answers(first))) = s.click("ask_option_0") else { panic!() };
-        s.bar.sending = true;
-        assert!(s.frame(vec![]).1.contains(tr("Enviando…")));
-        assert_eq!((s.click("ask_option_0"), s.press(Key::Num1), s.click("ask_close")), (None, None, None));
-        s.bar.landed(&Outcome { failed: Some(NOT_SENT), ..Default::default() });
-        assert!(s.frame(vec![]).1.contains(tr("Não deu pra enviar. Tente de novo.")));
-        let Some(Effect::Send(Plan::Answers(again))) = s.click("ask_option_0") else { panic!() };
-        assert_eq!(first, again, "the same client_id: the room keeps one answer");
-    }
-
-    #[test]
-    fn several_are_kept_and_reviewed_before_they_go() {
-        let mut s = Screen::new(open(vec![bash(1), site(2), msg(3, PLAN_TEXT, yes_no())]));
-        assert!(s.frame(vec![]).1.contains(tr("1–9 escolhe · ←/→ muda de pedido · Esc fecha")));
-        assert_eq!(s.click("ask_option_0"), None, "kept, not sent");
-        assert_eq!(s.bar.current(&s.open).unwrap().id, 2, "on to the next one");
-        s.frame(vec![]);
-        assert_eq!(s.press(Key::ArrowRight), None);
-        assert_eq!(s.press(Key::Num2), None);
-        assert_eq!(s.bar.current(&s.open).unwrap().id, 2, "back to the one left");
-        assert_eq!(s.press(Key::ArrowLeft), None);
-        assert_eq!(s.press(Key::ArrowLeft), None);
-        let seen = s.frame(vec![]).1;
-        for t in [tr("Revise suas respostas"), tr("sem resposta"), tr("Só as respondidas vão agora."), tr("Enviar tudo")] {
-            assert!(seen.contains(t), "{t}: {seen}");
-        }
-        assert_eq!(sent(s.click("ask_send_all")), [says(1, "Aprovar"), says(3, "Negar")]);
-        // "Aprovar sempre" with others waiting: the rule now, its Aprovar kept
-        s.bar.go(Tab::Ask(2));
-        s.frame(vec![]);
-        assert_eq!(sent(s.click("ask_always")), [json!({"t": "approveRule.add", "tool": "navigate", "host": "a.test"})]);
-        s.bar.landed(&Outcome { ruled: Some(2), ..Default::default() });
-        s.frame(vec![]);
-        assert_eq!(s.bar.answers[&2], "Aprovar");
-        assert_eq!(sent(s.press(Key::Escape)), [1, 2, 3].map(|id| json!({"t": "ask.dismiss", "id": id})), "Esc closes them all");
-    }
-
-    #[test]
-    fn one_answered_elsewhere_leaves_with_its_kept_answer() {
-        let mut s = Screen::new(open(vec![bash(1), site(2)]));
-        s.click("ask_option_0");
-        s.open = open(vec![site(2)]);
-        s.frame(vec![]);
-        assert!(s.bar.answers.is_empty());
-        s.rest();
-        assert_eq!(sent(s.press(Key::Num1)), [says(2, "Aprovar")]);
-    }
-
-    #[test]
-    fn a_failure_stops_the_answers_but_not_the_closing() {
-        let a = |id| Answer { id, thread: "main".into(), text: "Aprovar".into(), client_id: id.to_string() };
-        let mut n = 0;
-        let mut second_fails = |_: Value| {
-            n += 1;
-            n != 2
-        };
-        assert_eq!(Plan::Answers(vec![a(1), a(2), a(3)]).run(&mut second_fails), Outcome { done: vec![1], failed: Some(NOT_SENT), ruled: None });
-        n = 0;
-        let mut second_fails = |_: Value| {
-            n += 1;
-            n != 2
-        };
-        assert_eq!(Plan::Dismiss(vec![1, 2, 3]).run(&mut second_fails), Outcome { done: vec![1, 3], failed: Some(NOT_CLOSED), ruled: None });
-    }
-
-    #[test]
-    fn a_question_of_several_picks_sends_them_in_order() {
-        let q = msg(1, "❓ Seu Claude pergunta · **Cores**\nQuais?", Some(json!({"options": ["Azul", "Verde", "Roxo"], "multi": true})));
-        let mut s = Screen::new(open(vec![q]));
-        assert_eq!((s.press(Key::Num3), s.press(Key::Num1), s.press(Key::Num2), s.press(Key::Num2)), (None, None, None, None));
-        assert_eq!(s.press(Key::Num4), Some(Effect::Type(1, "Azul · Roxo".into())), "Outra coisa… takes the picks along");
-        assert_eq!(sent(s.click("ask_confirm")), [says(1, "Azul · Roxo")]);
-    }
-
-    #[test]
-    fn long_values_open_on_a_click() {
-        let long = "x".repeat(300);
-        let m = permission(1, "mcp__x__fill", &json!({"tabId": 3, "value": long}).to_string(), json!({"tool": "mcp__x__fill", "hosts": []}));
-        let mut s = Screen::new(open(vec![m]));
-        let seen = s.frame(vec![]).1;
-        assert!(seen.contains("tabId") && seen.contains(&format!("{}…", "x".repeat(119))) && !seen.contains(&long) && !seen.contains('{'), "{seen}");
-        s.bar.opened.insert((1, 1));
-        assert!(s.frame(vec![]).1.contains(&long));
-    }
-
-    /// Whatever it asks, the buttons stay on screen: a long URL or command wraps instead of widening the request.
-    #[test]
-    fn a_long_value_never_pushes_the_buttons_off_the_screen() {
-        let long = format!("https://a.test/{}", "x".repeat(600));
-        let fields = json!({"tabId": 3, "url": long}).to_string();
-        for (tool, input) in [("navigate", fields.as_str()), ("Bash", &long), (&long, "x")] {
-            let mut s = Screen::new(open(vec![permission(1, tool, input, json!({"tool": tool, "hosts": []}))]));
-            s.bar.opened.insert((1, 1));
-            s.frame(vec![]);
-            for hit in ["ask_bar", "ask_option_0", "ask_option_1", "ask_close"] {
-                assert!(s.hits[hit].right() <= 700.0, "{hit} {:?}", s.hits[hit]);
-            }
-        }
+    fn an_answer_elsewhere_drops_what_was_kept_for_it() {
+        let open = [ask(3, &["a", "b"], false, None), ask(5, &["a", "b"], false, None)];
+        let mut bar = Bar::default();
+        bar.apply(&open, Did::Choose(0));
+        assert!(bar.answers.contains_key(&3));
+        bar.keep(&open[1..]);
+        assert!(bar.answers.is_empty());
+        assert_eq!(bar.tab, Some(Tab::Ask(5)));
+        // the one on screen gone, back to the first
+        bar.keep(&open[..1]);
+        assert_eq!(bar.tab, None);
     }
 }

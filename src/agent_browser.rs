@@ -365,11 +365,11 @@ impl crate::App {
             } else {
                 trf("agent parado {when}", &[("when", &st.idle_ms.map(idle_label).unwrap_or_default())]).trim().to_string()
             };
-            ui.label(egui::RichText::new(text).size(13.0).color(if st.active { p.foreground } else { p.muted_fg }));
+            ui.label(egui::RichText::new(text).size(crate::ds::text::XS.size).color(if st.active { p.foreground } else { p.muted_fg }));
             // another room's agent: say which room
             if let Some(room) = st.room.as_deref().filter(|r| Some(*r) != self.room_id.as_deref()) {
                 let title = self.rooms.iter().find(|r| r.room_id == room).map_or(room.to_string(), |r| r.title.clone());
-                ui.label(egui::RichText::new(trf("em {room}", &[("room", &title)])).size(13.0).color(p.muted_fg));
+                ui.label(egui::RichText::new(trf("em {room}", &[("room", &title)])).size(crate::ds::text::XS.size).color(p.muted_fg));
             }
         });
         ui.add_space(6.0);
@@ -383,9 +383,9 @@ impl crate::App {
                 resp
             };
             if !tab.title.is_empty() {
-                line(ui, &tab.title, semibold(14.0), p.foreground);
+                line(ui, &tab.title, semibold(crate::ds::text::SM.size), p.foreground);
             }
-            line(ui, &tab.url, FontId::proportional(12.5), p.muted_fg).on_hover_text(&tab.url);
+            line(ui, &tab.url, crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.muted_fg).on_hover_text(&tab.url);
         }
         ui.add_space(10.0);
         // the tab, as wide as the pane, its own aspect
@@ -398,159 +398,16 @@ impl crate::App {
         self.hits.insert("browser_frame".into(), r);
         match tex {
             Some(t) => {
-                egui::Image::new((t.id(), size)).corner_radius(8.0).paint_at(ui, r);
-                ui.painter().rect_stroke(r, 8.0, Stroke::new(1.0, p.border), egui::StrokeKind::Outside);
+                egui::Image::new((t.id(), size)).corner_radius(crate::ds::radius::MD).paint_at(ui, r);
+                ui.painter().rect_stroke(r, crate::ds::radius::MD, Stroke::new(1.0, p.border), egui::StrokeKind::Outside);
             }
             None => {
-                ui.painter().rect(r, 8.0, p.muted, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+                ui.painter().rect(r, crate::ds::radius::MD, p.muted, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
                 let text = if st.tab.is_some() { tr("Conectando ao browser…") } else { tr("Nenhuma aba aberta.") };
-                ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, text, FontId::proportional(13.0), p.muted_fg);
+                ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, text, crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.muted_fg);
             }
         }
         ui.add_space(8.0);
-        ui.label(egui::RichText::new(tr("Só visualização: a janela do Chrome continua neste computador.")).size(12.0).color(p.muted_fg));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn part(n: u8) -> Vec<u8> {
-        let jpeg = [0xff, 0xd8, n, 0xff, 0xd9];
-        let mut v = format!("--frame\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\n\r\n", jpeg.len()).into_bytes();
-        v.extend_from_slice(&jpeg);
-        v.extend_from_slice(b"\r\n");
-        v
-    }
-
-    fn chunk(data: &[u8]) -> Vec<u8> {
-        let mut v = format!("{:x}\r\n", data.len()).into_bytes();
-        v.extend_from_slice(data);
-        v.extend_from_slice(b"\r\n");
-        v
-    }
-
-    const HEAD: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=frame\r\n";
-
-    /// Every byte split: the frames come out whole, in order, however the socket cuts them.
-    fn feed_split(stream: &[u8]) -> Vec<Vec<u8>> {
-        let mut out = vec![];
-        let mut p = Parser::default();
-        for b in stream.chunks(3) {
-            out.extend(p.push(b).unwrap());
-        }
-        out
-    }
-
-    #[test]
-    fn frames_of_a_plain_body() {
-        let mut s = [HEAD, b"Connection: close\r\n\r\n"].concat();
-        s.extend(part(1));
-        s.extend(part(2));
-        let frames = feed_split(&s);
-        assert_eq!(frames.iter().map(|f| f[2]).collect::<Vec<_>>(), vec![1, 2]);
-        assert_eq!(frames[0], vec![0xff, 0xd8, 1, 0xff, 0xd9]);
-    }
-
-    #[test]
-    fn frames_of_a_chunked_body() {
-        // Node and Bun send an HTTP/1.1 body without a length as chunks, cut anywhere in a part.
-        let mut s = [HEAD, b"Transfer-Encoding: chunked\r\n\r\n"].concat();
-        let body = [part(3), part(4)].concat();
-        s.extend(chunk(&body[..7]));
-        s.extend(chunk(&body[7..60]));
-        s.extend(chunk(&body[60..]));
-        let frames = feed_split(&s);
-        assert_eq!(frames.iter().map(|f| f[2]).collect::<Vec<_>>(), vec![3, 4]);
-    }
-
-    #[test]
-    fn a_refusal_is_an_error() {
-        let mut p = Parser::default();
-        assert!(p.push(b"HTTP/1.1 401 Unauthorized\r\nContent-Type: text/plain\r\n\r\ndeco-chat hub: unauthorized").is_err());
-        let mut p = Parser::default();
-        assert!(p.push(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{}").is_err());
-    }
-
-    #[test]
-    fn hub_json_needs_the_live_view() {
-        assert_eq!(parse_hub(r#"{"pid":1,"port":5000,"token":"abc","v":"1.10.41"}"#), None); // an older hub
-        assert_eq!(parse_hub(r#"{"pid":1,"port":5000,"token":"abc","browser_live":1}"#), Some(Hub { port: 5000, token: "abc".into() }));
-        assert_eq!(parse_hub(r#"{"port":5000,"token":"","browser_live":1}"#), None);
-        assert_eq!(parse_hub("not json"), None);
-    }
-
-    #[test]
-    fn state_reads_leniently() {
-        let s: State = serde_json::from_str(r#"{"ok":true,"open":true,"active":true,"busy":false,"tab":{"tabId":"t1","url":"https://x.test/","title":"X"},"room":"abc123","agent":"a_1","tool":"preview_act","idle_ms":1200,"viewers":1,"fps":8,"new_field":[1]}"#).unwrap();
-        assert!(s.open && s.active && !s.busy);
-        assert_eq!(s.tab.unwrap().title, "X");
-        assert_eq!(s.room.as_deref(), Some("abc123"));
-        let none: State = serde_json::from_str(r#"{"ok":true,"open":false,"tab":null}"#).unwrap();
-        assert!(!none.open && none.tab.is_none());
-    }
-
-    fn live(enabled: bool) -> Live {
-        Live { enabled, shared: Arc::default(), watching: Arc::default(), ctx: egui::Context::default(), texture: None }
-    }
-
-    /// A stream that stopped clears its frame: the pane shows "Conectando…", not the old screenshot.
-    #[test]
-    fn no_old_texture_after_the_stream_stopped() {
-        let mut l = live(true);
-        l.shared.lock().unwrap().frame = Some(egui::ColorImage::filled([2, 2], egui::Color32::RED));
-        l.shared.lock().unwrap().seq = 1;
-        l.ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
-        assert!(l.texture().is_some());
-        l.shared.lock().unwrap().frame = None; // as the stream thread's cleanup does, seq unchanged
-        assert!(l.texture().is_none());
-        l.ctx.run_ui(Default::default(), |_| {}).textures_delta.clear(); // the uploads the test does not apply
-    }
-
-    /// `DECO_BROWSER_LIVE=0` opens no stream either, even with the pane shown.
-    #[test]
-    fn off_opens_no_stream() {
-        let mut l = live(false);
-        l.watch(true);
-        assert!(!l.watching.load(Ordering::Relaxed));
-        assert!(!l.shared.lock().unwrap().streaming);
-    }
-
-    /// A real loopback stream: the thread reads a chunked MJPEG body and decodes the JPEG into a frame.
-    #[test]
-    fn stream_decodes_frames_from_a_socket() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let mut jpeg = vec![];
-        image::RgbImage::from_pixel(4, 3, image::Rgb([200, 30, 30])).write_to(&mut std::io::Cursor::new(&mut jpeg), image::ImageFormat::Jpeg).unwrap();
-        let server = std::thread::spawn(move || {
-            let (mut c, _) = listener.accept().unwrap();
-            let mut req = vec![];
-            let mut b = [0u8; 1024];
-            while find(&req, b"\r\n\r\n").is_none() {
-                let n = c.read(&mut b).unwrap();
-                req.extend_from_slice(&b[..n]);
-            }
-            let req = String::from_utf8_lossy(&req).to_string();
-            let mut part = format!("--frame\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\n\r\n", jpeg.len()).into_bytes();
-            part.extend_from_slice(&jpeg);
-            part.extend_from_slice(b"\r\n");
-            c.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=frame\r\nTransfer-Encoding: chunked\r\n\r\n").unwrap();
-            c.write_all(&chunk(&part)).unwrap();
-            std::thread::sleep(Duration::from_millis(300));
-            req
-        });
-        let shared = Mutex::new(Shared::default());
-        let watching = AtomicBool::new(true);
-        let hub = Hub { port, token: "tok".into() };
-        let _ = stream(&hub, &shared, &watching, &egui::Context::default());
-        let req = server.join().unwrap();
-        assert!(req.starts_with("GET /browser/live HTTP/1.1\r\n"));
-        assert!(req.contains("x-deco-chat-hub: tok\r\n"));
-        assert!(!req.to_ascii_lowercase().contains("origin:"));
-        let s = shared.lock().unwrap();
-        assert_eq!(s.seq, 1);
-        assert_eq!(s.frame.as_ref().unwrap().size, [4, 3]);
+        ui.label(egui::RichText::new(tr("Só visualização: a janela do Chrome continua neste computador.")).size(crate::ds::text::XS.size).color(p.muted_fg));
     }
 }

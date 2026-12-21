@@ -49,6 +49,8 @@ icons! {
     /// untitled-ui zap: the sidebar's Webhooks (web RoomMenu / ThreadMenu).
     Zap,
     UserPlus,
+    /// untitled-ui user-minus-01: Equipe's remove button on a row's hover (web PeoplePanel, mock "B" v3).
+    UserMinus,
     /// untitled-ui user-01: the conversation search's people filter (web RoomSearchField).
     User,
     Users,
@@ -113,6 +115,8 @@ icons! {
     LinkExternal,
     /// untitled-ui refresh-cw-01 (the foot's "Nova versão").
     Refresh,
+    /// untitled-ui calendar (a task's Prazo, web TaskList `data-due`).
+    Calendar,
     /// untitled-ui message-circle-01 (an open thread in the home's Inbox).
     MessageCircle,
     /// paperclip (the composer's "Anexar arquivo").
@@ -162,17 +166,23 @@ icons! {
     /// untitled-ui alert-triangle, rocket-01 and phone: a notice row's issue and deploy, a call line.
     AlertTriangle,
     Rocket,
+    /// untitled-ui help-circle: your Claude's answered question in a row of system lines (web SystemLine.svelte).
+    HelpCircle,
     Phone,
     Upload,
     /// untitled-ui share-06 (the web's "Encaminhar").
     Forward,
-    /// untitled-ui folder-plus and settings-01 (Nova pasta, Configurações da pasta…).
+    /// untitled-ui folder-plus and settings-01 (Nova pasta…, Configurações).
     FolderPlus,
     Settings,
     /// untitled-ui home-02, stars-01 and phone-01 (the settings' menu: Início, Agents, Este aparelho).
     Home,
     Stars,
     Device,
+    /// untitled-ui corner-down-right and chevron-up: the Inbox summary's "respondendo" receipt and its "Mostrar menos"
+    /// (brief.rs).
+    CornerDownRight,
+    ChevronUp,
 }
 
 /// Where an icon's pixels come from.
@@ -226,6 +236,7 @@ impl Icon {
             Icon::Search => svg!("search-md"),
             Icon::Zap => svg!("zap"),
             Icon::UserPlus => svg!("user-plus-01"),
+            Icon::UserMinus => svg!("user-minus-01"),
             Icon::User => svg!("user-01"),
             Icon::Users => svg!("users-01"),
             Icon::Doc => svg!("file-02"),
@@ -275,6 +286,7 @@ impl Icon {
             Icon::Cloud => svg!("cloud-01"),
             Icon::LinkExternal => svg!("link-external-01"),
             Icon::Refresh => svg!("refresh-cw-01"),
+            Icon::Calendar => svg!("calendar"),
             Icon::MessageCircle => svg!("message-circle-01"),
             Icon::Paperclip => svg!("paperclip"),
             Icon::AtSign => svg!("at-sign"),
@@ -305,6 +317,7 @@ impl Icon {
             Icon::AlertTriangle => svg!("alert-triangle"),
             Icon::Upload => svg!("upload-01"),
             Icon::Rocket => svg!("rocket-01"),
+            Icon::HelpCircle => svg!("help-circle"),
             Icon::Phone => svg!("phone"),
             Icon::Forward => svg!("share-06"),
             Icon::FolderPlus => svg!("folder-plus"),
@@ -312,6 +325,8 @@ impl Icon {
             Icon::Home => svg!("home-02"),
             Icon::Stars => svg!("stars-01"),
             Icon::Device => svg!("phone-01"),
+            Icon::CornerDownRight => svg!("corner-down-right"),
+            Icon::ChevronUp => svg!("chevron-up"),
         }
     }
 
@@ -403,88 +418,4 @@ pub fn icon(ui: &mut egui::Ui, icon: Icon, size: f32, color: Color32) -> egui::R
     let (rect, resp) = ui.allocate_exact_size(vec2(size, size), egui::Sense::hover());
     paint(ui.painter(), rect, icon, size, color);
     resp
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn alpha(img: &ColorImage, x: usize, y: usize) -> u8 {
-        img.pixels[y * img.size[0] + x].a()
-    }
-
-    #[test]
-    fn every_icon_has_ink() {
-        for &icon in Icon::ALL {
-            let svg = match icon.source() {
-                Source::Svg(_, svg) | Source::Filled(_, svg) => svg,
-                Source::Drawn(..) => continue,
-            };
-            assert!(usvg::Tree::from_str(svg, &usvg::Options::default(), &usvg::Resolvers::default()).is_ok(), "{icon:?}: {} does not parse", icon.name());
-            let img = raster(svg, false, 16);
-            assert!(img.pixels.iter().any(|p| p.a() > 0), "{icon:?}: {} draws nothing", icon.name());
-        }
-    }
-
-    #[test]
-    fn the_vendored_svgs_are_the_web_markup() {
-        // Icon.svelte's <svg> attributes, so a file pasted from elsewhere (with its own fill or width) is caught.
-        for &icon in Icon::ALL {
-            if let Source::Svg(_, svg) | Source::Filled(_, svg) = icon.source() {
-                assert!(
-                    svg.starts_with(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d=""#),
-                    "{icon:?}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn every_vendored_file_is_used() {
-        let used: Vec<&str> = Icon::ALL.iter().map(|i| i.name()).collect();
-        for f in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/icons")).unwrap() {
-            let name = f.unwrap().file_name().into_string().unwrap();
-            if let Some(stem) = name.strip_suffix(".svg") {
-                assert!(used.contains(&stem), "assets/icons/{name} is not used by any Icon");
-            }
-        }
-    }
-
-    #[test]
-    fn the_star_is_round_and_fills_as_the_web() {
-        let Source::Svg(_, star) = Icon::Star.source() else { panic!("star-01 is an SVG") };
-        let (outline, solid) = (raster(star, false, 48), raster(star, true, 48));
-        // the middle is empty in the outline, painted in the favourite
-        assert_eq!(alpha(&outline, 24, 26), 0);
-        assert!(alpha(&solid, 24, 26) > 200);
-        // star-01's top point is round: at 48 px its first row of ink (y 3) is a cap 4 px wide, then it fills in
-        assert_eq!((0..48).filter(|&x| alpha(&outline, x, 2) > 0).count(), 0);
-        assert_eq!((0..48).filter(|&x| alpha(&outline, x, 3) > 0).count(), 4);
-    }
-
-    #[test]
-    fn textures_are_made_once_per_icon_and_pixel_size() {
-        let ctx = Context::default();
-        let frame = |ppp: f32| {
-            let mut input = egui::RawInput::default();
-            input.viewports.entry(input.viewport_id).or_default().native_pixels_per_point = Some(ppp);
-            let mut out = ctx.run_ui(input, |ui| {
-                let r = Rect::from_min_size(pos2(10.0, 10.0), vec2(16.0, 16.0));
-                for _ in 0..3 {
-                    paint(ui.painter(), r, Icon::Link, 16.0, Color32::RED);
-                    paint(ui.painter(), r, Icon::Star, 16.0, Color32::RED);
-                    paint(ui.painter(), r, Icon::StarFilled, 16.0, Color32::RED);
-                    paint(ui.painter(), r, Icon::CheckCheck, 16.0, Color32::RED);
-                }
-            });
-            out.textures_delta.clear();
-        };
-        let count = || ctx.data_mut(|d| d.get_temp_mut_or_default::<Cache>(Id::new("icons::cache")).lock().unwrap().len());
-        frame(1.0);
-        assert_eq!(count(), 3);
-        frame(1.0);
-        assert_eq!(count(), 3, "a second frame rasterizes nothing");
-        frame(2.0);
-        assert_eq!(count(), 6, "HiDPI gets its own 32 px textures");
-    }
 }

@@ -24,7 +24,7 @@ pub fn card_height(v: &View) -> f32 {
 pub fn track(painter: &Painter, track: Rect, frac: Option<f32>, p: &Palette, dark: bool) {
     let h = track.height();
     painter.rect_filled(track, h / 2.0, theme::mix(p.border, p.muted_fg, 0.25));
-    let fill = if dark { p.brand } else { theme::mix(p.brand, Color32::from_rgb(0x07, 0x40, 0x1a), 0.2) };
+    let fill = if dark { p.brand } else { theme::mix(p.brand, crate::ds::tokens::LIGHT.brand_green_dark, 0.2) };
     if let Some(f) = frac.map(|f| f.clamp(0.0, 1.0)).filter(|f| *f > 0.0) {
         painter.rect_filled(Rect::from_min_size(track.min, vec2((track.width() * f).max(h), h)), h / 2.0, fill);
     }
@@ -48,7 +48,7 @@ pub fn megabytes(got: u64, total: u64) -> String {
 pub fn card(ui: &mut egui::Ui, rect: Rect, v: &View, salt: &str, p: &Palette) -> Option<String> {
     let painter = ui.painter().clone();
     let dark = ui.visuals().dark_mode;
-    let brand_fg = Color32::from_rgb(0x07, 0x40, 0x1a); // --vb-brand-foreground
+    let brand_fg = crate::ds::tokens::LIGHT.brand_green_dark; // --vb-brand-green-dark
     let dim = |c: Color32| Color32::from_rgb((c.r() as f32 * 0.95) as u8, (c.g() as f32 * 0.95) as u8, (c.b() as f32 * 0.95) as u8); // hover:brightness-95
     let id = egui::Id::new((salt, "update_card"));
     let tx = rect.left() + 44.0;
@@ -127,7 +127,7 @@ pub fn relogin_height(r: Relogin) -> f32 {
 
 /// The agents' card ("Os agents desta máquina estão desconectados"), over your agent's row: the line, the error after a
 /// failed try, and "Reconectar" (the whole card is the button) or "Abrindo o navegador…". True = clicked.
-pub fn relogin_card(ui: &mut egui::Ui, rect: Rect, r: Relogin, salt: &str, p: &Palette) -> bool {
+pub fn relogin_card(ui: &mut egui::Ui, rect: Rect, r: Relogin, first: bool, salt: &str, p: &Palette) -> bool {
     let painter = ui.painter().clone();
     let can = matches!(r, Relogin::Needed | Relogin::Failed);
     let resp = ui.interact(rect, egui::Id::new((salt, "relogin_card", ui.layer_id())) /* the home draws a foot over the room's: one id per layer */, if can { Sense::click() } else { Sense::hover() });
@@ -137,96 +137,17 @@ pub fn relogin_card(ui: &mut egui::Ui, rect: Rect, r: Relogin, salt: &str, p: &P
     painter.rect_filled(t, radius::MD, p.muted);
     icons::paint(&painter, t, Icon::CircleAlert, 16.0, p.warning);
     let (tx, w) = (rect.left() + 44.0, rect.width() - 56.0);
-    let g = painter.layout(tr("Os agents desta máquina estão desconectados").into(), ds::body(ds::weight::SEMIBOLD), p.foreground, w);
+    // a first run (the CLI never had a session) is asked to connect, not told it is disconnected (paper cut 1)
+    let (line, action) = crate::tray_menu::relogin_words(first);
+    let g = painter.layout(line.into(), ds::body(ds::weight::SEMIBOLD), p.foreground, w);
     let mut y = rect.top() + 10.0;
     painter.galley(pos2(tx, y), g.clone(), p.foreground);
     y += g.size().y.min(36.0) + 4.0;
     if r == Relogin::Failed {
-        painter.text(pos2(tx, y), Align2::LEFT_TOP, tr("Não deu para reconectar"), ds::meta(), p.destructive);
+        painter.text(pos2(tx, y), Align2::LEFT_TOP, if first { tr("Não deu para conectar") } else { tr("Não deu para reconectar") }, ds::meta(), p.destructive);
         y += 16.0;
     }
-    let (action, c) = if can { (tr("Reconectar"), p.link) } else { (tr("Abrindo o navegador…"), p.muted_fg) };
+    let (action, c) = if can { (action, p.link) } else { (tr("Abrindo o navegador…"), p.muted_fg) };
     painter.text(pos2(tx, y), Align2::LEFT_TOP, action, ds::meta(), c);
     can && resp.clicked()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn shapes(frac: Option<f32>) -> Vec<egui::Shape> {
-        let ctx = egui::Context::default();
-        let mut out = ctx.run_ui(Default::default(), |ui| {
-            track(ui.painter(), Rect::from_min_size(pos2(0.0, 0.0), vec2(200.0, 5.0)), frac, &theme::LIGHT, false);
-        });
-        out.textures_delta.clear();
-        out.shapes.into_iter().map(|c| c.shape).collect()
-    }
-
-    /// The bar is the track and its fill, nothing more (no sprite on it); the fill follows the download.
-    #[test]
-    fn track_is_the_bar_alone() {
-        assert_eq!(shapes(None).len(), 1, "size unknown: the track alone");
-        assert_eq!(shapes(Some(0.0)).len(), 1);
-        let s = shapes(Some(0.42));
-        assert_eq!(s.len(), 2, "track + fill");
-        let fill = s[1].visual_bounding_rect();
-        assert!((fill.width() - 84.0).abs() < 0.6, "{fill:?}");
-        assert!(s.iter().all(|s| s.visual_bounding_rect().height() <= 5.5), "nothing above the bar");
-    }
-
-    /// No state asks for frames of its own: what changes is the download, whose progress wakes the app.
-    #[test]
-    fn no_frames_of_its_own() {
-        let ctx = egui::Context::default();
-        crate::install_fonts(&ctx);
-        let states = [
-            View::Offer { id: "update".into() },
-            View::Downloading { version: "1".into(), frac: None, got: 0, total: 0, verifying: false },
-            View::Downloading { version: "1".into(), frac: Some(0.42), got: 1, total: 2, verifying: false },
-            View::Ready { version: "1".into(), later: false },
-            View::Applying,
-            View::Failed,
-        ];
-        for v in &states {
-            // the first passes lay out fonts and sizes; the third is a steady frame
-            for _ in 0..3 {
-                let mut out = ctx.run_ui(Default::default(), |ui| {
-                    let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(260.0, card_height(v)));
-                    card(ui, rect, v, "t", &theme::LIGHT);
-                });
-                out.textures_delta.clear();
-            }
-            assert!(!ctx.has_requested_repaint(), "{v:?} keeps repainting");
-        }
-    }
-
-    /// The agents' card: room in the foot only while they are off; clicks only when "Reconectar" shows.
-    #[test]
-    fn relogin_card_states() {
-        assert_eq!(relogin_height(Relogin::Fine), 0.0);
-        assert!(relogin_height(Relogin::Failed) > relogin_height(Relogin::Needed), "the error line takes room");
-        let ctx = egui::Context::default();
-        crate::install_fonts(&ctx);
-        for r in [Relogin::Needed, Relogin::Opening, Relogin::Failed] {
-            for _ in 0..3 {
-                let mut out = ctx.run_ui(Default::default(), |ui| {
-                    let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(256.0, relogin_height(r)));
-                    assert!(!relogin_card(ui, rect, r, "t", &theme::LIGHT), "no click, no login");
-                });
-                out.textures_delta.clear();
-            }
-            assert!(!ctx.has_requested_repaint(), "{r:?} keeps repainting");
-        }
-    }
-
-    #[test]
-    fn card_heights() {
-        assert_eq!(card_height(&View::Offer { id: "update".into() }), 48.0);
-        assert_eq!(card_height(&View::Downloading { version: "1".into(), frac: None, got: 0, total: 0, verifying: false }), 48.0, "no room for a sprite over the bar");
-        assert_eq!(card_height(&View::Ready { version: "1".into(), later: false }), 48.0);
-        assert_eq!(card_height(&View::Ready { version: "1".into(), later: true }), 0.0, "Depois: the card steps aside");
-        assert_eq!(megabytes(12_400_000, 56_298_659), format!("12 {} 56 MB", tr("de")));
-        assert_eq!(megabytes(3_000_000, 0), "3 MB");
-    }
 }

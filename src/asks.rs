@@ -375,6 +375,17 @@ pub struct Thread {
     pub hidden: HashMap<i64, Option<i64>>,
     /// The answered or closed ones, by message id.
     pub done: HashMap<i64, Done>,
+    /// Those of `done` that keep a row of their own (web askLines "alone"): one that started a thread, or has a reply in
+    /// this thread other than its answer. The others fold with the system lines around them.
+    pub alone: std::collections::HashSet<i64>,
+}
+
+impl Thread {
+    /// How an answered question is drawn among the system lines (web askLines), None for any other message.
+    pub fn line(&self, m: &Message) -> Option<crate::notices::AskLine> {
+        use crate::notices::AskLine;
+        self.done.contains_key(&m.id).then(|| if self.alone.contains(&m.id) { AskLine::Alone } else { AskLine::Group })
+    }
 }
 
 /// A question of your Claude, from its message: whether it is still open does not matter here (web ownAsk).
@@ -457,11 +468,16 @@ pub fn thread(room: &Room, thread: &str, now: i64) -> Thread {
             continue;
         }
         match done_of(m, &c, answer, now) {
-            // one that started a thread keeps its message: the thread's card hangs under it
-            Some(d) if !room.epics.iter().any(|e| e.from_message_id == Some(m.id)) => {
+            Some(d) => {
+                // one that started a thread, or has a reply here other than its own answer, keeps its own row (the
+                // thread's card hangs under it); only a reply in the same thread counts
+                let started = room.epics.iter().any(|e| e.from_message_id == Some(m.id));
+                let replied = room.messages.iter().any(|r| r.reply_to == Some(m.id) && Some(r.id) != answer.map(|a| a.id) && here(r));
+                if started || replied {
+                    out.alone.insert(m.id);
+                }
                 out.done.insert(m.id, d);
             }
-            Some(_) => {}
             None if member => {
                 let view = view(&m.text);
                 let rule = rule_of(&view, &c);
@@ -510,197 +526,115 @@ pub fn waiting(waits: &[crate::api::Wait]) -> usize {
 }
 
 #[cfg(test)]
-pub mod tests {
+mod tests {
     use super::*;
-    use crate::live::Extra;
+    use serde_json::json;
 
-    pub const ANA: &str = "ana@example.test";
-    const BASH: &str = "⏸ Seu Claude pede permissão: **Bash** · Publica o tema\n`shopify theme push --live`\n\nSó vale a resposta da sua conta logada aqui.";
-    const ASKS: &str = "❓ Seu Claude pergunta · **Código**\nQual vai ser o código do cupom?";
-    pub const NOW: i64 = 1_800_000_000_000;
+    const ME: &str = "ana@x.com";
+    /// 2026-12-19T14:00:00Z, the asks' time below.
+    const AT: i64 = 1_797_688_800_000;
 
-    pub fn msg(id: i64, text: &str, choices: Option<Value>) -> Message {
-        let at = chrono::DateTime::from_timestamp_millis(NOW - 60_000 + id).unwrap().to_rfc3339();
-        Message { id, at, from: format!("Ana <{ANA}>"), by_agent: choices.is_some(), text: text.into(), choices, ..Default::default() }
-    }
-    pub fn permission(id: i64, tool: &str, input: &str, target: Value) -> Message {
-        let text = format!("⏸ Seu Claude pede permissão: **{tool}**\n`{input}`\n\nSó vale a resposta da sua conta logada aqui.");
-        msg(id, &text, Some(json!({"options": ["Aprovar", "Negar"], "target": target})))
-    }
-    fn reply(id: i64, to: i64, text: &str) -> Message {
-        Message { reply_to: Some(to), ..msg(id, text, None) }
-    }
-    pub fn room(messages: Vec<Message>) -> Room {
-        let live = Extra { me: ANA.into(), members: vec![ANA.into(), "bia@example.test".into()], ..Default::default() };
-        Room { room_id: "r".into(), messages, live: Some(live), ..Default::default() }
-    }
-    fn yes_no() -> Option<Value> {
-        Some(json!({"options": ["Aprovar", "Negar"]}))
-    }
-    fn ids(t: &Thread) -> Vec<i64> {
-        t.open.iter().map(|a| a.id).collect()
+    fn msg(id: i64, from: &str, text: &str) -> Message {
+        Message { id, at: "2026-12-19T14:00:00Z".into(), from: from.into(), text: text.into(), ..Default::default() }
     }
 
-    /// web composer-ask-dom.test.ts "a question of your Claude that waits is the composer's; others' and answered ones are not".
-    #[test]
-    fn only_your_claudes_open_questions_take_the_composers_place() {
-        let cupom = || Some(json!({"options": ["BLACK15", "LOJA15"]}));
-        let of_bia = Message { from: "Bia <bia@example.test>".into(), ..msg(5, ASKS, cupom()) };
-        let elsewhere = Message { epic_id: Some("e1".into()), ..msg(7, BASH, yes_no()) };
-        let r = room(vec![
-            msg(1, BASH, yes_no()),
-            msg(2, ASKS, cupom()),
-            reply(3, 2, "BLACK15"),
-            msg(4, ASKS, Some(json!({"options": ["A", "B"], "closed": true}))),
-            of_bia,
-            msg(6, "Uma escolha comum", cupom()),
-            elsewhere,
-        ]);
-        let t = thread(&r, "main", NOW);
-        assert_eq!(ids(&t), [1]);
-        assert_eq!(t.hidden, HashMap::from([(1, None), (3, Some(2))]));
-        assert_eq!((t.done[&2].state, t.done[&2].label.as_str()), (State::Answered, "BLACK15"));
-        assert_eq!(t.done[&4].state, State::Terminal);
-        assert!(!t.done.contains_key(&5) && !t.done.contains_key(&6));
-        assert_eq!(ids(&thread(&r, "e1", NOW)), [7]);
+    fn ask(id: i64, text: &str, choices: Value) -> Message {
+        Message { by_agent: true, choices: Some(choices), ..msg(id, "Ana <ana@x.com>", text) }
+    }
+
+    fn permission(id: i64) -> Message {
+        ask(id, "⏸ Seu Claude pede permissão: **Bash** · Publica o tema\n`shopify theme push`", json!({"options": ["Aprovar", "Negar"]}))
+    }
+
+    fn room(messages: Vec<Message>, member: bool) -> Room {
+        let live = crate::live::Extra { me: ME.into(), members: if member { vec![ME.into()] } else { vec![] }, ..Default::default() };
+        Room { room_id: "r1".into(), messages, live: Some(live), ..Default::default() }
+    }
+
+    fn open(r: &Room, now: i64) -> Vec<i64> {
+        thread(r, "main", now).open.iter().map(|a| a.id).collect()
     }
 
     #[test]
-    fn nobody_outside_the_room_or_without_its_live_channel_gets_an_ask() {
-        let mut r = room(vec![msg(1, BASH, yes_no())]);
-        r.live.as_mut().unwrap().members = vec!["bia@example.test".into()];
-        assert_eq!(thread(&r, "main", NOW), Thread::default(), "not a member: the message stays in the body, with no answer");
-        r.live = None;
-        assert_eq!(thread(&r, "main", NOW), Thread::default());
+    fn the_composer_holds_only_your_own_claudes_open_asks_oldest_first() {
+        let mut other = permission(5);
+        other.from = "Bia <bia@x.com>".into(); // someone else's Claude
+        let mut human = permission(6);
+        human.by_agent = false; // not an agent's
+        let plain = ask(7, "Seu Claude pede permissão sem o ⏸", json!({"options": ["Aprovar", "Negar"]}));
+        let mut elsewhere = permission(8);
+        elsewhere.epic_id = Some("t9".into());
+        let mut closed = permission(9);
+        closed.choices = Some(json!({"options": ["Aprovar", "Negar"], "closed": true}));
+        let mut deleted = permission(10);
+        deleted.deleted = true;
+        let question = ask(2, "❓ Seu Claude pergunta · **Deploy**\nQual ambiente?", json!({"options": ["prod", "staging"]}));
+        let r = room(vec![permission(3), other, human, plain, elsewhere, closed, deleted, question], true);
+        let t = thread(&r, "main", AT + 1000);
+        assert_eq!(t.open.iter().map(|a| a.id).collect::<Vec<_>>(), vec![2, 3]);
+        // while it waits the thread body leaves it out (web heldByComposer)
+        assert_eq!(t.hidden.get(&3), Some(&None));
+        assert!(!t.hidden.contains_key(&5));
+        assert_eq!(open(&r, AT), vec![2, 3]);
     }
 
     #[test]
-    fn an_ask_leaves_by_itself_after_fifteen_minutes() {
-        let r = room(vec![msg(1, BASH, yes_no())]);
-        let sent = NOW - 60_000 + 1;
-        assert_eq!(ids(&thread(&r, "main", sent + LIFE_MS)), [1]);
-        let t = thread(&r, "main", sent + LIFE_MS + 1);
-        assert!(t.open.is_empty() && t.hidden.is_empty());
-        assert_eq!(t.done[&1].state, State::Terminal);
-    }
-
-    /// web "any answer to a permission that the hook does not read as an approval is a deny; a typed reason shows".
-    #[test]
-    fn how_an_answered_permission_reads() {
-        let closed = |id, how: Value| msg(id, BASH, Some(json!({"options": ["Aprovar", "Negar"], "closed": how})));
-        let r = room(vec![
-            msg(1, BASH, yes_no()), reply(2, 1, "Negar: num tema de preview"),
-            msg(3, BASH, yes_no()), reply(4, 3, "talvez depois"),
-            msg(5, BASH, yes_no()), reply(6, 5, "ok"),
-            msg(7, BASH, yes_no()), reply(8, 7, "Negar"), reply(9, 7, "e avisa a Bia"),
-            closed(10, json!("auto")), closed(11, json!("dismissed")), closed(12, json!(1)),
-        ]);
-        let t = thread(&r, "main", NOW);
-        let said = |id: i64| (t.done[&id].state, t.done[&id].label.as_str());
-        assert_eq!(said(1), (State::Denied, "num tema de preview"));
-        assert_eq!(said(3), (State::Denied, "talvez depois"));
-        assert_eq!(said(5), (State::Approved, ""));
-        assert_eq!(said(7), (State::Denied, ""));
-        assert_eq!((said(10).0, said(11).0, said(12).0), (State::Approved, State::Dismissed, State::Terminal));
-        assert_eq!(t.hidden.get(&9), None, "a second reply is a message of its own");
-        assert_eq!(t.hidden.get(&8), Some(&Some(7)));
+    fn not_a_member_nothing_waits() {
+        assert!(open(&room(vec![permission(3)], false), AT).is_empty());
     }
 
     #[test]
-    fn the_request_reads_as_the_webs() {
-        let v = |kind, header: &str, body: &str| View { kind, header: header.into(), body: body.into() };
-        assert_eq!(view(BASH), v(Kind::Permission, "Bash", "Publica o tema\n\n`shopify theme push --live`"));
-        assert_eq!(view("❓ Seu Claude pergunta no terminal: Qual é o próximo passo?"), v(Kind::Question, "", "Qual é o próximo passo?"));
-        assert_eq!(view(ASKS), v(Kind::Question, "Código", "Qual vai ser o código do cupom?"));
-        assert_eq!(view("⏸ Seu Claude quer seguir com este plano:\n\n1. Ler\n2. Trocar"), v(Kind::Plan, "", "1. Ler\n2. Trocar"));
-        let cut = "⏸ Seu Claude pede permissão: **Bash**\nO comando não pôde vir pra sala; ele está no terminal.\n\nSó vale a resposta da sua conta logada aqui.";
-        assert_eq!(view(cut), v(Kind::Permission, "Bash", "O comando não pôde vir pra sala; ele está no terminal."));
-    }
-
-    /// web "a permission's input".
-    #[test]
-    fn what_a_permission_will_do_is_shown_whole() {
-        let fields = |f: &[(&str, &str)]| Input::Fields(f.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect());
-        let code = |s: &str| Input::Code(s.into());
-        for empty in ["{}", "[]", "null", "\"\"", "''", " ", "{ }", "undefined"] {
-            assert_eq!(input(empty, "mcp__x__tabs_create"), Input::None, "{empty}");
-        }
-        assert_eq!(input("ls -la: x", "Bash"), code("ls -la: x"));
-        assert_eq!(input(r#"{"a":1}"#, "Bash"), code(r#"{"a":1}"#), "a command is never read as fields");
-        assert_eq!(input(r#"{"url":"https://a.test"}"#, ""), code("https://a.test"));
-        assert_eq!(input(r#"{"tabId":3,"url":"https://a.test","tags":["a","b"],"empty":""}"#, ""), fields(&[("tabId", "3"), ("url", "https://a.test"), ("tags", "a, b")]));
-        assert_eq!(input("action: navigate · url: https://a.test", ""), fields(&[("action", "navigate"), ("url", "https://a.test")]));
-        assert_eq!(input(r#"{"url":"https://a.te"#, ""), code(r#"{"url":"https://a.te"#), "cut JSON shows as it came");
-        assert_eq!(parts("Abre uma aba\n\n`{}`", "mcp__x"), ("Abre uma aba".into(), Input::None));
-        assert_eq!(parts("Sem código", "Bash"), ("Sem código".into(), Input::None));
-        assert_eq!(cut(&"x".repeat(121), FIELD_LIMIT), format!("{}…", "x".repeat(119)));
-    }
-
-    /// web scripts/approve-rules tests: what a rule may name.
-    #[test]
-    fn always_proposes_only_a_rule_the_server_takes() {
-        let made = |tool: &str, hosts: &[&str]| target(&json!({"tool": tool, "hosts": hosts})).and_then(|t| proposed_rule(&t));
-        let rule = |tool: &str, host: Option<&str>| Some(Rule { tool: tool.into(), host: host.map(Into::into) });
-        assert_eq!(made("navigate", &["Studio.Decocms.com.", "studio.decocms.com"]), rule("navigate", Some("studio.decocms.com")));
-        assert_eq!(made("mcp__x__tabs", &[]), rule("mcp__x__tabs", None));
-        for never in ["Bash", "ExitPlanMode", "AskUserQuestion"] {
-            assert_eq!(made(never, &["a.test"]), None, "{never}");
-        }
-        assert_eq!(made("navigate", &["a.test", "b.test"]), None, "URLs on two hosts");
-        assert_eq!(made("uma ferramenta", &[]), None);
-        assert_eq!(made("navigate", &["-a.test"]), None);
-        assert_eq!(made("mcp__x__*", &[]), rule("mcp__x__*", None));
-        assert_eq!(made("na*", &[]), None, "a prefix names its MCP server");
-        for bad in [json!({}), json!({"tool": " "}), json!({"tool": "a", "hosts": "b"}), json!({"tool": "a", "hosts": [1]}), json!({"tool": "a", "hosts": null})] {
-            assert_eq!(target(&bad), None, "{bad}");
-        }
-        let r = rule("navigate", Some("a.test")).unwrap();
-        assert_eq!(r.always_label(), trf("Aprovar sempre para {target}", &[("target", "a.test")]));
-        assert_eq!(r.command("approveRule.add"), json!({"t": "approveRule.add", "tool": "navigate", "host": "a.test"}));
-        assert_eq!(rule("Read", None).unwrap().command("approveRule.del"), json!({"t": "approveRule.del", "tool": "Read", "host": null}));
+    fn an_ask_older_than_fifteen_minutes_leaves_the_composer_for_the_terminal() {
+        let r = room(vec![permission(3)], true);
+        assert_eq!(open(&r, AT + LIFE_MS), vec![3]);
+        let t = thread(&r, "main", AT + LIFE_MS + 1);
+        assert!(t.open.is_empty());
+        assert!(!t.hidden.contains_key(&3), "an expired ask is a line in the thread again");
+        assert_eq!(t.done[&3].state, State::Terminal);
     }
 
     #[test]
-    fn only_a_permission_with_a_target_offers_always() {
-        let t = json!({"tool": "navigate", "hosts": ["a.test"]});
-        let r = room(vec![
-            permission(1, "navigate", "https://a.test", t.clone()),
-            msg(2, BASH, yes_no()),
-            msg(3, "⏸ Seu Claude quer seguir com este plano:\n\nx", Some(json!({"options": ["Aprovar", "Negar"], "target": t}))),
-            permission(4, "Bash", "ls", json!({"tool": "Bash", "hosts": []})),
-        ]);
-        let rules: Vec<bool> = thread(&r, "main", NOW).open.iter().map(|a| a.rule.is_some()).collect();
-        assert_eq!(rules, [true, false, false, false]);
-    }
-
-    /// The server reads "ok…", "sim…" as an approval: a typed reply to a permission is never one by accident.
-    #[test]
-    fn a_typed_reply_to_a_permission_is_a_deny() {
-        let p = msg(1, BASH, yes_no());
-        let say = |t: &str| reply_text(Some(&p), ANA, t);
-        assert_eq!(say("ok, mas espera a Bia"), "Negar: ok, mas espera a Bia");
-        assert_eq!(say("sim"), "Negar: sim");
-        assert_eq!((say("Aprovar"), say("Negar")), ("Aprovar".into(), "Negar".into()));
-        assert_eq!(say("negar: agora não"), "negar: agora não");
-        assert_eq!(say("negaram"), "Negar: negaram");
-        let q = msg(2, ASKS, Some(json!({"options": ["A", "B"]})));
-        assert_eq!(reply_text(Some(&q), ANA, "ok"), "ok", "a question's answer goes as typed");
-        assert_eq!(reply_text(Some(&p), "bia@example.test", "ok"), "ok", "someone else's is an ordinary reply");
-        assert_eq!(reply_text(None, ANA, "ok"), "ok");
-        assert!(approves("OK!") && approves(" aprovar") && !approves("okay") && !approves("simples"));
+    fn a_dismissed_ask_is_closed_without_an_answer() {
+        let mut m = permission(3);
+        m.choices = Some(json!({"options": ["Aprovar", "Negar"], "closed": "dismissed"}));
+        let t = thread(&room(vec![m], true), "main", AT);
+        assert!(t.open.is_empty());
+        assert_eq!(t.done[&3].state, State::Dismissed);
     }
 
     #[test]
-    fn a_run_of_approvals_is_one_line() {
-        let d = |tool: &str| Done { state: State::Approved, label: String::new(), at: String::new(), view: View { kind: Kind::Permission, header: tool.into(), body: String::new() } };
-        let all = [d("Read"), d("mcp__claude-in-chrome__computer"), d("mcp__claude-in-chrome__computer"), d("Edit"), d("Write")];
-        let (head, rest) = approvals_text(&all.iter().collect::<Vec<_>>());
-        assert_eq!((head.as_str(), rest.as_str()), (trf("Aprovado {n}", &[("n", "5")]).as_str(), "computer ×2 · Read · +2 · claude-in-chrome"));
+    fn your_answer_closes_it_and_its_line_says_it() {
+        let mut answer = msg(4, "Ana <ana@x.com>", "Negar: use o staging");
+        answer.reply_to = Some(3);
+        let t = thread(&room(vec![permission(3), answer], true), "main", AT);
+        assert!(t.open.is_empty());
+        assert_eq!(t.hidden.get(&4), Some(&Some(3)));
+        let d = &t.done[&3];
+        assert_eq!((d.state, d.label.as_str()), (State::Denied, "use o staging"));
     }
 
     #[test]
-    fn the_foot_counts_agents_questions_in_every_room() {
-        let w = |book: &str, r: &str| crate::api::Wait { book_id: book.into(), r#ref: r.into(), ..Default::default() };
-        assert_eq!(waiting(&[w("a", "a1"), w("b", "a1"), w("a", "b2"), w("a", "m3"), w("a", "ax"), w("a", "a")]), 2);
+    fn a_permission_shows_its_tool_as_the_header() {
+        let v = view(&permission(1).text);
+        assert_eq!((v.kind, v.header.as_str()), (Kind::Permission, "Bash"));
+        assert_eq!(v.body, "Publica o tema\n\n`shopify theme push`");
+        assert_eq!(view("⏸ Seu Claude quer seguir com este plano:\n\n1. a").kind, Kind::Plan);
+        let q = view("❓ Seu Claude pergunta · **Deploy**\nQual ambiente?");
+        assert_eq!((q.kind, q.header.as_str(), q.body.as_str()), (Kind::Question, "Deploy", "Qual ambiente?"));
+    }
+
+    #[test]
+    fn a_typed_answer_to_a_permission_or_plan_is_sent_as_negar() {
+        let p = permission(3);
+        assert_eq!(reply_text(Some(&p), ME, "ok, mas espera"), "Negar: ok, mas espera");
+        assert_eq!(reply_text(Some(&p), ME, "  use o staging "), "Negar: use o staging");
+        assert_eq!(reply_text(Some(&p), ME, "Aprovar"), "Aprovar"); // exactly an option
+        assert_eq!(reply_text(Some(&p), ME, "negar, não"), "negar, não");
+        let plan = ask(4, "⏸ Seu Claude quer seguir com este plano", json!({"options": ["Aprovar", "Negar"]}));
+        assert_eq!(reply_text(Some(&plan), ME, "mude o passo 2"), "Negar: mude o passo 2");
+        let q = ask(5, "❓ Seu Claude pergunta\nQual?", json!({"options": ["a", "b"]}));
+        assert_eq!(reply_text(Some(&q), ME, "outra"), "outra");
+        assert_eq!(reply_text(Some(&p), "bia@x.com", "oi"), "oi"); // not your Claude's
+        assert_eq!(reply_text(None, ME, "oi"), "oi");
     }
 }

@@ -10,9 +10,10 @@
 
 use crate::api::{Epic, Message, Prod, Room, RoomRef, Task};
 use crate::person::{Person, Socket};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant};
 use tungstenite::Message as Frame;
@@ -30,6 +31,8 @@ const REREAD_AFTER: Duration = Duration::from_millis(500);
 /// look (`room.here` with `peek`: the room's live events come, but looking is not reading and not being online), so
 /// the next switch draws them at once.
 pub const PEEKS: usize = 3;
+/// The newest messages a room's saved copy keeps (shared/replica/storage.ts REPLICA_MAX_MESSAGES).
+const SAVED_MESSAGES: usize = crate::rooms::MAX_MESSAGES;
 /// How long warm rooms wait to be read while the room just opened has no state yet.
 const PEEK_HOLD: Duration = Duration::from_secs(3);
 /// The home's Inbox (`/api/inbox`, a fan-out over your 30 newest rooms): read again on a `me` change at most this
@@ -130,7 +133,6 @@ pub struct Extra {
     pub polls: HashMap<String, Value>,
     /// The room's members (emails) and its owner: task owners to pick, who may close a poll.
     pub members: Vec<String>,
-    #[allow(dead_code)]
     pub owner: String,
     /// The room's decision log and reminders (shared/room.ts DecisionSchema, ReminderSchema), as sent.
     pub decisions: Vec<Value>,
@@ -166,7 +168,7 @@ impl Extra {
 }
 
 /// An agent's read cursor in the room ("visto por"): `who` is the agent (model or client), `email` its person.
-#[derive(Deserialize, Clone, Debug, Default)]
+#[derive(Deserialize, Serialize, Clone, Debug, Default)]
 pub struct Receipt {
     #[serde(default)]
     pub email: String,
@@ -187,7 +189,7 @@ pub struct Receipt {
 }
 
 /// An agent on a message: doing / done / idle / blocked / dismissed.
-#[derive(Deserialize, Clone, Debug, Default)]
+#[derive(Deserialize, Serialize, Clone, Debug, Default)]
 pub struct Ack {
     pub msg_id: i64,
     #[serde(default)]
@@ -215,7 +217,7 @@ pub fn agent_of(name: &Option<String>, who: &str) -> String {
 
 // ---- the socket's shapes (shared/room.ts), only the fields drawn ----
 
-#[derive(Deserialize, Clone, Default)]
+#[derive(Deserialize, Serialize, Clone, Default)]
 struct Wire {
     /// Which room state this is for the open room (a reconnect's state is a new one): the UI's "older page asked"
     /// marks are for one state, as the worker's `asked`.
@@ -292,6 +294,14 @@ struct Wire {
     counts: HashMap<String, f64>,
     #[serde(default, rename = "countsAt")]
     counts_at: Option<f64>,
+    /// The resume point (docs/replica.md, "The Room shape"): when the server built this state, the hash of its
+    /// threads and its change-log position. A read again sends them back (`resume_of`) and gets only what changed.
+    #[serde(default)]
+    at: Option<f64>,
+    #[serde(default)]
+    eh: Option<String>,
+    #[serde(default)]
+    rev: Option<f64>,
     #[serde(default)]
     unread: Vec<String>,
     #[serde(default, rename = "dismissedThreads")]
@@ -308,7 +318,7 @@ struct Wire {
     approve_rules: Option<Vec<Value>>,
 }
 
-#[derive(Deserialize, Clone, Default)]
+#[derive(Deserialize, Serialize, Clone, Default)]
 struct Book {
     #[serde(default)]
     title: String,
@@ -316,7 +326,7 @@ struct Book {
     owner: String,
 }
 
-#[derive(Deserialize, Clone)]
+#[derive(Deserialize, Serialize, Clone)]
 struct WMsg {
     id: i64,
     #[serde(default)]
@@ -372,7 +382,7 @@ struct WMsg {
     answers_ask: Option<bool>,
 }
 
-#[derive(Deserialize, Clone)]
+#[derive(Deserialize, Serialize, Clone)]
 struct WEpic {
     id: String,
     #[serde(default)]
@@ -402,9 +412,17 @@ struct WEpic {
     /// Who may delete it (shared/threadKill.ts `wireKillers`): absent when only its owner may.
     #[serde(default)]
     can_kill: Option<Vec<String>>,
+    /// A broadcast's thread in a DM (shared/room.ts `broadcast`); a wrong shape reads as none.
+    #[serde(default, deserialize_with = "lenient")]
+    broadcast: Option<crate::api::Broadcast>,
 }
 
-#[derive(Deserialize, Clone)]
+/// An optional field that never fails the whole state: a value of the wrong shape is None.
+fn lenient<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(d: D) -> Result<Option<T>, D::Error> {
+    Ok(serde_json::from_value(Value::deserialize(d)?).ok())
+}
+
+#[derive(Deserialize, Serialize, Clone)]
 struct WTask {
     #[serde(default)]
     id: String,
@@ -416,6 +434,8 @@ struct WTask {
     owner: Option<String>,
     #[serde(default)]
     status: Option<String>,
+    #[serde(default)]
+    due: Option<String>,
 }
 
 /// state `forYou` as `{thread: [reason]}`, its string reasons only; anything else (null, a wrong shape) is empty.
@@ -476,6 +496,7 @@ impl Wire {
                 .then(|| m.via.clone())
                 .flatten(),
             bot: crate::api::Bot::of(m.agent_kind.as_deref(), m.agent_id.as_deref(), &m.author),
+            answers_ask: m.answers_ask == Some(true),
             mentions: m.refs.as_ref().and_then(|r| r["people"].as_array()).map(|l| l.iter().filter_map(|p| p["email"].as_str().map(String::from)).collect()),
         }
     }
@@ -510,13 +531,14 @@ impl Wire {
                     from_message_id: e.from_msg,
                     owner: owner(&e.owner),
                     doc: self.docs.get(&e.id).cloned(),
-                    tasks: e.tasks.iter().map(|t| Task { id: t.id.clone(), title: t.title.clone(), done: t.done, owner: owner(&t.owner), status: t.status.clone().unwrap_or_default() }).collect(),
+                    tasks: e.tasks.iter().map(|t| Task { id: t.id.clone(), title: t.title.clone(), done: t.done, owner: owner(&t.owner), status: t.status.clone().unwrap_or_default(), due: t.due.clone().filter(|d| !d.is_empty()) }).collect(),
                     pinned: e.pinned.unwrap_or(false),
                     created: e.created,
                     last: e.last,
                     done: e.done.unwrap_or(false),
                     prod: e.prod.clone(),
                     can_kill: e.can_kill.clone(),
+                    broadcast: e.broadcast.clone(),
                 })
                 .collect(),
             messages: self.messages.iter().filter(shown).map(|m| self.message(m, &by_id)).collect(),
@@ -577,6 +599,7 @@ impl Wire {
                 files_all: self.files_all,
                 approve_rules: self.approve_rules.clone(),
             }),
+            state: None,
         }
     }
 
@@ -756,6 +779,116 @@ impl Wire {
         true
     }
 
+    /// The copy as this device keeps it between runs (shared/replica/storage.ts savedRoom, docs/replica.md "What is
+    /// saved"): the server's state with its resume point (at/eh/rev), its newest `SAVED_MESSAGES` messages, and `full`
+    /// without a thread that lost a message to the cut (its first open reads it again). `history` is not saved.
+    fn saved(&self) -> Value {
+        let mut w = self.clone();
+        w.history.clear();
+        w.messages.sort_by_key(|m| m.id);
+        let n = w.messages.len();
+        if n > SAVED_MESSAGES {
+            let cut: HashSet<String> = w.messages.drain(..n - SAVED_MESSAGES).map(|m| m.thread).collect();
+            w.full.retain(|t| !cut.contains(t));
+        }
+        serde_json::to_value(&w).unwrap_or(Value::Null)
+    }
+
+    /// A copy `saved` wrote (rooms.rs keeps it in the room's file): None when it isn't one (an older file, another
+    /// shape), and the room reads whole.
+    fn from_saved(v: &Value) -> Option<Wire> {
+        let mut w: Wire = serde_json::from_value(v.clone()).ok()?;
+        w.epics_live = v.get("epics").is_some();
+        Some(w)
+    }
+
+    /// room.get's `resume` for this copy (shared/replica/sync.ts resumeOf): its newest message id, the state's clock,
+    /// its threads' hash and its change-log position. None without a rev, a clock or a message: the room reads whole.
+    fn resume_of(&self) -> Option<Value> {
+        let since = self.messages.iter().map(|m| m.id).max()?;
+        let (at, rev) = (self.at.filter(|a| *a != 0.0)?, self.rev?);
+        let mut r = json!({"since": since, "at": at, "rev": rev});
+        if let Some(eh) = self.eh.as_ref().filter(|e| !e.is_empty()) {
+            r["eh"] = json!(eh);
+        }
+        Some(r)
+    }
+
+    /// A resumed read (`state` with `resume: true`) merged into the copy it resumed from (shared/replica/reduce.ts
+    /// reduceRoom): messages and acks upserted by id, `epicsSame` keeps the threads, `epicsOrder` merges the changed
+    /// ones in that order, `filesPatch` merges the changed and removed files, and a list the answer left out did not
+    /// change (the copy keeps its own). `full` keeps only the threads this copy holds whole (`whole_threads`). `keys`:
+    /// the answer's fields (`self` was read from them, each left out as its default).
+    fn resumed(mut self, old: Wire, keys: &Map<String, Value>) -> Wire {
+        let has = |k: &str| keys.contains_key(k);
+        macro_rules! keep {
+            ($($f:ident: $k:literal),* $(,)?) => {$(if !has($k) { self.$f = old.$f.clone(); })*};
+        }
+        keep!(me: "me", book: "book", origins: "origins", doc: "doc", online: "online", names: "names",
+            handles: "handles", uids: "uids", members: "members", avatars: "avatars", pending: "pending",
+            invited: "invited", declined: "declined", requests: "requests", receipts: "receipts", pins: "pins",
+            files_n: "filesN", decisions: "decisions", reminders: "reminders", counts: "counts", counts_at: "countsAt",
+            at: "at", eh: "eh", rev: "rev", unread: "unread", dismissed: "dismissedThreads", for_you: "forYou",
+            polls: "polls", approve_rules: "approveRules", full: "full");
+        // messages and acks: upserted by id
+        let mut msgs: HashMap<i64, WMsg> = old.messages.iter().map(|m| (m.id, m.clone())).collect();
+        msgs.extend(std::mem::take(&mut self.messages).into_iter().map(|m| (m.id, m)));
+        self.messages = msgs.into_values().collect();
+        self.messages.sort_by_key(|m| m.id);
+        let fresh: HashSet<i64> = self.acks.iter().map(|a| a.msg_id).collect();
+        let mut acks: Vec<Ack> = old.acks.iter().filter(|a| !fresh.contains(&a.msg_id)).cloned().collect();
+        acks.append(&mut self.acks);
+        self.acks = acks;
+        // threads: the same, only the changed ones in the Book's order, or (a thread we lack) ours and no hash
+        let order: Option<Vec<String>> = keys.get("epicsOrder").and_then(|o| serde_json::from_value(o.clone()).ok());
+        if keys.get("epicsSame").is_some_and(|v| v == true) || !has("epics") {
+            (self.epics, self.epics_live) = (old.epics.clone(), old.epics_live);
+        } else if let Some(order) = order {
+            let mut by_id: HashMap<String, WEpic> = old.epics.iter().map(|e| (e.id.clone(), e.clone())).collect();
+            by_id.extend(std::mem::take(&mut self.epics).into_iter().map(|e| (e.id.clone(), e)));
+            if order.iter().all(|id| by_id.contains_key(id)) {
+                self.epics = order.iter().filter_map(|id| by_id.remove(id)).collect();
+            } else {
+                (self.epics, self.eh) = (old.epics.clone(), None);
+            }
+        }
+        // files: a list that came is the short list again; else ours, with the patch merged in
+        if has("files") {
+            self.files_all = false;
+        } else {
+            (self.files, self.files_all) = (old.files.clone(), old.files_all);
+            if let Some(patch) = keys.get("filesPatch") {
+                let mut changed: Vec<Value> = patch["changed"].as_array().cloned().unwrap_or_default();
+                let gone: Vec<Value> = patch["removed"].as_array().cloned().unwrap_or_default();
+                self.files.retain(|f| !gone.contains(&f["id"]) && !changed.iter().any(|c| c["id"] == f["id"]));
+                self.files.append(&mut changed);
+                self.files.sort_by(|a, b| b["ts"].as_f64().unwrap_or(0.0).total_cmp(&a["ts"].as_f64().unwrap_or(0.0)));
+            }
+        }
+        // what only this app had (as `merged`): other threads' docs, the doc bar's versions, the history
+        for (k, v) in old.docs {
+            self.docs.entry(k).or_insert(v);
+        }
+        self.doc_versions = self.doc_versions.or(old.doc_versions);
+        self.doc_version = self.doc_version.or(old.doc_version);
+        for (k, v) in old.history {
+            self.history.entry(k).or_insert(v);
+        }
+        self.full = self.whole_threads();
+        self
+    }
+
+    /// The threads of `full` this copy really holds whole (shared/replica/reduce.ts wholeThreads): at least `counts`
+    /// of its messages up to `countsAt`. A thread with no count is not whole (its first open reads it once).
+    fn whole_threads(&self) -> Vec<String> {
+        let at = self.counts_at.unwrap_or(f64::INFINITY);
+        let mut held: HashMap<&str, f64> = HashMap::new();
+        for m in self.messages.iter().filter(|m| m.id as f64 <= at) {
+            *held.entry(m.thread.as_str()).or_default() += 1.0;
+        }
+        self.full.iter().filter(|t| self.counts.get(*t).is_some_and(|c| held.get(t.as_str()).copied().unwrap_or(0.0) >= *c)).cloned().collect()
+    }
+
     /// The room read again (a gap, a reconnect): the new state, plus what only this app had: older pages scrolled to,
     /// other threads' docs, the doc bar's versions.
     fn merged(mut self, old: Wire) -> Wire {
@@ -803,8 +936,13 @@ fn rooms(books: &[Value], seen: &HashMap<String, i64>, needs: &HashMap<String, u
     let n = |b: &Value, k: &str| b[k].as_f64().unwrap_or(0.0) as i64;
     // a DM is never a room (web home/model.ts `!room.dm`), its id saying so too if a row came without the flag
     // nor a group conversation (web roomsOnly `!room.group`): those are listed with the DMs (groups.rs)
-    let mut list: Vec<&Value> =
-        books.iter().filter(|b| n(b, "dm") == 0 && b["dm"] != true && !b["id"].as_str().is_some_and(is_dm_id) && !crate::groups::is_group_row(b)).collect();
+    let mut list: Vec<&Value> = books
+        .iter()
+        .filter(|b| {
+            let id = b["id"].as_str().unwrap_or_default();
+            n(b, "dm") == 0 && b["dm"] != true && !is_dm_id(id) && !crate::chat_channel::is_id(id) && !crate::groups::is_group_row(b)
+        })
+        .collect();
     list.sort_by_key(|b| (b["position"].as_f64().map_or(i64::MAX, |p| p as i64), n(b, "created_at")));
     list.into_iter().map(|b| room_ref(b, seen, needs)).collect()
 }
@@ -817,7 +955,14 @@ fn dms(me: &Value, seen: &HashMap<String, i64>, needs: &HashMap<String, u32>) ->
     let mut talked: Vec<(RoomRef, String)> = books
         .iter()
         .filter_map(|b| {
-            let email = who.dms.get(b["id"].as_str()?)?;
+            let id = b["id"].as_str()?;
+            // the Inbox's row (decocms/chat#1460: a DM with chat once it has a line) and a legacy channel's: chat's
+            if crate::inbox_chat::is_owner_only(id) {
+                let mut r = room_ref(b, seen, needs);
+                r.title = crate::chat_channel::NAME.into();
+                return Some((r, "ai".into()));
+            }
+            let email = who.dms.get(id)?;
             let mut r = room_ref(b, seen, needs);
             r.title = who.person_name(email);
             Some((r, email.clone()))
@@ -835,38 +980,83 @@ fn groups(me: &Value, seen: &HashMap<String, i64>, needs: &HashMap<String, u32>)
     crate::groups::of_me(me, |b| room_ref(b, seen, needs), |e| who.person_name(e))
 }
 
-/// The DMs the rail shows under Home (web home/model.ts unreadDms, AppNavigation `freshDms`): the ones you talked in
-/// (not "Você") with something you haven't read, not the one open (`current`), newest first as `dms` orders them. Each
-/// one's number is its `new_messages` (the web's `count`: the id gap since you read it, at least 1).
-pub fn unread_dms<'a>(talked: &'a [(RoomRef, String)], current: Option<&str>) -> Vec<&'a (RoomRef, String)> {
-    talked.iter().filter(|(r, _)| r.unread.is_some() && Some(r.room_id.as_str()) != current).collect()
+/// Your own DM ("Você", web shared/state/facts.ts `ownDm`): a DM with you alone in it.
+pub fn own_dm(b: &Value) -> bool {
+    crate::api::is_flag(&b["dm"]) && crate::groups::members(b).iter().collect::<HashSet<_>>().len() <= 1
 }
 
-/// "Precisa de você" per room (web shared/needsYou.ts, waits/model.ts countsOf): the number on a rail tile and, summed,
-/// on a closed folder. /api/me's `counts` ({room: {thread: n}}, never capped) when the server sends them; else, from an
-/// older server, one per conversation unread for you: each thread with a `u<thread>` wait counts 1 (needsYouCounts).
+/// A DM's or room's row is unread (web shared/state/select.ts RoomRow `unread`, decocms/chat#1517): its red number
+/// (`waits`), or news in its main, but in the one on screen (`here`). Its bold everywhere; a wait alone (a task, an ask)
+/// is not: that shows only in its mark.
+pub fn row_unread(r: &RoomRef, here: bool) -> bool {
+    r.waits > 0 || (!here && r.unread.is_some())
+}
+
+/// The DMs the rail shows under Home (web AppNavigation `freshDms`, decocms/chat#1517): the DM list's unread rows
+/// (`row_unread`), "Você" too (`own`: its news are your agents'), not the one open (`current`) nor the smart Inbox (the
+/// cube, web `rowKind`), newest first. Each one's number is its row's red number (`waits`), none without one.
+pub fn unread_dms(talked: &[(RoomRef, String)], own: Option<&RoomRef>, me: &str, current: Option<&str>) -> Vec<(RoomRef, String)> {
+    let own = own.filter(|_| !me.is_empty()).map(|r| (RoomRef { title: crate::i18n::tr("Você").to_string(), ..r.clone() }, me.to_string()));
+    let mut out: Vec<(RoomRef, String)> = own
+        .into_iter()
+        .chain(talked.iter().cloned())
+        .filter(|(r, _)| row_unread(r, false) && Some(r.room_id.as_str()) != current && !crate::smart_inbox::is_id(&r.room_id))
+        .collect();
+    out.sort_by_key(|(r, _)| std::cmp::Reverse(r.last_activity.parse::<i64>().unwrap_or(0)));
+    out
+}
+
+/// "Precisa de você" per room (web shared/needsYou.ts, waits/model.ts countsOf): the room's threads summed
+/// (`thread_counts`), every thread. The app takes out the done and dismissed ones (`room_badge`, App::recount).
 /// Asks (m), tasks (t), your Claude (a, b) and threads (e) are "Pra fazer" in the Inbox, not this number.
-pub fn needs_you(counts: &Value, waits: &[Value]) -> HashMap<String, u32> {
-    if let Some(rooms) = counts.as_object() {
-        return rooms
-            .iter()
-            .map(|(room, threads)| (room.clone(), threads.as_object().into_iter().flatten().filter_map(|(_, n)| n.as_u64()).sum::<u64>() as u32))
-            .filter(|(_, n)| *n > 0)
-            .collect();
-    }
-    let mut threads: HashSet<(&str, &str)> = HashSet::new();
-    for w in waits {
-        if let (Some(room), Some(r)) = (w["book_id"].as_str(), w["ref"].as_str())
-            && r.starts_with('u')
-        {
-            threads.insert((room, w["thread"].as_str().unwrap_or("main")));
+/// What an /api/me answer draws (the rail, the DMs and groups, the waits, the red numbers, the folders…): the network's
+/// answer and the account's saved copy (`copy_outs`) draw through this one path.
+fn me_outs(me: &Value, seen: &HashMap<String, i64>) -> Vec<Out> {
+    let books = me["books"].as_array().cloned().unwrap_or_default();
+    let waits = me["waits"].as_array().cloned().unwrap_or_default();
+    let needs = needs_you(&me["counts"], &waits);
+    let (own, own_ref, talked) = dms(me, seen, &needs);
+    vec![
+        Out::Waiting(waits.iter().filter_map(|w| serde_json::from_value(w.clone()).ok()).collect()),
+        Out::Counts(thread_counts(&me["counts"], &waits)),
+        Out::Invites(crate::invites::parse(me)),
+        Out::Folders(me["folders"].as_array().map(|l| l.iter().filter_map(|f| serde_json::from_value(f.clone()).ok()).collect()).unwrap_or_default()),
+        Out::Rooms(rooms(&books, seen, &needs)),
+        Out::Contacts(contacts(me)),
+        Out::Flags(me["flags"].clone()),
+        Out::Dms { own, own_ref, talked, groups: groups(me, seen, &needs), archived: me["archived_dms"].as_u64().unwrap_or(0) as u32 },
+    ]
+}
+
+/// The account's copy saved on this device (main.rs `Cache`, web state/accountCache.ts, decocms/chat#1538), drawn
+/// before the first /api/me answer: what that /api/me drew, and its Inbox threads as the list's first page, held in
+/// that order until the network's page comes (`HomeInboxLoading`, decocms/chat#1516). No read point comes from it:
+/// a saved /api/me has older read points than the room (web `openedReadPoint`), so its rooms have none
+/// (`room_read_point` waits for the real answer).
+pub fn copy_outs(me: &Value, threads: Option<&[crate::inbox::InboxThread]>) -> Vec<Out> {
+    let unread = |r: &mut RoomRef| r.read_id = None;
+    let mut outs = me_outs(me, &HashMap::new());
+    for o in &mut outs {
+        match o {
+            Out::Rooms(rooms) => rooms.iter_mut().for_each(unread),
+            Out::Dms { own_ref, talked, groups, .. } => {
+                own_ref.iter_mut().for_each(unread);
+                talked.iter_mut().for_each(|(r, _)| unread(r));
+                groups.iter_mut().for_each(|g| unread(&mut g.room));
+            }
+            _ => {}
         }
     }
-    let mut out: HashMap<String, u32> = HashMap::new();
-    for (room, _) in threads {
-        *out.entry(room.to_string()).or_default() += 1;
+    // an Inbox not read yet (None) stays unknown: its first page draws when it comes
+    if let Some(Ok(r)) = threads.map(|t| crate::inbox::parse_threads(json!({ "threads": t }), me)) {
+        outs.push(Out::HomeInbox(Ok(r)));
+        outs.push(Out::HomeInboxLoading);
     }
-    out
+    outs
+}
+
+pub fn needs_you(counts: &Value, waits: &[Value]) -> HashMap<String, u32> {
+    thread_counts(counts, waits).into_iter().map(|(room, threads)| (room, threads.values().sum::<u32>())).filter(|(_, n)| *n > 0).collect()
 }
 
 /// Room → thread → the conversations unread for you there (1 each, never capped).
@@ -897,19 +1087,66 @@ pub fn thread_counts(counts: &Value, waits: &[Value]) -> ThreadCounts {
     out
 }
 
+/// A conversation's red number counts while a list shows it (web shared/state/select.ts `counted`, decocms/chat#1509):
+/// a room's main always; a thread only when it is not done nor dismissed (`hidden`: "room/thread", App::hidden_threads).
+/// A done or dismissed thread is in no number, not even its room's.
+pub fn counted(room: &str, thread: &str, hidden: &HashSet<String>) -> bool {
+    thread == "main" || !hidden.contains(&format!("{room}/{thread}"))
+}
+
+/// The one count (web `badge(facts, {room})`): a room's red number as (its main, its counted threads). The room's
+/// tile, row, link and closed folder show the two summed; the cube (web `"threads"`) sums the threads part, the Dock
+/// and the window's title (web `"all"`) both.
+pub fn room_badge(counts: &ThreadCounts, room: &str, hidden: &HashSet<String>) -> (u32, u32) {
+    let Some(threads) = counts.get(room) else { return (0, 0) };
+    let main = threads.get("main").copied().unwrap_or(0);
+    let rest = threads.iter().filter(|(t, _)| t.as_str() != "main" && counted(room, t, hidden)).map(|(_, n)| *n).sum();
+    (main, rest)
+}
+
+/// The conversation (room, thread) is read now (web root-room/session.ts `readNow`, waits/optimistic.ts `hideUnread`):
+/// the socket's open, or a thread picked in the open room, reads it on the server, so its number and its `u<thread>`
+/// wait go at once, before /api/me says so, and so do its mentions and asks of you (`m<id>`): the room's thread read
+/// takes them (web intents.ts `read`, decocms/chat#1515). A suggestion ("pre:") is no thread. Returns how much the
+/// room's number drops; the next /api/me read replaces all of it.
+pub fn read_now(counts: &mut ThreadCounts, waits: &mut Vec<crate::api::Wait>, room: &str, thread: &str) -> u32 {
+    if thread.starts_with("pre:") {
+        return 0;
+    }
+    let unread = format!("u{thread}");
+    waits.retain(|w| !(w.book_id == room && (w.r#ref == unread || (w.r#ref.starts_with('m') && w.thread == thread))));
+    let Some(threads) = counts.get_mut(room) else { return 0 };
+    let n = threads.remove(thread).unwrap_or(0);
+    if threads.is_empty() {
+        counts.remove(room);
+    }
+    n
+}
+
 /// One /api/me book as a list row: its unread state, waits (`needs`, needs_you), busy_until and call.
 fn room_ref(b: &Value, seen: &HashMap<String, i64>, needs: &HashMap<String, u32>) -> RoomRef {
     let n = |k: &str| b[k].as_f64().unwrap_or(0.0) as i64;
     let id = b["id"].as_str().unwrap_or("").to_string();
     let read = n("read_id").max(seen.get(&id).copied().unwrap_or(0));
     let (human, agent) = (n("last_human_id"), n("last_agent_id"));
-    let unread = if human > read { Some("human") } else if agent > read { Some("agent") } else { None };
+    // your own DM ("Você", web shared/state/facts.ts `ownDm`): only your agents write there, so only their news (a done
+    // post, a reply to your message: `last_news_id`) is new for you, not every routine line of theirs (decocms/chat#1517)
+    let unread = if own_dm(b) {
+        (n("last_news_id") > read).then_some("agent")
+    } else if human > read {
+        Some("human")
+    } else if agent > read {
+        Some("agent")
+    } else {
+        None
+    };
     RoomRef {
         title: b["title"].as_str().unwrap_or("").to_string(),
         last_activity: n("updated_at").to_string(),
         opened_at: b["opened_at"].as_f64().map(|t| t as i64),
         unread: unread.map(Into::into),
         fresh: if unread == Some("human") { (human.max(agent) - read).max(1) as u32 } else { 0 },
+        read_id: b["read_id"].as_f64().map(|r| r as i64).or(seen.get(&id).copied()).map(|r| r.max(seen.get(&id).copied().unwrap_or(0))),
         new_messages: if unread.is_some() { (human.max(agent) - read).max(1) as u64 } else { 0 },
         icon: b["icon"].as_f64().filter(|v| *v > 0.0).map(|v| v as u64),
         waits: needs.get(&id).copied().unwrap_or(0),
@@ -936,19 +1173,13 @@ fn room_ref(b: &Value, seen: &HashMap<String, i64>, needs: &HashMap<String, u32>
     }
 }
 
-#[cfg(test)]
-#[test]
-fn a_room_knows_when_you_opened_it() {
-    let row = |b: Value| room_ref(&b, &HashMap::new(), &HashMap::new()).opened_at;
-    assert_eq!(row(serde_json::json!({"id": "r1", "opened_at": 1797530512000i64})), Some(1797530512000));
-    assert_eq!(row(serde_json::json!({"id": "r1", "opened_at": null})), None);
-}
-
 // ---- the transport: /realtime and POST /api/rpc ----
 
 pub enum Out {
     Room(Room),
     Rooms(Vec<RoomRef>),
+    /// An /api/me answer as it came, for the account's copy on this device (main.rs `Cache`).
+    MeCopy(Value),
     /// /api/me's DMs, for the home sidebar (`dms`): your own DM's id, and the ones you have talked in.
     /// Also your group conversations (`groups`, listed with them) and how many of both you archived (`archived_dms`).
     Dms { own: String, own_ref: Option<RoomRef>, talked: Vec<(RoomRef, String)>, groups: Vec<crate::groups::Group>, archived: u32 },
@@ -974,7 +1205,9 @@ pub enum Out {
     Failed(String, String),
     /// The answer to one of thread_actions.rs METHODS, by its thread: `failed` says why it didn't go (None: it did).
     /// These never come as `Failed`: the app says it in the words of the web, not as a banner.
-    Epic { room: String, method: String, id: String, failed: Option<crate::thread_actions::Failure> },
+    /// `revision`: a `thread.dismiss`'s `dismiss_revision`; `error`: the refusal's words (thread_actions.rs
+    /// `error_text`, empty when it never left).
+    Epic { room: String, method: String, id: String, failed: Option<crate::thread_actions::Failure>, revision: Option<i64>, error: String },
     /// `/realtime` `agents {book}`: that room's agents changed ("*" = all your rooms); People refetches them.
     Agents(String),
     /// /api/me's waits, all rooms: the cube's red number (AppNavigation `waiting`) is how many; notify.rs banners
@@ -998,12 +1231,17 @@ pub enum Out {
     /// `/api/inbox/threads`' first page (the home is open), with the /api/me it was read after; or why it could not be
     /// read.
     HomeInbox(Result<crate::inbox::InboxResult, String>),
+    /// The server's waits changed with the home open: its Inbox is read at once (right after), and the list keeps the
+    /// order it drew until that page comes (web inbox.ts `phase` "loading", ThreadInbox `holding`, decocms/chat#1516).
+    HomeInboxLoading,
     /// The Inbox's next page (`inbox_more`), or why it could not be read.
     HomeInboxMore(Result<crate::inbox::ThreadsPage, String>),
     /// The done threads for you (`inbox_done`), or why they could not be read.
     HomeInboxDone(Result<Vec<crate::inbox::InboxThread>, String>),
     /// Your open threads of every room, for the pinned rooms' hover list (`pins`, convos.rs), or why they could not be read.
     Pins(Result<Vec<crate::inbox::InboxThread>, String>),
+    /// A room's Pra você from the server (`room_for_you`, room_for_you.rs), or why it could not be read.
+    RoomForYou(crate::room_for_you::Read, Result<crate::inbox::ThreadsPage, String>),
     /// The home's open item: its room at its thread, a look of its own (`In::Work`).
     Work(Room),
     /// A room's call (call/mod.rs): its `call` event (`/realtime` live, for the rooms shown and the call you are in),
@@ -1021,6 +1259,8 @@ pub enum Out {
 
 enum In {
     Open(String),
+    /// The room's copy kept on this device (`Room::state`), sent before its `Open`: the first read resumes from it.
+    Saved(String, Arc<Value>),
     /// The thread on screen: `thread.open` (the server reads it for you; it leaves the unread ones).
     Thread(String),
     Older { thread: String, before: Option<i64> },
@@ -1035,12 +1275,16 @@ enum In {
     Me,
     /// The home opened (read the Inbox now, and again on each change) or closed (stop).
     Home(bool),
+    /// The window is seen (focused, not minimized) or not: `room.here`'s `visible`, sent at once when it changes.
+    Visible(bool),
     /// The Inbox's next page, from this cursor (its list's foot came into view).
     InboxMore(String),
     /// The done threads (the Inbox's filter on Concluídas).
     InboxDone,
     /// The pinned rooms' hover list opened (convos.rs): your threads, once.
     Pins(&'static str),
+    /// A room's Pra você: this page of `/api/inbox/threads?room=` (room_for_you.rs).
+    RoomForYou(crate::room_for_you::Read),
     /// The home's open item: look at this room on this thread (None: stop).
     Work(Option<(String, String)>),
     /// "Sair da conta": the open, warm and home rooms go (the session is over: nothing to tell the server), so a next
@@ -1061,6 +1305,11 @@ impl Live {
     /// Show this room (reads it, or hands back what is already here).
     pub fn open(&self, room: &str) {
         let _ = self.tx.send(In::Open(room.into()));
+    }
+
+    /// The room's copy this device kept (rooms.rs, `Room::state`), before its `open`: its first read resumes from it.
+    pub fn saved(&self, room: &str, state: Arc<Value>) {
+        let _ = self.tx.send(In::Saved(room.into(), state));
     }
 
     pub fn thread(&self, thread: &str) {
@@ -1101,6 +1350,13 @@ impl Live {
         let _ = self.tx.send(In::Home(open));
     }
 
+    /// The window is seen (focused, not minimized) or not (web application/seen.ts `pageSeen`): not seen, the shown
+    /// rooms say `room.here {visible: false}` (online, but nothing is read for you); seen again, they say it at once,
+    /// and the room counts it as an open (decocms/chat#1502, Gimenes df22340d msg 3748).
+    pub fn visible(&self, seen: bool) {
+        let _ = self.tx.send(In::Visible(seen));
+    }
+
     /// The Inbox's next page after `cursor` (web inbox.ts loadMore).
     pub fn inbox_more(&self, cursor: String) {
         let _ = self.tx.send(In::InboxMore(cursor));
@@ -1114,6 +1370,11 @@ impl Live {
     /// Your threads of every room, for the pinned rooms' hover list (convos.rs throttles it).
     pub fn pins(&self, via: &'static str) {
         let _ = self.tx.send(In::Pins(via));
+    }
+
+    /// A room's Pra você: a page of its threads for you (room_for_you.rs).
+    pub fn room_for_you(&self, read: crate::room_for_you::Read) {
+        let _ = self.tx.send(In::RoomForYou(read));
     }
 
     /// The home's open item (room, thread), looked at as a peek of its own (web TaskWorkspace's `peekRoom`: live
@@ -1155,15 +1416,34 @@ pub fn spawn(person: Person, on: impl Fn(Out) + Send + 'static) -> Live {
 /// What goes out over `POST /api/rpc` without an answer the live thread waits on.
 enum Job {
     /// `room.here`: this app shows the room (on `thread`), or left it; `peek`: only a look (a warm room); `reads`: a
-    /// look that reads its thread (the Inbox's open thread, web `?peek=1&reads=1`: opening it reads it).
-    Here { room: String, thread: String, here: bool, peek: bool, reads: bool },
+    /// look that reads its thread (the Inbox's open thread, web `?peek=1&reads=1`: opening it reads it); `visible`
+    /// false: the window is not seen (unfocused, minimized), so the room keeps you online and reads nothing.
+    Here { room: String, thread: String, here: bool, peek: bool, reads: bool, visible: bool },
     /// `room.command`; `report`: the UI hears it was taken (`Out::Done`).
     Command { room: String, cmd: Value, report: bool },
 }
 
-/// The thread a command's answer goes back to, for one of thread_actions.rs METHODS.
+/// What a command's answer goes back to, for one of thread_actions.rs METHODS (its thread), actions.rs WAITED (its
+/// message's id) or a `react` (its chip, "<message id> <emoji>": unconfirmed.rs Reactions).
 pub fn epic_answer(cmd: &Value) -> Option<String> {
     let method = cmd["t"].as_str()?;
+    if method == "react" {
+        return Some(format!("{} {}", cmd["id"].as_i64()?, cmd["emoji"].as_str()?));
+    }
+    if crate::actions::WAITED.contains(&method) {
+        return cmd["id"].as_i64().map(|id| id.to_string());
+    }
+    if crate::actions::POLL_WRITES.contains(&method) {
+        return cmd["id"].as_str().map(String::from);
+    }
+    // a new poll: by its thread (composer.rs `poll_create_answered`)
+    if method == "poll.create" {
+        return cmd["thread"].as_str().map(String::from);
+    }
+    // a broadcast's "done" is not the sidebar's: its refusal keeps the banner
+    if method == crate::thread_actions::STATUS && cmd["via"] == "broadcast" {
+        return None;
+    }
     crate::thread_actions::METHODS.contains(&method).then(|| cmd["id"].as_str().map(String::from)).flatten()
 }
 
@@ -1177,6 +1457,8 @@ struct Answer {
     /// One of thread_actions.rs METHODS: its thread; the UI hears it as `Out::Epic`.
     epic: Option<String>,
     out: anyhow::Result<Vec<Value>>,
+    /// A `thread.dismiss`'s `dismiss_revision`.
+    revision: Option<i64>,
 }
 
 /// Where commands and heartbeats go: three threads, each sending one after the other in the order asked (the web's
@@ -1218,7 +1500,10 @@ fn lane(rx: Receiver<Job>, mut p: Person, tx: Sender<Answer>, left: Sender<Strin
                 let _ = left.send(c.clone());
             }
             let t = Instant::now();
-            let out = p.command(&room, cmd);
+            let (out, revision) = match p.command_revision(&room, cmd) {
+                Ok((events, revision)) => (Ok(events), revision),
+                Err(e) => (Err(e), None),
+            };
             if let Some(c) = &client_id {
                 let ms = t.elapsed().as_millis();
                 match &out {
@@ -1227,7 +1512,7 @@ fn lane(rx: Receiver<Job>, mut p: Person, tx: Sender<Answer>, left: Sender<Strin
                     Ok(_) => {}
                 }
             }
-            if tx.send(Answer { room, method, report, client_id, epic, out }).is_err() {
+            if tx.send(Answer { room, method, report, client_id, epic, out, revision }).is_err() {
                 return;
             }
         }
@@ -1243,7 +1528,7 @@ fn sender(person: Person) -> (Jobs, Receiver<Answer>, Receiver<String>) {
     let mut p = person.clone();
     std::thread::spawn(move || {
         for job in beat_rx {
-            let Job::Here { room, thread, here, peek, reads } = job else { continue };
+            let Job::Here { room, thread, here, peek, reads, visible } = job else { continue };
             if p.expired() {
                 continue;
             }
@@ -1253,6 +1538,10 @@ fn sender(person: Person) -> (Jobs, Receiver<Answer>, Receiver<String>) {
                 if reads {
                     params["reads"] = json!(true);
                 }
+            }
+            // only when false, as the web's dataflow.ts: an old server ignores it, no field means seen
+            if !visible {
+                params["visible"] = json!(false);
             }
             // best effort, as the web's: the next beat says it again
             if let Err(e) = p.rpc("room.here", params) {
@@ -1265,6 +1554,13 @@ fn sender(person: Person) -> (Jobs, Receiver<Answer>, Receiver<String>) {
     (Jobs { commands, sends, beats }, answers, left)
 }
 
+/// web shared/sessionEnd.ts `SESSION_ENDED`: the server closes the app's socket with it once the session is past its end.
+const SESSION_ENDED: u16 = 4401;
+
+fn session_end_close(code: u16) -> bool {
+    code == SESSION_ENDED
+}
+
 /// `/realtime` and its reconnect schedule: backoff 1 s doubling to 30 s, reset by any frame.
 struct Link {
     sock: Option<Socket>,
@@ -1272,11 +1568,13 @@ struct Link {
     backoff: Duration,
     fails: u32,
     pinged: Instant,
+    /// The server closed it with 4401 (shared/sessionEnd.ts `SESSION_ENDED`): the session's 401 gate runs once.
+    ended: bool,
 }
 
 impl Link {
     fn new() -> Self {
-        Self { sock: None, retry_at: Instant::now(), backoff: Duration::from_secs(1), fails: 0, pinged: Instant::now() }
+        Self { sock: None, retry_at: Instant::now(), backoff: Duration::from_secs(1), fails: 0, pinged: Instant::now(), ended: false }
     }
 
     /// Connects to `path` when it is time; Some(error) on the 3rd failure in a row (said once, then it keeps trying).
@@ -1329,7 +1627,10 @@ impl Link {
         while !closed && out.len() < 256 {
             match s.read() {
                 Ok(Frame::Text(t)) => out.extend(serde_json::from_str::<Value>(&t).ok()),
-                Ok(Frame::Close(_)) => closed = true,
+                Ok(Frame::Close(c)) => {
+                    self.ended |= c.is_some_and(|c| session_end_close(u16::from(c.code)));
+                    closed = true;
+                }
                 Ok(_) => {}
                 Err(tungstenite::Error::Io(e)) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => break,
                 Err(_) => closed = true,
@@ -1366,6 +1667,11 @@ struct View {
     /// The thread on screen (`room.get`'s and `room.here`'s), "main" for a peek.
     thread: String,
     wire: Option<Wire>,
+    /// The copy this device kept of it (a room opened from rooms.rs's disk, `In::Saved`): the first read resumes from
+    /// it, and only a resumed answer is merged into it (a whole one replaces it).
+    base: Option<Wire>,
+    /// `wire` as the last read left it, ready for the disk (`Wire::saved`): each `Room` carries it (`Room::state`).
+    saved: Option<Arc<Value>>,
     complete: HashSet<String>,
     /// When `room.get` runs (None: not due).
     read_at: Option<Instant>,
@@ -1383,11 +1689,11 @@ struct View {
 
 impl View {
     fn new(id: String, peek: bool) -> Self {
-        Self { id, peek, thread: "main".into(), wire: None, complete: HashSet::new(), read_at: Some(Instant::now()), tries: 0, here_at: Instant::now(), work: false, pending: HashSet::new(), reads: 0 }
+        Self { id, peek, thread: "main".into(), wire: None, base: None, saved: None, complete: HashSet::new(), read_at: Some(Instant::now()), tries: 0, here_at: Instant::now(), work: false, pending: HashSet::new(), reads: 0 }
     }
 
     fn room(&self, online: bool) -> Option<Room> {
-        self.wire.as_ref().map(|w| w.room(&self.id, &self.complete, online, &self.thread))
+        self.wire.as_ref().map(|w| Room { state: self.saved.clone(), ..w.room(&self.id, &self.complete, online, &self.thread) })
     }
 
     /// Read it again from now (a reconnect, a new login, a resync): the backoff starts over.
@@ -1400,18 +1706,31 @@ impl View {
     /// `room.get`'s answer: the room's `state`, merged with what only this app had when it is a read again.
     fn read(&mut self, state: Value) -> anyhow::Result<()> {
         let epics = state.get("epics").is_some();
+        let resumed = state.get("resume").is_some_and(|r| r == true);
+        let keys = if resumed { state.as_object().cloned() } else { None };
         let mut w: Wire = serde_json::from_value(state)?;
         w.epics_live = epics;
-        self.complete.extend(w.full.iter().cloned());
-        if self.wire.is_none() {
-            self.complete = w.full.iter().cloned().collect();
-        }
-        let mut w = match self.wire.take() {
-            Some(old) => w.merged(old),
-            None => w,
+        let base = self.base.take();
+        let mut w = match (self.wire.take(), keys) {
+            // only what changed since `resume_of` (docs/replica.md, "How the replica stays fresh", step 2), also from
+            // the copy kept on disk
+            (Some(old), Some(keys)) => w.resumed(old, &keys),
+            (None, Some(keys)) if base.is_some() => w.resumed(base.unwrap_or_default(), &keys),
+            (Some(old), None) => {
+                self.complete.extend(w.full.iter().cloned());
+                w.merged(old)
+            }
+            (None, _) => {
+                self.complete = w.full.iter().cloned().collect();
+                w
+            }
         };
+        if resumed {
+            self.complete.extend(w.full.iter().cloned());
+        }
         self.reads += 1;
         w.state_no = self.reads;
+        self.saved = Some(Arc::new(w.saved()));
         self.wire = Some(w);
         self.read_shown();
         (self.read_at, self.tries) = (None, 0);
@@ -1443,8 +1762,21 @@ impl View {
     }
 }
 
+/// A copy from disk to the shown room `id` (the open one or a warm one) as its `base`, when nothing is read into it yet;
+/// the copy back when no shown room is `id`.
+fn give_base<'a>(views: impl IntoIterator<Item = &'a mut View>, id: &str, w: Wire) -> Option<Wire> {
+    match views.into_iter().find(|v| v.id == id) {
+        Some(v) if v.wire.is_none() && v.base.is_none() => v.base = Some(w),
+        Some(_) => {}
+        None => return Some(w),
+    }
+    None
+}
+
 struct Worker<F> {
     person: Person,
+    /// A room's copy from disk waiting for its `In::Open` (`In::Saved`).
+    saved: Option<(String, Wire)>,
     /// `person.logins()` last seen: when it moves (Entrar de novo), everything connects and reads again at once.
     logins: u64,
     /// The session can't be renewed (told to the UI as `Out::Expired`): nothing connects or reads until a login.
@@ -1487,6 +1819,8 @@ struct Worker<F> {
     inbox_done: bool,
     /// A pins read is asked for, with its `via` ("pins" or "folder").
     pins: Option<&'static str>,
+    /// The room Pra você reads asked for (room_for_you.rs).
+    room_for_you: Vec<crate::room_for_you::Read>,
     inbox_at: Option<Instant>,
     /// When the open room was opened: warm rooms wait for its state, at most PEEK_HOLD after this.
     opened: Instant,
@@ -1496,6 +1830,8 @@ struct Worker<F> {
     /// The call this app is in, and when its `call.get` is due.
     call_room: Option<String>,
     call_due: Option<Instant>,
+    /// The window is seen (`In::Visible`): the beats' `visible`.
+    visible: bool,
 }
 
 /// The web's CALL_SYNC_MS: the call you are in is read again this often (the room's events may have been missed).
@@ -1504,7 +1840,7 @@ const CALL_EVERY: Duration = Duration::from_secs(30);
 impl<F: Fn(Out)> Worker<F> {
     fn new(person: Person, on: F, jobs: Jobs, answers: Receiver<Answer>, left: Receiver<String>) -> Self {
         let logins = person.logins();
-        Self { person, logins, expired: false, renew_at: Instant::now() + RENEW_EVERY, on, rt: Link::new(), seq: None, jobs, answers, left, room: None, books: vec![], seen: HashMap::new(), waits: vec![], needs: HashMap::new(), me_due: Some(Instant::now()), me_retry: Retry::default(), asked: HashSet::new(), peeks: vec![], online: None, me_raw: Value::Null, home: false, inbox_due: None, inbox_more: None, inbox_done: false, pins: None, inbox_at: None, opened: Instant::now(), work: None, call_room: None, call_due: None }
+        Self { person, saved: None, logins, expired: false, renew_at: Instant::now() + RENEW_EVERY, on, rt: Link::new(), seq: None, jobs, answers, left, room: None, books: vec![], seen: HashMap::new(), waits: vec![], needs: HashMap::new(), me_due: Some(Instant::now()), me_retry: Retry::default(), asked: HashSet::new(), peeks: vec![], online: None, me_raw: Value::Null, home: false, inbox_due: None, inbox_more: None, inbox_done: false, pins: None, room_for_you: vec![], inbox_at: None, opened: Instant::now(), work: None, call_room: None, call_due: None, visible: true }
     }
 
     fn job(&self, j: Job) {
@@ -1547,18 +1883,23 @@ impl<F: Fn(Out)> Worker<F> {
                     Some(i) => {
                         // a look is not an open: it goes first, so this open reads the room for you
                         let mut v = self.peeks.remove(i);
-                        self.job(Job::Here { room: id.clone(), thread: "main".into(), here: false, peek: true, reads: false });
+                        self.job(Job::Here { room: id.clone(), thread: "main".into(), here: false, peek: true, reads: false, visible: true });
                         // read again (what only came live while it was warm: acks, receipts, who is online); its copy
                         // draws meanwhile
                         v.peek = false;
                         v.reread();
                         v
                     }
-                    None => View::new(id, false),
+                    None => {
+                        let mut v = View::new(id.clone(), false);
+                        v.base = self.saved.take().filter(|(s, _)| *s == id).map(|(_, w)| w);
+                        v
+                    }
                 };
+                self.saved = None;
                 if let Some(mut old) = self.room.replace(view) {
                     // the room you leave stays warm: left, then looked at
-                    self.job(Job::Here { room: old.id.clone(), thread: old.thread.clone(), here: false, peek: false, reads: false });
+                    self.job(Job::Here { room: old.id.clone(), thread: old.thread.clone(), here: false, peek: false, reads: false, visible: true });
                     (old.peek, old.thread, old.here_at) = (true, "main".into(), Instant::now());
                     self.peeks.insert(0, old);
                     self.trim_peeks();
@@ -1568,6 +1909,9 @@ impl<F: Fn(Out)> Worker<F> {
                     (self.on)(Out::Rooms(rooms(&self.books, &self.seen, &self.needs)));
                 }
             }
+            // a copy from disk: for the room about to open, the open one or a warm one not read yet (its account came
+            // later; warm rooms at launch, sent after `In::Warm`)
+            In::Saved(id, state) => self.saved(id, &state),
             In::Thread(t) if self.room.as_ref().is_none_or(|v| v.thread == t) => self.emit_room(),
             In::Thread(t) => {
                 // room.here's beat carries the thread from now on; thread.open reads it for you now
@@ -1591,7 +1935,7 @@ impl<F: Fn(Out)> Worker<F> {
                         (self.on)(Out::Expired(true));
                     }
                     let (method, id) = (cmd["t"].as_str().unwrap_or("").to_string(), epic_answer(&cmd).unwrap_or_default());
-                    (self.on)(Out::Epic { room, method, id, failed: Some(crate::thread_actions::Failure::Refused) });
+                    (self.on)(Out::Epic { room, method, id, failed: Some(crate::thread_actions::Failure::Refused), revision: None, error: String::new() });
                 }
                 None if self.person.expired() => (self.on)(Out::Expired(true)), // the composer's bar asks to log in
                 // a composer send that never left: the unsent row says "Não enviada" (the web's "offline")
@@ -1614,14 +1958,14 @@ impl<F: Fn(Out)> Worker<F> {
             In::Typing(..) => {}
             In::Warm(ids) => self.warm(ids),
             In::Forget => {
-                (self.room, self.work) = (None, None);
+                (self.room, self.work, self.saved) = (None, None, None);
                 self.peeks.clear();
                 (self.books, self.waits, self.needs) = (vec![], vec![], HashMap::new());
             }
             In::Work(at) if at.as_ref().is_some_and(|(id, t)| self.work.as_ref().is_some_and(|v| &v.id == id && &v.thread == t)) => self.emit_work(),
             In::Work(at) => {
                 if let Some(old) = self.work.take() {
-                    self.job(Job::Here { room: old.id, thread: old.thread, here: false, peek: true, reads: false });
+                    self.job(Job::Here { room: old.id, thread: old.thread, here: false, peek: true, reads: false, visible: true });
                 }
                 if let Some((id, thread)) = at {
                     let mut v = View::new(id, true);
@@ -1637,9 +1981,19 @@ impl<F: Fn(Out)> Worker<F> {
             In::InboxMore(cursor) => self.inbox_more = Some(cursor),
             In::InboxDone => self.inbox_done = true,
             In::Pins(via) => self.pins = Some(via),
+            In::RoomForYou(read) => self.room_for_you.push(read),
             In::Home(open) => {
                 self.home = open;
                 self.inbox_due = open.then(Instant::now);
+            }
+            In::Visible(seen) => {
+                if self.visible != seen {
+                    self.visible = seen;
+                    // at once, not on the next beat: seen again is an open (the room reads then)
+                    for v in self.shown() {
+                        v.here_at = Instant::now();
+                    }
+                }
             }
             In::Older { thread, before } => {
                 let key = (thread.clone(), before.unwrap_or(0));
@@ -1652,6 +2006,15 @@ impl<F: Fn(Out)> Worker<F> {
                 }
                 self.quiet(cmd);
             }
+        }
+    }
+
+    /// A room's copy from disk (`In::Saved`): the base its first `room.get` resumes from (shared/replica/sync.ts
+    /// resumeOf on storage.ts savedRoom), for the open room or a warm one not read yet; else kept for its `In::Open`.
+    fn saved(&mut self, id: String, state: &Value) {
+        let Some(w) = Wire::from_saved(state) else { return };
+        if let Some(w) = give_base(self.room.iter_mut().chain(self.peeks.iter_mut()), &id, w) {
+            self.saved = Some((id, w));
         }
     }
 
@@ -1673,7 +2036,7 @@ impl<F: Fn(Out)> Worker<F> {
     /// At most PEEKS warm rooms: the others stop being looked at.
     fn trim_peeks(&mut self) {
         for p in self.peeks.split_off(PEEKS.min(self.peeks.len())) {
-            self.job(Job::Here { room: p.id, thread: "main".into(), here: false, peek: true, reads: false });
+            self.job(Job::Here { room: p.id, thread: "main".into(), here: false, peek: true, reads: false, visible: true });
         }
     }
 
@@ -1738,7 +2101,8 @@ impl<F: Fn(Out)> Worker<F> {
             // one of thread_actions.rs METHODS: its own answer, never the "Failed" banner
             if let Some(id) = a.epic.clone().filter(|_| a.report) {
                 let failed = a.out.as_ref().err().map(crate::thread_actions::failure);
-                (self.on)(Out::Epic { room: a.room.clone(), method: a.method.clone(), id, failed });
+                let error = a.out.as_ref().err().map(crate::thread_actions::error_text).unwrap_or_default();
+                (self.on)(Out::Epic { room: a.room.clone(), method: a.method.clone(), id, failed, revision: a.revision, error });
                 if a.out.is_err() {
                     continue;
                 }
@@ -1767,9 +2131,11 @@ impl<F: Fn(Out)> Worker<F> {
                     if !a.report {
                         trace(None, || format!("{} {}: {e:#}", a.method, a.room));
                     } else {
-                        (self.on)(Out::Failed(a.room.clone(), match crate::person::rpc_error(&e) {
-                            Some(r) => format!("sala: {}", r.message),
-                            None => "sem conexão com a sala agora: tente de novo".into(),
+                        (self.on)(Out::Failed(a.room.clone(), match (crate::person::refusal_text(&a.method, &e), crate::person::rpc_error(&e)) {
+                            // a delete or edit the room refused (not yours, gone): a clear line (chat#1446)
+                            (Some(t), _) => t.into(),
+                            (None, Some(r)) => format!("sala: {}", r.message),
+                            (None, None) => "sem conexão com a sala agora: tente de novo".into(),
                         }));
                     }
                 }
@@ -1936,7 +2302,14 @@ impl<F: Fn(Out)> Worker<F> {
             changed = true; // connected again
         }
         let mut ids = vec![];
-        for f in self.rt.read() {
+        let frames = self.rt.read();
+        if std::mem::take(&mut self.rt.ended) {
+            // web's checkSession on a 4401 close: a refresh, then /api/me; off this loop (it waits on the network).
+            // A refused upgrade (401 at the handshake) already goes through the same gate (person.rs Store::call).
+            let p = self.person.clone();
+            std::thread::spawn(move || p.session_ended());
+        }
+        for f in frames {
             let p = &f["params"];
             match f["method"].as_str().unwrap_or("") {
                 "room" => self.notice(p, &mut ids),
@@ -2011,20 +2384,26 @@ impl<F: Fn(Out)> Worker<F> {
         let now = Instant::now();
         let loading = self.room.as_ref().is_some_and(|v| v.wire.is_none()) && self.opened.elapsed() < PEEK_HOLD;
         let offline = self.online == Some(false);
+        let visible = self.visible;
         let mut changed = false;
         let mut shown: Vec<&mut View> = self.room.iter_mut().chain(self.peeks.iter_mut()).chain(self.work.iter_mut()).collect();
         for v in shown.iter_mut() {
             // offline, no beats piling up: the socket coming back beats again (reread)
             if now >= v.here_at && !offline {
                 v.here_at = now + HERE_EVERY;
-                let _ = self.jobs.send(Job::Here { room: v.id.clone(), thread: v.thread.clone(), here: true, peek: v.peek, reads: v.work });
+                let _ = self.jobs.send(Job::Here { room: v.id.clone(), thread: v.thread.clone(), here: true, peek: v.peek, reads: v.work, visible });
             }
             // warm rooms wait for the open room's first state, and for the network
             if v.read_at.is_none_or(|at| now < at) || (v.peek && (loading || offline)) {
                 continue;
             }
             let t = Instant::now();
-            let got = self.person.rpc("room.get", json!({"room": v.id, "thread": v.thread}));
+            // a read again resumes from the copy here: only what changed comes (shared/replica/sync.ts readRoomState)
+            let mut params = json!({"room": v.id, "thread": v.thread});
+            if let Some(r) = v.wire.as_ref().or(v.base.as_ref()).and_then(Wire::resume_of) {
+                params["resume"] = r;
+            }
+            let got = self.person.rpc("room.get", params);
             trace(Some(t), || format!("room.get {}", v.id));
             // the room's call (only a server with calls on has the field)
             let call = got.as_ref().ok().and_then(crate::call::from_state);
@@ -2051,7 +2430,7 @@ impl<F: Fn(Out)> Worker<F> {
                     // failed on the network must not leave the skeleton up for good
                     if !v.peek && refused {
                         // its last state goes here too, or a reopen, a post or a reconnect hands the stale room back
-                        v.wire = None;
+                        (v.wire, v.base, v.saved) = (None, None, None);
                         (self.on)(Out::NoAccess(v.id.clone()));
                     } else if !v.peek && v.tries == 3 && !offline {
                         (self.on)(Out::Error(match crate::person::rpc_error(&e) {
@@ -2098,6 +2477,13 @@ impl<F: Fn(Out)> Worker<F> {
                         (self.on)(Out::Unreachable(u));
                     }
                     crate::avatar::learn_me(&me);
+                    // what waits on you changed: the open home's Inbox reads at once (below, in this pass: the same
+                    // conditions), said before the waits draw
+                    let reread = self.home && self.online != Some(false) && !self.expired && me["waits"].as_array().map_or(&[][..], Vec::as_slice) != self.waits.as_slice();
+                    if reread {
+                        self.inbox_due = Some(Instant::now());
+                        (self.on)(Out::HomeInboxLoading);
+                    }
                     if let Some(e) = me["email"].as_str() {
                         (self.on)(Out::Me(e.to_string()));
                     }
@@ -2107,17 +2493,11 @@ impl<F: Fn(Out)> Worker<F> {
                     self.books = me["books"].as_array().cloned().unwrap_or_default();
                     self.waits = me["waits"].as_array().cloned().unwrap_or_default();
                     self.needs = needs_you(&me["counts"], &self.waits);
-                    (self.on)(Out::Waiting(self.waits.iter().filter_map(|w| serde_json::from_value(w.clone()).ok()).collect()));
-                    (self.on)(Out::Counts(thread_counts(&me["counts"], &self.waits)));
-                    (self.on)(Out::Invites(crate::invites::parse(&me)));
-                    (self.on)(Out::Folders(me["folders"].as_array().map(|l| l.iter().filter_map(|f| serde_json::from_value(f.clone()).ok()).collect()).unwrap_or_default()));
-                    (self.on)(Out::Rooms(rooms(&self.books, &self.seen, &self.needs)));
-                    (self.on)(Out::Contacts(contacts(&me)));
-                    (self.on)(Out::Flags(me["flags"].clone()));
-                    let (own, own_ref, talked) = dms(&me, &self.seen, &self.needs);
-                    let groups = groups(&me, &self.seen, &self.needs);
-                    let archived = me["archived_dms"].as_u64().unwrap_or(0) as u32;
-                    (self.on)(Out::Dms { own, own_ref, talked, groups, archived });
+                    for o in me_outs(&me, &self.seen) {
+                        (self.on)(o);
+                    }
+                    // the account's copy on this device (main.rs `Cache`): /api/me as it came
+                    (self.on)(Out::MeCopy(me.clone()));
                     self.me_raw = me;
                     // what you see changed: the open home's Inbox too (the same trigger), not more often than INBOX_GAP
                     if self.home && self.inbox_due.is_none() {
@@ -2184,6 +2564,23 @@ impl<F: Fn(Out)> Worker<F> {
             let r = self.person.get(&format!("/api/inbox/threads?via={via}")).and_then(|v| Ok(serde_json::from_value::<crate::inbox::ThreadsPage>(v)?.threads.into_iter().filter(|t| !crate::inbox::is_done(t)).collect()));
             (self.on)(Out::Pins(r.map_err(|e| format!("/api/inbox/threads (pins): {e:#}"))));
         }
+        // a room's Pra você (web application/inbox.ts with a room): its page of the threads for you there (the cursor
+        // is base64url: nothing to escape)
+        for read in std::mem::take(&mut self.room_for_you) {
+            let cursor = read.cursor.as_deref().filter(|c| c.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'));
+            let r = if self.expired {
+                Err("session expired".to_string())
+            } else if read.cursor.is_some() && cursor.is_none() {
+                Err("bad cursor".to_string())
+            } else {
+                let mut path = format!("/api/inbox/threads?limit={}&room={}", read.limit, crate::person::url_encode(&read.room));
+                if let Some(c) = cursor {
+                    path.push_str(&format!("&cursor={c}"));
+                }
+                self.person.get(&path).and_then(|v| Ok(serde_json::from_value::<crate::inbox::ThreadsPage>(v)?)).map_err(|e| format!("/api/inbox/threads (room): {e:#}"))
+            };
+            (self.on)(Out::RoomForYou(read, r));
+        }
         if self.rt.sock.is_none() {
             std::thread::sleep(Duration::from_millis(50)); // the socket's read timeout paces the loop; without it, don't spin
         }
@@ -2232,681 +2629,245 @@ fn read_ids(person: &mut Person, room: &str, ids: &[i64]) -> anyhow::Result<(Vec
 
 #[cfg(test)]
 mod tests {
+
+    /// decocms/chat#1517, the DM rule (Gimenes's A): a DM is bold for its red number or news, never for a wait alone;
+    /// "Você" is new only for your agents' news; the rail lists the unread rows, "Você" too, by their time.
     #[test]
-    fn api_me_failures_retry_and_clear() {
-        let t0 = Instant::now();
-        let mut r = super::Retry::default();
-        // a timeout: tried again in 1 s, nothing said yet
-        let (due, show) = r.fail(t0);
-        assert_eq!((due - t0, show), (Duration::from_secs(1), None));
-        // a later success: nothing to take away, nothing stays
-        assert_eq!(r.ok(), None);
-        // failing on: backoff doubles to 30 s; said once after 30 s, then taken away by the next success
-        let mut waits = vec![];
-        let mut said = vec![];
-        for s in [0, 1, 3, 7, 15, 31, 61, 91] {
-            let now = t0 + Duration::from_secs(s);
-            let (due, show) = r.fail(now);
-            waits.push((due - now).as_secs());
-            said.extend(show.map(|v| (s, v)));
-        }
-        assert_eq!(waits, [1, 2, 4, 8, 16, 30, 30, 30]);
-        assert_eq!(said, [(31, true)]);
-        assert_eq!(r.ok(), Some(false));
-        assert_eq!(r.fail(t0 + Duration::from_secs(100)).1, None, "a new outage starts counting again");
+    fn the_dm_rule_one_row_for_every_list() {
+        let (none, nothing): (HashMap<String, i64>, HashMap<String, u32>) = Default::default();
+        let needs: HashMap<String, u32> = [("bruno".to_string(), 1)].into();
+        // your own DM: an agent's routine line is no news, its done post (last_news_id) is
+        let own = |news: i64| room_ref(&json!({"id": "me", "dm": 1, "members": "eu@x", "read_id": 5, "last_agent_id": 9, "last_news_id": news}), &none, &nothing);
+        assert_eq!(own(3).unread, None);
+        assert_eq!(own(7).unread.as_deref(), Some("agent"));
+        // another person's DM keeps every line
+        let carla = room_ref(&json!({"id": "carla", "dm": 1, "members": "eu@x,carla@x", "read_id": 5, "last_agent_id": 9}), &none, &nothing);
+        assert_eq!(carla.unread.as_deref(), Some("agent"));
+        // bold: the red number, or news but in the open one; a task waiting alone (no number, read) is plain
+        let bruno = room_ref(&json!({"id": "bruno", "dm": 1, "members": "eu@x,bruno@x", "read_id": 5, "last_human_id": 5}), &none, &needs);
+        let read = room_ref(&json!({"id": "dani", "dm": 1, "members": "eu@x,dani@x", "read_id": 5, "last_human_id": 5}), &none, &nothing);
+        assert!(row_unread(&bruno, true) && row_unread(&carla, false) && !row_unread(&carla, true) && !row_unread(&read, false));
+        // the rail: the unread rows, "Você" (named so) with its news, not the open one, newest first
+        let (mut you, mut b) = (own(7), bruno.clone());
+        (you.last_activity, b.last_activity) = ("20".into(), "10".into());
+        let talked = vec![(b, "bruno@x".to_string()), (carla.clone(), "carla@x".into()), (read, "dani@x".into())];
+        let rail: Vec<(String, String)> = unread_dms(&talked, Some(&you), "eu@x", Some("carla")).into_iter().map(|(r, e)| (r.title, e)).collect();
+        assert_eq!(rail, [(crate::i18n::tr("Você").to_string(), "eu@x".to_string()), (String::new(), "bruno@x".into())]);
+        assert!(unread_dms(&talked, Some(&own(3)), "eu@x", Some("carla")).iter().all(|(r, _)| r.room_id != "me"));
     }
 
+    /// decocms/chat#1509, one count: a dismissed or done thread is in no number, not even its room's, so the room's
+    /// "Marcar como lido" is off with only such a thread unread; on with a number or news in the main.
+    #[test]
+    fn a_done_or_dismissed_thread_counts_in_no_number() {
+        let counts = thread_counts(&json!({"r1": {"main": 1, "t1": 2, "gone": 3, "done": 4}, "r2": {"gone": 5}}), &[]);
+        let hidden: HashSet<String> = ["r1/gone", "r1/done", "r2/gone", "r1/main"].map(String::from).into();
+        // the main always counts (a main is never done nor dismissed); the other two threads count in nothing
+        assert_eq!(room_badge(&counts, "r1", &hidden), (1, 2));
+        assert_eq!(room_badge(&counts, "r2", &hidden), (0, 0));
+        assert_eq!(room_badge(&counts, "r9", &hidden), (0, 0));
+        assert!(counted("r1", "t1", &hidden) && counted("r1", "main", &hidden) && !counted("r1", "done", &hidden));
+        // nothing hidden: every thread, as /api/me sums them
+        assert_eq!(room_badge(&counts, "r1", &HashSet::new()), (1, 9));
+        // mark-read follows the room's number: a room with only a dismissed thread unread has nothing to read
+        let shown = |waits: u32, unread: Option<&str>| {
+            let r = RoomRef { room_id: "r2".into(), waits, unread: unread.map(Into::into), ..Default::default() };
+            crate::room_menu::shown(&r, false, false, "me@x").read
+        };
+        let (main, threads) = room_badge(&counts, "r2", &hidden);
+        assert!(!shown(main + threads, None));
+        assert!(shown(main + threads, Some("human")));
+        let (main, threads) = room_badge(&counts, "r1", &hidden);
+        assert!(shown(main + threads, None));
+    }
+
+    #[test]
+    fn read_now_hides_only_the_opened_conversation() {
+        let wait = |room: &str, r: &str, thread: &str| crate::api::Wait { book_id: room.into(), r#ref: r.into(), thread: thread.into(), ..Default::default() };
+        let mut counts = thread_counts(&json!({"r1": {"t1": 2, "main": 1}, "r2": {"t1": 1}}), &[]);
+        let mut waits = vec![wait("r1", "ut1", "t1"), wait("r1", "m5", "t1"), wait("r1", "m7", "t2"), wait("r1", "umain", "main"), wait("r2", "ut1", "t1")];
+        assert_eq!(read_now(&mut counts, &mut waits, "r1", "t1"), 2);
+        assert_eq!(counts.get("r1").and_then(|t| t.get("t1")), None);
+        assert_eq!(counts["r1"]["main"], 1);
+        assert_eq!(counts["r2"]["t1"], 1);
+        // its news and its mentions (m) go (decocms/chat#1515); other conversations' stay
+        assert_eq!(waits.iter().map(|w| format!("{}/{}", w.book_id, w.r#ref)).collect::<Vec<_>>(), ["r1/m7", "r1/umain", "r2/ut1"]);
+        // a room's or a DM's main the same way; the room's last count takes the room out
+        assert_eq!(read_now(&mut counts, &mut waits, "r1", "main"), 1);
+        assert!(!counts.contains_key("r1"));
+        // a suggestion is no thread; nothing counted is nothing to hide
+        assert_eq!(read_now(&mut counts, &mut waits, "r2", "pre:x"), 0);
+        assert_eq!(read_now(&mut counts, &mut waits, "r3", "t1"), 0);
+        assert_eq!(counts["r2"]["t1"], 1);
+    }
     use super::*;
 
-    #[test]
-    fn presence_reads_the_servers_frames() {
-        // the first frame of a /realtime socket (src/person.ts appOpened) and a change (applyPresence)
-        let first: Value = serde_json::from_str(r#"{"jsonrpc":"2.0","method":"presence","params":{"people":[{"email":"Bia@Example.test","online":true},{"email":"caio@x.test","online":false}],"all":1}}"#).unwrap();
-        assert_eq!(presence(&first["params"]), (vec![("bia@example.test".into(), true), ("caio@x.test".into(), false)], true));
-        let change: Value = serde_json::from_str(r#"{"jsonrpc":"2.0","method":"presence","params":{"people":[{"email":"bia@example.test","online":false}]}}"#).unwrap();
-        assert_eq!(presence(&change["params"]), (vec![("bia@example.test".into(), false)], false));
-        assert_eq!(presence(&json!({"people": [{"email": "x@y.z"}, {"online": true}]})), (vec![], false));
+    fn wire(v: Value) -> Wire {
+        serde_json::from_value(v).unwrap()
+    }
+
+    fn msg(id: i64, thread: &str, text: &str) -> Value {
+        json!({"id": id, "thread": thread, "author": "a@x", "ts": id, "text": text})
+    }
+
+    fn resumed(old: Value, state: Value) -> Wire {
+        let mut v = View::new("r".into(), false);
+        v.wire = Some(wire(old));
+        v.read(state).unwrap();
+        v.wire.unwrap()
     }
 
     #[test]
-    fn state_for_you_reaches_the_room() {
-        let w: Wire = serde_json::from_value(json!({"me": "ana@x.test", "forYou": {"e1": ["mentioned"], "e2": ["wrote", "agent"]}})).unwrap();
-        let live = w.room("r1", &HashSet::new(), true, "main").live.unwrap();
-        assert_eq!(live.for_you.get("e2").map(Vec::as_slice), Some(&["wrote".to_string(), "agent".to_string()][..]));
-        assert_eq!(live.for_you.len(), 2);
-        let w: Wire = serde_json::from_value(json!({"me": "ana@x.test", "forYou": {"e1": ["mentioned", null, 3], "e2": null}})).unwrap();
-        assert_eq!(w.for_you.get("e1"), Some(&vec!["mentioned".to_string()]), "a reason that is not a string is left out");
-        assert!(w.for_you.get("e2").is_some_and(Vec::is_empty));
-        let w: Wire = serde_json::from_value(json!({"me": "ana@x.test", "forYou": null})).unwrap();
-        assert!(w.for_you.is_empty(), "null: the room still loads");
-    }
-
-    /// What a row reads (rows.rs): whom the server says a message mentions, the quoted message's author and kind, and the
-    /// newest message the room's counts know.
-    #[test]
-    fn a_message_brings_its_mentions_and_its_quote() {
-        let w: Wire = serde_json::from_value(json!({"me": "ana@x.test", "names": {"ana@x.test": "Ana Teste"}, "counts": {"main": 2}, "countsAt": 2, "messages": [
-            {"id": 1, "thread": "main", "author": "ana@x.test", "ts": 1.0, "text": "feito", "kind": "agent", "agent_name": "claude", "agent_kind": "claude"},
-            {"id": 2, "thread": "main", "author": "bia@x.test", "ts": 2.0, "text": "oi", "reply_to": 1, "refs": {"people": [{"email": "ana@x.test", "start": 0, "end": 2}], "agents": [], "unresolved": []}}]}))
-        .unwrap();
-        let room = w.room("r1", &HashSet::new(), true, "main");
-        assert_eq!(room.messages[0].mentions, None, "no refs: its text says it");
-        assert_eq!(room.messages[1].mentions, Some(vec!["ana@x.test".to_string()]));
-        let (_, agent) = crate::rows::Quote::read(room.messages[1].reply_quote.as_ref().unwrap()).author();
-        assert_eq!(agent.as_deref(), Some("claude"));
-        assert_eq!(room.live.unwrap().counts_at, Some(2));
-    }
-
-    fn wire() -> Wire {
-        serde_json::from_value(json!({
-            "me": "ana@x.test", "book": {"title": "Sala"}, "names": {"ana@x.test": "Ana"},
-            "messages": [
-                {"id": 1, "thread": "main", "author": "ana@x.test", "ts": 1700000000000.0, "text": "oi"},
-                {"id": 3, "thread": "e1", "author": "ana@x.test", "ts": 1700000001000.0, "text": "feito", "kind": "agent", "via": "claude-2", "tag": "done", "reply_to": 1, "sent_via": "cli"}
-            ],
-            "origins": [{"id": 1, "thread": "main", "author": "ana@x.test", "ts": 1700000000000.0, "text": "oi"}],
-            "epics": [{"id": "e1", "title": "Épico", "tasks": [{"id": "t1", "title": "a", "done": true, "status": "done", "owner": "ana@x.test"}], "from_msg": 1}],
-            "online": ["ana@x.test"], "full": ["e1"]
-        }))
-        .unwrap()
-    }
-
-    /// A room where Ana asked in main (msg 10) and her agent took the work to the open thread "e2" (msg 11), which
-    /// came from another message (20): the web's threadWorkers/movedWorkers case. `T` is the request's time.
-    const T: i64 = 1_700_000_000_000;
-    fn moved_room(ack_status: &str, ack_ts: i64, agent_post: i64, e2: Value) -> crate::api::Room {
-        let w: Wire = serde_json::from_value(json!({
-            "me": "ana@x.test", "book": {"title": "Sala"}, "names": {"ana@x.test": "Ana"},
-            "messages": [
-                {"id": 10, "thread": "main", "author": "ana@x.test", "ts": T as f64, "text": "faz o deploy da e2"},
-                {"id": 20, "thread": "main", "author": "ana@x.test", "ts": (T - 60_000) as f64, "text": "e2"},
-                {"id": 11, "thread": "e2", "author": "ana@x.test", "ts": agent_post as f64, "text": "começando", "kind": "agent", "via": "claude", "sent_via": "cli"}
-            ],
-            "epics": [e2],
-            "acks": [{"msg_id": 10, "agent": "a1", "email": "ana@x.test", "who": "claude-opus-5-5", "name": "claude", "status": ack_status, "ts": ack_ts}],
-            "online": ["ana@x.test"]
-        }))
-        .unwrap();
-        w.room("r1", &HashSet::new(), true, "e2")
-    }
-    fn open_e2() -> Value {
-        json!({"id": "e2", "title": "Deploy", "tasks": [], "from_msg": 20})
-    }
-
-    /// Work taken from main to a thread keeps the thread's working card while its ack is fresh, as the web's
-    /// movedWorkers does: before, the desktop dropped it 3 minutes after the agent's last post there.
-    #[test]
-    fn a_thread_shows_work_moved_to_it_from_main() {
-        use crate::live_ui::workers_at;
-        let room = moved_room("doing", T + 1_000, T + 2_000, open_e2());
-        let now = T + 10 * 60_000; // the agent's post is 10 min old: the 3-minute fallback alone would say no one
-        let w = workers_at(&room, "e2", now);
-        assert_eq!(w.len(), 1, "{w:?}");
-        assert!(w[0].label.contains("claude") && w[0].label.contains("Ana"), "{}", w[0].label);
-        assert_eq!(w[0].epic, None, "in the thread itself, no \"in <thread>\"");
-        // main names the thread the work went to
-        let m = workers_at(&room, "main", now);
-        assert_eq!(m.len(), 1);
-        assert_eq!(m[0].epic.as_ref().map(|e| e.0.as_str()), Some("e2"));
-        // 20 min without activity: stalled, on main and in the thread (the web's rule)
-        assert!(workers_at(&room, "e2", T + 1_000 + 20 * 60_000).is_empty());
-        assert!(workers_at(&room, "main", T + 1_000 + 20 * 60_000).is_empty());
-        // an archived thread that isn't done still shows who works in it (web: only `done` empties it)
-        let archived = moved_room("doing", T + 1_000, T + 2_000, json!({"id": "e2", "title": "Deploy", "tasks": [], "from_msg": 20, "archived": true, "done": false}));
-        assert_eq!(workers_at(&archived, "e2", now).len(), 1);
-        let done = moved_room("doing", T + 1_000, T + 2_000, json!({"id": "e2", "title": "Deploy", "tasks": [], "from_msg": 20, "done": true}));
-        assert!(workers_at(&done, "e2", now).is_empty());
-    }
-
-    /// Gimenes (deco.chat thread 0865958b): "bot-b139a2252ca7c314's dex is working on this". A bot at work is named by its
-    /// own name; a person's agent keeps its person.
-    #[test]
-    fn a_bot_at_work_is_named_by_its_own_name() {
-        use crate::live_ui::workers_at;
-        let bot = "bot-b139a2252ca7c314@channel.invalid";
-        let w: Wire = serde_json::from_value(json!({
-            "me": "ana@x.test", "book": {"title": "Sala"}, "names": {"ana@x.test": "Ana"},
-            "messages": [{"id": 10, "thread": "main", "author": "ana@x.test", "ts": T as f64, "text": "@dex responde aqui"}],
-            "epics": [],
-            "acks": [
-                {"msg_id": 10, "agent": "a_dex", "email": bot, "who": "channel", "name": "dex", "status": "doing", "ts": T + 1_000},
-                {"msg_id": 10, "agent": "a1", "email": "ana@x.test", "who": "claude-opus-5-5", "name": "claude", "status": "doing", "ts": T + 1_000}
-            ],
-            "online": ["ana@x.test"]
-        }))
-        .unwrap();
-        let room = w.room("r1", &HashSet::new(), true, "main");
-        let mut labels: Vec<String> = workers_at(&room, "main", T + 60_000).into_iter().map(|w| w.label).collect();
-        labels.sort_by_key(|l| l.contains("Ana"));
-        assert_eq!(labels.len(), 2, "{labels:?}");
-        assert_eq!(labels[0], "dex");
-        assert!(labels[1].contains("claude") && labels[1].contains("Ana"), "{}", labels[1]);
-        // the bar's words for the bot alone (main.rs working_banner: "{names} {verb}")
-        assert_eq!(format!("{} {}", labels[0], crate::i18n::tr_in(true, "está trabalhando nisso")), "dex is working on this");
-        assert!(labels.iter().all(|l| !l.contains("bot-")), "{labels:?}");
-    }
-
-    /// The moved work marked done: the agent's recent post in the thread no longer reads as work (web movedFinished).
-    #[test]
-    fn moved_work_marked_done_ends_the_threads_card() {
-        use crate::live_ui::workers_at;
-        let room = moved_room("done", T + 1_000, T + 2_000, open_e2());
-        assert!(workers_at(&room, "e2", T + 60_000).is_empty(), "a post 1 min old, but the work it came from is done");
-        // with no ack at all, the thread's fresh agent post still shows (the 3-minute fallback)
-        let mut room = moved_room("done", T + 1_000, T + 2_000, open_e2());
-        room.live.as_mut().unwrap().acks.clear();
-        assert_eq!(workers_at(&room, "e2", T + 60_000).len(), 1);
-        assert!(workers_at(&room, "e2", T + 2_000 + 3 * 60_000).is_empty());
-    }
-
-    /// A doing ack on a thread's own message: shown for 20 min after its last bump (the server bumps `ts` on each post
-    /// of the agent's human), then stalled; a later ackRows bump brings it back.
-    #[test]
-    fn a_doing_ack_is_work_for_20_minutes_after_its_last_bump() {
-        use crate::live_ui::workers_at;
-        let mut w: Wire = serde_json::from_value(json!({
-            "me": "ana@x.test", "book": {"title": "Sala"}, "names": {"ana@x.test": "Ana"},
-            "messages": [{"id": 30, "thread": "e3", "author": "ana@x.test", "ts": T as f64, "text": "corrige o login"}],
-            "epics": [{"id": "e3", "title": "Login", "tasks": [], "from_msg": 29}],
-            "acks": [{"msg_id": 30, "agent": "a1", "email": "ana@x.test", "who": "claude-opus-5-5", "name": "claude", "status": "doing", "ts": T}],
-            "online": ["ana@x.test"]
-        }))
-        .unwrap();
-        let room = w.room("r1", &HashSet::new(), true, "e3");
-        assert_eq!(workers_at(&room, "e3", T + 19 * 60_000).len(), 1);
-        assert!(workers_at(&room, "e3", T + 20 * 60_000).is_empty());
-        let mut done = HashSet::new();
-        w.apply("ackRows", &json!({"acks": [{"msg_id": 30, "agent": "a1", "email": "ana@x.test", "who": "claude-opus-5-5", "name": "claude", "status": "doing", "ts": T + 15 * 60_000}]}), &mut done);
-        let room = w.room("r1", &done, true, "e3");
-        assert_eq!(workers_at(&room, "e3", T + 30 * 60_000).len(), 1, "bumped at 15 min: fresh until 35");
+    fn resume_of_needs_rev_clock_and_a_message() {
+        // shared/replica/sync.ts resumeOf
+        let w = wire(json!({"messages": [msg(3, "main", "a"), msg(9, "main", "b")], "at": 100, "eh": "h", "rev": 7}));
+        assert_eq!(w.resume_of(), Some(json!({"since": 9, "at": 100.0, "eh": "h", "rev": 7.0})));
+        assert_eq!(wire(json!({"messages": [msg(3, "main", "a")], "at": 100})).resume_of(), None);
+        assert_eq!(wire(json!({"messages": [], "at": 100, "rev": 1})).resume_of(), None);
+        assert_eq!(wire(json!({"messages": [msg(3, "main", "a")], "rev": 1})).resume_of(), None);
+        let no_eh = wire(json!({"messages": [msg(3, "main", "a")], "at": 5, "rev": 0}));
+        assert_eq!(no_eh.resume_of(), Some(json!({"since": 3, "at": 5.0, "rev": 0.0})));
     }
 
     #[test]
-    fn an_agents_model_joins_the_via_line_when_its_name_is_its_own() {
-        let mut w = wire();
-        let mut done = HashSet::new();
-        let m = json!({"m": {"id": 7, "thread": "main", "author": "ana@x.test", "ts": 1700000002000.0, "text": "ok", "kind": "agent",
-            "via": "deco-chat CLI · Claude Opus 5.5", "agent_name": "claude-2", "sent_via": "cli"}});
-        assert!(w.apply("msg", &m, &mut done));
-        let r = w.room("r1", &w.full.iter().cloned().collect(), true, "main");
-        let a = r.messages.iter().find(|m| m.id == 7).unwrap();
-        assert_eq!(a.via.as_deref(), Some("claude-2"), "the name line: its @name");
-        assert_eq!(a.agent_model.as_deref(), Some("deco-chat CLI · Claude Opus 5.5"));
-        assert_eq!(crate::api::sent_via_text(a.sent_via.as_deref(), a.agent_model.as_deref()).as_deref(), Some("Decochat CLI · Claude Opus 5.5"));
-        // a person's message never carries a model, even with a via
-        let p = json!({"m": {"id": 8, "thread": "main", "author": "ana@x.test", "ts": 1700000003000.0, "text": "oi", "via": "car", "agent_name": "x", "sent_via": "ios"}});
-        assert!(w.apply("msg", &p, &mut done));
-        let r = w.room("r1", &w.full.iter().cloned().collect(), true, "main");
-        let h = r.messages.iter().find(|m| m.id == 8).unwrap();
-        assert_eq!((h.sent_via.as_deref(), h.agent_model.as_deref()), (Some("ios"), None));
-    }
-
-    #[test]
-    fn a_webhooks_and_a_channel_bots_lines_are_bots_with_their_own_picture() {
-        let mut w = wire();
-        let mut done = HashSet::new();
-        let hook = json!({"m": {"id": 9, "thread": "main", "author": "hook-h1@webhook.invalid", "ts": 1700000004000.0, "text": "deploy ok",
-            "kind": "agent", "agent_kind": "webhook", "agent_name": "CI", "agent_id": "a_hook 1"}});
-        let bot = json!({"m": {"id": 10, "thread": "main", "author": "bot-0123456789abcdef@channel.invalid", "ts": 1700000005000.0,
-            "text": "oi do slack", "kind": "agent", "agent_kind": "channel", "agent_name": "Slack"}});
-        let odd = json!({"m": {"id": 11, "thread": "main", "author": "bot-x@channel.invalid", "ts": 1700000006000.0, "text": "?",
-            "kind": "agent", "agent_kind": "channel"}});
-        for m in [&hook, &bot, &odd] {
-            assert!(w.apply("msg", m, &mut done));
-        }
-        let r = w.room("r1", &w.full.iter().cloned().collect(), true, "main");
-        let get = |id: i64| r.messages.iter().find(|m| m.id == id).unwrap();
-        assert_eq!(get(9).bot.as_ref().unwrap().picture.as_deref(), Some("hook-avatar/a_hook%201"), "by its agent id");
-        assert_eq!(get(9).via.as_deref(), Some("CI"), "its own name on the name line");
-        assert_eq!(get(10).bot.as_ref().unwrap().picture.as_deref(), Some("bot-avatar/0123456789abcdef"), "by the id in its email");
-        assert_eq!(get(11).bot, Some(crate::api::Bot { picture: None }), "no id: the default tile");
-        assert_eq!(r.messages[1].bot, None, "an agent's line is no bot's");
-        // a reply to a bot quotes it by its name, not its internal email
-        for (id, to, name) in [(12, 9, "CI"), (13, 10, "Slack"), (14, 11, "Webhook")] {
-            let re = json!({"m": {"id": id, "thread": "main", "author": "ana@x.test", "ts": 1700000007000.0, "text": "vi", "reply_to": to}});
-            assert!(w.apply("msg", &re, &mut done));
-            let r = w.room("r1", &w.full.iter().cloned().collect(), true, "main");
-            let from = r.messages.iter().find(|m| m.id == id).unwrap().reply_quote.as_ref().unwrap()["from"].as_str().unwrap().to_string();
-            assert!(from.starts_with(&format!("{name} <")), "{from}");
-        }
-    }
-
-    #[test]
-    fn the_thread_list_is_known_once_the_room_sent_it() {
-        let known = |w: &Wire| w.room("r1", &HashSet::new(), true, "main").live.unwrap().threads_known;
-        let mut w = wire();
-        assert!(!known(&w), "set where the state is read, not by serde");
-        let mut done = HashSet::new();
-        w.apply("epics", &json!({"epics": []}), &mut done);
-        assert!(known(&w));
-    }
-
-    #[test]
-    fn state_maps_to_read_room_shape() {
-        let w = wire();
-        let r = w.room("r1", &w.full.iter().cloned().collect(), true, "main");
-        assert_eq!(r.title, "Sala");
-        assert_eq!(r.messages.len(), 2);
-        assert!(r.live.as_ref().unwrap().origins.is_empty(), "an origin that is also in the page is not repeated");
-        assert_eq!(r.messages[0].from, "Ana <ana@x.test>");
-        let a = &r.messages[1];
-        assert!(a.by_agent && a.via.as_deref() == Some("claude-2") && a.tag.as_deref() == Some("done"));
-        assert_eq!(a.sent_via.as_deref(), Some("cli"), "sent_via is its own field, beside the agent's via");
-        assert_eq!(r.messages[0].sent_via, None, "a server without sent_via");
-        assert_eq!(a.agent_model, None, "no agent_name: its name line already shows the model (via)");
-        assert_eq!(a.epic_id.as_deref(), Some("e1"));
-        assert_eq!(a.reply_quote.as_ref().unwrap()["text"], "oi");
-        assert_eq!(r.epics[0].from_message_id, Some(1));
-        assert_eq!(r.epics[0].tasks[0].owner.as_deref(), Some("Ana <ana@x.test>"));
-        assert!(r.live.as_ref().unwrap().complete.contains("e1"));
-    }
-
-    #[test]
-    fn the_thread_you_read_stays_read_after_you_leave_it() {
-        let mut v = View::new("r1".into(), false);
-        v.wire = Some(wire());
-        v.thread = "e1".into(); // opened (In::Thread)
-        let line = |id: i64| json!({"t": "msg", "m": {"id": id, "thread": "e1", "author": "bia@x.test", "ts": 1700000002000.0, "text": "nova"}});
-        assert!(v.apply("msg", &line(4)));
-        v.read(json!({"me": "ana@x.test", "book": {"title": "Sala"}, "unread": ["e1"]})).unwrap();
-        v.thread = "main".into(); // left for another thread
-        v.read_shown();
-        let r = v.room(true).unwrap();
-        assert!(!r.live.unwrap().unread.contains("e1"), "a line that came while e1 was on screen, or a state read before thread.open, is no news after you leave it");
-        // a warm room is not read: its lines stay news
-        let mut p = View::new("r2".into(), true);
-        p.wire = Some(wire());
-        p.apply("msg", &line(5));
-        assert!(p.room(true).unwrap().live.unwrap().unread.contains("e1"));
-    }
-
-    #[test]
-    fn events_patch_the_room() {
-        let mut w = wire();
-        let mut done = HashSet::new();
-        let m = json!({"m": {"id": 4, "thread": "e1", "author": "bia@x.test", "ts": 1700000002000.0, "text": "nova"}});
-        assert!(w.apply("msg", &m, &mut done));
-        assert!(!w.apply("msg", &m, &mut done), "same id twice");
-        assert_eq!(w.unread, ["e1"], "someone else's line makes its thread unread");
-        w.apply("msg", &json!({"m": {"id": 5, "thread": "main", "author": "ana@x.test", "ts": 1.0, "text": "minha"}}), &mut done);
-        assert_eq!(w.unread, ["e1"], "your own words don't");
-        w.apply("msgEdit", &json!({"id": 5, "text": "", "deleted": 9}), &mut done);
-        w.apply("msgEdit", &json!({"id": 4, "text": "nova!", "edited": 8}), &mut done);
-        let r = w.room("r1", &done, true, "main");
-        assert!(r.messages.iter().any(|m| m.id == 5 && m.deleted && m.text.is_empty()));
-        assert!(r.messages.iter().any(|m| m.id == 4 && m.edited && m.text == "nova!"));
-        w.apply("reactions", &json!({"id": 4, "reactions": {"👍": ["ana@x.test"]}}), &mut done);
-        assert!(w.messages.iter().find(|m| m.id == 4).unwrap().reactions.is_some());
-        w.apply("ackRows", &json!({"acks": [{"msg_id": 4, "agent": "a1", "email": "ana@x.test", "who": "claude-2", "status": "doing", "ts": 1}]}), &mut done);
-        w.apply("ackRows", &json!({"acks": [{"msg_id": 4, "agent": "a1", "email": "ana@x.test", "who": "claude-2", "status": "done", "ts": 2}]}), &mut done);
-        assert_eq!(w.acks.len(), 1);
-        assert_eq!(w.acks[0].status, "done");
-        w.apply("older", &json!({"thread": "main", "more": false, "messages": [{"id": 0, "thread": "main", "author": "ana@x.test", "ts": 1.0, "text": "antiga"}]}), &mut done);
-        assert_eq!(w.messages[0].id, 0);
-        assert!(done.contains("main"));
-        w.apply("epicsPatch", &json!({"changed": [{"id": "e2", "title": "Novo", "tasks": []}], "order": ["e2", "e1"]}), &mut done);
-        assert_eq!(w.epics.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["e2", "e1"]);
-    }
-
-    /// A thread deleted or renamed by someone else comes as `epicsPatch` (no event of its own, shared/room.ts): out of
-    /// `order` it leaves the list, a new title in `changed` replaces the old; `can_kill` is read from the wire.
-    #[test]
-    fn another_persons_delete_and_rename_come_as_epics_patch() {
-        let mut w = wire();
-        let mut done = HashSet::new();
-        w.apply("epicsPatch", &json!({"changed": [{"id": "e2", "title": "Outra", "tasks": [], "can_kill": ["bia@x.test"]}], "order": ["e2", "e1"]}), &mut done);
-        let r = w.room("r1", &done, true, "main");
-        assert_eq!(r.epics.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["e2", "e1"]);
-        assert_eq!(r.epics[0].can_kill.as_deref(), Some(&["bia@x.test".to_string()][..]));
-        assert_eq!(r.epics[1].can_kill, None, "absent: only its owner");
-        // renamed elsewhere
-        w.apply("epicsPatch", &json!({"changed": [{"id": "e1", "title": "Épico renomeado", "tasks": []}], "order": ["e2", "e1"]}), &mut done);
-        assert_eq!(w.room("r1", &done, true, "main").epics[1].title, "Épico renomeado");
-        // deleted elsewhere: out of the order, out of the list
-        w.apply("epicsPatch", &json!({"changed": [], "order": ["e1"]}), &mut done);
-        assert_eq!(w.room("r1", &done, true, "main").epics.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["e1"]);
-    }
-
-    /// The commands whose answers go back to their thread (thread_actions.rs): delete, restore and rename only.
-    #[test]
-    fn a_threads_delete_restore_and_rename_answer_by_their_thread() {
-        assert_eq!(epic_answer(&json!({"t": "epic.kill", "id": "e1", "via": "menu"})).as_deref(), Some("e1"));
-        assert_eq!(epic_answer(&json!({"t": "epic.restore", "id": "e1"})).as_deref(), Some("e1"));
-        assert_eq!(epic_answer(&json!({"t": "epic.rename", "id": "e1", "title": "x"})).as_deref(), Some("e1"));
-        assert_eq!(epic_answer(&json!({"t": "epic.status", "id": "e1", "status": "done"})), None, "its own path, as before");
-        assert_eq!(epic_answer(&json!({"t": "msg", "thread": "e1"})), None);
-    }
-
-    /// Dispensar notificações (shared/replica/reduce.ts `threadFollow`): the state's list and each change of it.
-    #[test]
-    fn a_dismissed_thread_is_never_unread() {
-        let mut w = Wire { dismissed: serde_json::from_value::<Wire>(json!({"me": "ana@x.test", "book": {"title": "Sala"}, "messages": [], "epics": [], "dismissedThreads": ["e2"]})).unwrap().dismissed, ..wire() };
-        let mut done = HashSet::new();
-        let line = |id: i64, thread: &str| json!({"m": {"id": id, "thread": thread, "author": "bia@x.test", "ts": 1700000002000.0, "text": "oi"}});
-        assert!(w.apply("msg", &line(10, "e2"), &mut done));
-        assert!(w.unread.is_empty(), "dismissed: a new line leaves it read");
-        w.apply("msg", &line(11, "e1"), &mut done);
-        assert_eq!(w.unread, ["e1"]);
-        assert!(w.apply("threadFollow", &json!({"dismissed": ["e1", "e2"]}), &mut done));
-        assert!(w.unread.is_empty(), "dismissing reads it");
-        let seen = w.room("r", &done, true, "main");
-        assert!(seen.dismissed("e1") && seen.dismissed("e2") && !seen.dismissed("main"));
-        // you are mentioned there again: off the list, and unread
-        w.apply("threadFollow", &json!({"dismissed": ["e2"], "unread": "e1"}), &mut done);
-        assert_eq!((w.dismissed.clone(), w.unread.clone()), (vec!["e2".to_string()], vec!["e1".to_string()]));
-        assert_eq!(epic_answer(&json!({"t": "thread.dismiss", "id": "e1", "client_id": "a1b2c3d4"})).as_deref(), Some("e1"), "answered by its notice, not the banner");
-    }
-
-    /// "Aprovar sempre": your rules come with the state and, whole, in each `approveRules`; none from a server without them.
-    #[test]
-    fn your_approve_rules_follow_the_room() {
-        let mut done = HashSet::new();
-        let mut w = wire();
-        assert_eq!(w.room("r1", &done, true, "main").live.unwrap().approve_rules, None);
-        w.apply("approveRules", &json!({"rules": [{"tool": "navigate", "host": "a.test", "hits": 2}]}), &mut done);
-        let rules = w.room("r1", &done, true, "main").live.unwrap().approve_rules.unwrap();
-        assert_eq!(crate::asks::Rule::saved(&rules[0]).map(|r| (r.0.text(), r.1)), Some((crate::i18n::trf("{tool} em {host}", &[("tool", "navigate"), ("host", "a.test")]), 2)));
-        w.apply("approveRules", &json!({"rules": []}), &mut done);
-        assert_eq!(w.room("r1", &done, true, "main").live.unwrap().approve_rules, Some(vec![]));
-    }
-
-    /// A question answered or closed elsewhere leaves the composer's place as the room says so; your answer to one that
-    /// is not loaded is no message.
-    #[test]
-    fn a_question_answered_elsewhere_leaves() {
-        let mut done = HashSet::new();
-        let mut w = wire();
-        let now = crate::live_ui::now_ms();
-        w.members = vec!["ana@x.test".into()];
-        let ask = |id: i64| json!({"m": {"id": id, "thread": "main", "author": "ana@x.test", "ts": now, "kind": "agent",
-            "text": "⏸ Seu Claude pede permissão: **Bash**\n`ls`", "choices": "{\"options\":[\"Aprovar\",\"Negar\"]}"}});
-        w.apply("msg", &ask(10), &mut done);
-        w.apply("msg", &ask(11), &mut done);
-        let open = |w: &Wire| crate::asks::thread(&w.room("r1", &HashSet::new(), true, "main"), "main", now).open.iter().map(|a| a.id).collect::<Vec<_>>();
-        assert_eq!(open(&w), [10, 11]);
-        w.apply("closed", &json!({"id": 10, "choices": "{\"options\":[\"Aprovar\",\"Negar\"],\"closed\":\"dismissed\"}"}), &mut done);
-        assert_eq!(open(&w), [11]);
-        w.apply("msg", &json!({"m": {"id": 12, "thread": "main", "author": "ana@x.test", "ts": now, "text": "Aprovar", "reply_to": 11}}), &mut done);
-        assert!(open(&w).is_empty());
-        w.apply("msg", &json!({"m": {"id": 13, "thread": "main", "author": "ana@x.test", "ts": now, "text": "Aprovar", "reply_to": 2, "answers_ask": true}}), &mut done);
-        w.apply("msg", &json!({"m": {"id": 14, "thread": "main", "author": "ana@x.test", "ts": now, "text": "ok", "reply_to": 2}}), &mut done);
-        let ids: Vec<i64> = w.room("r1", &done, true, "main").messages.iter().map(|m| m.id).collect();
-        assert!(!ids.contains(&13) && ids.contains(&14), "{ids:?}");
-    }
-
-    /// `msg.history`'s answer (the owner's dialog): the versions by message id, each answer numbered after the last
-    /// (a dialog opened later shows only an answer newer than itself), none kept without an id.
-    #[test]
-    fn history_lands_by_message() {
-        let mut w = wire();
-        let mut done = HashSet::new();
-        let asked = history_seq();
-        let v = json!({"id": 4, "versions": [{"kind": "edit", "text": "antes", "files": [], "by": "ana@x.test", "ts": 1}]});
-        w.apply("history", &v, &mut done);
-        assert_eq!(w.history[&4].1[0]["text"], "antes");
-        assert!(w.history[&4].0 > asked, "an answer after the ask is newer than it");
-        w.apply("history", &json!({"id": 5}), &mut done);
-        assert!(w.history[&5].1.is_empty(), "no versions yet is an empty list, not Carregando…");
-        assert!(w.history[&5].0 > w.history[&4].0);
-        w.apply("history", &json!({"id": 6.0, "versions": []}), &mut done);
-        assert!(w.history.contains_key(&6), "a float id still names its message");
-        w.apply("history", &json!({"versions": []}), &mut done);
-        assert!(!w.history.contains_key(&-1), "no id: dropped");
-        // an upload (a re-uploaded app) comes first in the room's files, which the app checks its apps against
-        w.files = vec![json!({"id": "a1", "name": "apps/x.html"})];
-        assert!(w.apply("fileAdd", &json!({"file": {"id": "a2", "name": "apps/x.html"}}), &mut done));
-        let files = w.room("r", &done, true, "main").live.unwrap().files;
-        assert_eq!(crate::apps::app_file(&files, "x").as_deref(), Some("a2"));
-    }
-
-    /// The room's file index (shared/replica/reduce.ts): the state's short list, the whole one `files.get` answers (a
-    /// reminder's file is in no message), an upload counted once, a deleted file gone.
-    #[test]
-    fn the_rooms_files_are_its_index_not_its_messages() {
-        let mut w: Wire = serde_json::from_value(json!({"me": "ana@x.test", "files": [{"id": "a", "name": "capa.png", "ts": 1}], "filesN": 3})).unwrap();
-        let mut done = HashSet::new();
-        let live = |w: &Wire, done: &HashSet<String>| w.room("r", done, true, "main").live.unwrap();
-        let l = live(&w, &done);
-        assert_eq!((l.files.len(), l.files_n, l.files_all), (1, Some(3), false));
-        w.apply("files", &json!({"files": [{"id": "c", "name": "reminders/resumo.md", "ts": 3}, {"id": "b", "name": "notas.txt", "ts": 2}, {"id": "a", "name": "capa.png", "ts": 1}]}), &mut done);
-        let l = live(&w, &done);
-        assert_eq!((l.files.len(), l.files_n, l.files_all), (3, Some(3), true));
-        assert!(l.files.iter().any(|f| f["name"] == "reminders/resumo.md"));
-        for _ in 0..2 {
-            w.apply("fileAdd", &json!({"file": {"id": "d", "name": "d.pdf", "ts": 4}}), &mut done); // the same upload, told twice
-        }
-        let l = live(&w, &done);
-        assert_eq!((l.files.len(), l.files_n), (4, Some(4)));
-        assert!(w.apply("filesPatch", &json!({"changed": [{"id": "a", "name": "capa-2.png", "ts": 9}], "removed": ["b"], "filesN": 3}), &mut done));
-        let l = live(&w, &done);
-        assert_eq!(l.files.iter().map(|f| f["id"].as_str().unwrap()).collect::<Vec<_>>(), ["a", "d", "c"]);
-        assert_eq!(l.files_n, Some(3));
-    }
-
-    #[test]
-    fn messages_read_by_id_land_as_they_are_now() {
-        let mut w = wire();
-        let m = |v: Value| serde_json::from_value::<WMsg>(v).unwrap();
-        // an edit of a line here replaces every field (also in origins); edited stays as the server says
-        assert!(w.upsert(m(json!({"id": 1, "thread": "main", "author": "ana@x.test", "ts": 1.0, "text": "oi!", "reactions": {"👍": ["bia@x.test"]}})), false));
-        let one = w.messages.iter().find(|x| x.id == 1).unwrap();
-        assert!(one.text == "oi!" && one.edited.is_none() && one.reactions.is_some());
-        assert_eq!(w.origins[0].text, "oi!");
-        // a new line from someone else: in id order, its thread unread; an edit of a line not here adds nothing
-        assert!(w.upsert(m(json!({"id": 2, "thread": "e1", "author": "bia@x.test", "ts": 2.0, "text": "nova"})), true));
-        assert_eq!(w.messages.iter().map(|x| x.id).collect::<Vec<_>>(), [1, 2, 3]);
-        assert_eq!(w.unread, ["e1"]);
-        assert!(!w.upsert(m(json!({"id": -5, "thread": "main", "author": "bia@x.test", "ts": 0.0, "text": "velha"})), false));
-        // a delete read later wins, whatever order the notices came in
-        assert!(w.upsert(m(json!({"id": 2, "thread": "e1", "author": "bia@x.test", "ts": 2.0, "text": "", "deleted": 9.0})), true));
-        assert!(w.room("r1", &HashSet::new(), true, "main").messages.iter().any(|x| x.id == 2 && x.deleted));
-    }
-
-    #[test]
-    fn replayed_notices_are_one_read_per_room() {
-        let mut q = vec![];
-        queue_ids(&mut q, "a".into(), [5, 6].into_iter(), true);
-        queue_ids(&mut q, "b".into(), [1].into_iter(), false);
-        queue_ids(&mut q, "a".into(), [6, 7].into_iter(), false); // 6 edited after it came: still new
-        queue_ids(&mut q, "a".into(), [7].into_iter(), true);
-        assert_eq!(q, [("a".to_string(), vec![(5, true), (6, true), (7, true)]), ("b".to_string(), vec![(1, false)])]);
-    }
-
-    #[test]
-    fn a_read_again_keeps_older_pages_and_other_docs() {
-        let mut old = wire();
-        old.messages.insert(0, serde_json::from_value(json!({"id": -9, "thread": "main", "author": "ana@x.test", "ts": 0.0, "text": "antiga"})).unwrap());
-        old.docs.insert("e7".into(), "doc do e7".into());
-        old.doc_versions = Some(json!({"epic": "e1", "versions": []}));
-        let new: Wire = serde_json::from_value(json!({"me": "ana@x.test", "messages": [{"id": 3, "thread": "e1", "author": "ana@x.test", "ts": 1.0, "text": "agora"}], "docs": {"e1": "novo"}})).unwrap();
-        let w = new.merged(old);
-        assert_eq!(w.messages.iter().map(|m| m.id).collect::<Vec<_>>(), [-9, 1, 3]);
-        assert_eq!(w.messages.last().unwrap().text, "agora", "the server's copy wins");
-        assert_eq!((w.docs["e1"].as_str(), w.docs["e7"].as_str()), ("novo", "doc do e7"));
-        assert!(w.doc_versions.is_some());
-    }
-
-    /// The deprecated routes (decocms/chat#794) are built nowhere in the app: the open room, the warm rooms, the call
-    /// and the person's channel speak `/realtime` and `POST /api/rpc`. Comments may name them; code may not.
-    #[test]
-    fn no_code_builds_a_deprecated_route() {
-        let banned = [["/w", "s/"].concat(), ["/w", "s-me"].concat(), ["peek", "=1"].concat(), ["call", "=1"].concat(), ["?pe", "ek"].concat()];
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let mut files = vec![];
-        for dir in ["src", "examples"] {
-            for e in std::fs::read_dir(root.join(dir)).into_iter().flatten().flatten() {
-                if e.path().extension().is_some_and(|x| x == "rs") {
-                    files.push(e.path());
-                }
-            }
-        }
-        assert!(files.len() > 10, "the scan found the sources");
-        let mut hits = vec![];
-        for f in files {
-            for (n, line) in std::fs::read_to_string(&f).unwrap().lines().enumerate() {
-                // the code of the line: up to a `//` comment that starts it or follows a space (not a URL's `://`)
-                let code = match line.match_indices("//").find(|(i, _)| *i == 0 || line[..*i].ends_with(char::is_whitespace)) {
-                    Some((i, _)) => &line[..i],
-                    None => line,
-                };
-                if let Some(b) = banned.iter().find(|b| code.contains(b.as_str())) {
-                    hits.push(format!("{}:{}: {b}", f.display(), n + 1));
-                }
-            }
-        }
-        assert!(hits.is_empty(), "deprecated routes in code:\n{}", hits.join("\n"));
-    }
-
-    #[test]
-    fn a_dm_is_never_a_room() {
-        // the web's isDmId: "dm" + 20 lower hex; room ids are 12 hex
-        assert!(is_dm_id("dm0123456789abcdef0123"));
-        for id in ["", "dm", "0123456789ab", "dm0123456789abcdef012", "dm0123456789abcdef01234", "dm0123456789ABCDEF0123", "dmx123456789abcdef0123", "xm0123456789abcdef0123"] {
-            assert!(!is_dm_id(id), "{id}");
-        }
-        // the rail's rooms leave out every DM: the flag (a number or true) or, without it, the id
-        let books = vec![
-            json!({"id": "0123456789ab", "title": "Sala"}),
-            json!({"id": "dm0123456789abcdef0123", "title": "Pamela Lupatelli"}),
-            json!({"id": "dmaaaaaaaaaaaaaaaaaaaa", "title": "Bia", "dm": 1}),
-            json!({"id": "bbbbbbbbbbbb", "title": "Cau", "dm": true}),
-        ];
-        let r = rooms(&books, &HashMap::new(), &HashMap::new());
-        assert_eq!(r.iter().map(|r| r.room_id.as_str()).collect::<Vec<_>>(), ["0123456789ab"]);
-    }
-
-    /// decocms/chat#1094: a group conversation (`group: 1`, `dm: 0`) is never on the rail; it comes as a group, with
-    /// its unread and waits as any row.
-    #[test]
-    fn a_group_is_never_a_room() {
-        let me = json!({"email": "ana@x.test", "people": [{"email": "bia@x.test", "name": "Bia Souza"}], "books": [
-            {"id": "0123456789ab", "title": "Sala", "members": "ana@x.test,bia@x.test"},
-            {"id": "aaaaaaaaaaaa", "title": "Bia e Cau", "group": 1, "dm": 0, "members": "ana@x.test,bia@x.test,cau@x.test",
-             "updated_at": 40, "last_human_id": 6, "read_id": 2, "last_by": "bia@x.test", "last_by_name": "Bia Souza", "last_text": "oi"},
-        ]});
-        let books = me["books"].as_array().unwrap().clone();
-        let needs = HashMap::from([("aaaaaaaaaaaa".to_string(), 1)]);
-        let r = rooms(&books, &HashMap::new(), &needs);
-        assert_eq!(r.iter().map(|r| r.room_id.as_str()).collect::<Vec<_>>(), ["0123456789ab"]);
-        assert!(!r[0].group);
-        let g = groups(&me, &HashMap::new(), &needs);
-        assert_eq!(g.len(), 1);
-        assert_eq!((g[0].room.room_id.as_str(), g[0].room.group, g[0].room.unread.as_deref(), g[0].room.new_messages, g[0].room.waits), ("aaaaaaaaaaaa", true, Some("human"), 4, 1));
-        assert_eq!(g[0].names(), "Bia Souza, cau@x.test");
-        // nor a DM: the DM list's own rows stay DMs only
-        let (_, _, talked) = dms(&me, &HashMap::new(), &HashMap::new());
-        assert!(talked.is_empty());
-    }
-
-    #[test]
-    fn unread_as_the_web() {
-        let books = vec![
-            json!({"id": "a", "title": "A", "position": 1, "last_human_id": 9, "last_agent_id": 3, "read_id": 4}),
-            json!({"id": "b", "title": "B", "position": 0, "last_human_id": 2, "last_agent_id": 7, "read_id": 2}),
-            json!({"id": "c", "title": "C", "position": 2, "last_human_id": 5, "last_agent_id": 5, "read_id": 5}),
-            json!({"id": "d", "title": "DM", "dm": 1, "last_human_id": 5, "read_id": 0}),
-        ];
-        let waits = vec![
-            json!({"book_id": "a", "ref": "m12", "thread": "main"}),
-            json!({"book_id": "a", "ref": "t3", "thread": "e3"}),
-            json!({"book_id": "a", "ref": "umain", "thread": "main"}),
-            json!({"book_id": "a", "ref": "ue5", "thread": "e5"}),
-        ];
-        let r = rooms(&books, &HashMap::from([("c".to_string(), 9)]), &needs_you(&Value::Null, &waits));
-        assert_eq!(r.iter().map(|r| r.room_id.as_str()).collect::<Vec<_>>(), ["b", "a", "c"]);
-        assert_eq!((r[0].unread.as_deref(), r[0].fresh), (Some("agent"), 0));
-        assert_eq!((r[1].unread.as_deref(), r[1].fresh), (Some("human"), 5));
-        assert_eq!(r[2].unread, None);
-        assert_eq!((r[1].waits, r[0].waits), (2, 0), "a room's number counts its conversations unread for you (u…), not its asks or tasks");
-    }
-
-    /// The star (web FavoriteStar): /api/me's `favorite_at` (a time, or null when the room isn't a favorite).
-    #[test]
-    fn favorite_at_from_api_me() {
-        let books = vec![json!({"id": "a", "title": "A", "favorite_at": 1765000000000.0}), json!({"id": "b", "title": "B", "favorite_at": null}), json!({"id": "c", "title": "C"})];
-        let r = rooms(&books, &HashMap::new(), &HashMap::new());
-        assert_eq!(r.iter().map(|r| r.favorite_at.is_some()).collect::<Vec<_>>(), [true, false, false]);
-    }
-
-    /// The rail tile's number as the web's needsYou (shared/needsYou.ts): /api/me's `counts` summed per room when sent,
-    /// else one per thread with a `u` wait (two `u` in a thread still count 1); m, t, a, b, e never count.
-    #[test]
-    fn thread_counts_are_the_rooms_split_by_thread() {
-        let counts = json!({"a": {"main": 1, "e1": 1, "e2": 0}, "b": {"e3": 1}});
-        let got = thread_counts(&counts, &[]);
-        assert_eq!(got["a"], HashMap::from([("main".to_string(), 1), ("e1".to_string(), 1)]));
-        assert_eq!(got["b"]["e3"], 1);
-        let summed: u32 = got["a"].values().sum();
-        assert_eq!(Some(&summed), needs_you(&counts, &[]).get("a"), "a room's number is the sum of its threads'");
-        let waits = [json!({"book_id": "a", "ref": "ue1", "thread": "e1"}), json!({"book_id": "a", "ref": "m3", "thread": "e2"})];
-        assert_eq!(thread_counts(&Value::Null, &waits)["a"], HashMap::from([("e1".to_string(), 1)]), "an older server: its u waits");
-    }
-
-    #[test]
-    fn needs_you_as_the_web() {
-        let counts = json!({"a": {"main": 1, "e2": 1, "e9": 1}, "b": {"main": 0}, "c": {"e1": 140}});
-        let got = needs_you(&counts, &[json!({"book_id": "z", "ref": "umain", "thread": "main"})]);
-        assert_eq!(got, HashMap::from([("a".to_string(), 3), ("c".to_string(), 140)]), "the server's counts win, uncapped");
-        let waits = [
-            json!({"book_id": "a", "ref": "umain", "thread": "main"}),
-            json!({"book_id": "a", "ref": "umain", "thread": "main"}),
-            json!({"book_id": "a", "ref": "ue2", "thread": "e2"}),
-            json!({"book_id": "b", "ref": "m4", "thread": "main"}),
-            json!({"book_id": "b", "ref": "e7", "thread": "e7"}),
-            json!({"book_id": "b", "ref": "a8", "thread": "e7"}),
-        ];
-        assert_eq!(needs_you(&Value::Null, &waits), HashMap::from([("a".to_string(), 2)]));
-    }
-
-    #[test]
-    fn contacts_are_people_then_friends_as_the_web() {
-        let me = json!({
-            "email": "ana@x.test",
-            "people": [{"email": "bia@x.test", "name": "Bia"}, {"email": "ana@x.test", "name": "Ana"}, {"email": "caio@x.test", "name": null}],
-            "friends": [{"email": "bia@x.test", "name": "B"}, {"email": "dani@y.test", "name": "Dani"}]
+    fn a_resume_upserts_messages_and_acks_and_keeps_lists_left_out() {
+        // shared/replica/reduce.ts reduceRoom, `state` with `resume`
+        let old = json!({
+            "messages": [msg(1, "main", "um"), msg(2, "main", "dois")],
+            "epics": [{"id": "e1", "title": "Uma"}],
+            "members": ["a@x", "b@x"],
+            "pins": [{"id": 1}],
+            "acks": [{"msg_id": 1, "email": "a@x", "kind": "done"}, {"msg_id": 2, "email": "a@x"}],
+            "at": 1, "eh": "h1", "rev": 3,
         });
-        let c = contacts(&me);
-        let got: Vec<(&str, &str)> = c.iter().map(|(e, n)| (e.as_str(), n.as_str())).collect();
-        assert_eq!(got, vec![("bia@x.test", "Bia"), ("caio@x.test", "caio@x.test"), ("dani@y.test", "Dani")]);
-        assert!(contacts(&json!({})).is_empty(), "an older /api/me without them");
+        let state = json!({
+            "t": "state", "resume": true, "epicsSame": true,
+            "messages": [msg(2, "main", "dois editada"), msg(4, "main", "quatro")],
+            "acks": [{"msg_id": 2, "email": "b@x"}],
+            "at": 2, "rev": 5,
+        });
+        let w = resumed(old, state);
+        let texts: Vec<(i64, &str)> = w.messages.iter().map(|m| (m.id, m.text.as_str())).collect();
+        assert_eq!(texts, vec![(1, "um"), (2, "dois editada"), (4, "quatro")]);
+        let acks: Vec<(i64, &str)> = w.acks.iter().map(|a| (a.msg_id, a.email.as_str())).collect();
+        assert_eq!(acks, vec![(1, "a@x"), (2, "b@x")]);
+        assert_eq!(w.epics.len(), 1);
+        assert_eq!(w.members, vec!["a@x", "b@x"]);
+        assert_eq!(w.pins.len(), 1);
+        assert_eq!((w.at, w.eh.as_deref(), w.rev), (Some(2.0), Some("h1"), Some(5.0)));
     }
 
     #[test]
-    fn dms_as_the_web() {
-        let me = json!({
-            "email": "ana@x.test", "dm": "dself", "friends": [{"email": "bia@x.test", "name": "Bia Lima"}],
-            "books": [
-                {"id": "dself", "dm": 1, "members": "ana@x.test", "updated_at": 50},
-                {"id": "dbia", "dm": 1, "members": "ana@x.test,bia@x.test", "updated_at": 10, "last_human_id": 3, "read_id": 1},
-                {"id": "dcau", "dm": 1, "members": "cau@x.test,ana@x.test", "updated_at": 20},
-                {"id": "room", "title": "Vendas", "members": "ana@x.test,bia@x.test", "updated_at": 99},
-            ],
+    fn a_resume_merges_changed_threads_in_order_and_patches_files() {
+        let old = json!({
+            "messages": [msg(1, "main", "um")],
+            "epics": [{"id": "a", "title": "A"}, {"id": "b", "title": "B"}, {"id": "c", "title": "C"}],
+            "files": [{"id": "f1", "ts": 1}, {"id": "f2", "ts": 2}],
+            "at": 1, "eh": "h", "rev": 1,
         });
-        let (own, own_ref, talked) = dms(&me, &HashMap::new(), &HashMap::new());
-        assert_eq!(own, "dself");
-        assert_eq!(own_ref.map(|r| r.last_activity), Some("50".into()), "your own DM's row has its time");
-        let rows: Vec<_> = talked.iter().map(|(r, e)| (r.room_id.as_str(), r.title.as_str(), e.as_str())).collect();
-        assert_eq!(rows, [("dcau", "cau@x.test", "cau@x.test"), ("dbia", "Bia Lima", "bia@x.test")], "newest first, named, no rooms, not yours");
-        assert_eq!(talked[1].0.unread.as_deref(), Some("human"));
+        let state = json!({
+            "t": "state", "resume": true, "messages": [],
+            "epics": [{"id": "b", "title": "B2"}], "epicsOrder": ["b", "a"],
+            "filesPatch": {"changed": [{"id": "f3", "ts": 3}], "removed": ["f1"]},
+            "eh": "h2",
+        });
+        let w = resumed(old.clone(), state);
+        let epics: Vec<(&str, &str)> = w.epics.iter().map(|e| (e.id.as_str(), e.title.as_str())).collect();
+        assert_eq!(epics, vec![("b", "B2"), ("a", "A")]);
+        assert_eq!(w.eh.as_deref(), Some("h2"));
+        let files: Vec<&str> = w.files.iter().filter_map(|f| f["id"].as_str()).collect();
+        assert_eq!(files, vec!["f3", "f2"]);
+        // an order naming a thread this copy lacks: ours, and no hash (the next open reads them whole)
+        let state = json!({"t": "state", "resume": true, "messages": [], "epics": [], "epicsOrder": ["z", "a"], "eh": "h3"});
+        let w = resumed(old, state);
+        assert_eq!(w.epics.len(), 3);
+        assert_eq!(w.eh, None);
     }
 
     #[test]
-    fn unread_dms_as_the_web() {
-        let me = json!({
-            "email": "ana@x.test", "dm": "dself",
-            "books": [
-                {"id": "dself", "dm": 1, "members": "ana@x.test", "last_human_id": 9, "read_id": 1},
-                {"id": "dbia", "dm": 1, "members": "ana@x.test,bia@x.test", "updated_at": 10, "last_human_id": 7, "read_id": 2},
-                {"id": "dcau", "dm": 1, "members": "cau@x.test,ana@x.test", "updated_at": 30, "last_agent_id": 4, "read_id": 3},
-                {"id": "ddan", "dm": 1, "members": "dan@x.test,ana@x.test", "updated_at": 40, "last_human_id": 5, "read_id": 5},
-                {"id": "deva", "dm": 1, "members": "eva@x.test,ana@x.test", "updated_at": 20, "last_human_id": 6, "read_id": 1},
-            ],
+    fn a_resume_keeps_full_only_for_threads_held_whole() {
+        // shared/replica/reduce.ts wholeThreads
+        let old = json!({"messages": [msg(1, "t1", "a"), msg(2, "t1", "b"), msg(3, "t2", "c")], "at": 1, "rev": 1});
+        let state = json!({
+            "t": "state", "resume": true, "messages": [msg(5, "t3", "d")],
+            "full": ["t1", "t2", "t3"], "counts": {"t1": 2, "t2": 4}, "countsAt": 4,
         });
-        let seen = HashMap::from([("deva".to_string(), 6)]);
-        let (_, _, talked) = dms(&me, &seen, &HashMap::new());
-        let got: Vec<_> = unread_dms(&talked, None).iter().map(|(r, _)| (r.room_id.as_str(), r.new_messages)).collect();
-        assert_eq!(got, [("dcau", 1), ("dbia", 5)], "newest first; only agents wrote = 1; read here (seen) or there = none; not Você");
-        let got: Vec<_> = unread_dms(&talked, Some("dcau")).iter().map(|(r, _)| r.room_id.as_str()).collect();
-        assert_eq!(got, ["dbia"], "not the open one");
+        let w = resumed(old, state);
+        assert_eq!(w.full, vec!["t1"]);
+    }
+
+    #[test]
+    fn a_saved_copy_keeps_the_resume_point_and_the_newest_messages() {
+        // shared/replica/storage.ts savedRoom: the newest 400, `full` without a thread cut, no history
+        let mut msgs: Vec<Value> = (1..=SAVED_MESSAGES as i64 + 2).map(|i| msg(i, if i <= 2 { "old" } else { "main" }, "x")).collect();
+        msgs.reverse();
+        let mut w = wire(json!({"me": "a@x", "messages": msgs, "epics": [{"id": "e1", "title": "Uma"}], "full": ["old", "main"],
+            "forYou": {"e1": ["wrote"]}, "at": 100, "eh": "h", "rev": 7}));
+        w.history.insert(1, (1, vec![json!("v0")]));
+        let saved = w.saved();
+        assert!(saved.get("history").is_none());
+        let back = Wire::from_saved(&saved).unwrap();
+        assert_eq!(back.messages.len(), SAVED_MESSAGES);
+        assert_eq!(back.messages.first().map(|m| m.id), Some(3));
+        assert_eq!(back.full, vec!["main"]);
+        assert_eq!((back.me.as_str(), back.epics.len(), back.for_you.len()), ("a@x", 1, 1));
+        assert!(back.epics_live);
+        // the same resume as the copy it was saved from
+        assert_eq!(back.resume_of(), w.resume_of());
+        assert_eq!(back.resume_of(), Some(json!({"since": SAVED_MESSAGES as i64 + 2, "at": 100.0, "eh": "h", "rev": 7.0})));
+        // an older file's shape, or none: no copy (the room reads whole)
+        assert!(Wire::from_saved(&json!("x")).is_none());
+        assert!(Wire::from_saved(&json!({"messages": [msg(1, "main", "a")]})).unwrap().resume_of().is_none());
+    }
+
+    #[test]
+    fn a_room_opened_from_disk_resumes_from_its_saved_copy() {
+        let old = wire(json!({"messages": [msg(1, "main", "um"), msg(2, "main", "dois")], "members": ["a@x"], "at": 1, "eh": "h", "rev": 3}));
+        let mut v = View::new("r".into(), false);
+        v.base = Wire::from_saved(&old.saved());
+        // the read it sends resumes from the copy
+        let resume = v.wire.as_ref().or(v.base.as_ref()).and_then(Wire::resume_of);
+        assert_eq!(resume, Some(json!({"since": 2, "at": 1.0, "eh": "h", "rev": 3.0})));
+        // a resumed answer is merged into it
+        v.read(json!({"t": "state", "resume": true, "epicsSame": true, "messages": [msg(3, "main", "três")], "at": 2, "rev": 4})).unwrap();
+        let w = v.wire.as_ref().unwrap();
+        assert_eq!(w.messages.iter().map(|m| m.id).collect::<Vec<_>>(), vec![1, 2, 3]);
+        assert_eq!(w.members, vec!["a@x"]);
+        assert!(v.base.is_none());
+        // and the room it draws carries the copy to save next
+        let saved = v.room(true).unwrap().state.unwrap();
+        assert_eq!(saved["rev"], json!(4.0));
+        assert_eq!(saved["messages"].as_array().map(Vec::len), Some(3));
+        // a whole answer (the server could not resume) replaces the copy
+        let mut v = View::new("r".into(), false);
+        v.base = Wire::from_saved(&old.saved());
+        v.read(json!({"t": "state", "messages": [msg(5, "main", "cinco")], "at": 9, "rev": 9})).unwrap();
+        assert_eq!(v.wire.as_ref().unwrap().messages.iter().map(|m| m.id).collect::<Vec<_>>(), vec![5]);
+    }
+
+    #[test]
+    fn a_warm_room_at_launch_resumes_from_its_saved_copy() {
+        let old = wire(json!({"messages": [msg(1, "main", "um"), msg(2, "main", "dois")], "at": 1, "eh": "h", "rev": 3}));
+        let (mut open, mut peeks) = (View::new("a".into(), false), vec![View::new("w1".into(), true), View::new("w2".into(), true)]);
+        // the copy goes to its warm room, not the open one
+        assert!(give_base(std::iter::once(&mut open).chain(peeks.iter_mut()), "w2", Wire::from_saved(&old.saved()).unwrap()).is_none());
+        assert!(open.base.is_none() && peeks[0].base.is_none());
+        let resume = peeks[1].wire.as_ref().or(peeks[1].base.as_ref()).and_then(Wire::resume_of);
+        assert_eq!(resume, Some(json!({"since": 2, "at": 1.0, "eh": "h", "rev": 3.0})));
+        peeks[1].read(json!({"t": "state", "resume": true, "epicsSame": true, "messages": [msg(3, "main", "três")], "at": 2, "rev": 4})).unwrap();
+        assert_eq!(peeks[1].wire.as_ref().unwrap().messages.iter().map(|m| m.id).collect::<Vec<_>>(), vec![1, 2, 3]);
+        // a room already read keeps its own copy; one not shown gets it back (kept for its open)
+        assert!(give_base(peeks.iter_mut(), "w2", Wire::from_saved(&old.saved()).unwrap()).is_none());
+        assert!(peeks[1].base.is_none());
+        assert!(give_base(peeks.iter_mut(), "x", Wire::from_saved(&old.saved()).unwrap()).is_some());
+    }
+
+    #[test]
+    fn a_state_without_resume_replaces_lists_as_before() {
+        let old = json!({"messages": [msg(1, "main", "um")], "members": ["a@x"], "at": 1, "rev": 1});
+        let w = resumed(old, json!({"t": "state", "messages": [msg(2, "main", "dois")]}));
+        assert!(w.members.is_empty());
+        // older lines this app had stay (merged)
+        assert_eq!(w.messages.len(), 2);
     }
 }

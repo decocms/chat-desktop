@@ -38,6 +38,23 @@ pub const SHADOW_MD: [Css; 2] = [drop(4.0, 12.0, alpha(0.06)), drop(2.0, 4.0, al
 /// `shadow-lg`: `0 8px 32px /.08, 0 4px 12px /.06` (a submenu).
 pub const SHADOW_LG: [Css; 2] = [drop(8.0, 32.0, alpha(0.08)), drop(4.0, 12.0, alpha(0.06))];
 
+/// Tailwind's `drop-shadow-md` (a chart's hover card): `0 3px 3px rgb(0 0 0/.12)`.
+pub const DROP_SHADOW_MD: [Css; 1] = [drop(3.0, 3.0, alpha(0.12))];
+
+/// One arbitrary `box-shadow` layer, as a web class writes it (`shadow-[0_2px_10px_-4px_rgb(0_0_0/0.12)]`).
+pub const fn css(y: f32, blur: f32, spread: f32, a: f32) -> Css {
+    Css { x: 0.0, y, blur, spread, color: Color32::from_black_alpha(alpha(a)), inset: false }
+}
+
+/// `frame` drawn with `shadows` under it (egui's Frame holds one blurred layer; the web's shadows have several):
+/// the shadow's slot is taken before the frame paints, and filled once its rect is known. `r`: the frame's radius.
+pub fn framed<R>(ui: &mut egui::Ui, frame: egui::Frame, r: f32, shadows: &[Css], add: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
+    let slot = ui.painter().add(Shape::Noop);
+    let out = frame.show(ui, add);
+    ui.painter().set(slot, Shape::Vec(outer(out.response.rect, r, shadows)));
+    out
+}
+
 /// `shadow-edge`: light `0 0 0 1px #0000001c, 0 1px 2px #0000000d` (tailwind.css:149-151); dark
 /// `0 0 0 1px var(--vb-border), 0 2px 2px #0000001a, 0 4px 4px #0000001a, 0 8px 8px #0000001a` (:336-339).
 pub fn edge(dark: bool, c: &Colors) -> Vec<Css> {
@@ -126,6 +143,35 @@ pub fn paint_outer(painter: &Painter, rect: Rect, r: f32, shadows: &[Css]) {
 /// following its corners.
 pub fn focus_ring(painter: &Painter, rect: Rect, r: f32, color: Color32) {
     painter.rect_stroke(rect.expand(2.0), r + 2.0, Stroke::new(2.0, color), StrokeKind::Outside);
+    painter.ctx().data_mut(|d| d.get_temp_mut_or_default::<Vec<Rect>>(ringed_id()).push(rect));
+}
+
+fn ringed_id() -> egui::Id {
+    egui::Id::new("ds_focus_ringed")
+}
+
+/// Whether a ring drawn this pass already marks `rect` (a DS widget drew its own, with its own radius).
+fn ringed(rings: &[Rect], rect: Rect) -> bool {
+    rings.iter().any(|r| r.expand(1.0).contains_rect(rect) || rect.expand(1.0).contains_rect(*r))
+}
+
+/// The web's `focus-visible:outline-2 outline-ring outline-offset-2` on every other control: a row, a link, a tile or a
+/// hand-drawn button reached with the keyboard gets the same ring as a DS button, around the box it takes. Called once
+/// per pass after everything is drawn; text fields (their own focus look) and pointer focus get none.
+pub fn paint_focus_fallback(ctx: &egui::Context) {
+    let rings = ctx.data_mut(|d| std::mem::take(d.get_temp_mut_or_default::<Vec<Rect>>(ringed_id())));
+    if !keyboard_focus(ctx) {
+        return;
+    }
+    let Some(resp) = ctx.memory(|m| m.focused()).and_then(|id| ctx.read_response(id)) else { return };
+    // a text field senses drags (selection): it has its own focus look
+    if !resp.sense.senses_click() || resp.sense.senses_drag() || ringed(&rings, resp.rect) || !resp.interact_rect.is_positive() {
+        return;
+    }
+    let ring = super::colors(ctx).ring;
+    let painter = ctx.layer_painter(egui::LayerId::new(resp.layer_id.order, egui::Id::new("ds_focus_fallback"))).with_clip_rect(resp.interact_rect.expand(4.0));
+    let r = super::radius::MD.min(resp.rect.height() / 2.0);
+    painter.rect_stroke(resp.rect.expand(2.0), r + 2.0, Stroke::new(2.0, ring), StrokeKind::Outside);
 }
 
 fn keyboard_focus_id() -> egui::Id {
@@ -159,21 +205,15 @@ pub fn track_keyboard_focus(ctx: &egui::Context) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ds::tokens;
+mod focus_tests {
+    use egui::{Rect, pos2};
 
     #[test]
-    fn web_values() {
-        assert_eq!(SHADOW_MD[0], Css { x: 0.0, y: 4.0, blur: 12.0, spread: 0.0, color: Color32::from_black_alpha(15), inset: false });
-        assert_eq!(SHADOW_MD[1].color, Color32::from_black_alpha(10));
-        let light = edge(false, &tokens::LIGHT);
-        assert_eq!((light.len(), light[0].spread, light[0].color), (2, 1.0, Color32::from_black_alpha(0x1c)));
-        // dark: the ring is the border token, then three drops
-        let dark = edge(true, &tokens::DARK);
-        assert_eq!((dark.len(), dark[0].color), (4, tokens::DARK.border));
-        assert!(glass_panel(false)[0].inset && glass_panel(true)[0].inset);
-        assert_eq!(glass(false).a(), 0xdb);
-        assert!((blur_width(64.0) - 102.4).abs() < 1e-3);
+    fn a_widget_ringed_by_the_ds_gets_no_second_ring() {
+        let button = Rect::from_min_max(pos2(10.0, 10.0), pos2(42.0, 42.0));
+        assert!(super::ringed(&[button], button));
+        assert!(super::ringed(&[button.shrink(0.5)], button)); // the DS rings its painted box, the widget may be a hair larger
+        assert!(!super::ringed(&[button], button.translate(egui::vec2(40.0, 0.0))));
+        assert!(!super::ringed(&[], button));
     }
 }

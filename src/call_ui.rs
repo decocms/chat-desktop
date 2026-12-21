@@ -117,7 +117,7 @@ impl App {
 
     /// The open room's call, when this person may use calls and the room has them.
     fn room_call(&self) -> Option<&RoomCall> {
-        let id = self.room_id.as_ref()?;
+        let id = self.room_id.as_ref().filter(|id| !crate::chat_channel::is_id(id))?;
         self.calls.allowed.then(|| self.calls.rooms.get(id)).flatten()
     }
 
@@ -141,6 +141,9 @@ impl App {
 
     /// Join `room`'s call. Built without the engine: the room in the browser.
     fn join_call(&self, room: &str, title: &str, thread: &str) {
+        if crate::chat_channel::is_id(room) {
+            return;
+        }
         let Some(h) = self.calls.hub.clone().filter(|_| call::NATIVE) else {
             if self.calls.demo.is_none() {
                 let _ = crate::open_url(&format!("{}/b/{room}", crate::jobs::origin()));
@@ -159,7 +162,17 @@ impl App {
     /// app is not in it. Called inside the bar's right-to-left layout.
     pub(crate) fn call_start_button(&mut self, ui: &mut egui::Ui, peer_name: Option<&str>, p: &Palette) {
         let v = self.calls.view();
-        let Some(c) = self.room_call() else { return };
+        let Some(c) = self.room_call() else {
+            // calls on but the room not read yet (room.get brings its call): the button's slot, its icon quiet and
+            // inert, so the bar doesn't move when the call's state lands (web #1474, RoomSkeleton's Call)
+            let pending = self.calls.allowed && self.room.is_none() && self.room_id.as_ref().is_some_and(|id| !crate::chat_channel::is_id(id) && !self.calls.rooms.contains_key(id));
+            if pending {
+                let (r, _) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::hover());
+                icons::paint(ui.painter(), Rect::from_center_size(r.center(), Vec2::splat(crate::ds::button::ICON)), Icon::CallPhone, crate::ds::button::ICON, p.muted_fg);
+                self.hits.insert("call_slot".into(), r);
+            }
+            return;
+        };
         if !people(c).is_empty() || self.in_call_here(&v) {
             return;
         }

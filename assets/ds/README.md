@@ -14,12 +14,12 @@ Refresh:
 bun scripts/web-tokens.ts check    # what differs from decocms/chat's main, token by token
 bun scripts/web-tokens.ts pull     # copies both files, records the commit, writes src/ds/tokens.rs; stops if the web
                                    # and the Studio disagree on a color
-cargo test ds::                    # the digests in source.json and tokens.rs match the files
+bun scripts/gen-tokens.ts --check  # tokens.rs matches source.json and the generator
 ```
 
 A new token the app should draw with also needs its row in `COLORS` (`scripts/gen-tokens.ts`).
 
-`cargo test` only compares these copies with `tokens.rs`. That the web moved on is `.github/workflows/design-tokens.yml`:
+`gen-tokens.ts --check` only compares these copies with `tokens.rs`. That the web moved on is `.github/workflows/design-tokens.yml`:
 once a day it runs `check` and keeps one issue, "The web's design tokens changed", naming each token with both values.
 It never fails a pull request. The issue closes by itself when the app catches up; closed by hand, it stays closed
 until the list of tokens changes.

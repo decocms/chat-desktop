@@ -10,7 +10,9 @@ use reqwest::Url;
 pub enum Route {
     /// `/` (`/?inbox`: the home's Inbox).
     Home { inbox: bool },
-    /// `/archived` and `/settings`: pages the desktop doesn't draw (they open in the browser).
+    /// `/archived`: the Archive (archived.rs, web ArchivedPanel).
+    Archived,
+    /// `/settings`: a page the desktop doesn't draw (it opens in the browser).
     Web(String),
     Room(Target),
 }
@@ -94,7 +96,8 @@ pub fn route(href: &str, origin: &str, here: Option<&str>) -> Option<Route> {
     let hash = url.fragment().map(|f| format!("#{f}")).unwrap_or_default();
     match path {
         "/" => Some(Route::Home { inbox: url.query_pairs().any(|(k, _)| k == "inbox") }),
-        "/archived" | "/settings" => Some(Route::Web(url.to_string())),
+        "/archived" => Some(Route::Archived),
+        "/settings" => Some(Route::Web(url.to_string())),
         _ => {
             let room = room_of(path)?;
             let mut t = target(room, param("t"), &hash);
@@ -138,129 +141,224 @@ pub fn href(t: &Target) -> String {
     format!("/b/{}{thread}{hash}", t.room)
 }
 
+/// A file of the open room the file chips know: (id, name, upload time in ms).
+pub type RoomFile = (String, String, i64);
+
+/// A link to a file of the open room, as its chip (web rich-text/links.ts `fileTarget`): where a click goes (the room
+/// with the file open, `/b/<room>#f<id>`, which `route` opens in the viewer), the file's name and its version among the
+/// room's files of that name (the newest is the highest; None when the name is the only one).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileRef {
+    pub href: String,
+    pub name: String,
+    pub version: Option<usize>,
+}
+
+/// `href` (with its words `label`) as a link to a file of `room`, the open room: the file's address
+/// (`/api/books/<room>/files/<id>`) or the room's address with the file open (`/b/<room>#f<id>`, a bare `#f<id>` being
+/// the open room's), on this server (`server`) or the app's. Its name is the file's when `files` has it, else the
+/// link's words when they are not a URL, else "arquivo" (web Message.svelte `fileLabel`). None: not such a link.
+pub fn file_ref(href: &str, label: &str, room: &str, files: &[RoomFile], server: &str) -> Option<FileRef> {
+    let hex = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    let href = href.trim();
+    let url = if href.starts_with('#') {
+        Url::parse(&format!("https://here/b/{room}{href}")).ok()?
+    } else {
+        let base = Url::parse(&format!("{}/", server.trim_end_matches('/'))).ok()?;
+        let url = if href.starts_with('/') && !href.starts_with("//") { base.join(href).ok()? } else { Url::parse(href).ok()? };
+        let ours = std::iter::once(base).chain(crate::applinks::APP_ORIGINS.iter().filter_map(|o| Url::parse(o).ok())).any(|o| o.origin() == url.origin());
+        if !ours {
+            return None;
+        }
+        url
+    };
+    let path = url.path();
+    let api = path.strip_prefix("/api/books/").and_then(|r| r.split_once("/files/")).filter(|(r, f)| hex(r) && hex(f));
+    let page = path.strip_prefix("/b/").map(|r| r.strip_suffix('/').unwrap_or(r)).filter(|r| hex(r));
+    let open = url.fragment().and_then(|f| f.strip_prefix('f')).filter(|f| hex(f));
+    let (at, id) = match (api, page, open) {
+        (Some((r, f)), ..) => (r, f),
+        (None, Some(r), Some(f)) => (r, f),
+        _ => return None,
+    };
+    if at != room {
+        return None;
+    }
+    let file = files.iter().find(|f| f.0 == id);
+    let name = match file {
+        Some(f) if !f.1.is_empty() => f.1.clone(),
+        _ if !label.is_empty() && !label.starts_with("http://") && !label.starts_with("https://") => label.to_string(),
+        _ => crate::i18n::tr("arquivo").to_string(),
+    };
+    // the newest of the files of its name first: v1 is the oldest
+    let version = file.and_then(|f| {
+        let mut same: Vec<&RoomFile> = files.iter().filter(|o| o.1 == f.1).collect();
+        same.sort_by_key(|o| std::cmp::Reverse(o.2));
+        (same.len() > 1).then(|| same.len() - same.iter().position(|o| o.0 == id).unwrap_or(0))
+    });
+    Some(FileRef { href: format!("/b/{room}#f{id}"), name, version })
+}
+
+/// The file id a file chip's href (`/b/<room>#f<id>`, `file_ref`'s) names, when `files` does not have it: a chip the
+/// room's list does not know yet (web rich-text/fileIndex.ts `hasMissingFileReference`, a file link without its
+/// attachment).
+pub fn missing_file<'a>(href: &'a str, files: &[RoomFile]) -> Option<&'a str> {
+    let id = href.rsplit_once("#f")?.1;
+    (!id.is_empty() && !files.iter().any(|f| f.0 == id)).then_some(id)
+}
+
+/// One `files.get` per partial read of the open room, shared by its file chips and a `#f<id>` link waiting for its
+/// file (web rich-text/fileIndex.ts `createFileChipIndex`): never once the list is whole (`filesAll`, which also keeps
+/// an id the whole list lacks from asking again), at most once per read (`room.get`, Wire::state_no) whatever the
+/// answer, so a failure is not retried on every frame; a new read (a reconnect, a resync) or another room asks again.
+#[derive(Debug, Default)]
+pub struct FileIndex {
+    asked: Option<(String, u32)>,
+}
+
+impl FileIndex {
+    /// True = send `files.get` now: a file reference of `room` is missing from its list, read `read`, whole or not (`all`).
+    pub fn wants(&mut self, room: &str, read: u32, all: bool) -> bool {
+        if all || self.asked.as_ref().is_some_and(|(r, n)| r == room && *n == read) {
+            return false;
+        }
+        self.asked = Some((room.to_string(), read));
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const O: &str = "https://chat.decocms.com";
-
-    fn room(href: &str) -> Target {
-        match route(href, O, Some("here12")) {
-            Some(Route::Room(t)) => t,
-            other => panic!("{href}: {other:?}"),
-        }
+    fn files() -> Vec<RoomFile> {
+        vec![("a1".into(), "plano.pdf".into(), 100), ("b2".into(), "plano.pdf".into(), 300), ("c3".into(), "foto.png".into(), 200), ("d4".into(), "".into(), 50)]
     }
 
     #[test]
-    fn a_link_to_a_message_opens_its_room_and_thread() {
-        let t = room("https://chat.decocms.com/b/abc123?t=e9f0a1b2#m42");
-        assert_eq!(t, Target { room: "abc123".into(), thread: Some("e9f0a1b2".into()), message: Some(42), ..Default::default() });
-        // a room alone is its main chat; a path of this server works too
-        assert_eq!(room("/b/abc123/").thread.as_deref(), Some("main"));
-        assert_eq!(room("/b/abc123#f9x0").file.as_deref(), Some("9x0"));
+    fn file_ref_reads_the_files_address_and_the_room_with_the_file_open() {
+        let (room, fs) = ("e557920a4fe6", files());
+        let want = |name: &str, id: &str, version| Some(FileRef { href: format!("/b/{room}#f{id}"), name: name.into(), version });
+        // the file's address, on this server or the app's, absolute or not
+        assert_eq!(file_ref("https://chat.example.com/api/books/e557920a4fe6/files/c3", "", room, &fs, SERVER), want("foto.png", "c3", None));
+        assert_eq!(file_ref("https://chat.decocms.com/api/books/e557920a4fe6/files/c3", "", room, &fs, SERVER), want("foto.png", "c3", None));
+        assert_eq!(file_ref("/api/books/e557920a4fe6/files/c3", "", room, &fs, SERVER), want("foto.png", "c3", None));
+        // the room with the file open, and a bare #f of the open room
+        assert_eq!(file_ref("https://chat.example.com/b/e557920a4fe6/#fc3", "", room, &fs, SERVER), want("foto.png", "c3", None));
+        assert_eq!(file_ref("#fc3", "", room, &fs, SERVER), want("foto.png", "c3", None));
+        // versions: among the files of the same name, the newest is the highest
+        assert_eq!(file_ref("#fb2", "", room, &fs, SERVER), want("plano.pdf", "b2", Some(2)));
+        assert_eq!(file_ref("#fa1", "", room, &fs, SERVER), want("plano.pdf", "a1", Some(1)));
     }
 
     #[test]
-    fn the_doc_the_thread_hash_and_apps() {
-        let t = room("/b/abc123#doc:e1");
-        assert!(t.doc);
-        assert_eq!(t.thread.as_deref(), Some("e1"));
-        assert!(room("/b/abc123?t=e2#doc").doc);
-        assert_eq!(room("/b/abc123#ee3").thread.as_deref(), Some("e3"));
-        assert_eq!(room("/b/abc123#app:room/topbar").app, Some(("room".into(), Some("topbar".into()))));
-        assert_eq!(room("/b/abc123#app:c1").app, Some(("c1".into(), None)));
-        assert_eq!(room("/b/abc123#app:room/../x").app, None);
+    fn file_ref_names_an_unknown_file_by_its_words_else_arquivo() {
+        let (room, fs) = ("e557920a4fe6", files());
+        let name = |href: &str, label: &str| file_ref(href, label, room, &fs, SERVER).map(|f| f.name);
+        assert_eq!(name("#f99", "o contrato"), Some("o contrato".into()));
+        assert_eq!(name("https://chat.example.com/b/e557920a4fe6#f99", "https://chat.example.com/b/e557920a4fe6#f99"), Some(crate::i18n::tr("arquivo").into()));
+        assert_eq!(name("#f99", ""), Some(crate::i18n::tr("arquivo").into()));
+        // a known file without a name is named as an unknown one
+        assert_eq!(name("#fd4", "nota"), Some("nota".into()));
     }
 
     #[test]
-    fn a_copied_app_link_opens_the_same_app() {
-        let link = app_link("https://chat.decocms.com/", "e557920a4fe6", None, "sales_board-2.0").unwrap();
-        assert_eq!(link, "https://chat.decocms.com/b/e557920a4fe6#app:room/sales_board-2.0");
-        let app = |c: &str, t: &str| Target { room: "e557920a4fe6".into(), thread: Some("main".into()), app: Some((c.into(), Some(t.into()))), ..Default::default() };
-        assert_eq!(room(&link), app("room", "sales_board-2.0"));
-        // a click asks applinks.rs first: it must leave this link to `route`, or only the room would open
-        assert_eq!(crate::applinks::parse_at(&link, O), None);
-        // a connection's app, by its id
-        assert_eq!(room(&app_link(O, "e557920a4fe6", Some("0a1b2c3d4e5f"), "list").unwrap()), app("0a1b2c3d4e5f", "list"));
-        // what the web's router refuses is not a link
-        for (conn, tool) in [(None, ""), (None, "a b"), (None, "a/b"), (Some("other"), "list")] {
-            assert_eq!(app_link(O, "e557920a4fe6", conn, tool), None, "{conn:?} {tool}");
-        }
+    fn missing_file_names_only_ids_the_list_lacks() {
+        let fs = files();
+        assert_eq!(missing_file("/b/e557920a4fe6#fc3", &fs), None);
+        assert_eq!(missing_file("/b/e557920a4fe6#fd4", &fs), None); // known, even without a name
+        assert_eq!(missing_file("/b/e557920a4fe6#f99", &fs), Some("99"));
+        assert_eq!(missing_file("/b/e557920a4fe6#f99", &[]), Some("99"));
+        assert_eq!(missing_file("/b/e557920a4fe6", &fs), None);
     }
 
     #[test]
-    fn a_bare_hash_is_the_open_rooms_and_keeps_its_thread() {
-        let t = room("#m7");
-        assert_eq!((t.room.as_str(), t.thread, t.message), ("here12", None, Some(7)));
-        assert_eq!(route("#m7", O, None), None);
-        assert_eq!(room("#m0").message, None);
+    fn file_index_asks_once_per_partial_read() {
+        let mut ix = FileIndex::default();
+        assert!(ix.wants("r1", 1, false));
+        assert!(!ix.wants("r1", 1, false), "one read, one ask, answered or not");
+        assert!(ix.wants("r1", 2, false), "a new read asks again");
+        assert!(!ix.wants("r1", 2, true));
+        assert!(!ix.wants("r1", 3, true), "a whole list never asks (a miss stays a miss)");
+        assert!(ix.wants("r2", 3, false), "another room asks");
     }
 
     #[test]
-    fn other_servers_and_pages_are_the_browsers() {
-        assert_eq!(route("https://example.com/b/abc123", O, None), None);
-        assert_eq!(route("http://chat.decocms.com/b/abc123", O, None), None);
-        assert_eq!(route("//example.com/b/abc123", O, None), None);
-        assert_eq!(route("/b/AB", O, None), None);
-        assert_eq!(route("/?inbox", O, None), Some(Route::Home { inbox: true }));
-        assert_eq!(route("https://chat.decocms.com/", O, None), Some(Route::Home { inbox: false }));
-        assert_eq!(route("/settings#cloud", O, None), Some(Route::Web("https://chat.decocms.com/settings#cloud".into())));
+    fn file_ref_leaves_other_links_alone() {
+        let (room, fs) = ("e557920a4fe6", files());
+        let none = |href: &str| assert_eq!(file_ref(href, "", room, &fs, SERVER), None, "{href}");
+        none("https://elsewhere.com/api/books/e557920a4fe6/files/c3"); // another site
+        none("https://chat.example.com/api/books/aaaaaaaaaaaa/files/c3"); // another room's file
+        none("https://chat.example.com/b/e557920a4fe6"); // the room, no file
+        none("https://chat.example.com/b/e557920a4fe6#m12"); // a message
+        none("https://chat.example.com/b/e557920a4fe6#fZZ"); // not an id
+        none("https://chat.example.com/api/books/e557920a4fe6/files/c3/x");
+        none("#e12");
+    }
+
+    const SERVER: &str = "https://chat.example.com";
+
+    fn room(room: &str, thread: &str) -> Target {
+        Target { room: room.into(), thread: Some(thread.into()), ..Default::default() }
     }
 
     #[test]
-    fn a_pasted_link_is_the_webs_link_target() {
-        let at = |text: &str| pasted(text, O).map(|t| href(&t));
-        // each kind of link, as the web's router reads it and its targetHref writes it
-        for (text, want) in [
-            ("https://chat.decocms.com/b/abc123", "/b/abc123"),
-            ("  https://chat.decocms.com/b/abc123/  ", "/b/abc123"),
-            ("chat.decocms.com/b/abc123", "/b/abc123"),
-            ("HTTPS://chat.decocms.com/b/abc123", "/b/abc123"),
-            ("https://chat.decocms.com/b/abc123?t=main", "/b/abc123"),
-            ("https://chat.decocms.com/b/abc123?t=e1", "/b/abc123?t=e1"),
-            ("https://chat.decocms.com/b/abc123#ee1", "/b/abc123?t=e1"),
-            ("https://chat.decocms.com/b/abc123?t=e1#m42", "/b/abc123?t=e1#m42"),
-            ("chat.decocms.com/b/abc123#m7", "/b/abc123#m7"),
-            ("https://chat.decocms.com/b/abc123#doc", "/b/abc123#doc"),
-            ("https://chat.decocms.com/b/abc123#doc:e1", "/b/abc123?t=e1#doc"),
-            ("https://chat.decocms.com/b/abc123#f9x0", "/b/abc123#f9x0"),
-            ("https://chat.decocms.com/b/abc123#app:room/topbar", "/b/abc123#app:room/topbar"),
-        ] {
-            assert_eq!(at(text).as_deref(), Some(want), "{text}");
-        }
-        // a room's link alone is its main chat, not the thread it was left on
-        assert_eq!(pasted("chat.decocms.com/b/abc123", O).unwrap().thread.as_deref(), Some("main"));
-        // a search: words around it, another site, http on production, an invite and the other pages, a name
+    fn pasted_reads_room_thread_message_file_doc_and_app_links() {
+        assert_eq!(pasted("https://chat.decocms.com/b/e557920a4fe6", SERVER), Some(room("e557920a4fe6", "main")));
+        assert_eq!(pasted("  https://chat.decocms.com/b/e557920a4fe6/  ", SERVER), Some(room("e557920a4fe6", "main")));
+        assert_eq!(pasted("https://chat.decocms.com/b/e557920a4fe6?t=abc-1", SERVER), Some(room("e557920a4fe6", "abc-1")));
+        assert_eq!(pasted("https://chat.decocms.com/b/e557920a4fe6#eabc", SERVER), Some(room("e557920a4fe6", "abc")));
+        assert_eq!(pasted("https://chat.decocms.com/b/e557920a4fe6?t=abc#m42", SERVER), Some(Target { message: Some(42), ..room("e557920a4fe6", "abc") }));
+        assert_eq!(pasted("https://chat.decocms.com/b/e557920a4fe6#f9z", SERVER), Some(Target { file: Some("9z".into()), ..room("e557920a4fe6", "main") }));
+        assert_eq!(pasted("https://chat.decocms.com/b/e557920a4fe6#doc", SERVER), Some(Target { doc: true, ..room("e557920a4fe6", "main") }));
+        assert_eq!(pasted("https://chat.decocms.com/b/e557920a4fe6#doc:abc", SERVER), Some(Target { doc: true, ..room("e557920a4fe6", "abc") }));
+        assert_eq!(
+            pasted("https://chat.decocms.com/b/e557920a4fe6#app:room/board", SERVER),
+            Some(Target { app: Some(("room".into(), Some("board".into()))), ..room("e557920a4fe6", "main") })
+        );
+    }
+
+    #[test]
+    fn pasted_without_scheme_and_on_the_persons_server() {
+        // with or without the scheme (web linkTarget: the page's scheme, then https)
+        assert_eq!(pasted("chat.decocms.com/b/e557920a4fe6?t=abc", SERVER), Some(room("e557920a4fe6", "abc")));
+        assert_eq!(pasted("HTTPS://chat.decocms.com/b/e557920a4fe6", SERVER), Some(room("e557920a4fe6", "main")));
+        // the person's own server is the app's too, also over http (local development)
+        assert_eq!(pasted("https://chat.example.com/b/e557920a4fe6", SERVER), Some(room("e557920a4fe6", "main")));
+        assert_eq!(pasted("localhost:8787/b/e557920a4fe6#m7", "http://localhost:8787"), Some(Target { message: Some(7), ..room("e557920a4fe6", "main") }));
+    }
+
+    #[test]
+    fn archived_opens_in_the_app() {
+        assert_eq!(route("/archived", SERVER, None), Some(Route::Archived));
+        assert_eq!(route("https://chat.example.com/archived", SERVER, None), Some(Route::Archived));
+        assert_eq!(route("/settings", SERVER, None), Some(Route::Web("https://chat.example.com/settings".into())));
+    }
+
+    #[test]
+    fn pasted_other_text_is_a_search() {
         for text in [
             "",
             "   ",
-            "veja https://chat.decocms.com/b/abc123",
-            "https://example.com/b/abc123",
-            "http://chat.decocms.com/b/abc123",
-            "https://chat.decocms.com.example.com/b/abc123",
-            "https://chat.decocms.com/auth/invite?t=abc",
-            "https://chat.decocms.com/a/a_1",
-            "https://chat.decocms.com/u/ana",
-            "https://chat.decocms.com/settings",
+            "e557920a4fe6",
+            "reunião de hoje",
+            "https://chat.decocms.com/b/e557920a4fe6 olha",
             "https://chat.decocms.com/",
+            "https://chat.decocms.com/?inbox",
+            "https://chat.decocms.com/settings",
             "https://chat.decocms.com/b/AB",
-            "deco.chat",
-            "/b/abc123",
-            "#m7",
-            "Ação",
+            "https://evil.example.org/b/e557920a4fe6",
+            "evil.example.org/b/e557920a4fe6",
+            "https://chat.decocms.com.evil.org/b/e557920a4fe6",
         ] {
-            assert_eq!(at(text), None, "{text:?}");
+            assert_eq!(pasted(text, SERVER), None, "{text:?}");
         }
     }
 
     #[test]
-    fn a_pasted_link_on_your_own_server_counts_and_so_does_production() {
-        let local = "http://127.0.0.1:8797";
-        let at = |text: &str| pasted(text, local).map(|t| t.room);
-        assert_eq!(at("http://127.0.0.1:8797/b/abc123?t=e1").as_deref(), Some("abc123"));
-        assert_eq!(at("127.0.0.1:8797/b/abc123").as_deref(), Some("abc123"), "without the scheme: the server's");
-        assert_eq!(at("chat.decocms.com/b/abc123").as_deref(), Some("abc123"), "then https");
-        assert_eq!(at("http://127.0.0.1:8798/b/abc123"), None, "another port is another server");
-        assert_eq!(pasted("http://127.0.0.1:8797/b/abc123", O), None);
+    fn href_is_the_targets_path() {
+        assert_eq!(href(&room("e557920a4fe6", "main")), "/b/e557920a4fe6");
+        assert_eq!(href(&Target { message: Some(42), ..room("e557920a4fe6", "abc") }), "/b/e557920a4fe6?t=abc#m42");
+        assert_eq!(href(&Target { doc: true, ..room("e557920a4fe6", "main") }), "/b/e557920a4fe6#doc");
     }
 }

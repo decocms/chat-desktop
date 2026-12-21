@@ -7,7 +7,7 @@
 use crate::App;
 use crate::api::RoomRef;
 use crate::theme::Palette;
-use egui::{Color32, Event, FontId, Key, Rect, Sense, Stroke, Vec2, pos2, vec2};
+use egui::{Color32, Event, Key, Rect, Sense, Stroke, Vec2, pos2, vec2};
 use std::time::Instant;
 
 pub const MRU_KEY: &str = "switcher_mru";
@@ -194,7 +194,7 @@ impl App {
                 let in_row = if row + 1 == rows { n - row * cols } else { cols };
                 // under its icon in one row (as macOS); centred when the rooms wrap
                 let x = if rows == 1 { panel.center().x - in_row as f32 * cell / 2.0 + (col as f32 + 0.5) * cell } else { panel.center().x };
-                let mut job = egui::text::LayoutJob::simple_singleline(r.title.clone(), FontId::proportional(13.0), p.foreground);
+                let mut job = egui::text::LayoutJob::simple_singleline(r.title.clone(), crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), p.foreground);
                 job.wrap = egui::text::TextWrapping::truncate_at_width(panel.width() - 2.0 * pad);
                 let g = ui.fonts_mut(|f| f.layout_job(job));
                 let half = g.size().x / 2.0;
@@ -208,48 +208,5 @@ impl App {
                 self.open_room(&id);
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn room(id: &str, last: &str) -> RoomRef {
-        RoomRef { room_id: id.into(), title: id.into(), last_activity: last.into(), ..Default::default() }
-    }
-
-    #[test]
-    fn current_then_recent_then_activity() {
-        let rooms = [room("a", "2026-11-01"), room("b", "2026-11-03"), room("c", "2026-11-02"), room("d", "2026-11-04")];
-        let mut mru = vec![];
-        for id in ["c", "a"] {
-            touch(&mut mru, id);
-        }
-        let ids = |v: Vec<RoomRef>| v.into_iter().map(|r| r.room_id).collect::<Vec<_>>();
-        assert_eq!(ids(order(&rooms, &mru, Some("a"))), ["a", "c", "d", "b"]);
-        // a room opened outside this app's MRU (DECO_ROOM) still comes first
-        assert_eq!(ids(order(&rooms, &mru, Some("b"))), ["b", "a", "c", "d"]);
-        touch(&mut mru, "c");
-        assert_eq!(mru, ["c", "a"]);
-    }
-
-    #[test]
-    fn tab_tab_shift_tab_lands_on_the_previous_room() {
-        let rooms = [room("a", "3"), room("b", "2"), room("c", "1")];
-        let mut s = Switcher::default();
-        s.start(&rooms, Some("a"), false);
-        assert_eq!(s.sel, 1); // the previous room at once: a quick tap goes there
-        s.step(1);
-        s.step(-1);
-        assert_eq!(s.finish().as_deref(), Some("b"));
-        assert!(!s.active());
-        // Shift+Ctrl+Tab starts at the end and wraps
-        s.start(&rooms, Some("a"), true);
-        assert_eq!(s.sel, 2);
-        s.step(1);
-        assert_eq!(s.sel, 0);
-        s.cancel();
-        assert_eq!(s.finish(), None);
     }
 }

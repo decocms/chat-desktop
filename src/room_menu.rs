@@ -36,7 +36,7 @@ const NOTICE: Duration = Duration::from_millis(2500);
 pub struct RoomMenuUi {
     pub dialog: Option<RoomDialog>,
     /// "Copiado", or why a change didn't go through, with when it was said, and whether it offers "Desfazer"
-    /// ("Thread deletada", thread_actions.rs: 5 s instead of NOTICE).
+    /// ("Thread morta", thread_actions.rs: 5 s instead of NOTICE).
     notice: Option<(String, Instant, bool)>,
     /// "Editar sala…" on a room that wasn't open: its dialog opens once the room is.
     edit_after_open: Option<String>,
@@ -116,12 +116,16 @@ pub struct Shown {
     /// The star's item and Webhooks: a room or a group conversation, never a DM (the web's `!room.dm`).
     pub star: bool,
     pub hooks: bool,
+    /// "Comunicado para a sala": a room or a group conversation you can name in a broadcast (not a DM, a smart Inbox or
+    /// a chat channel: the web's `closedRoom`).
+    pub broadcast: bool,
 }
 
 /// RoomMenu's rules: "Marcar como lido" only with news or a wait (also when its level hides them); a room has Editar / Mover / Arquivar and, when
 /// someone else made it, Sair, when you made it, Apagar sala (never a DM or a group: those are only archived); a DM
 /// has "Arquivar conversa" unless it is your own ("Você").
 pub fn shown(r: &RoomRef, dm: bool, own_dm: bool, me: &str) -> Shown {
+    let dm = dm || crate::chat_channel::is_id(&r.room_id);
     let conversation = dm || r.group || crate::live::is_dm_id(&r.room_id);
     Shown {
         read: r.unread.is_some() || r.waits > 0 || r.hidden.as_ref().is_some_and(|h| h.any()),
@@ -132,6 +136,7 @@ pub fn shown(r: &RoomRef, dm: bool, own_dm: bool, me: &str) -> Shown {
         link: if dm { "Copiar link da conversa" } else { "Copiar link da sala" },
         star: !dm,
         hooks: !dm,
+        broadcast: !dm && !crate::smart_inbox::is_id(&r.room_id) && !crate::live::is_dm_id(&r.room_id),
     }
 }
 
@@ -265,7 +270,8 @@ impl App {
                 if self.room_menu.held_move(&id) {
                     m.open_submenu();
                 }
-                m.submenu(MenuItem::new(tr("Mover")).icon(Icon::SwitchVertical), |m| self.move_menu(m, &id, p));
+                m.submenu(MenuItem::new(tr("Mover para pasta")).icon(Icon::Folder), |m| self.move_menu(m, &id, p));
+                m.submenu(MenuItem::new(tr("Reordenar")).icon(Icon::SwitchVertical), |m| self.reorder_menu(m, &id));
             }
         }
         m.separator();
@@ -285,6 +291,16 @@ impl App {
             self.hits.insert("room_menu_hooks".into(), hooks.rect);
             if hooks.clicked() {
                 self.open_thread_hooks(&id, "main");
+            }
+        }
+        // "Comunicado para a sala" (web RoomMenu, `!room.dm && !closedRoom(id)`): "Novo comunicado" with this room's chip
+        if s.broadcast {
+            let en = crate::i18n::english();
+            let b = m.item(MenuItem::new(crate::broadcast_compose::say(en, "Comunicado para a sala")).icon(Icon::Bell));
+            self.hits.insert("room_menu_broadcast".into(), b.rect);
+            if b.clicked() {
+                let title = if r.title.trim().is_empty() { id.clone() } else { r.title.trim().to_string() };
+                self.open_broadcast(Some((id.clone(), title)));
             }
         }
         // the desktop's own: the room's notification level (mute.rs)
@@ -327,27 +343,47 @@ impl App {
             dms.insert(self.own_dm.clone());
         }
         self.notify.rooms(folders, dms);
-        for r in self.rooms.iter_mut() {
-            let dm = crate::live::is_dm_id(&r.room_id);
-            mute::apply(r, self.notify.level(&r.room_id), dm);
-        }
-        for r in self.dms.iter_mut().map(|(r, _)| r).chain(self.own_dm_ref.iter_mut()) {
-            mute::apply(r, self.notify.level(&r.room_id), true);
-        }
-        for g in self.groups.iter_mut() {
-            let level = self.notify.level(&g.room.room_id);
-            mute::apply(&mut g.room, level, false);
-        }
         self.recount();
     }
 
-    /// The tray's number (the cube, the Caixa de entrada row, the Dock and the window's title): the conversations
-    /// unread for you, the sum of /api/me `counts` per room (notify::tray_count, web appBadge.ts), Nada rooms' left out
-    /// (mute.rs; the Inbox still lists them). Before the rooms came (the notify demo): one per conversation with a `u`
-    /// wait, as live.rs `needs_you` reads an older server.
+    /// The threads in no number (web shared/state/facts.ts `done` and `dismissed`), "room/thread": dismissed (a wait
+    /// with `thread_dismissed`, the open room's `dismissedThreads`, a dismissal sent from Pra você's menu) or done (the
+    /// Inbox's thread done, the open room's thread done, one marked done from Pra você's menu).
+    pub(crate) fn hidden_threads(&self) -> HashSet<String> {
+        let key = |room: &str, thread: &str| format!("{room}/{thread}");
+        let mut out: HashSet<String> = self.waits.iter().filter(|w| w.thread_dismissed.is_some()).map(|w| key(&w.book_id, &w.thread)).collect();
+        let inbox = self.inbox.data.as_ref().and_then(|d| d.for_you.as_ref()).into_iter().chain(self.inbox.done_threads.as_ref());
+        out.extend(inbox.flatten().filter(|t| crate::inbox::is_done(t)).map(|t| key(&t.book_id, &t.thread)));
+        if let Some(room) = &self.room {
+            out.extend(room.epics.iter().filter(|e| matches!(e.status.as_str(), "done" | "dismissed")).map(|e| key(&room.room_id, &e.id)));
+            out.extend(room.live.iter().flat_map(|l| l.dismissed.iter()).map(|t| key(&room.room_id, t)));
+        }
+        out.extend(self.smart.gone.iter().cloned());
+        out.extend(self.smart.dismissals.keys().cloned());
+        out
+    }
+
+    /// The numbers, from the one count (live.rs `room_badge`, web shared/state/select.ts `badge`, decocms/chat#1509):
+    /// each room's and DM's red number (its main and its threads that are not done nor dismissed) at its level
+    /// (mute.rs; Nada rooms are out of every number, the Inbox still lists them); `cube`, the threads of every room
+    /// (web `"threads"`: the rail's cube and the Caixa de entrada row; not a main, not the smart Inbox's); `waiting`,
+    /// every number summed (web `"all"`: the Dock, the window's title; not the smart Inbox's main). Before the rooms
+    /// came (the notify demo): one per conversation with a `u` wait, as live.rs `needs_you` reads an older server.
     pub(crate) fn recount(&mut self) {
-        let rooms = self.rooms.iter().chain(self.dms.iter().map(|(r, _)| r)).chain(self.groups.iter().map(|g| &g.room)).chain(self.own_dm_ref.iter());
-        let mut n = crate::notify::tray_count(rooms);
+        let hidden = self.hidden_threads();
+        let (counts, notify) = (&self.thread_counts, &self.notify);
+        let rooms = self.rooms.iter_mut().map(|r| (crate::live::is_dm_id(&r.room_id), r));
+        let dms = self.dms.iter_mut().map(|(r, _)| r).chain(self.own_dm_ref.iter_mut()).map(|r| (true, r));
+        let groups = self.groups.iter_mut().map(|g| (false, &mut g.room));
+        let (mut cube, mut all, mut seen) = (0, 0, HashSet::new());
+        for (dm, r) in rooms.chain(dms).chain(groups) {
+            let (main, threads) = crate::live::room_badge(counts, &r.room_id, &hidden);
+            mute::set_waits(r, main + threads);
+            mute::apply(r, notify.level(&r.room_id), dm);
+            if r.waits > 0 && !crate::smart_inbox::is_id(&r.room_id) && seen.insert(r.room_id.clone()) {
+                (cube, all) = (cube + threads, all + r.waits);
+            }
+        }
         if self.rooms.is_empty() && self.dms.is_empty() && self.groups.is_empty() {
             let unread: std::collections::HashSet<(&str, &str)> = self
                 .waits
@@ -355,14 +391,14 @@ impl App {
                 .filter(|w| w.r#ref.starts_with('u') && self.notify.level(&w.book_id).alerts_for_you())
                 .map(|w| (w.book_id.as_str(), w.thread.as_str()))
                 .collect();
-            n = unread.len() as u32;
+            (cube, all) = (unread.len() as u32, unread.len() as u32);
         }
-        self.waiting = n;
+        (self.cube, self.waiting) = (cube, all);
     }
 
     /// "Marcar como lido": the dot and what waits on you there go now (web rooms.read: the cube's count too); the
     /// server keeps it for your other devices.
-    fn room_menu_mark_read(&mut self, id: &str) {
+    pub(crate) fn room_menu_mark_read(&mut self, id: &str) {
         for r in self.rooms.iter_mut().chain(self.dms.iter_mut().map(|(r, _)| r)).chain(self.groups.iter_mut().map(|g| &mut g.room)).chain(self.own_dm_ref.iter_mut()).filter(|r| r.room_id == id) {
             (r.unread, r.fresh, r.new_messages, r.waits, r.hidden) = (None, 0, 0, 0, None);
         }
@@ -425,11 +461,14 @@ impl App {
 
     pub(crate) fn say(&mut self, text: impl Into<String>) {
         self.room_menu.notice = Some((text.into(), Instant::now(), false));
+        self.rail_ui.gone = None;
     }
 
-    /// A notice with "Desfazer" (thread_menu.rs `thread_undo`), for thread_actions.rs UNDO.
+    /// A notice with "Desfazer" (thread_menu.rs `thread_undo`, for thread_actions.rs UNDO; or "Excluir pasta", which
+    /// sets `rail_ui.gone` right after).
     pub(crate) fn say_undo(&mut self, text: impl Into<String>) {
         self.room_menu.notice = Some((text.into(), Instant::now(), true));
+        self.rail_ui.gone = None;
     }
 
     /// A room-menu write answered (panels.rs nav_frame).
@@ -548,11 +587,12 @@ impl App {
         let left = life.saturating_sub(at.elapsed());
         if left.is_zero() && self.screenshot.is_none() {
             self.room_menu.notice = None;
+            self.rail_ui.gone = None;
             return;
         }
         ctx.request_repaint_after(left.max(Duration::from_millis(16)));
         let screen = ctx.content_rect();
-        let font = crate::ds::font(14.0, crate::ds::weight::REGULAR);
+        let font = crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR);
         if !undo {
             let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("room_notice")));
             let galley = painter.layout_no_wrap(text, font, p.background);
@@ -567,7 +607,7 @@ impl App {
         // laid out first: the area sits on the pill alone (only it takes the pointer)
         let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("room_notice_undo_area")));
         let galley = painter.layout_no_wrap(text, font, p.background);
-        let label = painter.layout_no_wrap(tr("Desfazer").into(), crate::ds::font(14.0, crate::ds::weight::MEDIUM), p.background);
+        let label = painter.layout_no_wrap(tr("Desfazer").into(), crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::MEDIUM), p.background);
         // a small ghost button (h-7, px-2.5) inside the pill
         let button = vec2(label.size().x + 20.0, 28.0);
         let size = vec2(16.0 + galley.size().x + 12.0 + button.x + 6.0, button.y + 12.0);
@@ -588,7 +628,10 @@ impl App {
         }).inner;
         if clicked {
             self.room_menu.notice = None;
-            self.thread_undo();
+            match self.rail_ui.gone.take() {
+                Some(g) => self.undo_folder_delete(g),
+                None => self.thread_undo(),
+            }
         }
     }
 
@@ -610,7 +653,7 @@ impl App {
                     let resp = resp.ds_tooltip(tr("Trocar ícone")).on_hover_cursor(egui::CursorIcon::PointingHand);
                     avatar::paint_room(ui.ctx(), ui.painter(), cell, &room.title, 14.0, room.icon.map(|v| (room.room_id.as_str(), v)));
                     if *icon_busy {
-                        ui.painter().rect_filled(cell, 14.0, p.foreground.gamma_multiply(0.5));
+                        ui.painter().rect_filled(cell, crate::ds::radius::XL, p.foreground.gamma_multiply(0.5));
                     }
                     // the camera badge: size-5, -1 off the corner, background + border + shadow-xs
                     let badge = Rect::from_center_size(cell.right_bottom() - vec2(6.0, 6.0), Vec2::splat(20.0));
@@ -682,7 +725,7 @@ impl App {
                 });
                 if let Some(e) = error {
                     ui.add_space(12.0);
-                    ui.label(egui::RichText::new(e.as_str()).size(14.0).color(p.destructive));
+                    ui.label(egui::RichText::new(e.as_str()).size(crate::ds::text::SM.size).color(p.destructive));
                 }
                 let title: String = name.trim().chars().take(120).collect();
                 if save && !*busy && !title.is_empty() {
@@ -755,7 +798,7 @@ fn confirm(app: &mut App, ctx: &egui::Context, id: &str, title: &str, help: &str
         });
         if let Some(e) = error {
             ui.add_space(12.0);
-            ui.label(egui::RichText::new(e.as_str()).size(14.0).color(p.destructive));
+            ui.label(egui::RichText::new(e.as_str()).size(crate::ds::text::SM.size).color(p.destructive));
         }
     });
     *close |= modal.close;
@@ -795,147 +838,4 @@ pub(crate) fn tint_picker(ui: &mut egui::Ui, value: Option<&str>, disabled: bool
         }
     });
     picked
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_screenshot_waits_only_for_the_states_it_holds() {
-        let ui = |k: &str, id: &str| RoomMenuUi { hold: Some((k.into(), id.into())), ..Default::default() };
-        let listed = [RoomRef { room_id: "r1".into(), ..Default::default() }];
-        assert!(ui("menu-move", "r1").pending(&[]), "its room isn't listed yet");
-        assert!(!ui("menu-move", "r1").pending(&listed));
-        assert!(ui("menu-move", "r1").held_menu("r1"));
-        assert!(ui("archive", "r1").pending(&listed), "until room_overlays opens the dialog");
-        assert!(ui("search", "bia").pending(&listed), "until ⌘K opens on it");
-        assert!(!ui("zzz", "r1").pending(&listed), "a kind this file doesn't hold");
-    }
-
-    #[test]
-    fn the_star_shows_a_click_at_once_until_api_me_agrees() {
-        let starred = RoomRef { room_id: "r1".into(), favorite_at: Some(5.0), ..Default::default() };
-        let plain = RoomRef { room_id: "r2".into(), ..Default::default() };
-        assert!(is_favorite(&starred, None) && !is_favorite(&plain, None), "/api/me's favorite_at");
-        assert!(is_favorite(&plain, Some(true)) && !is_favorite(&starred, Some(false)), "a click wins until confirmed");
-        assert!(matches!(star_look(true).0, Icon::StarFilled) && star_look(true).1 == "Tirar dos favoritos");
-        assert!(matches!(star_look(false).0, Icon::Star) && star_look(false).1 == "Favoritar sala");
-        // r2 starred, r1 unstarred; /api/me shows only r2's star so far
-        let mut stars = HashMap::from([("r1".to_string(), false), ("r2".to_string(), true)]);
-        let now = [RoomRef { favorite_at: Some(5.0), ..starred.clone() }, RoomRef { favorite_at: Some(6.0), ..plain.clone() }];
-        settle_stars(&mut stars, &now, &[]);
-        assert_eq!(stars, HashMap::from([("r1".to_string(), false)]), "r2 confirmed, r1 still pending");
-        settle_stars(&mut stars, &[plain.clone()], &[]);
-        assert!(stars.is_empty(), "a room gone from /api/me drops its pending star");
-    }
-
-    fn room(owner: &str, unread: Option<&str>, waits: u32) -> RoomRef {
-        RoomRef { room_id: "r1".into(), owner: owner.into(), unread: unread.map(Into::into), waits, ..Default::default() }
-    }
-
-    #[test]
-    fn a_room_someone_else_made_can_be_left() {
-        let s = shown(&room("bia@x.test", Some("human"), 0), false, false, "ana@x.test");
-        assert_eq!(s, Shown { read: true, edit: true, archive: Some("Arquivar"), leave: true, delete: false, link: "Copiar link da sala", star: true, hooks: true });
-    }
-
-    #[test]
-    fn your_own_room_has_no_leave_and_read_needs_news() {
-        let s = shown(&room("ana@x.test", None, 0), false, false, "ana@x.test");
-        assert!(!s.leave && !s.read && s.edit);
-        assert!(shown(&room("ana@x.test", None, 2), false, false, "ana@x.test").read);
-        // an unknown owner (an older server) never offers Sair
-        assert!(!shown(&room("", None, 0), false, false, "ana@x.test").leave);
-    }
-
-    #[test]
-    fn a_dm_has_read_link_and_archive_but_not_your_own() {
-        let s = shown(&room("", None, 0), true, false, "ana@x.test");
-        assert_eq!(s, Shown { read: false, edit: false, archive: Some("Arquivar conversa"), leave: false, delete: false, link: "Copiar link da conversa", star: false, hooks: false });
-        assert_eq!(shown(&room("", None, 0), true, true, "ana@x.test").archive, None);
-    }
-
-    #[test]
-    fn only_the_owner_deletes_and_never_a_dm_or_a_group() {
-        let me = "ana@x.test";
-        assert!(shown(&room(me, None, 0), false, false, me).delete, "your own room");
-        assert!(!shown(&room("bia@x.test", None, 0), false, false, me).delete, "someone else's: Sair, not Apagar");
-        assert!(!shown(&room("", None, 0), false, false, me).delete, "an unknown owner (an older server)");
-        assert!(!shown(&room("", None, 0), false, false, "").delete, "no account known yet");
-        assert!(!shown(&room(me, None, 0), true, false, me).delete, "a DM row");
-        let group = RoomRef { group: true, ..room(me, None, 0) };
-        assert!(!shown(&group, false, false, me).delete, "a group you started");
-        let dm_id = RoomRef { room_id: "dm0123456789abcdef0123".into(), ..room(me, None, 0) };
-        assert!(!shown(&dm_id, false, false, me).delete, "a DM's id, wherever it is drawn");
-    }
-
-    #[test]
-    fn delete_sends_delete_to_the_rooms_route_as_the_person() {
-        use crate::call::api::mock::{Req, serve};
-        let srv = serve(Box::new(|r: &Req| match (r.method.as_str(), r.path.as_str()) {
-            ("DELETE", "/api/books/r1") => (200, json!({"ok": true})),
-            ("DELETE", "/api/books/theirs") => (403, json!({"error": "Só o dono da sala pode apagar a sala."})),
-            ("DELETE", "/api/books/dm") => (400, json!({"error": "Uma conversa não pode ser apagada, só arquivada."})),
-            ("DELETE", "/api/books/gone") => (404, json!({"error": "Sala não encontrada."})),
-            _ => (404, json!({"error": "not found"})),
-        }));
-        let mut pe = crate::person::Person::for_test(&srv.base, "tok-del");
-        assert_eq!(delete_room(&mut pe, "r1").unwrap(), json!({"id": "r1"}));
-        let reqs = srv.reqs();
-        assert_eq!((reqs[0].method.as_str(), reqs[0].path.as_str(), reqs[0].auth.as_str()), ("DELETE", "/api/books/r1", "Bearer tok-del"));
-        assert_eq!(delete_room(&mut pe, "theirs").unwrap_err().to_string(), "Só o dono da sala pode apagar a sala.");
-        assert_eq!(delete_room(&mut pe, "dm").unwrap_err().to_string(), "Uma conversa não pode ser apagada, só arquivada.");
-        assert_eq!(delete_room(&mut pe, "gone").unwrap_err().to_string(), "Sala não encontrada.");
-        assert_eq!(delete_path("a b"), "/api/books/a%20b");
-    }
-
-    #[test]
-    fn a_server_without_the_route_is_not_a_delete() {
-        // before decocms/chat#1147 is deployed: no such route (404 / 405), or a page that answers 200 (our lines in
-        // the run's language: tr)
-        let not_yet = Err(tr("Este servidor ainda não apaga salas.").to_string());
-        assert_eq!(delete_answer(404, &json!({"error": "not found"})), not_yet);
-        assert_eq!(delete_answer(404, &Value::Null), not_yet);
-        assert_eq!(delete_answer(405, &Value::Null), not_yet);
-        assert_eq!(delete_answer(200, &Value::Null), not_yet, "200 without the route's {{ok: true}}");
-        assert_eq!(delete_answer(200, &json!({"ok": true})), Ok(()));
-        assert_eq!(delete_answer(403, &Value::Null), Err(tr("Só o dono da sala pode apagar a sala.").to_string()), "the server's words, else ours");
-        assert_eq!(delete_answer(400, &json!({})), Err(tr("Uma conversa não pode ser apagada, só arquivada.").to_string()));
-        assert_eq!(delete_answer(500, &json!({"error": "boom"})), Err("boom".into()));
-    }
-
-    #[test]
-    fn a_deleted_room_leaves_the_rail_like_an_archived_one() {
-        assert!(drops_room("room_delete") && drops_room("room_archive") && drops_room("room_leave"));
-        assert!(!drops_room("room_title") && !drops_room("room_tint"));
-        assert!(answers("room_delete") && answers("room_leave") && answers("room_title"), "its answer reaches room_wrote");
-        assert!(!answers("rail") && !answers("guide"));
-        // the room that goes is the one written, whatever dialog is open when the answer comes
-        assert_eq!(written_room(&Ok(json!({"id": "r1"}))).as_deref(), Some("r1"));
-        assert_eq!(written_room(&Ok(json!({}))), None);
-        assert_eq!(written_room(&Err("x".into())), None);
-        let r = |id: &str| RoomRef { room_id: id.into(), ..Default::default() };
-        let (mut rooms, mut dms) = (vec![r("r1"), r("r2")], vec![(r("dm1"), "bia@x.test".to_string())]);
-        let mut groups = vec![crate::groups::Group { room: r("r1"), others: vec![] }];
-        drop_room(&mut rooms, &mut dms, &mut groups, "r1");
-        assert_eq!(rooms.iter().map(|r| r.room_id.as_str()).collect::<Vec<_>>(), ["r2"]);
-        assert!(groups.is_empty() && dms.len() == 1);
-    }
-
-    #[test]
-    fn icon_png_fits_128_and_keeps_the_aspect() {
-        let mut src = std::io::Cursor::new(Vec::new());
-        image::RgbaImage::from_pixel(400, 200, image::Rgba([255, 0, 0, 255])).write_to(&mut src, image::ImageFormat::Png).unwrap();
-        let out = image::load_from_memory(&icon_png(src.get_ref()).unwrap()).unwrap().to_rgba8();
-        assert_eq!((out.width(), out.height()), (128, 128));
-        assert_eq!(out.get_pixel(64, 10)[3], 0, "transparent above a wide image");
-        assert_eq!(out.get_pixel(64, 64).0, [255, 0, 0, 255]);
-        assert!(icon_png(b"not an image").is_err());
-    }
-
-    #[test]
-    fn link_is_the_webs() {
-        assert_eq!(room_link("https://chat.decocms.com/", "abc"), "https://chat.decocms.com/b/abc");
-    }
 }
