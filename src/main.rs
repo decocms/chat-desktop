@@ -1,6 +1,7 @@
 // Windows release builds open no console window (the Tauri tray did the same); debug builds keep it for the logs.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod access;
+mod fold;
 mod room_start;
 mod actions;
 mod agent_browser;
@@ -9255,66 +9256,71 @@ impl App {
                         let summary = m.card.as_ref().filter(|_| is_vibe && smart_inbox::is_id(&room.room_id) && !m.deleted).and_then(brief::of);
                         // a broadcast's tracking card in your smart Inbox (broadcast_track.rs): drawn in place of its card
                         let track = m.card.as_ref().filter(|_| summary.is_none() && is_vibe && smart_inbox::is_id(&room.room_id) && !m.deleted).and_then(broadcast_track::of);
-                        if let Some(b) = &summary {
-                            let at = chrono::DateTime::parse_from_rfc3339(&m.at).map_or(b.at, |t| t.timestamp_millis());
-                            self.brief_ui(ui, &room.room_id, m.id, at, b, p);
-                        } else if !chat_channel::is_id(&room.room_id) && self.editing(m.id) {
-                            self.edit_box(ui, m, body_w, p);
-                        } else if m.deleted {
-                            ui.label(RichText::new("Mensagem apagada").font(ds::italic(14.0)).color(p.muted_fg));
-                        } else if agent || is_vibe {
-                            md::chat(ui, &text, p);
-                        } else if !text.is_empty() {
-                            let r = md::person(ui, &text, p);
-                            parity::mark(ui, "message.text", r); // web [data-rich-content], its text's box
-                        }
-                        if m.edited && !m.deleted && !self.editing(m.id) {
-                            ui.label(RichText::new("(editada)").size(12.0).color(p.muted_fg));
-                        }
-                        copy = Some(text);
-                        // the last block above the row under the message: text, or a card, choices, a poll, files
+                        // a long body folds (fold.rs, web MessageFold): its text, card, choices, poll and files
+                        let fold_on = !self.editing(m.id) && !m.deleted && summary.is_none() && (!text.is_empty() || !m.files.is_empty() || m.card.is_some() || m.choices.is_some() || m.poll.is_some());
+                        let reveal = self.flash.is_some_and(|f| f.id == m.id) || self.jump.as_ref().is_some_and(|j| j.id == m.id);
                         let mut under = Under::Text;
-                        let (actionable, picked) = (self.can_answer(room, m), actions::answer_of(room, m).map(|a| display_text(&a.text)));
-                        if let Some(t) = &track {
-                            under = Under::Media;
-                            ui.add_space(6.0); // web pt-1.5
-                            self.track_ui(ui, m.id, t, p);
-                        } else if let Some(card) = m.card.as_ref().filter(|_| summary.is_none()) {
-                            under = Under::Media;
-                            ui.add_space(6.0); // web pt-1.5
-                            let out = self.card_ui(ui, m.id, card, native_app::CardCx { actionable, picked: picked.as_deref() }, p);
-                            if let Some(r) = out.answer_rect {
-                                self.hits.insert("card_answer".into(), r); // the newest card's first button
+                        fold::fold(ui, egui::Id::new(("message_fold", m.id)), fold_on, reveal, p, |ui| {
+                            if let Some(b) = &summary {
+                                let at = chrono::DateTime::parse_from_rfc3339(&m.at).map_or(b.at, |t| t.timestamp_millis());
+                                self.brief_ui(ui, &room.room_id, m.id, at, b, p);
+                            } else if !chat_channel::is_id(&room.room_id) && self.editing(m.id) {
+                                self.edit_box(ui, m, body_w, p);
+                            } else if m.deleted {
+                                ui.label(RichText::new("Mensagem apagada").font(ds::italic(14.0)).color(p.muted_fg));
+                            } else if agent || is_vibe {
+                                md::chat(ui, &text, p);
+                            } else if !text.is_empty() {
+                                let r = md::person(ui, &text, p);
+                                parity::mark(ui, "message.text", r); // web [data-rich-content], its text's box
                             }
-                            for (hit, r) in [("card_set", out.set_rect), ("card_select", out.select_rect), ("card_full_table", out.full_rect)] {
-                                if let Some(r) = r {
-                                    self.hits.insert(hit.into(), r);
+                            if m.edited && !m.deleted && !self.editing(m.id) {
+                                ui.label(RichText::new("(editada)").size(12.0).color(p.muted_fg));
+                            }
+                            copy = Some(text);
+                            // the last block above the row under the message: text, or a card, choices, a poll, files
+                            let (actionable, picked) = (self.can_answer(room, m), actions::answer_of(room, m).map(|a| display_text(&a.text)));
+                            if let Some(t) = &track {
+                                under = Under::Media;
+                                ui.add_space(6.0); // web pt-1.5
+                                self.track_ui(ui, m.id, t, p);
+                            } else if let Some(card) = m.card.as_ref().filter(|_| summary.is_none()) {
+                                under = Under::Media;
+                                ui.add_space(6.0); // web pt-1.5
+                                let out = self.card_ui(ui, m.id, card, native_app::CardCx { actionable, picked: picked.as_deref() }, p);
+                                if let Some(r) = out.answer_rect {
+                                    self.hits.insert("card_answer".into(), r); // the newest card's first button
+                                }
+                                for (hit, r) in [("card_set", out.set_rect), ("card_select", out.select_rect), ("card_full_table", out.full_rect)] {
+                                    if let Some(r) = r {
+                                        self.hits.insert(hit.into(), r);
+                                    }
+                                }
+                                if let Some(v) = out.answer {
+                                    self.card_answer(m, &v);
+                                }
+                                if let Some(l) = out.link {
+                                    if self.elsewhere {
+                                        md::click(l); // the home's workspace takes it, for its own room
+                                    } else {
+                                        self.card_link(&l);
+                                    }
                                 }
                             }
-                            if let Some(v) = out.answer {
-                                self.card_answer(m, &v);
+                            if let Some(c) = &m.choices {
+                                under = Under::Media;
+                                self.choices(ui, room, m, c, p);
                             }
-                            if let Some(l) = out.link {
-                                if self.elsewhere {
-                                    md::click(l); // the home's workspace takes it, for its own room
-                                } else {
-                                    self.card_link(&l);
-                                }
+                            if let Some(id) = &m.poll {
+                                under = Under::Media;
+                                self.poll(ui, room, id, cont && m.text.is_empty(), p);
                             }
-                        }
-                        if let Some(c) = &m.choices {
-                            under = Under::Media;
-                            self.choices(ui, room, m, c, p);
-                        }
-                        if let Some(id) = &m.poll {
-                            under = Under::Media;
-                            self.poll(ui, room, id, cont && m.text.is_empty(), p);
-                        }
-                        if !m.files.is_empty() {
-                            under = Under::Media;
-                            ui.add_space(ds::sp(2.0) - 4.0); // mt-2 (the body's 4 px spacing is in it)
-                            rows::files(ui, &m.files, |ui, f| self.message_file(ui, room, f, p));
-                        }
+                            if !m.files.is_empty() {
+                                under = Under::Media;
+                                ui.add_space(ds::sp(2.0) - 4.0); // mt-2 (the body's 4 px spacing is in it)
+                                rows::files(ui, &m.files, |ui, f| self.message_file(ui, room, f, p));
+                            }
+                        });
                         if !origin && self.thread_cards(ui, room, m.id, p) {
                             under = Under::ThreadCard;
                         }
