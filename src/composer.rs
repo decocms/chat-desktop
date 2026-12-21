@@ -1779,8 +1779,10 @@ impl App {
                             });
                         });
                     });
-                // under the box: the error lines (text-destructive at the app's 14 px; the web's are text-xs), gap-2
-                for err in [self.error.as_ref(), self.comp.error.as_ref()].into_iter().flatten() {
+                // under the box: the composer's own line (an upload, the reply, a refused draft put back; text-destructive at
+                // the app's 14 px, the web's text-xs), gap-2. Connection and background errors are the snackbar's
+                // (snackbar.rs), never here: the composer does not move for them
+                if let Some(err) = self.comp.error.as_ref() {
                     ui.add_space(8.0);
                     ui.label(RichText::new(err).size(14.0).color(p.destructive));
                 }
@@ -1790,20 +1792,9 @@ impl App {
                     let hint = ui.label(RichText::new(tr("Vai como arquivo .md")).size(13.0).color(p.muted_fg));
                     self.hits.insert("composer_long_hint".into(), hint.rect);
                 }
-                // /api/me failing for a while (live.rs Retry); no network at all is the foot's "Offline" instead
-                if self.unreachable && !self.offline {
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        ui.label(RichText::new(format!("{} ·", tr("Sem conexão com o servidor"))).size(13.0).color(p.muted_fg));
-                        let again = ui.add(egui::Label::new(RichText::new(tr("Tentar de novo")).size(13.0).color(p.muted_fg).underline()).sense(egui::Sense::click()));
-                        if again.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                            self.tx.send(crate::Cmd::Me).ok();
-                        }
-                    });
-                }
                 self.orphan_strip(ui, p);
                 crate::parity::mark(ui, "composer", card.response.rect); // web [data-composer-field]
+                self.snack_over(ui.ctx(), card.response.rect);
                 if !has_picks {
                     self.typing_line(ui, card.response.rect, p);
                 }

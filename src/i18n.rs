@@ -157,12 +157,16 @@ const TABLE: &[(&str, &str)] = &[
     ("Não deu pra atualizar os fixados. Tente de novo.", "Couldn't update the pinned items. Try again."),
     ("Ainda não recebi confirmação. Confira os fixados antes de tentar de novo.", "No confirmation yet. Check the pinned items before trying again."),
     ("Sem conexão com o servidor. Tente de novo.", "Can't reach the server. Try again."),
-    ("Sem conexão com o servidor", "Can't reach the server"),
+    // the snackbar (snackbar.rs; chat-ux guia-texto-de-erro.md, the catalogue: web = desktop = iOS = Android)
+    ("Sem conexão. Reconectando…", "No connection. Reconnecting…"),
+    ("Conectado.", "Connected."),
+    ("Resposta não enviada.", "Answer not sent."),
+    ("Muitas tentativas. Aguarde um pouco.", "Too many tries. Wait a moment."),
+    ("Não deu certo.", "That didn't work."),
     ("Você só pode apagar suas mensagens e as dos seus agents.", "You can only delete your messages and your agents' messages."),
     ("Você só pode editar suas próprias mensagens.", "You can only edit your own messages."),
     ("Outras pessoas já escreveram nessa thread: ela não pode ser apagada.", "Other people already wrote in this thread: it can't be deleted."),
     ("Essa mensagem não existe mais.", "This message no longer exists."),
-    ("Não consegui abrir a sala. Tentando de novo…", "Couldn't open the room. Trying again…"),
     ("A mensagem pode ter no máximo 4000 caracteres.", "A message can have at most 4000 characters."),
     // a text over 4000 characters goes as a file (composer::long_text_file): the hint under the box, the file's name
     ("Vai como arquivo .md", "Will be sent as a .md file"),

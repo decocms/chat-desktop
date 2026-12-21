@@ -432,6 +432,10 @@ impl App {
             (_, _) => {
                 let mut cmd = params;
                 cmd["t"] = json!(method);
+                // an answer (a card, a permission): kept until the room answers, for the snackbar's "Tentar de novo"
+                if let Some(c) = cmd["client_id"].as_str().filter(|_| method == "msg") {
+                    self.answers.insert(c.to_string(), (room.clone(), cmd.clone()));
+                }
                 Cmd::RoomCmd { room, cmd }
             }
         };

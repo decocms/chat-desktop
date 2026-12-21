@@ -210,6 +210,10 @@ pub fn rpc_error(e: &anyhow::Error) -> Option<&RpcError> {
     e.chain().find_map(|c| c.downcast_ref::<RpcError>())
 }
 
+/// The 429 of `/api/rpc` as an `RpcError` message: a code for the log and snackbar.rs `reason` (the snackbar says
+/// "Muitas tentativas. Aguarde um pouco."), never shown as it is.
+pub const RATE_LIMITED: &str = "rate limited (429)";
+
 /// The room's answer to a message delete or edit, or a thread delete, it refused (chat#1446): FORBIDDEN (-32001) not
 /// yours, NOT_FOUND (-32002) no such message. The toast's words; None for any other error.
 pub fn refusal_text(method: &str, e: &anyhow::Error) -> Option<&'static str> {
@@ -719,7 +723,7 @@ impl Person {
                 404 => bail!("o servidor não tem /api/rpc (404)"),
                 // the server's answer, not the network: said as such, not "sem conexão"
                 413 => Err(RpcError { code: -32600, message: "grande demais pra enviar (limite de 64 KB)".into() }.into()),
-                429 => Err(RpcError { code: -32000, message: "muitas chamadas: espere uns segundos e tente de novo".into() }.into()),
+                429 => Err(RpcError { code: -32000, message: RATE_LIMITED.into() }.into()),
                 s if s >= 300 => bail!("/api/rpc: {s}"),
                 _ => Ok(res.json::<Value>()?),
             }

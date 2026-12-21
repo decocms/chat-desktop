@@ -535,6 +535,7 @@ impl App {
         self.relogin_dialog(ctx, p);
         self.smart_agents_modal(ctx, p);
         self.room_overlays(ctx, p);
+        self.snackbar(ctx, p);
     }
 
     /// The agents' login refused (tray.rs `read_relogin`), from `logic`: it runs while the window is hidden or

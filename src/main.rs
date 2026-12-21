@@ -77,6 +77,7 @@ mod mute;
 mod mdkeys;
 mod native_app;
 mod notices;
+mod snackbar;
 mod notify;
 mod outbox;
 mod pane;
@@ -199,6 +200,8 @@ enum Cmd {
     Older { thread: String, before: Option<i64> },
     /// Live only: the thread on screen (the server reads it for you).
     Thread(String),
+    /// Live only: the snackbar's "Tentar de novo" on "Sem conexão": the socket now (no backoff) and /api/me.
+    Reconnect,
     /// A room command as the person (`{"t": …}`: doc, doc.versions, decision.del, reminder.*): over the live
     /// socket, else a one-off socket.
     RoomCmd { room: String, cmd: serde_json::Value },
@@ -509,6 +512,12 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Sender<Ev>, Receiver<Ev>) {
                     }
                     continue;
                 }
+                (Cmd::Reconnect, l) => {
+                    if let Some(l) = l {
+                        l.reconnect();
+                    }
+                    continue;
+                }
                 (Cmd::Home(open), l) => {
                     if let Some(l) = l {
                         l.home(open);
@@ -643,7 +652,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Sender<Ev>, Receiver<Ev>) {
                     })
                 }
                 // handled above (the fetches on their own thread)
-                Cmd::Older { .. } | Cmd::Thread(_) | Cmd::Warm(_) | Cmd::Saved(..) | Cmd::Me | Cmd::Home(_) | Cmd::Visible(_) | Cmd::InboxMore(_) | Cmd::InboxDone | Cmd::Pins(_) | Cmd::RoomForYou(_) | Cmd::Work(_) | Cmd::WorkOlder { .. } | Cmd::Forget | Cmd::CallRoom(_) | Cmd::Typing { .. } => continue,
+                Cmd::Older { .. } | Cmd::Thread(_) | Cmd::Warm(_) | Cmd::Saved(..) | Cmd::Me | Cmd::Reconnect | Cmd::Home(_) | Cmd::Visible(_) | Cmd::InboxMore(_) | Cmd::InboxDone | Cmd::Pins(_) | Cmd::RoomForYou(_) | Cmd::Work(_) | Cmd::WorkOlder { .. } | Cmd::Forget | Cmd::CallRoom(_) | Cmd::Typing { .. } => continue,
                 Cmd::App { .. } | Cmd::DocWeb { .. } | Cmd::Tool(..) | Cmd::Spec { .. } | Cmd::File { .. } | Cmd::Write { .. } => continue,
             };
             send(r.unwrap_or_else(|e| Ev::Error(format!("{e:#}"))));
@@ -933,7 +942,7 @@ struct App {
     cache: rooms::Rooms,
     /// The live channel can't connect (no network): the foot says "Offline" and the rest is the cache.
     offline: bool,
-    /// /api/me has failed for a while though the socket is not down: "Sem conexão com o servidor · Tentar de novo".
+    /// /api/me has failed for a while though the socket is not down: the snackbar's "Sem conexão. Reconectando…".
     unreachable: bool,
     /// The person's session can't be renewed (person::expired): the composer's bar offers "Entrar de novo", the rest
     /// is the cache. Not the network (`offline`).
@@ -978,7 +987,15 @@ struct App {
     /// A DM's or a group's search (convo_search.rs): the top bar's field and the Search pane.
     csearch: convo_search::Search,
     show_doc: bool,
+    /// The last background error, raw (the log and the bench's checks): never drawn. The screen has the snackbar.
     error: Option<String>,
+    /// Connection and background errors in the catalogue's words (snackbar.rs), over the composer.
+    snack: snackbar::Snackbar,
+    /// The composer's card this frame (rect, pass): where the snackbar sits.
+    snack_anchor: Option<(egui::Rect, u64)>,
+    /// A card's or a permission's answer on its way, by client_id (actions.rs `answer`): "Tentar de novo" on
+    /// "Resposta não enviada." sends it again.
+    answers: HashMap<String, (String, serde_json::Value)>,
     /// The room that refused you (`Ev::NoAccess`), until it opens or another room does.
     no_access: Option<String>,
     /// That room was yours until it refused you (web RoomStatus `removed`): "Você foi removido desta sala.", not the
@@ -1417,6 +1434,9 @@ impl App {
             csearch: Default::default(),
             show_doc: std::env::var("DECO_DOC").as_deref() != Ok("0") && !doc_closed,
             error: None,
+            snack: snackbar::Snackbar::default(),
+            snack_anchor: None,
+            answers: HashMap::new(),
             no_access: None,
             no_access_removed: false,
             sending: false,
@@ -1604,7 +1624,7 @@ impl App {
                 Some(room) => {
                     self.tx.send(Cmd::Spec { room, name: name.into(), key: None }).ok();
                 }
-                None => self.error = Some(format!("app nativo desconhecido: {name}")),
+                None => self.warn(format!("app nativo desconhecido: {name}")),
             },
         }
     }
@@ -2486,7 +2506,7 @@ impl App {
                     let mut said = actions::Acts::default().answered(&method, id, failed);
                     self.in_room(&room, false, |a| said = a.acts.answered(&method, id, failed));
                     if let Some(text) = said {
-                        self.error = Some(i18n::tr(text).into());
+                        self.warn(text.to_string());
                     }
                 }
                 // a reaction's answer, by its chip: refused rolls back (and shakes), ok / lost wait for the room's copy
@@ -2531,7 +2551,7 @@ impl App {
                         (Some(k), None) => {
                             self.doc_apps.insert(k, DocApp::Missing);
                         }
-                        (None, _) => self.error = Some(e),
+                        (None, _) => self.warn(e),
                     },
                 },
                 Ev::DocWeb { room, name, r } => {
@@ -2584,7 +2604,7 @@ impl App {
                 }
                 Ev::Failed(room, e) => {
                     self.in_room(&room, true, |a| a.sending = false);
-                    self.error = Some(outbox::readable(e));
+                    self.warn(e);
                 }
                 // the session is over: the composer's bar says so, not the error of each call that met it
                 Ev::Error(e) if person::expired() && e.ends_with(&person::Expired.to_string()) => self.outbox.offline(),
@@ -2608,7 +2628,7 @@ impl App {
                     if self.app.as_ref().is_some_and(|a| a.html.is_none()) {
                         self.app = None; // the app failed to load: back to the doc
                     }
-                    self.error = Some(outbox::readable(e));
+                    self.warn(e);
                 }
             }
         }
@@ -2694,15 +2714,20 @@ impl App {
         if r.is_ok() {
             self.acts.done += 1;
         }
-        // a `msg` that is not the composer's (a card's answer, a permission's): its answer as any other command's
+        // a `msg` that is not the composer's (a card's answer, a permission's): "Resposta não enviada." with "Tentar de
+        // novo" (that same answer again), never under the composer
         if !self.outbox.has(client) {
             self.sending = false;
+            let sent = self.answers.remove(client);
             if let Err(e) = r {
                 // an expired session already says so in the composer's bar ("Entrar de novo")
                 if e == "offline" && self.expired {
                     return;
                 }
-                self.error = Some(if e == "offline" { "sem conexão com a sala agora: tente de novo".into() } else { format!("sala: {e}") });
+                eprintln!("answer {client}: {e}");
+                self.error = Some(e.clone());
+                let retry = sent.map(|(room, cmd)| snackbar::Retry::Command { room, cmd });
+                self.snack.failure(&e, true, retry, Instant::now());
             }
             return;
         }
@@ -8287,7 +8312,7 @@ impl App {
                             a.since = Instant::now();
                         }
                         Err(e) => {
-                            self.error = Some(format!("app: {e}"));
+                            self.warn(format!("app: {e}"));
                             self.app = None;
                         }
                     },

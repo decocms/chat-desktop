@@ -799,6 +799,17 @@ In this repo:
   `WIDE_MIN_WINDOW` (rail + sidebar 272 + chat 320 + doc 260) the rail draws its icons and the choice waits for a wider
   window; turning names on in such a window asks it to grow to that width. `DECO_PROBE=rail_names` clicks the button
   (+ DECO_SCREENSHOT for the picture). Without names: the cube, the pinned rooms' tiles and the foot buttons.
+- `src/snackbar.rs`: the warnings standard (chat-ux `guia-texto-de-erro.md`, web = desktop): connection and background
+  errors in the catalogue's words, one at a time, over the composer (16 above it, centred; the window's foot without one),
+  the web's call toast to the pixel (CallStage.svelte `data-call-toast`: 40 high, ≤ 420, rounded-xl, bg foreground, 16 px
+  wifi-off / info-circle, 14/500, "Tentar de novo" rounded-full bg muted, ✕ 28). The socket down or /api/me failing
+  (`offline || unreachable`) for 2 s: "Sem conexão. Reconectando…" until back (its "Tentar de novo" = `Cmd::Reconnect`, the
+  socket without its backoff), then "Conectado." 2 s; a card's or a permission's answer that failed: "Resposta não
+  enviada." 8 s, "Tentar de novo" sends that answer again (same client_id, `App::answers`); a 429 (`person::RATE_LIMITED`):
+  "Muitas tentativas. Aguarde um pouco." 4 s, no button; anything else (`App::warn`): "Não deu certo." 8 s. The raw error
+  (`sala: …`, reqwest's words) goes to the log (`warn: …`) and `App::error` (the bench's checks), never on screen; nothing
+  red under the composer but the composer's own line (`comp.error`). Not the room menu's pill. `DECO_SNACK_DEMO=conn|back|
+  answer|rate|generic` draws one (screenshots). Tests: the reason → copy mapping and the timing.
 - `src/room_menu.rs`: a room's menu and dialogs as the web's (RoomMenu.svelte, AppNavigationDialogs.svelte,
   TintPicker): right click on a rail room → Marcar como lido (only with news or a wait; `POST /api/books/<id>/read`, the
   dot goes at once), Editar sala…, Mover para pasta ▸ and Reordenar ▸ (folders.rs), Favoritar sala / Tirar dos favoritos (`POST /favorite`, not a DM), Copiar link da sala (`<origin>/b/<id>`, then the web's
