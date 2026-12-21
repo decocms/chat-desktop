@@ -118,6 +118,7 @@ mod reaction_chips;
 mod room_for_you;
 mod recent;
 mod room_archived;
+mod resume;
 mod room_menu;
 mod rooms;
 mod rows;
@@ -726,15 +727,14 @@ const CACHE_KEY: &str = "cache";
 const OUTBOX_KEY: &str = "outbox";
 /// The unsent message `DECO_COMPOSER_DEMO` puts in the thread.
 const DEMO_TEXT: &str = "Mensagem de teste do envio";
-/// eframe storage: the thread last open per room, from before a room opened on its main thread (web #1514). Not
-/// written any more; still in ACCOUNT_KEYS so a sign-out removes what an older version kept.
-const ROOM_VIEWS_KEY: &str = "room_views";
+/// eframe storage: the thread last open per room (`App::room_views`, resume.rs).
+const ROOM_VIEWS_KEY: &str = resume::VIEWS_KEY;
 /// eframe storage: the deploy cards dismissed with their × (`App::prod_dismissed`, live_ui.rs `prod_dismiss_key`), as
 /// the web's localStorage `vb.prod.dismissed.<email>`.
 const PROD_DISMISSED_KEY: &str = "prod_dismissed";
 /// What eframe storage keeps of one account: its recent places, rail, folders open, Ctrl+Tab order, rooms' views, unsent messages and
 /// dismissed deploy cards (removed on a sign-out).
-const ACCOUNT_KEYS: [&str; 9] = [recent::KEY, CACHE_KEY, folders::OPEN_KEY, switcher::MRU_KEY, ROOM_VIEWS_KEY, OUTBOX_KEY, convos::KEY, convos::SLOTS_KEY, PROD_DISMISSED_KEY];
+const ACCOUNT_KEYS: [&str; 10] = [recent::KEY, CACHE_KEY, folders::OPEN_KEY, switcher::MRU_KEY, ROOM_VIEWS_KEY, resume::CONVO_KEY, OUTBOX_KEY, convos::KEY, convos::SLOTS_KEY, PROD_DISMISSED_KEY];
 
 /// What the next launch draws before the network answers: the rail and which room was open, for the account they
 /// belong to (the rooms themselves are in rooms.rs's disk cache).
@@ -1083,6 +1083,12 @@ struct App {
     notice: Option<(String, Instant)>,
     /// The places you had on screen last, for ⌘K (recent.rs).
     places: recent::Places,
+    /// The thread last open in each room ("main" or a thread id): a room opened by itself comes back to it (resume.rs).
+    room_views: HashMap<String, String>,
+    /// The DM, group or Inbox on screen last: the rail's cube comes back to it out of your DMs (resume.rs).
+    last_convo: Option<String>,
+    /// A thread that open_room reopened by itself, until its room answers: gone or done there, the room shows main.
+    resumed: Option<(String, String)>,
     /// The deploy cards at a thread's end dismissed on this device, oldest first (live_ui.rs `prod_dismiss_key`).
     prod_dismissed: Vec<String>,
     /// chat's summaries of the day in the smart Inbox: their triage, receipts and actions held for "Desfazer" (brief.rs).
@@ -1519,6 +1525,9 @@ impl App {
             older_armed: false,
             msg_offset: None,
             prod_dismissed: kept().and_then(|s| eframe::get_value(s, PROD_DISMISSED_KEY)).unwrap_or_default(),
+            room_views: kept().and_then(|s| eframe::get_value(s, ROOM_VIEWS_KEY)).unwrap_or_default(),
+            last_convo: kept().and_then(|s| eframe::get_value(s, resume::CONVO_KEY)).unwrap_or_default(),
+            resumed: None,
             brief: Default::default(),
             tracks: Default::default(),
             compose: Default::default(),
@@ -1754,20 +1763,69 @@ impl App {
             let id = id.to_string();
             return self.later.push(Box::new(move |a| a.open_room(&id)));
         }
-        // a room opened by itself (the rail, the lists, the switcher, search) opens on its main thread, also the room
-        // on screen (a step back can undo) or behind the home (web #1514 removed `resumeRoom`, Gimenes deco.chat msg 4047)
+        // a room opened by itself (the rail, the lists, the switcher, search) reopens the thread you left there (Viktor,
+        // 2026-12-21, resume.rs; web #1514 and #1522 opened main); the room on screen goes to its main thread (a step
+        // back can undo). A DM, a group and the Inbox open on main, as a link to a room does (open_at).
         let shown = !self.nav.home && self.room_id.as_deref() == Some(id);
+        // the room under the home keeps the thread it showed (enter_room keeps the others' as they leave)
+        if let Some(r) = self.room_id.clone() {
+            self.room_views.insert(r, view_key(&self.view));
+        }
         self.enter_room(id);
+        self.resumed = None;
         if shown {
             self.go(View::Main);
+        } else if let Some(thread) = self.resume_thread(id) {
+            self.resumed = Some((id.to_string(), thread.clone()));
+            self.view = View::Epic(thread);
         } else {
             self.view = View::Main;
         }
         self.read_open();
     }
 
-    /// The room `id` on screen at its main thread, not at the thread you left there (web #1514, Gimenes deco.chat msg
-    /// 4047); open_at then picks a thread. What it shows is not read here (open_room, open_at).
+    /// The thread a room opened by itself comes back to (resume.rs): never in a DM, a group, the Inbox or @chat.
+    fn resume_thread(&self, id: &str) -> Option<String> {
+        if self.is_conversation(id) || smart_inbox::is_id(id) || id == welcome::DM_ID {
+            return None;
+        }
+        let epics = self.room.as_ref().filter(|r| r.room_id == id).map(|r| r.epics.as_slice());
+        resume::room_thread(&self.room_views, id, epics).map(String::from)
+    }
+
+    /// Once a frame: a thread open_room reopened that the room's answer no longer has (killed), or has done, gives way
+    /// to the room's main, with no notice (you did not ask for that thread).
+    pub(crate) fn resume_frame(&mut self) {
+        let Some((room, thread)) = self.resumed.clone() else { return };
+        if self.room_id.as_deref() != Some(room.as_str()) || self.view != View::Epic(thread.clone()) {
+            self.resumed = None;
+            return;
+        }
+        let Some(r) = self.room.as_ref().filter(|r| r.room_id == room && r.live.as_ref().is_some_and(|l| l.threads_known)) else { return };
+        self.resumed = None;
+        if !r.epics.iter().any(|e| e.id == thread && resume::open(e)) {
+            self.view = View::Main;
+            self.read_open();
+        }
+    }
+
+    /// The rail's cube out of your DMs (resume.rs): the DM or group on screen last, at its thread. None: the cube opens
+    /// the Inbox as before (in a DM, a group, the Inbox or beside its list, or when the Inbox or @chat was the last one).
+    pub(crate) fn resume_convo(&self) -> Option<(String, String)> {
+        let here = self.room_id.as_deref().filter(|_| !self.nav.home);
+        if here.is_some_and(|id| self.is_conversation(id) || smart_inbox::is_id(id) || self.smart.beside.as_deref() == Some(id)) {
+            return None;
+        }
+        let last = self.last_convo.clone()?;
+        if last == welcome::DM_ID || chat_channel::is_id(&last) || !self.is_conversation(&last) {
+            return None;
+        }
+        let thread = resume::resumable(self.room_views.get(&last).map(String::as_str)).unwrap_or("main").to_string();
+        Some((last, thread))
+    }
+
+    /// The room `id` on screen at its main thread; open_room or open_at then picks a thread. What it shows is not read
+    /// here (open_room, open_at).
     fn enter_room(&mut self, id: &str) {
         self.access.forget(); // a refused room's page reads again when it comes back
         let from = self.place();
@@ -1777,8 +1835,13 @@ impl App {
         self.nav.home = false;
         self.settings.open = false; // a room or a DM from the rail: off the settings page, as a web link
         self.profile_page = None;
+        // the DM, group or Inbox on screen last, for the rail's cube (resume_convo)
+        if self.is_conversation(id) || smart_inbox::is_id(id) || id == welcome::DM_ID {
+            self.last_convo = Some(id.to_string());
+        }
         if self.room_id.as_deref() != Some(id) {
             if let Some(old) = self.room_id.take() {
+                self.room_views.insert(old.clone(), view_key(&self.view));
                 let docs = std::mem::take(&mut self.doc_apps).into_iter().map(|(k, d)| (k, d.park())).collect();
                 let parked = (docs, std::mem::take(&mut self.cards));
                 self.stash.insert(old, parked);
@@ -1971,7 +2034,8 @@ impl App {
                 self.suggestion = suggestion::index_of(th).map(|index| suggestion::Open { room: t.room.clone(), index, shown: None, answered: false });
             }
             Some(th) => self.open_at(&t.room, th),
-            None => self.open_room(&t.room),
+            // a link names the room: its main, not the thread you left (open_room)
+            None => self.open_at(&t.room, "main"),
         }
         if let Some(m) = t.message {
             self.jump_to(m, t.thread.clone().filter(|th| th != "main"));
@@ -2273,7 +2337,13 @@ impl App {
             return;
         };
         self.nav.home = false;
+        if self.is_conversation(&room) || smart_inbox::is_id(&room) || room == welcome::DM_ID {
+            self.last_convo = Some(room.clone());
+        }
         if self.room_id.as_deref() != Some(&room) {
+            if let Some(old) = &self.room_id {
+                self.room_views.insert(old.clone(), view_key(&self.view));
+            }
             self.room_id = Some(room.clone());
             self.unread.open_room(&room, self.read_point(&room));
             self.swap_room(&room);
@@ -3795,6 +3865,14 @@ fn inbox_order(a: &InboxLine, b: &InboxLine) -> std::cmp::Ordering {
     b.at.cmp(&a.at)
 }
 
+/// A view as a room's last thread in `room_views` ("main" or the thread's id).
+fn view_key(view: &View) -> String {
+    match view {
+        View::Main => "main".into(),
+        View::Epic(e) => e.clone(),
+    }
+}
+
 /// The open row's place in the room list (`thread_hold`): kept while that row stays open; when another opens, the
 /// place it had in the list as last drawn (None: nothing open, or it was not in the list).
 fn hold_place(hold: &mut Option<(String, usize)>, open: Option<String>, drawn: &[String]) {
@@ -5148,6 +5226,12 @@ impl eframe::App for App {
         if cache_on() {
             eframe::set_value(storage, switcher::MRU_KEY, &self.switcher.mru);
             eframe::set_value(storage, recent::KEY, &self.places);
+            let mut views = self.room_views.clone();
+            if let Some(r) = &self.room_id {
+                views.insert(r.clone(), view_key(&self.view));
+            }
+            eframe::set_value(storage, ROOM_VIEWS_KEY, &views);
+            eframe::set_value(storage, resume::CONVO_KEY, &self.last_convo);
             eframe::set_value(storage, PROD_DISMISSED_KEY, &self.prod_dismissed);
             storage.set_string(convos::PINS_CLOSED_KEY, if self.convos.closed { "1" } else { "0" }.into());
         }
@@ -5310,10 +5394,10 @@ impl App {
         self.notify.forget();
         self.invites.forget();
         // its unsent messages never go as the next account (a live room would resend them), nor its composer's reply,
-        // its Ctrl+Tab order, back/forward
+        // its Ctrl+Tab order, rooms' last views and DM, back/forward
         self.outbox = Default::default();
         (self.draft, self.acts.reply) = (String::new(), None);
-        (self.switcher.mru, self.history) = Default::default();
+        (self.switcher.mru, self.room_views, self.last_convo, self.resumed, self.history) = Default::default();
         self.places = Default::default(); // they keep titles
         self.convos = Default::default();
     }

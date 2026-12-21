@@ -197,7 +197,7 @@ impl App {
     /// The screen pane, in the call's room (the panel's monitor, the green phone while in the call).
     fn call_show_screen(&mut self, room: &str) {
         if self.nav.home || self.room_id.as_deref() != Some(room) {
-            self.open_room(room);
+            self.open_at(room, "main");
         }
         if self.nav.side != Some(Side::Screen) {
             self.calls.auto = Some(self.show_doc);
@@ -499,7 +499,7 @@ impl App {
             ui.painter().rect_filled(open, radius::LG, p.sidebar_accent);
         }
         if o.clicked() && self.room_id.as_deref() != Some(v.room.as_str()) {
-            self.open_room(&v.room);
+            self.open_at(&v.room, "main");
         }
         let pt = ui.painter();
         let dot = Rect::from_center_size(pos2(open.left() + 4.0 + 14.0, row.center().y), Vec2::splat(28.0));
@@ -861,7 +861,7 @@ impl App {
     fn ring_answer(&mut self) {
         let Some(r) = self.calls.ring.take().filter(|_| self.calls.demo.is_none()) else { return };
         self.join_call(&r.book, &r.name, "main", true);
-        self.open_room(&r.book);
+        self.open_at(&r.book, "main");
     }
 
     /// Recusar: the ring stops here and the server is told (src/calls.ts decline: the ring stops on every device of

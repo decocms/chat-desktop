@@ -1755,6 +1755,7 @@ impl App {
     pub(crate) fn inbox_frame(&mut self, ctx: &egui::Context) {
         self.work_frame(ctx);
         self.smart_frame();
+        self.resume_frame();
         if self.nav.home != self.home_told {
             self.home_told = self.nav.home;
             // Conversas (smart_inbox.rs) reads the same list while it shows
