@@ -1024,6 +1024,10 @@ struct App {
     /// (room, app name) → the id of the room's newest `apps/<name>.json|html` when that app was loaded (pane or doc):
     /// a live state with another id (a re-upload) loads it again (`reload_changed_apps`).
     app_files: HashMap<(String, String), Option<String>>,
+    /// The file beside the chat: (its id, the newest id of its name then), for `viewer::follow_upload`.
+    side_seen: Option<(String, String)>,
+    /// The last `openSide` shown (live.rs `open_side`'s number).
+    open_side_done: u64,
     /// Message cards by message id, with the card they were built from (a rewritten card starts over): each keeps
     /// this viewer's own state (inputs, setState), like the web's CardView. Key `m:<id>` for their `$file` read.
     cards: HashMap<i64, (serde_json::Value, NativeApp)>,
@@ -1253,6 +1257,8 @@ fn changed_apps(stamps: &mut HashMap<(String, String), Option<String>>, room: &s
         .collect()
 }
 
+/// An `openSide` older than this when its room's state is read is not shown (it came while that room was not open).
+const OPEN_SIDE_FRESH: Duration = Duration::from_secs(30);
 const DOC_MIN: f32 = 260.0;
 const CHAT_MIN: f32 = 320.0;
 /// The conversation's side gutters: inside its ScrollArea (a content margin), so the wheel scrolls it over them too.
@@ -1474,6 +1480,8 @@ impl App {
             bench: (0, Duration::ZERO),
             doc_apps: HashMap::new(),
             app_files: HashMap::new(),
+            side_seen: None,
+            open_side_done: 0,
             cards: HashMap::new(),
             stash: HashMap::new(),
             doc_bench: (0, Duration::ZERO),
@@ -2327,16 +2335,37 @@ impl App {
     }
 
     /// Room apps whose file was re-uploaded since they loaded load again: a doc's inline app is dropped (the doc asks
-    /// for it anew, its webview rebuilt), the pane's room app reopens. Runs on each room state, no request of its own.
+    /// for it anew, its webview rebuilt), the pane's room app reopens (expanded, it stays expanded). The file beside
+    /// the chat goes to its new version (`viewer::follow_upload`), and an agent's `open_file` (`openSide`) opens there.
+    /// Runs on each room state, no request of its own.
     fn reload_changed_apps(&mut self) {
         let (Some(room), Some(files)) = (self.room_id.clone(), self.live_files().map(<[_]>::to_vec)) else { return };
+        let open_side = self.room.as_ref().and_then(|r| r.live.as_ref()).and_then(|l| l.open_side.clone());
+        if let Some((seq, at, f)) = open_side
+            && seq > self.open_side_done
+        {
+            self.open_side_done = seq;
+            // one that waited (a room not shown when it came) is old news
+            if at.elapsed() < OPEN_SIDE_FRESH {
+                eprintln!("openSide {}: beside the chat", f["name"].as_str().unwrap_or(""));
+                self.view_file(&f, false);
+            }
+        }
+        if let Some(panels::Side::File(f)) = &self.nav.side
+            && let Some(next) = viewer::follow_upload(&mut self.side_seen, f, &files)
+        {
+            eprintln!("file {}: new version, showing it", next["name"].as_str().unwrap_or(""));
+            self.nav.side = Some(panels::Side::File(next));
+        }
         let pane = self.app.as_ref().filter(|a| a.bridge.conn.is_none()).map(|a| a.name.clone());
         let names: Vec<String> = self.doc_apps.keys().cloned().chain(pane.clone()).collect();
         for name in changed_apps(&mut self.app_files, &room, &files, names.into_iter()) {
             eprintln!("app {name}: new file, loading it again");
             self.doc_apps.remove(&name);
             if pane.as_ref() == Some(&name) {
+                let full = self.nav.full;
                 self.open_app(&name);
+                self.nav.full = full;
             }
         }
     }

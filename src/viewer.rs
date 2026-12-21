@@ -115,6 +115,30 @@ pub fn esc_closes(big: bool, full: bool, doc_expanded: bool, over: bool) -> Opti
     }
 }
 
+/// The file beside the chat follows a new upload of its name, as the web's does (file-viewer/side.ts `follow`): an
+/// agent that edits an HTML page uploads it again under the same name, with a new id. `seen` is (the open file's id,
+/// the newest id of its name in `files` when it was first checked). A newer file of that name after that is the new
+/// version: it is returned and becomes the open one. An older version opened on purpose stays until the next upload.
+pub fn follow_upload(seen: &mut Option<(String, String)>, open: &Value, files: &[Value]) -> Option<Value> {
+    let (id, name) = (open["id"].as_str()?, open["name"].as_str()?);
+    let newest = files.iter().find(|f| f["name"].as_str() == Some(name))?;
+    let newest_id = newest["id"].as_str()?;
+    match seen {
+        Some((o, n)) if o == id => {
+            let newer = newest["ts"].as_f64().unwrap_or(f64::MAX) >= open["ts"].as_f64().unwrap_or(0.0);
+            if n == newest_id || !newer {
+                return None;
+            }
+            *seen = Some((newest_id.into(), newest_id.into()));
+            Some(newest.clone())
+        }
+        _ => {
+            *seen = Some((id.into(), newest_id.into()));
+            None
+        }
+    }
+}
+
 impl App {
     /// Esc with a file expanded closes it, at the top of the frame and once: the key is consumed there, so the
     /// composer below never sees it (its reply bar would go, its suggestions close), nor anything else this frame.

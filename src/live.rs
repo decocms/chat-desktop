@@ -127,6 +127,9 @@ pub fn history_seq() -> u64 {
     HISTORY_SEQ.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Numbers each `openSide`, so the app shows each one once (live.rs `openSide`, main.rs `reload_changed_apps`).
+static OPEN_SIDE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// What the room socket knows beyond read_room.
 #[derive(Clone, Debug, Default)]
 pub struct Extra {
@@ -195,6 +198,9 @@ pub struct Extra {
     /// Your "Aprovar sempre" rules in this room ({tool, host?, hits?, last_at?}; state and event `approveRules`, sent to
     /// you alone). None: a server without them.
     pub approve_rules: Option<Vec<Value>>,
+    /// The last `openSide` (an agent's `open_file` for this person): its number (`OPEN_SIDE_SEQ`), when it came, and
+    /// the file. main.rs `reload_changed_apps` shows it beside the chat once, if it is fresh.
+    pub open_side: Option<(u64, Instant, Value)>,
 }
 
 impl Extra {
@@ -326,6 +332,8 @@ struct Wire {
     doc_version: Option<Value>,
     #[serde(skip)]
     history: HashMap<i64, (u64, Vec<Value>)>,
+    #[serde(skip)]
+    open_side: Option<(u64, Instant, Value)>,
     #[serde(default)]
     full: Vec<String>,
     /// Each thread's message count (state `counts`): an inbox row with none loaded says "N respostas".
@@ -638,6 +646,7 @@ impl Wire {
                 files_n: self.files_n.map(|n| n as usize),
                 files_all: self.files_all,
                 approve_rules: self.approve_rules.clone(),
+                open_side: self.open_side.clone(),
             }),
             state: None,
         }
@@ -763,6 +772,11 @@ impl Wire {
                 self.files.append(&mut changed);
                 self.files.sort_by(|a, b| b["ts"].as_f64().unwrap_or(0.0).total_cmp(&a["ts"].as_f64().unwrap_or(0.0)));
                 self.files_n = p["filesN"].as_f64().or(self.files_n);
+            }
+            // an agent's `open_file` for this person: the file beside the chat (web room-scope openSideFile)
+            "openSide" => {
+                let seq = OPEN_SIDE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                self.open_side = Some((seq, Instant::now(), p["file"].clone()));
             }
             "decisions" => self.decisions = get(&p["decisions"]).unwrap_or_default(),
             "reminders" => self.reminders = get(&p["reminders"]).unwrap_or_default(),
