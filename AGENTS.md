@@ -1301,8 +1301,13 @@ In this repo:
   changed, pane closed, editing, an app in the pane) drops the webview and keeps the HTML (`sweep_doc_apps`, `park`).
   Kept apps (doc's, the pane's room app; the room `stash` too) are stamped with the id of the room's newest
   `apps/<name>.json|html` when they load (`App::app_files`, from the live state's `files` + `fileAdd`: `Extra::files`);
-  a room state with another id (a re-upload) drops the doc's one (it loads anew, webview rebuilt) and reopens the pane's
-  (`reload_changed_apps`, no request of its own). Not live (/mcp polling): no file list, so no reload until reopened.
+  a room state with another id (a re-upload) drops the doc's one (it loads anew, webview rebuilt) and reopens the pane's,
+  expanded if it was (`reload_changed_apps`, no request of its own). The file beside the chat (`Side::File`, an HTML
+  page or any file) follows a newer upload of its name the same way (`viewer::follow_upload`, the web's
+  file-viewer/side.ts `follow`; an older version opened on purpose stays until the next upload). An agent's HTML upload
+  and its `open_file` send this person `openSide` (decocms/chat src/agent.ts `openMade`): the open room shows that file
+  beside the chat, once, if it came in the last 30 s (live.rs `open_side`). `filesPatch` (a deleted message's files)
+  takes them out of the list. Not live (/mcp polling): no file list, so no reload until reopened.
   "▶ Abrir" stays only when fetching or building the embed fails. Bench states `docapp-light`/`docapp-dark`. Every doc, with
   dashboards or embedded apps too, opens at half the room. Doc pane frame time: ~0.3 ms in release (`DECO_BENCH=1`).
 - Calls (phase 1: join and leave a room's call, two-way audio, mute), as the web's web/features/call against the same
