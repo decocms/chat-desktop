@@ -43,7 +43,65 @@ pub fn valid_name(n: &str) -> bool {
     (1..=60).contains(&n.len()) && n.chars().all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c))
 }
 
-/// `[[app:room/<name>]]` or `[[app:room/<name>|m]]` alone on a line: the web's doc marker.
+/// An app's default arguments (shared/appArgs.ts parseAppArgs): `a=1&b=x%20y`, with or without its `?`. None: not
+/// legal arguments; an empty map: none. They become the input of the app's opening tool call (bridge.rs).
+pub fn parse_args(query: &str) -> Option<serde_json::Map<String, serde_json::Value>> {
+    let text = query.strip_prefix('?').unwrap_or(query);
+    let mut args = serde_json::Map::new();
+    if text.is_empty() {
+        return Some(args);
+    }
+    if text.len() > 1000 || text.chars().any(|c| c.is_whitespace() || c.is_control() || "|]#".contains(c)) {
+        return None;
+    }
+    let parts: Vec<&str> = text.split('&').collect();
+    if parts.len() > 20 {
+        return None;
+    }
+    let key = |k: &str| {
+        let mut cs = k.chars();
+        (1..=64).contains(&k.len()) && cs.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') && cs.all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c)) && k != "__proto__"
+    };
+    for part in parts {
+        let (k, v) = part.split_once('=').filter(|(k, _)| !k.is_empty())?;
+        let name = urlencoding_decode(k)?;
+        let value = urlencoding_decode(&v.replace('+', " "))?;
+        if !key(&name) || value.chars().count() > 500 || value.chars().any(|c| c.is_control()) || args.contains_key(&name) {
+            return None;
+        }
+        args.insert(name, serde_json::Value::String(value));
+    }
+    Some(args)
+}
+
+/// `%xx` decoded as UTF-8 (decodeURIComponent); None: a broken escape.
+fn urlencoding_decode(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let h = std::str::from_utf8(b.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(h, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// `<tool>?<query>` split (shared/appArgs.ts splitAppRef): the tool and its arguments (None: illegal query).
+pub fn split_ref(r: &str) -> (&str, Option<serde_json::Map<String, serde_json::Value>>) {
+    match r.split_once('?') {
+        Some((tool, q)) => (tool, parse_args(q)),
+        None => (r, Some(serde_json::Map::new())),
+    }
+}
+
+/// `[[app:room/<name>]]` or `[[app:room/<name>|m]]` alone on a line: the web's doc marker. Its name may carry the
+/// app's default arguments, `[[app:room/<name>?a=b|m]]` (returned with them: OpenApp splits them off).
 /// ponytail: line-based like md.rs, so a marker inside a code fence also becomes a button.
 pub fn doc_marker(line: &str) -> Option<&str> {
     let inner = line.trim().strip_prefix("[[app:")?.strip_suffix("]]")?;
@@ -53,7 +111,8 @@ pub fn doc_marker(line: &str) -> Option<&str> {
         Some(_) => return None,
         None => rest,
     };
-    (conn.eq_ignore_ascii_case("room") && valid_name(name)).then_some(name)
+    let (bare, args) = split_ref(name);
+    (conn.eq_ignore_ascii_case("room") && valid_name(bare) && args.is_some()).then_some(name)
 }
 
 /// The marker's height (web DocumentApp.svelte): `|p` 240, `|g` 680, else (`|m`, none) 420.
@@ -81,15 +140,20 @@ pub fn doc_resized(line: &str, size: char) -> String {
 /// A pin of kind app (web pins/model.ts pinAppTarget): `<tool>` (a room app) or `<connection id>/<tool>`, the
 /// connection 12 hex chars (or `room`). Some((None, tool)) for a room app.
 pub fn pin_app(r: &str) -> Option<(Option<String>, String)> {
-    let (conn, tool) = r.split_once('/').unwrap_or(("room", r));
+    // `?a=b` after the tool: its default arguments (web pins/model.ts splitAppRef), kept on the tool
+    let (target, args) = split_ref(r);
+    args?;
+    let query = &r[target.len()..];
+    let (conn, tool) = target.split_once('/').unwrap_or(("room", target));
     let hex12 = conn.len() == 12 && conn.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
     let tool_ok = (1..=100).contains(&tool.len()) && tool.chars().all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c));
-    (tool_ok && (conn == "room" || hex12)).then(|| ((conn != "room").then(|| conn.to_string()), tool.to_string()))
+    (tool_ok && (conn == "room" || hex12)).then(|| ((conn != "room").then(|| conn.to_string()), format!("{tool}{query}")))
 }
 
 /// An app's HTML and its tool (the host context's `toolInfo.tool`): a room's `apps/<name>.html` (conn None), else
 /// the MCP app `name` of connection `conn`, as the person (`GET /api/books/<id>/connections/<cid>/ui?tool=`).
 pub fn fetch_app(c: &Client, origin: &str, room: &str, conn: Option<&str>, name: &str) -> Result<(String, serde_json::Value)> {
+    let name = split_ref(name).0;
     let Some(cid) = conn else {
         // ponytail: ~2 MB at most; raise when real apps get bigger.
         let html = room_text(c, origin, room, &format!("apps/{name}.html"), 2_000_000)?;
@@ -127,6 +191,7 @@ fn newest_named(events: &[serde_json::Value], file: &str) -> Option<String> {
 /// The id of the room app `name`'s newest file (`apps/<name>.json` or `.html`) in a newest-first list of the room's
 /// files (live state `files`): another id than the one loaded = re-uploaded.
 pub fn app_file(files: &[serde_json::Value], name: &str) -> Option<String> {
+    let name = split_ref(name).0;
     newest_id(files, &[&format!("apps/{name}.json"), &format!("apps/{name}.html")])
 }
 
@@ -475,4 +540,28 @@ pub fn eval(view: &WebView, _js: &str) -> Arc<Mutex<Option<String>>> {
 #[cfg(target_os = "linux")]
 pub fn snapshot(view: &WebView) -> Arc<Mutex<Option<Vec<u8>>>> {
     match *view {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn default_arguments_read_as_the_web_reads_them() {
+        assert_eq!(serde_json::Value::Object(parse_args("org=acme&site=my%20shop").unwrap()), json!({"org": "acme", "site": "my shop"}));
+        assert_eq!(parse_args("?a=x+y").unwrap()["a"], "x y");
+        assert!(parse_args("").unwrap().is_empty());
+        for bad in ["a", "=x", "a=1&a=2", "1a=x", "a=b c", "a=%zz", "__proto__=x"] {
+            assert!(parse_args(bad).is_none(), "{bad}");
+        }
+        // a doc marker, a pin and a link keep them on the tool; the bridge splits them off
+        assert_eq!(doc_marker("[[app:room/chart?org=acme|m]]"), Some("chart?org=acme"));
+        assert_eq!(doc_marker("[[app:room/chart?a b]]"), None);
+        assert_eq!(pin_app("a1b2c3d4e5f6/report?org=acme"), Some((Some("a1b2c3d4e5f6".into()), "report?org=acme".into())));
+        assert_eq!(pin_app("report?bad"), None);
+        let (b, _) = crate::bridge::Bridge::new(Some("a1b2c3d4e5f6".into()), "report?org=acme".into());
+        assert_eq!((b.tool.as_str(), b.args.clone()), ("report", json!({"org": "acme"})));
+        assert_eq!(app_file(&[], "chart?org=acme"), None);
+    }
 }
