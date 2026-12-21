@@ -9169,9 +9169,13 @@ impl App {
                         let (rect, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
                         chat_channel::paint(ui.ctx(), ui.painter(), rect);
                     } else if is_vibe {
-                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
+                        let (rect, face) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::click());
                         avatar::paint(ui.ctx(), ui.painter(), rect, "ai");
                         parity::mark(ui, "message.avatar", rect);
+                        // chat's official profile (web CardPopover email="ai" → AgentCard systemCard)
+                        let face = face.on_hover_cursor(egui::CursorIcon::PointingHand);
+                        mention::card_on_click(ui, egui::Id::new(("chat_card", m.id, 0)), rect, face.clicked(), &mention::Who::System, false);
+                        self.hits.entry("chat_avatar".into()).or_insert(rect);
                     } else {
                         let rect = if let Some(b) = &m.bot {
                             bot_tile(ui, &room.room_id, b, 40.0, p)
@@ -9212,7 +9216,12 @@ impl App {
                                     (name.clone(), p.foreground)
                                 };
                                 let label = egui::Label::new(RichText::new(label).font(semibold(14.0)).color(color));
-                                let name_r = if dm_with {
+                                let name_r = if is_vibe && !official {
+                                    // chat's name opens its official profile too (web Message.svelte CardPopover email="ai")
+                                    let r = ui.add(label.sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
+                                    mention::card_on_click(ui, egui::Id::new(("chat_card", m.id, 1)), r.rect, r.clicked(), &mention::Who::System, false);
+                                    r.rect
+                                } else if dm_with {
                                     let r = ui.add(label.sense(Sense::click()));
                                     let rect = r.rect;
                                     open_dm |= r.on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(dm_tip.as_str()).clicked();
