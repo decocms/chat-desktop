@@ -1341,6 +1341,7 @@ impl App {
         set_theme(&cc.egui_ctx, &theme);
         let room_id = std::env::var("DECO_ROOM").ok().or(cache.room_id);
         let mut rooms_cache = rooms::Rooms::new(&cache.me, cache_on());
+        let me_before = cache.me.clone();
         let room = room_id.as_deref().and_then(|id| rooms_cache.take(id));
         // its copy from disk first: the first read resumes from it (only what changed comes)
         if let Some(r) = &room {
@@ -1396,7 +1397,7 @@ impl App {
                 cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, onboarding::KEY)).unwrap_or_default(),
                 cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, welcome::DM_KEY)).unwrap_or_default(),
             ),
-            room_start: room_start::RoomStart { seen: cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, room_start::KEY)).unwrap_or_default(), ..Default::default() },
+            room_start: room_start::RoomStart { seen: room_start::seen_on_start(cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, room_start::KEY)), &me_before), ..Default::default() },
             signed_out,
             rail_ui: folders::RailUi::new(
                 kept().and_then(|s| eframe::get_value(s, folders::OPEN_KEY)).unwrap_or_default(),

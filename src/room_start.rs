@@ -29,6 +29,8 @@ pub struct Seen {
     pub welcomed: HashSet<String>,
     /// Rooms whose "Começando a sala" was closed (web `vb.start.<room>`).
     pub start_off: HashSet<String>,
+    /// The accounts this app knew before it kept `welcomed` were counted as welcomed (`seen_on_start`).
+    pub carried: bool,
 }
 
 #[derive(Default)]
@@ -73,8 +75,24 @@ pub fn shows(s: &Start) -> bool {
 }
 
 /// Whether opening this room starts the welcome (room.ts: someone else's room, the first on this device for you).
-pub fn welcomes(seen: &Seen, owner: &str, me: &str) -> bool {
-    !owner.is_empty() && !me.is_empty() && owner != me && !seen.welcomed.contains(me)
+/// `been_here`: you already wrote in this room, so it is not your first (no tour over a room you know).
+pub fn welcomes(seen: &Seen, owner: &str, me: &str, been_here: bool) -> bool {
+    !owner.is_empty() && !me.is_empty() && owner != me && !seen.welcomed.contains(me) && !been_here
+}
+
+/// What this computer remembers, as stored. An account that used this app before it kept `welcomed`
+/// (decocms/chat-desktop#345; `cached_me`, the last signed-in one) has seen rooms already: it counts as welcomed, as on
+/// the web, where the mark was set on the first room you ever opened. Without it everyone who updated got the tour in
+/// rooms they have been in for months. Once (`carried`): also for a copy 1.11.180 saved without the mark.
+pub fn seen_on_start(stored: Option<Seen>, cached_me: &str) -> Seen {
+    let mut seen = stored.unwrap_or_default();
+    if !seen.carried {
+        seen.carried = true;
+        if !cached_me.is_empty() {
+            seen.welcomed.insert(cached_me.to_string());
+        }
+    }
+    seen
 }
 
 /// Your agent here, as the card's third line reads it (model.ts `agentPresence`, room.ts `hasAgent`): (has an agent:
@@ -186,7 +204,13 @@ impl App {
         let rref = self.rooms.iter().find(|r| r.room_id == room.room_id);
         let owner = owner_of(room, rref);
         let title = room.title.clone();
-        if self.room_start.welcome.is_none() && !self.is_conversation(&room.room_id) && welcomes(&self.room_start.seen, &owner, &me) {
+        // you wrote here: not your first time in it; the first-run tour you finished or skipped stands for the welcome
+        // (web onboarding/session.ts `finish` sets `vb.welcomed.<account>`)
+        let been_here = room.messages.iter().any(|m| !m.by_agent && crate::person(&m.from).1 == me);
+        if self.onb.seen.contains_key(&me) {
+            self.room_start.seen.welcomed.insert(me.clone());
+        }
+        if self.room_start.welcome.is_none() && !self.is_conversation(&room.room_id) && welcomes(&self.room_start.seen, &owner, &me, been_here) {
             self.room_start.seen.welcomed.insert(me.clone());
             self.room_start.welcome = Some((room.room_id.clone(), 0));
         }
@@ -276,12 +300,28 @@ mod tests {
     #[test]
     fn the_welcome_is_once_per_account_for_someone_elses_room() {
         let mut seen = Seen::default();
-        assert!(welcomes(&seen, "ana@x", "eu@x"));
-        assert!(!welcomes(&seen, "eu@x", "eu@x"), "your own room");
-        assert!(!welcomes(&seen, "", "eu@x"), "no owner known");
+        assert!(welcomes(&seen, "ana@x", "eu@x", false));
+        assert!(!welcomes(&seen, "eu@x", "eu@x", false), "your own room");
+        assert!(!welcomes(&seen, "", "eu@x", false), "no owner known");
+        assert!(!welcomes(&seen, "ana@x", "eu@x", true), "a room you already wrote in");
         seen.welcomed.insert("eu@x".into());
-        assert!(!welcomes(&seen, "ana@x", "eu@x"), "once per account on this computer");
-        assert!(welcomes(&seen, "ana@x", "bia@x"), "another account still gets it");
+        assert!(!welcomes(&seen, "ana@x", "eu@x", false), "once per account on this computer");
+        assert!(welcomes(&seen, "ana@x", "bia@x", false), "another account still gets it");
+    }
+
+    #[test]
+    fn who_used_the_app_before_the_welcome_counts_as_welcomed() {
+        // updating: nothing stored, or 1.11.180's copy without the mark; the account signed in before is welcomed
+        for stored in [None, Some(Seen::default())] {
+            let seen = seen_on_start(stored, "pam@x");
+            assert!(!welcomes(&seen, "ana@x", "pam@x", false));
+            assert!(welcomes(&seen, "ana@x", "nova@x", false), "a new account on this computer still gets it");
+        }
+        // a fresh install (no account before): the welcome on the first room of someone else's
+        assert!(welcomes(&seen_on_start(None, ""), "ana@x", "eu@x", false));
+        // carried once: a later start does not welcome whoever is signed in then
+        let later = seen_on_start(Some(seen_on_start(None, "")), "eu@x");
+        assert!(welcomes(&later, "ana@x", "eu@x", false));
     }
 
     #[test]
