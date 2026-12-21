@@ -9,7 +9,7 @@
 //! - cloud agents, in the browser (`/settings?room=<id>#cloud`), as the agent picker's "Nuvem" already does: their
 //!   panel has a terminal of its own;
 //! - this device: notifications (notify.rs), theme and language;
-//! - the account's switches (`POST /api/me/auto-approve|vibe-stale-alerts {on}`), archived rooms, "Sair da
+//! - the account's switch (`POST /api/me/auto-approve {on}`) and notification level (`POST /api/me/notification-level`), archived rooms, "Sair da
 //!   conta" and "Sair de todos os aparelhos" (`POST /auth/logout-all`, then this app's own sign-out).
 //!
 //! The web's "Exigir Face ID ao abrir" (a browser WebAuthn lock) has no counterpart here and is left out.
@@ -47,19 +47,30 @@ const SECTIONS: [(Section, &str, Icon); 4] =
 /// The page's column: the web's `max-w-2xl` (672) with its `px-8` inside.
 const COLUMN: f32 = 608.0;
 
-/// The Conta card's switches (web AutoApproveSetting, VibeStaleAlertsSetting). Read receipts and message sources are
-/// always on (decocms/chat#1373): they have no switch.
+/// The Conta card's switches (web AutoApproveSetting). Read receipts and message sources are always on
+/// (decocms/chat#1373): they have no switch; the stale threads' alerts are the notification level's now.
 /// the job, the /api/me field (`switch_on`), the route that saves it (`{on}` → `{on}`), the label and the line under it.
-const SWITCHES: [(&str, &str, &str, &str, &str); 2] = [
-    ("settings_approve", "auto_approve", "/api/me/auto-approve", "Aprovar tudo", "Os pedidos de permissão dos seus agents são aprovados sozinhos, sem perguntar."),
-    ("settings_stale", STALE, "/api/me/vibe-stale-alerts", "Avisos de threads paradas", "O chat avisa na Caixa de entrada quando uma thread sua fica parada por 3 dias."),
+const SWITCHES: [(&str, &str, &str, &str, &str); 1] =
+    [("settings_approve", "auto_approve", "/api/me/auto-approve", "Aprovar tudo", "Os pedidos de permissão dos seus agents são aprovados sozinhos, sem perguntar.")];
+
+/// A switch as /api/me says it (web AccountPanel): on unless it is `false`.
+fn switch_on(field: &str, me: &Value) -> bool {
+    me[field] != false
+}
+
+/// The account's notification levels (shared/schemas.ts NotificationLevel, web NotificationLevelSetting): the value,
+/// its label and the line under the row.
+pub const LEVELS: [(&str, &str, &str); 3] = [
+    ("mentions", "Só menções", "Menções, respostas e avisos dirigidos a você."),
+    ("activity", "Atividade", "Também avisa sobre atividade nas threads que você acompanha."),
+    ("verbose", "Detalhado", "Inclui a atividade e os avisos de threads paradas ou fechadas."),
 ];
 
-const STALE: &str = "vibe_stale_alerts";
-
-/// A switch as /api/me says it (web AccountPanel): on unless it is `false`; the stale threads' alerts only on `true`.
-fn switch_on(field: &str, me: &Value) -> bool {
-    if field == STALE { me[field] == true } else { me[field] != false }
+/// The level /api/me says (`notification_level`; none: "mentions"), and whether the old stale-threads switch still
+/// stands in for it (no level chosen, `vibe_stale_alerts` on: web `legacyStale`).
+pub fn level_of(me: &Value) -> (usize, bool) {
+    let set = me["notification_level"].as_str().and_then(|l| LEVELS.iter().position(|(v, ..)| *v == l));
+    (set.unwrap_or(0), set.is_none() && me["vibe_stale_alerts"] == true)
 }
 
 /// One way you signed in (shared/schemas.ts LoginsResult): when last, how many times.
@@ -127,6 +138,10 @@ pub struct Settings {
     failed: BTreeSet<&'static str>,
     /// The Conta switches by job (SWITCHES), once /api/me said.
     switches: HashMap<&'static str, bool>,
+    /// The notification level (LEVELS) and `legacyStale`, once /api/me said; the one on its way (web
+    /// `notificationLevelPending`).
+    level: Option<(usize, bool)>,
+    level_pending: Option<usize>,
     logins: Option<Result<Vec<Login>, String>>,
     grants: Option<Result<Vec<Grant>, String>>,
     /// The grants checked to remove.
@@ -209,6 +224,7 @@ enum Act {
     Handle,
     Public(bool),
     Switch(usize, bool),
+    Level(usize),
     Logins,
     Grants,
     MarkOld,
@@ -289,6 +305,7 @@ impl App {
                 for (k, field, ..) in SWITCHES {
                     s.switches.insert(k, switch_on(field, &v));
                 }
+                s.level = Some(level_of(&v));
             }
             ("settings_logins", r) => s.logins = Some(r.map(|v| parse_logins(&v))),
             ("settings_grants", r) => {
@@ -344,6 +361,14 @@ impl App {
                     (s.picked, s.confirm) = (BTreeSet::new(), None);
                     self.settings_grants();
                 }
+            }
+            ("settings_level", r) => {
+                // saved: the level the server answered; failed: as it was, "Não deu para salvar" under the row
+                if let (Ok(v), Some(i)) = (&r, s.level_pending) {
+                    let saved = v["level"].as_str().and_then(|l| LEVELS.iter().position(|(v, ..)| *v == l)).unwrap_or(i);
+                    s.level = Some((saved, false));
+                }
+                s.level_pending = None;
             }
             ("settings_logout_all", Ok(_)) => {
                 self.settings.confirm = None;
@@ -432,6 +457,11 @@ impl App {
                 let (kind, _, path, ..) = SWITCHES[i];
                 self.settings.switches.insert(kind, on); // at once; the answer settles it
                 self.settings_write(kind, move |pe| pe.api_post(path, json!({ "on": on })));
+            }
+            Act::Level(i) => {
+                self.settings.level_pending = Some(i);
+                let level = LEVELS[i].0;
+                self.settings_write("settings_level", move |pe| pe.api_post("/api/me/notification-level", json!({ "level": level })));
             }
             Act::Logins => self.settings_logins(),
             Act::Grants => self.settings_grants(),
@@ -912,6 +942,30 @@ impl App {
                     }
                 });
             }
+            // Nível de notificações (web NotificationLevelSetting): the level's line under it, a Select at its end
+            let (saved, legacy) = s.level.unwrap_or((0, false));
+            let value = s.level_pending.unwrap_or(saved);
+            row(ui, p, true, 160.0, |ui| {
+                ui.label(RichText::new(tr("Nível de notificações")).size(crate::ds::text::SM.size).color(p.foreground));
+                let mut hint = tr(LEVELS[value].2).to_string();
+                if legacy {
+                    hint = format!("{hint} {}", tr("Os avisos de threads paradas continuam ligados até você escolher um nível."));
+                }
+                ui.add(egui::Label::new(RichText::new(hint).size(crate::ds::text::XS.size).color(p.muted_fg)).wrap());
+                if s.failed.contains("settings_level") {
+                    ui.label(RichText::new(tr("Não deu para salvar. Tente de novo.")).size(crate::ds::text::XS.size).color(p.destructive));
+                }
+            }, |ui| {
+                self.hits.insert("settings_level".into(), ui.max_rect());
+                // legacyStale: no level reads as chosen (the placeholder, "Só menções")
+                let options: Vec<String> = LEVELS.iter().map(|(_, l, _)| tr(l).to_string()).collect();
+                let current = (!legacy || s.level_pending.is_some()).then_some(value);
+                if let Some(i) = ds::select::select(ui, egui::Id::new("settings_level"), &options[value], &options, current) {
+                    if s.level_pending.is_none() && s.level.is_some() {
+                        acts.push(Act::Level(i));
+                    }
+                }
+            });
             // `text-destructive hover:bg-destructive/10` over the outline (the web's `border-destructive/40` has no width)
             let everywhere = Button::new(tr("Sair de tudo")).variant(Variant::Outline).size(BtnSize::Sm);
             let everywhere = everywhere.color(p.destructive).hover(ds::elevation::over(p.destructive.gamma_multiply(0.1), p.card), p.destructive);
@@ -1054,4 +1108,19 @@ fn segmented(ui: &mut Ui, p: &Palette, hits: &mut crate::probe::Hits, id: &str, 
         }
     });
     picked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_level_reads_as_the_web_reads_it() {
+        assert_eq!(level_of(&json!({})), (0, false));
+        assert_eq!(level_of(&json!({ "notification_level": "verbose" })), (2, false));
+        // no level chosen and the old switch on: the stale alerts stay on until you pick one
+        assert_eq!(level_of(&json!({ "vibe_stale_alerts": true })), (0, true));
+        assert_eq!(level_of(&json!({ "notification_level": "activity", "vibe_stale_alerts": true })), (1, false));
+        assert_eq!(level_of(&json!({ "notification_level": "nope" })), (0, false));
+    }
 }
