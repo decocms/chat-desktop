@@ -84,6 +84,7 @@ mod suggestion;
 mod profile;
 mod cloud;
 mod connections;
+mod device_lock;
 mod live_frame;
 mod mention;
 mod mute;
@@ -1195,6 +1196,8 @@ struct App {
     calls: call_ui::Calls,
     /// Configurações, opened from your row at a sidebar's foot (settings.rs).
     settings: settings::Settings,
+    /// "Exigir Touch ID ao abrir" and its lock screen (device_lock.rs).
+    device_lock: device_lock::DeviceLock,
 }
 
 enum DocApp {
@@ -1557,6 +1560,7 @@ impl App {
             browser_was_active: false,
             calls: call_ui::Calls::new(),
             settings: Default::default(),
+            device_lock: device_lock::DeviceLock::load(),
         };
         #[cfg(target_os = "macos")]
         mac::watch_reopen(&cc.egui_ctx);
@@ -1625,6 +1629,10 @@ impl App {
         // DECO_PROFILE=<who>: a person's profile page (the web's /u/<who>), for screenshots
         if let Ok(who) = std::env::var("DECO_PROFILE") {
             app.open_profile(&who, Some("ana@example.test".into()).filter(|_| who == "ana"));
+        }
+        // DECO_LOCK=1: the lock screen (the switch on), for screenshots
+        if std::env::var_os("DECO_LOCK").is_some() {
+            app.device_lock = device_lock::DeviceLock::locked_now();
         }
         // DECO_LIVE=<url>: a live pin's window open on that site, for screenshots
         if let Ok(url) = std::env::var("DECO_LIVE") {
@@ -5489,6 +5497,7 @@ impl App {
         self.settings_over(&ctx, surface, &p);
         self.profile_over(&ctx, surface, &p);
         self.live_frame_over(&ctx, surface, &p);
+        self.device_lock_over(&ctx, &p);
         self.overlays(&ctx, &p);
         self.ring_card(&ctx, &p);
         // the large file viewer / image stage, then every file webview where this frame drew it
@@ -11079,7 +11088,7 @@ fn start_hidden() -> bool {
 }
 
 /// The window and Dock icon, decoded once at start (256 px PNG embedded in the binary).
-fn app_icon() -> egui::IconData {
+pub(crate) fn app_icon() -> egui::IconData {
     let img = image::load_from_memory(include_bytes!("../assets/icon.png")).expect("assets/icon.png").into_rgba8();
     let (width, height) = img.dimensions();
     egui::IconData { rgba: img.into_raw(), width, height }
