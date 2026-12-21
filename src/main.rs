@@ -3781,6 +3781,55 @@ mod inbox_order_tests {
         assert_eq!(draw(&mut rows, &hold), ["e1", "e2", "e4"]);
     }
 
+    /// web scripts/state-facts.test.ts "a u wait is the row's number at every level; an m wait is the @" (decocms/chat#1545).
+    #[test]
+    fn a_u_wait_is_the_rows_number_at_every_level_and_an_m_wait_the_at() {
+        use crate::{Signal, mute::Level, state_badge};
+        for level in [Level::All, Level::Mentions] {
+            assert!(matches!(state_badge(false, 1, level), Signal::Unread(1)));
+            assert!(matches!(state_badge(true, 1, level), Signal::Mention));
+            assert!(matches!(state_badge(false, 0, level), Signal::None));
+        }
+        // Nada (this device's mute): nothing, as its room's tile
+        assert!(matches!(state_badge(true, 1, Level::Nothing), Signal::None));
+    }
+
+    /// web "the rows with a red number first, each part newest first; bold alone moves nothing".
+    #[test]
+    fn the_rows_with_a_red_number_first_each_part_newest_first() {
+        // (key, at, red); bold is not an input
+        let mut lines = vec![("new", 90, 0), ("reply", 10, 1), ("agent", 80, 0), ("mention", 30, 1)];
+        lines.sort_by_key(|a| std::cmp::Reverse(a.1));
+        let keys: Vec<_> = crate::inbox::notified_first(lines, |l| l.2).into_iter().map(|l| l.0).collect();
+        assert_eq!(keys, ["mention", "reply", "new", "agent"]);
+    }
+
+    /// web "the open row keeps its place while you read it, until another opens" (threadInbox.ts openPlace/keepOpen).
+    #[test]
+    fn the_open_row_keeps_its_place_until_another_opens() {
+        use crate::smart_inbox::{hold_open, open_place};
+        use std::collections::HashMap;
+        let order = |lines: &[(&'static str, i64, u64)], held: Option<&(String, usize)>| -> Vec<&'static str> {
+            let mut sorted = lines.to_vec();
+            sorted.sort_by_key(|a| std::cmp::Reverse(a.1));
+            let mut rows = crate::inbox::notified_first(sorted, |l| l.2);
+            hold_open(&mut rows, |l| l.0.to_string(), held);
+            rows.into_iter().map(|l| l.0).collect()
+        };
+        let drawn_at = |keys: &[&str]| -> HashMap<String, usize> { keys.iter().enumerate().map(|(i, k)| (k.to_string(), i)).collect() };
+        let mut lines = vec![("b", 50, 1), ("a", 90, 0), ("c", 40, 0)];
+        let first = order(&lines, None);
+        assert_eq!(first, ["b", "a", "c"]);
+        let mut held = open_place(None, Some("b"), &drawn_at(&first));
+        // reading b takes its number: by the rule it would go under a
+        lines[0].2 = 0;
+        assert_eq!(order(&lines, held.as_ref()), ["b", "a", "c"]);
+        assert_eq!(open_place(held.clone(), Some("b"), &HashMap::new()), held);
+        // another opens: b goes to its place
+        held = open_place(held, Some("c"), &drawn_at(&["b", "a", "c"]));
+        assert_eq!(order(&lines, held.as_ref()), ["a", "b", "c"]);
+        assert_eq!(open_place(held, None, &drawn_at(&["a"])), None);
+    }
 }
 
 impl App {
@@ -4400,22 +4449,31 @@ fn row_check_rect(painter: &egui::Painter, row: egui::Rect, count: &Count) -> eg
     }
 }
 
-/// The one signal at the end of a thread's row, after your notification level (mute.rs; web waits/badge.ts
-/// `stateBadge` with `level`, decocms/chat#1401): an unread @ of you is the red "@" in the count's badge, in place of
-/// the number; else, at Tudo, the red number (web InboxList `badge.count`, /api/me counts for the thread, 1 per
-/// conversation unread for you), then the amber dot of what waits on you. At Só @menções only the @ (and what waits on
-/// you); at Nada nothing. News that is not for you has no mark: its title is bold (`inbox_row`). A done thread: none.
-fn row_signal(e: &InboxLine, level: mute::Level) -> Signal {
-    if e.done || level == mute::Level::Nothing {
+/// The one signal at the end of a thread's row (web waits/badge.ts `stateBadge` with `level`, decocms/chat#1545): an
+/// unread @ of you (an m wait) is the red "@" in the count's badge, in place of the number; else the red number (/api/me
+/// counts for the thread, 1 per conversation unread for you), at every level: a row never hides a number its room's
+/// tile counts. At Nada (mute.rs, this device's) nothing, as its tile. Without either, the amber dot of what waits on
+/// you (`row_signal`). News that is not for you has no mark: its title is bold (`inbox_row`).
+pub(crate) fn state_badge(mention: bool, count: u64, level: mute::Level) -> Signal {
+    if level == mute::Level::Nothing {
         Signal::None
-    } else if e.mention {
+    } else if mention {
         Signal::Mention
-    } else if e.needs_you > 0 && level == mute::Level::All {
-        Signal::Unread(e.needs_you as u64)
-    } else if e.need {
-        Signal::Need
+    } else if count > 0 {
+        Signal::Unread(count)
     } else {
         Signal::None
+    }
+}
+
+/// A room thread's row: `state_badge`, else the amber dot of what waits on you. A done thread: none.
+fn row_signal(e: &InboxLine, level: mute::Level) -> Signal {
+    if e.done {
+        return Signal::None;
+    }
+    match state_badge(e.mention, e.needs_you.into(), level) {
+        Signal::None if e.need && level != mute::Level::Nothing => Signal::Need,
+        signal => signal,
     }
 }
 
@@ -6552,6 +6610,9 @@ impl App {
                     rows.sort_by(|a, b| b.at.cmp(&a.at));
                 } else {
                     rows.sort_by(|a, b| inbox_order(a, b));
+                    // the threads with a red number first, each part newest first (web InboxList notifiedFirst,
+                    // decocms/chat#1545); bold moves nothing
+                    rows = inbox::notified_first(rows, |r| if r.done { 0 } else { r.needs_you.into() });
                     smart_inbox::hold_open(&mut rows, |r| key(&r.id), self.thread_hold.as_ref());
                     self.thread_drawn = rows.iter().map(|r| key(&r.id)).collect();
                 }
