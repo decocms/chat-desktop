@@ -509,10 +509,11 @@ In this repo:
   only) on every click, as the web's open does: it answers your Inbox room's id (`si` + 20 hex) and asks your agents for
   the day's review there (server side, at most once a day). With the id known (kept in the account's `cache`) the room
   opens at once and the POST still goes; a 403/404 forgets it and the cube is the old home again (also with no person
-  session, or no id and no answer). In that room: the sidebar is "Pra você | DMs" (`smart_nav`, also in a DM or group
-  once the Inbox is known; the label is the web's, en "For you"). The tabs are a room sidebar's chips, not a segmented
-  control (Pamela, Dec 2026: `smart_tabs` draws main.rs `filter_chip`, two pills apart, 30 high, 13 px, 8 either side,
-  the chosen one inverted), with no number on them (what is unread is on its row and on the rail's cube). Pra você one
+  session, or no id and no answer). In that room: the sidebar's pills are Pra você, DMs, Não lidas N, Esperando você N and Abertas
+  (`smart_nav`, also in a DM or group once the Inbox is known; version B, list_pills.rs). Each is main.rs `filter_chip`,
+  the web's FilterChip at its desktop size: 26 high (`PILL_H`), 11 px, 8 either side, the chosen one inverted, 4 apart;
+  the row scrolls sideways when they do not fit (trackpad or wheel), each edge with more pills past it fading into the
+  sidebar (desktop#392 drew them 28 high at 13 px: they ran past the sidebar's edge, cut mid-pill; Pamela, df22340d). Pra você one
   list, newest first, of your open threads (`/api/inbox/threads`, the home's
   read, asked while it shows: `smart_reads`) and your rooms (thread rows: the opener's face with the room's icon in its
   corner, "Sala · Nome: texto", time, the red number of its waits; a thread that waits on you says why in the
