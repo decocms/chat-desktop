@@ -4647,9 +4647,10 @@ fn agent_base(via: &str) -> &'static str {
 
 /// The agent's 40 px tile with the person it speaks for at its corner (20 px, ringed in the background colour).
 fn agent_tile(ui: &mut egui::Ui, via: &str, email: &str, p: &Palette) -> egui::Rect {
-    let (rect, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
+    use ds::avatar::{Shape, Size};
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(Size::Base.side()), Sense::hover());
     let (glyph, bg, fg) = theme::agent_glyph(via, p);
-    ui.painter().rect_filled(rect, radius::XL, bg);
+    ui.painter().rect_filled(rect, ds::avatar::radius(Shape::Square, Size::Base), bg);
     ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, glyph, FontId::proportional(18.0), fg);
     let c = rect.right_bottom() + vec2(-4.0, -4.0);
     ui.painter().circle_filled(c, 12.0, p.background);

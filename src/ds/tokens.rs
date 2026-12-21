@@ -14,7 +14,7 @@ pub const STUDIO_SHA256: &str = "eb3311919cdb7d1d1ff2dfb8d422e3d449526450239c572
 pub const SOURCES: [(&str, &str); 4] = [
     ("assets/ds/studio-tokens.json", "2d783ceafd75bd532deaabac16d91e25bc10d9da71473ec7eda09a10d9a0d926"),
     ("assets/ds/tailwind.css", "e6017b8d80a39ab7dacc137ab2efa90b680d4287174f0be3e944efd36401db11"),
-    ("scripts/gen-tokens.ts", "0f15f463f51dc42c3c4222032122b9d718a28e3e5d9d6885f03acf643e6b1aeb"),
+    ("scripts/gen-tokens.ts", "4cb0635a7f74becdbf406d267a4b09878d371a54b9adb10ace87d24c719a4f60"),
     ("scripts/ds-css.ts", "da4e12684ca8fc31c1b9d5f684982f9706d2fd9e9d89475c5362f1cd3842cd98"),
 ];
 
@@ -117,6 +117,22 @@ pub struct Colors {
     pub brand_green_dark: Color32,
     /// `--vb-brand-soft`: the lime as a dot on white.
     pub brand_soft: Color32,
+    /// `--vb-brand-lime-tint`: an avatar's tint tones (web studio/avatar.ts).
+    pub brand_lime_tint: Color32,
+    /// `--vb-brand-purple-tint`.
+    pub brand_purple_tint: Color32,
+    /// `--vb-brand-purple-dark`.
+    pub brand_purple_dark: Color32,
+    /// `--vb-brand-yellow-tint`.
+    pub brand_yellow_tint: Color32,
+    /// `--vb-brand-yellow-dark`.
+    pub brand_yellow_dark: Color32,
+    /// `--vb-brand-blue`.
+    pub brand_blue: Color32,
+    /// `--vb-brand-blue-tint`.
+    pub brand_blue_tint: Color32,
+    /// `--vb-brand-blue-dark`.
+    pub brand_blue_dark: Color32,
     /// `--vb-project-blue`: a side pane's icon (web RoomSidePanel).
     pub project_blue: Color32,
     /// `--vb-project-green`.
@@ -277,6 +293,14 @@ pub const LIGHT: Colors = Colors {
     brand_yellow: Color32::from_rgb(0xff, 0xc1, 0x16), // #ffc116
     brand_green_dark: Color32::from_rgb(0x07, 0x40, 0x1a), // #07401a
     brand_soft: Color32::from_rgb(0x8c, 0xaa, 0x25), // #8caa25
+    brand_lime_tint: Color32::from_rgb(0xef, 0xf6, 0xcc), // #eff6cc
+    brand_purple_tint: Color32::from_rgb(0xef, 0xec, 0xff), // #efecff
+    brand_purple_dark: Color32::from_rgb(0x15, 0x10, 0x42), // #151042
+    brand_yellow_tint: Color32::from_rgb(0xff, 0xf4, 0xd1), // #fff4d1
+    brand_yellow_dark: Color32::from_rgb(0x39, 0x2b, 0x02), // #392b02
+    brand_blue: Color32::from_rgb(0x6a, 0xda, 0xec), // #6adaec
+    brand_blue_tint: Color32::from_rgb(0xe0, 0xf7, 0xfb), // #e0f7fb
+    brand_blue_dark: Color32::from_rgb(0x0b, 0x3b, 0x44), // #0b3b44
     project_blue: Color32::from_rgb(0x3b, 0x82, 0xf6), // #3b82f6
     project_green: Color32::from_rgb(0x22, 0xc5, 0x5e), // #22c55e
     project_purple: Color32::from_rgb(0xa8, 0x55, 0xf7), // #a855f7
@@ -383,6 +407,14 @@ pub const DARK: Colors = Colors {
     brand_yellow: Color32::from_rgb(0xff, 0xc1, 0x16), // #ffc116
     brand_green_dark: Color32::from_rgb(0x07, 0x40, 0x1a), // #07401a
     brand_soft: Color32::from_rgb(0x8c, 0xaa, 0x25), // #8caa25
+    brand_lime_tint: Color32::from_rgb(0xef, 0xf6, 0xcc), // #eff6cc
+    brand_purple_tint: Color32::from_rgb(0xef, 0xec, 0xff), // #efecff
+    brand_purple_dark: Color32::from_rgb(0x15, 0x10, 0x42), // #151042
+    brand_yellow_tint: Color32::from_rgb(0xff, 0xf4, 0xd1), // #fff4d1
+    brand_yellow_dark: Color32::from_rgb(0x39, 0x2b, 0x02), // #392b02
+    brand_blue: Color32::from_rgb(0x6a, 0xda, 0xec), // #6adaec
+    brand_blue_tint: Color32::from_rgb(0xe0, 0xf7, 0xfb), // #e0f7fb
+    brand_blue_dark: Color32::from_rgb(0x0b, 0x3b, 0x44), // #0b3b44
     project_blue: Color32::from_rgb(0x3b, 0x82, 0xf6), // #3b82f6
     project_green: Color32::from_rgb(0x22, 0xc5, 0x5e), // #22c55e
     project_purple: Color32::from_rgb(0xa8, 0x55, 0xf7), // #a855f7
@@ -440,7 +472,7 @@ pub const DARK: Colors = Colors {
 };
 
 /// Each token's web name, in declaration order (the gallery's swatches).
-pub const COLOR_NAMES: [&str; 102] = [
+pub const COLOR_NAMES: [&str; 110] = [
     "background",
     "foreground",
     "card",
@@ -489,6 +521,14 @@ pub const COLOR_NAMES: [&str; 102] = [
     "brand-yellow-light",
     "brand-green-dark",
     "brand-soft",
+    "brand-lime-tint",
+    "brand-purple-tint",
+    "brand-purple-dark",
+    "brand-yellow-tint",
+    "brand-yellow-dark",
+    "brand-blue",
+    "brand-blue-tint",
+    "brand-blue-dark",
     "project-blue",
     "project-green",
     "project-purple",
@@ -547,7 +587,7 @@ pub const COLOR_NAMES: [&str; 102] = [
 
 impl Colors {
     /// (web name, color) for every token, in `COLOR_NAMES` order.
-    pub fn all(&self) -> [(&'static str, Color32); 102] {
+    pub fn all(&self) -> [(&'static str, Color32); 110] {
         [
             ("background", self.background),
             ("foreground", self.foreground),
@@ -597,6 +637,14 @@ impl Colors {
             ("brand-yellow-light", self.brand_yellow),
             ("brand-green-dark", self.brand_green_dark),
             ("brand-soft", self.brand_soft),
+            ("brand-lime-tint", self.brand_lime_tint),
+            ("brand-purple-tint", self.brand_purple_tint),
+            ("brand-purple-dark", self.brand_purple_dark),
+            ("brand-yellow-tint", self.brand_yellow_tint),
+            ("brand-yellow-dark", self.brand_yellow_dark),
+            ("brand-blue", self.brand_blue),
+            ("brand-blue-tint", self.brand_blue_tint),
+            ("brand-blue-dark", self.brand_blue_dark),
             ("project-blue", self.project_blue),
             ("project-green", self.project_green),
             ("project-purple", self.project_purple),
@@ -768,4 +816,4 @@ pub mod weight {
 
 /// Tailwind's spacing unit in px (`p-1` = 1 × this).
 pub const SPACING: f32 = 4.0;
-// body-sha256: 7f37fe9e87530e38749c8a0479f7bdbab9d7be4baa31b2421136729a34bc8aac
+// body-sha256: 6d2a0d4a03434ae82921f3492181cc28bf098daf7554e435348d96494d058448
