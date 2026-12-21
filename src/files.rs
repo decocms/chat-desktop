@@ -45,9 +45,16 @@ pub fn is_text(f: &Value) -> bool {
     str_of(f, "type").starts_with("text/") || read_as_text(f)
 }
 
-/// What the viewer decodes as a picture (the `image` crate's formats here); other images (SVG, HEIC) take the card.
+/// What the viewer decodes as a picture (the `image` crate's formats; AVIF and HEIC by the system on macOS); other images (SVG) take the card.
 pub fn is_image(f: &Value) -> bool {
-    matches!(str_of(f, "type"), "image/png" | "image/jpeg" | "image/gif" | "image/webp")
+    let ty = str_of(f, "type");
+    matches!(ty, "image/png" | "image/jpeg" | "image/gif" | "image/webp") || (system_picture() && matches!(ty, "image/avif" | "image/heic" | "image/heif"))
+}
+
+/// AVIF and HEIC (the web shows them as images: WebKit reads them) decoded by the system: macOS (emoji_apple.rs
+/// `decode_picture`). Elsewhere they take the card.
+pub fn system_picture() -> bool {
+    cfg!(target_os = "macos")
 }
 
 /// What a click may hand to the system's app (Preview, a player, an office suite): documents and media only, by

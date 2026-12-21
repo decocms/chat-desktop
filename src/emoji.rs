@@ -497,7 +497,13 @@ pub fn decode(bytes: &[u8]) -> Option<ColorImage> {
 
 /// Decoded and shrunk to fit `max` px: a 2880 px screenshot as a full RGBA texture costs ~75 MB (bench/mem.ts).
 pub fn decode_max(bytes: &[u8], max: u32) -> Option<ColorImage> {
-    let img = image::load_from_memory(bytes).ok()?;
+    let Ok(img) = image::load_from_memory(bytes) else {
+        // AVIF, HEIC: the system reads them (files.rs `is_image`)
+        #[cfg(target_os = "macos")]
+        return crate::emoji_apple::decode_picture(bytes, max);
+        #[cfg(not(target_os = "macos"))]
+        return None;
+    };
     let img = if img.width() > max || img.height() > max { img.thumbnail(max, max) } else { img };
     let img = img.to_rgba8();
     let size = [img.width() as usize, img.height() as usize];
