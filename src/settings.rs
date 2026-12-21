@@ -13,7 +13,7 @@
 //!   conta" and "Sair de todos os aparelhos" (`POST /auth/logout-all`, then this app's own sign-out).
 //!
 //! The web's "Exigir Face ID ao abrir" (a browser WebAuthn lock) has no counterpart here and is left out.
-//! `DECO_SETTINGS=1` opens the page at start (screenshots), `account` at its end, `archived` the Archive (archived.rs).
+//! `DECO_SETTINGS=1` opens the page at start (screenshots), `account` at its end, `cloud` at Agents na nuvem, `archived` the Archive (archived.rs).
 
 use crate::App;
 use crate::ds::button::{Button, Size as BtnSize, Variant};
@@ -148,6 +148,8 @@ pub struct Settings {
     picked: BTreeSet<String>,
     confirm: Option<Confirm>,
     copied: bool,
+    /// Agents na nuvem: the room's sandboxes and your credentials (cloud.rs).
+    pub cloud: crate::cloud::Cloud,
 }
 
 impl Settings {
@@ -161,9 +163,9 @@ impl Settings {
     }
 }
 
-/// A settings job's answer goes to `settings_answered`.
+/// A settings job's answer goes to `settings_answered` (Agents na nuvem's too: cloud.rs).
 pub fn answers(kind: &str) -> bool {
-    kind.starts_with("settings_")
+    kind.starts_with("settings_") || kind.starts_with("cloud_")
 }
 
 /// /api/me/logins' rows; a row that doesn't read is dropped.
@@ -231,7 +233,6 @@ enum Act {
     Pick(String, bool),
     AskRevoke,
     Copied,
-    Cloud,
     Theme(&'static str),
     Lang(&'static str),
     Levels,
@@ -253,6 +254,7 @@ impl App {
         self.settings.opened();
         match std::env::var("DECO_SETTINGS").as_deref() {
             Ok("account") => self.settings.scroll_to = Some(Section::Account),
+            Ok("cloud") => self.settings.scroll_to = Some(Section::Cloud),
             Ok("archived") => self.open_archived(),
             _ => {}
         }
@@ -288,7 +290,7 @@ impl App {
 
     /// A settings job answered (panels.rs's job loop).
     pub(crate) fn settings_answered(&mut self, kind: &'static str, r: Result<Value, String>) {
-        if self.archived_answered(kind, &r) {
+        if self.archived_answered(kind, &r) || self.cloud_answered(kind, &r) {
             return;
         }
         let s = &mut self.settings;
@@ -414,13 +416,13 @@ impl App {
             self.settings_page(&mut inner, p, &mut acts);
         });
         self.settings_confirm(ctx, p);
+        self.cloud_confirm(ctx);
         for a in acts {
             self.settings_act(a);
         }
     }
 
     fn settings_act(&mut self, a: Act) {
-        let origin = jobs::origin();
         match a {
             Act::Home => {
                 self.settings.open = false;
@@ -479,10 +481,6 @@ impl App {
             }
             Act::AskRevoke => self.settings.confirm = Some(Confirm::Revoke(self.settings.picked.iter().cloned().collect())),
             Act::Copied => self.settings.copied = true,
-            Act::Cloud => {
-                let room = self.room_id.as_deref().filter(|id| !id.is_empty() && !self.is_conversation(id)).map(|id| format!("?room={}", crate::person::url_encode(id))).unwrap_or_default();
-                let _ = crate::open_url(&format!("{origin}/settings{room}#cloud"));
-            }
             Act::Theme(t) => self.theme = t.to_string(),
             Act::Lang(l) => i18n::choose(Some(l)),
             Act::Levels => self.apply_levels(),
@@ -610,13 +608,8 @@ impl App {
                             Section::Agents => self.settings_agents(ui, p, acts),
                             Section::Cloud => card(ui, p, |ui| {
                                 Frame::new().inner_margin(Margin::same(16)).show(ui, |ui| {
-                                    ui.spacing_mut().item_spacing.y = 12.0;
-                                    ui.add(egui::Label::new(RichText::new(tr("Sua chave do freestyle, seu token do Claude e os sandboxes de cada sala ficam na versão web.")).size(crate::ds::text::SM.size).color(p.muted_fg)).wrap());
-                                    let r = ui.add(Button::new(tr("Abrir no navegador")).variant(Variant::Outline).size(BtnSize::Sm));
-                                    self.hits.insert("settings_cloud".into(), r.rect);
-                                    if r.clicked() {
-                                        acts.push(Act::Cloud);
-                                    }
+                                    ui.set_width(ui.available_width());
+                                    self.cloud_section(ui, p);
                                 });
                             }),
                             Section::Device => self.settings_device(ui, p, acts),

@@ -82,6 +82,7 @@ mod md;
 mod mermaid;
 mod suggestion;
 mod profile;
+mod cloud;
 mod mention;
 mod mute;
 mod mdkeys;
