@@ -433,6 +433,7 @@ impl App {
         };
         let mut switched: Option<(&'static str, String, bool)> = None;
         let mut removed: Option<String> = None;
+        let mut edited: Option<(String, String)> = None;
         if personas {
             if !team {
                 title(ui, tr("Seus agents nesta sala"));
@@ -456,9 +457,16 @@ impl App {
                 let fg = if row.on { p.foreground } else { p.muted_fg };
                 // The trash (AgentRows.svelte): on the row's hover, left of its switch; every agent of yours here.
                 let trash = Rect::from_center_size(pos2(sw.left() - 18.0, cy), Vec2::splat(24.0));
+                // its pencil, left of the trash: "Editar agent" (AgentAddWizard `edit`: the name)
+                let pencil = trash.translate(vec2(-26.0, 0.0));
                 let removable = hot && writes && row.mine;
-                let right = if removable { trash.left() - 4.0 } else { sw.left() - 8.0 };
+                let right = if removable { pencil.left() - 4.0 } else { sw.left() - 8.0 };
                 if removable {
+                    let e = ui.interact(pencil, egui::Id::new(("agent_edit", &row.id)), Sense::click());
+                    icons::paint(ui.painter(), pencil, Icon::Pencil, 16.0, if e.hovered() { p.foreground } else { p.muted_fg });
+                    if e.ds_tooltip(&format!("{} @{}", tr("Editar agent"), row.name)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        edited = Some((row.id.clone(), row.name.clone()));
+                    }
                     let t = ui.interact(trash, egui::Id::new(("agent_remove", &row.id)), Sense::click());
                     let c = if t.hovered() { p.destructive } else { p.muted_fg };
                     icons::paint(ui.painter(), trash, Icon::Trash, 16.0, c);
@@ -553,6 +561,17 @@ impl App {
         if let Some(id) = removed {
             self.remove(room, &id);
         }
+        if let Some((id, name)) = edited {
+            self.open_edit(id, name);
+        }
+    }
+
+    /// "Editar agent" (web AgentRows' pencil → AgentAddWizard `edit`): the dialog at the agent's name, over a closed
+    /// popover.
+    fn open_edit(&mut self, id: String, name: String) {
+        self.picker.open = false;
+        self.picker.team = false;
+        self.picker.wizard = Some(Wizard { step: Step::Edit, edit: Some(id), name, focus: true, ..Default::default() });
     }
 
     /// The list's last row: + and its label; a click opens "Conectar agent" (true: the caller stops drawing).
@@ -615,8 +634,9 @@ impl App {
         self.picker.wizard = Some(Wizard::default());
     }
 
-    /// The dialog, once a frame while it is open (a modal over the window). `DECO_ADD_AGENT=1|2` holds it open at that
-    /// step (2: the first agent of the first computer that has one picked; `other`, the old third step, is 1), for
+    /// The dialog, once a frame while it is open (a modal over the window). `DECO_ADD_AGENT=1|2|edit` holds it open at
+    /// that step (2: the first agent of the first computer that has one picked; `other`, the old third step, is 1; edit:
+    /// "Editar agent" on the first of your agents), for
     /// screenshots and the bench.
     pub(crate) fn add_wizard(&mut self, ctx: &egui::Context, p: &Palette) {
         let hold = std::env::var("DECO_ADD_AGENT").ok();
@@ -634,6 +654,13 @@ impl App {
             && let Some((m, k)) = cards.iter().find_map(|c| c.agents.iter().find(|a| a.ok).map(|a| (c.id.clone(), a.kind)))
         {
             w.choose(m, k, &taken);
+        }
+        // DECO_ADD_AGENT=edit: "Editar agent" on the first of your agents here
+        if hold.as_deref() == Some("edit")
+            && w.step == Step::Pick
+            && let Some(r) = rows(&v, &me).into_iter().find(|r| r.mine)
+        {
+            w = Wizard { step: Step::Edit, edit: Some(r.id), name: r.name, focus: true, ..Default::default() };
         }
         let width = (ctx.content_rect().width() - 32.0 - 48.0).clamp(240.0, 464.0);
         let mut close = false;
@@ -744,31 +771,7 @@ impl App {
                     x += 24.0;
                     put(ui, &mut x, picked.map_or("", |c| c.name.as_str()), crate::md::semibold(13.0), p.foreground);
                     ui.add_space(16.0);
-                    ui.label(egui::RichText::new(tr("Nome")).size(12.0).color(p.muted_fg));
-                    ui.add_space(6.0);
-                    let id = egui::Id::new("add_agent_name");
-                    let field = egui::TextEdit::singleline(&mut w.name)
-                        .id(id)
-                        .desired_width(width)
-                        .margin(egui::Margin { left: 28, right: 10, top: 8, bottom: 8 })
-                        .font(FontId::proportional(14.0));
-                    let resp = ui.add(field);
-                    ui.painter().text(pos2(resp.rect.left() + 12.0, resp.rect.center().y), Align2::LEFT_CENTER, "@", FontId::proportional(14.0), p.muted_fg);
-                    if std::mem::take(&mut w.focus) {
-                        resp.request_focus();
-                        if let Some(mut st) = egui::TextEdit::load_state(ui.ctx(), id) {
-                            let end = egui::text::CCursor::new(w.name.chars().count());
-                            st.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), end)));
-                            st.store(ui.ctx(), id);
-                        }
-                    }
-                    add |= resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    ui.add_space(6.0);
-                    ui.label(egui::RichText::new(tr("Use letras minúsculas, números e -.")).size(12.0).color(p.muted_fg));
-                    if let Some(e) = &w.error {
-                        ui.add_space(6.0);
-                        ui.label(egui::RichText::new(e).size(12.0).color(p.destructive));
-                    }
+                    add |= name_field(ui, &mut w, width, p);
                     ui.add_space(16.0);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
@@ -781,6 +784,22 @@ impl App {
                         }
                     });
                 }
+                // the pencil of one of your agents (AgentAddWizard `edit`): its name, Salvar
+                Step::Edit => {
+                    heading(ui, tr("Editar agent"), tr("O nome é o @ dele em todas as salas."));
+                    add |= name_field(ui, &mut w, width, p);
+                    ui.add_space(16.0);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        let ready = !busy && !w.name.trim().is_empty();
+                        let b = ui.add_enabled_ui(ready, |ui| crate::panels::button(ui, tr("Salvar"), true, p)).inner;
+                        self.hits.insert("edit_agent_save".into(), b.rect);
+                        add |= b.clicked();
+                        if ghost(ui, tr("Cancelar"), p).clicked() {
+                            close = true;
+                        }
+                    });
+                }
             }
         });
         self.hits.insert("add_agent".into(), modal.rect);
@@ -790,7 +809,14 @@ impl App {
         if let Some(key) = way {
             self.connect_way(ctx, key, &room);
         }
-        if add {
+        if add && let Some(aid) = w.edit.clone().filter(|_| w.step == Step::Edit) {
+            let wanted = w.name.trim().trim_start_matches('@').to_string();
+            if !wanted.is_empty() && !busy {
+                w.error = None;
+                let rid = room.clone();
+                self.person_write("agent_rename", format!("{room} {aid}"), move |pe| pe.api_patch(&format!("/api/books/{rid}/room-agents/{aid}"), json!({ "name": wanted })));
+            }
+        } else if add {
             let wanted = w.name.trim().trim_start_matches('@').to_string();
             if !wanted.is_empty() && !w.machine.is_empty() && !busy {
                 w.error = None;
@@ -830,7 +856,7 @@ impl App {
     /// an error shows in it (the web's words for 409 and 400).
     pub(crate) fn picker_wrote(&mut self, kind: &str, err: Option<&str>) {
         self.nav.agents_for = None;
-        if kind != "persona" {
+        if kind != "persona" && kind != "agent_rename" {
             return;
         }
         match err {
@@ -862,6 +888,37 @@ impl App {
     }
 }
 
+/// The dialog's name field (step 2 and "Editar agent"): "Nome", the field with its @, the rule and the error. True
+/// when Enter was pressed in it.
+fn name_field(ui: &mut egui::Ui, w: &mut Wizard, width: f32, p: &Palette) -> bool {
+    ui.label(egui::RichText::new(tr("Nome")).size(12.0).color(p.muted_fg));
+    ui.add_space(6.0);
+    let id = egui::Id::new("add_agent_name");
+    let field = egui::TextEdit::singleline(&mut w.name)
+        .id(id)
+        .desired_width(width)
+        .margin(egui::Margin { left: 28, right: 10, top: 8, bottom: 8 })
+        .font(FontId::proportional(14.0));
+    let resp = ui.add(field);
+    ui.painter().text(pos2(resp.rect.left() + 12.0, resp.rect.center().y), Align2::LEFT_CENTER, "@", FontId::proportional(14.0), p.muted_fg);
+    if std::mem::take(&mut w.focus) {
+        resp.request_focus();
+        if let Some(mut st) = egui::TextEdit::load_state(ui.ctx(), id) {
+            let end = egui::text::CCursor::new(w.name.chars().count());
+            st.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), end)));
+            st.store(ui.ctx(), id);
+        }
+    }
+    let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    ui.add_space(6.0);
+    ui.label(egui::RichText::new(tr("Use letras minúsculas, números e -.")).size(12.0).color(p.muted_fg));
+    if let Some(e) = &w.error {
+        ui.add_space(6.0);
+        ui.label(egui::RichText::new(e).size(12.0).color(p.destructive));
+    }
+    enter
+}
+
 /// The setup command "No seu computador" copies (setup.sh installs the app and its CLI on a Mac or Linux).
 fn setup_command(origin: &str) -> String {
     format!("curl -fsSL {origin}/setup.sh | sh")
@@ -882,6 +939,8 @@ pub enum Step {
     Pick,
     /// The name of the agent picked on a computer, filled with the next free one.
     Name,
+    /// "Editar agent": the name of one of your agents (`Wizard::edit`).
+    Edit,
 }
 
 /// "Conectar agent" (web agents/AgentAddWizard.svelte): the ways, then the name.
@@ -895,6 +954,8 @@ pub struct Wizard {
     name: String,
     /// Step 2 just opened: focus the name with it selected.
     focus: bool,
+    /// The agent being edited (its id), at `Step::Edit`.
+    edit: Option<String>,
     pub error: Option<String>,
 }
 
