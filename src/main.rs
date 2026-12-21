@@ -1603,6 +1603,9 @@ impl App {
         if std::env::var("DECO_SIDE").as_deref() == Ok("files") {
             app.nav.side = Some(panels::Side::Files);
         }
+        if std::env::var("DECO_SIDE").as_deref() == Ok("reminders") {
+            app.nav.side = Some(panels::Side::Reminders);
+        }
         if std::env::var("DECO_SIDE").as_deref() == Ok("decisions") {
             app.doc.decisions = true; // the doc's ⋯ → Decisões, for screenshots
         }
