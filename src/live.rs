@@ -137,6 +137,8 @@ pub struct Extra {
     /// The room's decision log and reminders (shared/room.ts DecisionSchema, ReminderSchema), as sent.
     pub decisions: Vec<Value>,
     pub reminders: Vec<Value>,
+    /// The threads the chat suggests (shared/room.ts SuggestionSchema; state `suggestions`, `suggestions` events).
+    pub suggestions: Vec<Value>,
     /// The last `docVersions` ({epic, versions: [{id, by, msg_id, ts, size}]}) and `docVersion` ({id, epic, text, by, ts}) answers.
     pub doc_versions: Option<Value>,
     pub doc_version: Option<Value>,
@@ -281,6 +283,8 @@ struct Wire {
     decisions: Vec<Value>,
     #[serde(default)]
     reminders: Vec<Value>,
+    #[serde(default)]
+    suggestions: Vec<Value>,
     #[serde(skip)]
     doc_versions: Option<Value>,
     #[serde(skip)]
@@ -583,6 +587,7 @@ impl Wire {
                 owner: self.book.owner.clone(),
                 decisions: self.decisions.clone(),
                 reminders: self.reminders.clone(),
+                suggestions: self.suggestions.clone(),
                 doc_versions: self.doc_versions.clone(),
                 doc_version: self.doc_version.clone(),
                 history: self.history.clone(),
@@ -726,6 +731,7 @@ impl Wire {
             }
             "decisions" => self.decisions = get(&p["decisions"]).unwrap_or_default(),
             "reminders" => self.reminders = get(&p["reminders"]).unwrap_or_default(),
+            "suggestions" => self.suggestions = get(&p["suggestions"]).unwrap_or_default(),
             "docVersions" => self.doc_versions = Some(p.clone()),
             // an answer names its message: one without an id is dropped, never kept under a made-up one
             "history" => {
@@ -827,7 +833,7 @@ impl Wire {
         keep!(me: "me", book: "book", origins: "origins", doc: "doc", online: "online", names: "names",
             handles: "handles", uids: "uids", members: "members", avatars: "avatars", pending: "pending",
             invited: "invited", declined: "declined", requests: "requests", receipts: "receipts", pins: "pins",
-            files_n: "filesN", decisions: "decisions", reminders: "reminders", counts: "counts", counts_at: "countsAt",
+            files_n: "filesN", decisions: "decisions", reminders: "reminders", suggestions: "suggestions", counts: "counts", counts_at: "countsAt",
             at: "at", eh: "eh", rev: "rev", unread: "unread", dismissed: "dismissedThreads", for_you: "forYou",
             polls: "polls", approve_rules: "approveRules", full: "full");
         // messages and acks: upserted by id

@@ -79,6 +79,8 @@ mod history;
 mod links;
 mod live_ui;
 mod md;
+mod mermaid;
+mod suggestion;
 mod mention;
 mod mute;
 mod mdkeys;
@@ -1022,6 +1024,8 @@ struct App {
     history: history::Stack<Place>,
     /// A `#f<id>` link's file, opened in the viewer once the room's messages show it (given up after 10 s).
     link_file: Option<(String, Instant)>,
+    /// The web's `pre:<n>` open: a suggested thread's preview in the chat's place (suggestion.rs).
+    suggestion: Option<suggestion::Open>,
     /// The one `files.get` a missing file chip or `link_file` sends per partial read of the room (links.rs FileIndex).
     file_index: links::FileIndex,
     /// A message to bring into view and highlight (a clicked banner, a `#m<id>` link, a quote), and the search for it.
@@ -1450,6 +1454,7 @@ impl App {
             doc_bench: (0, Duration::ZERO),
             history: Default::default(),
             link_file: None,
+            suggestion: None,
             file_index: Default::default(),
             jump: None,
             flash: None,
@@ -1609,6 +1614,11 @@ impl App {
         }
         if std::env::var("DECO_SIDE").as_deref() == Ok("decisions") {
             app.doc.decisions = true; // the doc's ⋯ → Decisões, for screenshots
+        }
+        // DECO_SUGGESTION=<n>: the open room's suggested thread n (the web's `?t=pre:<n>`), for screenshots: the mock's
+        // room ids are not link-shaped
+        if let (Some(index), Some(room)) = (std::env::var("DECO_SUGGESTION").ok().and_then(|n| n.parse().ok()), app.room_id.clone()) {
+            app.suggestion = Some(suggestion::Open { room, index, shown: None, answered: false });
         }
         // DECO_LINK=<a deco.chat link>: open at it (a room's message, thread, doc, file or app), as a click would
         if let Some(links::Route::Room(t)) = std::env::var("DECO_LINK").ok().and_then(|l| links::route(&l, &jobs::origin(), None)) {
@@ -1880,7 +1890,13 @@ impl App {
     /// Opens a room target (the web's RoomTarget): its room, thread, then the message (a jump: found, centred and
     /// lit, jump.rs), the file in the viewer, the doc or the app.
     pub(crate) fn follow(&mut self, t: links::Target) {
+        self.suggestion = None;
         match &t.thread {
+            // the web's `pre:<n>`: the room's main, its suggestion's preview in the chat's place (suggestion.rs)
+            Some(th) if suggestion::index_of(th).is_some() => {
+                self.open_at(&t.room, "main");
+                self.suggestion = suggestion::index_of(th).map(|index| suggestion::Open { room: t.room.clone(), index, shown: None, answered: false });
+            }
             Some(th) => self.open_at(&t.room, th),
             None => self.open_room(&t.room),
         }
@@ -8492,6 +8508,14 @@ impl App {
             });
             return;
         };
+        // a suggested thread's preview (the web's `pre:<n>`) is the main's while it stays open: another room or thread
+        // closes it
+        if self.suggestion.as_ref().is_some_and(|o| o.room != room.room_id || !matches!(self.view, View::Main)) {
+            self.suggestion = None;
+        }
+        if self.suggestion_preview(ui, &room, p) {
+            return;
+        }
         let names = panels::names(&room);
         md::set_mentions(&room.members, &names, &self.me); // who an @tag in the messages below names
         // whom a mention link names, and whether its card's "Mandar mensagem" can open a DM
