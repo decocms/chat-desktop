@@ -70,8 +70,7 @@ standalone "deco.chat Desktop.app" (`v0.x` releases, `release.sh`, its self-upda
   permissions it granted (notifications are kept by bundle id; microphone etc. are asked again) and Keychain items
   made by the old signature would ask for access: so keep the session in its 0600 file (person.rs) until then.
 - By hand: Actions → Release → Run workflow. `dry_run` (default on) only builds: the files are in the run's artifacts
-  (`app-<system>`); `calls` on with it builds with `--features calls` (a private build to try calls, never a
-  release). Off, on `main`, it publishes the version if it is new. A pull request that changes the release
+  (`app-<system>`); every build has calls (`--features calls`, release.yml `CALLS`). Off, on `main`, it publishes the version if it is new. A pull request that changes the release
   files (release.yml, `scripts/bins.ts`, `scripts/plan.ts`, bundle.sh, package.sh, the .wxs) or
   `Cargo.toml` (a version bump) runs it as a dry run; its plan also prints what the schedule would do now.
 - How people get it: decocms/chat's `/api/tray/latest` (5-minute edge cache) answers the newest of this repo's
@@ -1353,8 +1352,8 @@ In this repo:
   `webrtc-a545de4`) and checks its pinned SHA-256; give its path as `LK_CUSTOM_WEBRTC` (else webrtc-sys downloads it
   unchecked). `build.rs` adds `-ObjC` on macOS; Windows needs `RUSTFLAGS=-C target-feature=+crt-static`; Linux clang ≥ 21
   (`CC`/`CXX`) and glib headers. `.github/workflows/calls.yml` tests and builds it on the three systems; release.yml
-  has the same steps behind `CALLS: "false"` (releases ship without it until it is done; `APP_FEATURES=calls` for
-  bundle.sh / package.sh). `bun bench/call.ts` (needs `DECO_BENCH_SFU_APP_ID` / `DECO_BENCH_SFU_TOKEN`, else it says
+  has the same steps behind `CALLS: "true"` (releases ship with calls since 2026-12-21; `APP_FEATURES=calls` for
+  bundle.sh / package.sh; the binary grows ~14 MB on macOS, ~20 MB on Windows and Linux, calls.yml's SIZE line). `bun bench/call.ts` (needs `DECO_BENCH_SFU_APP_ID` / `DECO_BENCH_SFU_TOKEN`, else it says
   SKIP): the web (ana, a WAV for a mic) and this app (bia, `DECO_PROBE=write_call_audio`) in one call, each must hear the
   other; mute and Sair checked on `call.get`.
 
@@ -1416,7 +1415,7 @@ In this repo:
   animation, "Adicionando…" instead of the spinner, the web's "did not listen in a minute" watch on the new agent's row
   is not there, and the web's foot is an accordion now (the desktop keeps its popover).
 - Dates ("Hoje", weekdays) stay Portuguese.
-- Calls (phase 1, feature `calls`, off in releases): audio only (no camera, screen, stage, recording consent,
+- Calls (phase 1, feature `calls`, in releases): audio only (no camera, screen, stage, recording consent,
   hold music or transcript); default devices only (no picker, no
   device change mid-call); "Voltar para a call" opens the call's room (no stage); libwebrtc giving up on the connection ends the call (the web keeps it until the
   room drops it); the bench needs an SFU app's credentials, so CI checks the engine and the state machine, not a real call.
