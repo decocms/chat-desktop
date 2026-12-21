@@ -136,6 +136,7 @@ mod unconfirmed;
 mod updater;
 mod smart_inbox;
 mod viewer;
+mod waitbar;
 mod workspace;
 
 use api::{Client, Epic, Message, Room, RoomRef, display_text, split_from};
@@ -985,6 +986,8 @@ struct App {
     window_title: String,
     /// Those waits (/api/me): the menu bar panel's "Esperando você".
     waits: Vec<api::Wait>,
+    /// The open thread's wait over the composer (waitbar.rs): folded, open, done here, ✓ Feito's Desfazer.
+    wbar: waitbar::WaitBar,
     /// Who you can DM at once, from all your rooms and connections (/api/me): the new-message search.
     contacts: Vec<(String, String)>,
     /// The rail cube's turn (while an agent works in one of your rooms).
@@ -1447,6 +1450,7 @@ impl App {
             thread_counts: Default::default(),
             thread_reads: Default::default(),
             waits: vec![],
+            wbar: Default::default(),
             contacts: vec![],
             spin: Default::default(),
             smart: smart_inbox::Smart {
@@ -2421,6 +2425,7 @@ impl App {
                 Ev::LoginFailed(e) => (self.login.waiting, self.login.error) = (false, Some(e)),
                 Ev::Waiting(w) => {
                     self.notify.waits(&w, here);
+                    self.wbar.keep_listed(&w);
                     self.waits = w;
                     self.recount();
                 }
@@ -5014,6 +5019,7 @@ impl eframe::App for App {
         if self.outbox.waiting() {
             ctx.request_repaint_after(Duration::from_secs(1));
         }
+        self.wait_frame(ctx);
         self.notify_frame(ctx, &here);
         // a `decochat://` link the OS opened (this launch, a later one, an Apple Event): the window forward on it
         if let Some(l) = applinks::take_opened() {
@@ -5913,6 +5919,10 @@ impl App {
         let nav = nav_check.map(|n| self.nav_verdict(&n, ctx));
         // the call check (call_ui.rs) drives the call itself once its click is done
         let call_verdict = self.probe.as_ref().is_some_and(|p| p.name == "write_call_audio" && p.started() && p.left == 0).then(|| self.call_probe()).flatten();
+        // the waits bar's checks (waitbar.rs): judged the same way, None while a write or Desfazer's window is open
+        let late = self.frames_loaded > 1500;
+        let wait_check = self.probe.as_ref().filter(|p| p.started() && p.left == 0 && p.name.contains("waitbar")).map(|p| p.name.clone());
+        let waited = wait_check.map(|n| self.wait_verdict(&n, late));
         let thread = match &self.view {
             View::Main => "main".to_string(),
             View::Epic(id) => id.clone(),
@@ -6133,6 +6143,10 @@ impl App {
                 (pass, format!("trace {inbox_trace:?}, write {:?}", self.nav.swallowed))
             }
             "message_click_no_pin" => { let t = self.hits.contains_key("msg_toolbar"); (!t, if t { "the clicked message kept its toolbar" } else { "nothing held after the click" }.to_string()) }
+            n if n.contains("waitbar") => match waited.flatten() {
+                Some(v) => v,
+                None => return,
+            },
             "message_hover_toolbar" => { let t = self.hits.contains_key("msg_toolbar"); (t, if t { "toolbar drawn over the hovered message" } else { "no hover toolbar drawn" }.to_string()) }
             "write_open_org" => match people::org_verdict(&self.nav, self.frames_loaded > 1500) {
                 None => return,

@@ -1386,6 +1386,19 @@ impl App {
             self.typing_tick(false); // your Claude's request is in the composer's place (askbar.rs), the draft kept
             return;
         }
+        // the thread's wait on you (waitbar.rs): opened, its bar takes the composer's place (web ComposerAsk)
+        let wait = self.wait_show();
+        if let crate::waitbar::Show::Bar(w) = &wait {
+            egui::Panel::bottom("composer")
+                .frame(Frame::new().fill(p.background).inner_margin(Margin { left: 16, right: 24, top: 4, bottom: 8 }))
+                .show_separator_line(false)
+                .show(ui, |ui| {
+                    self.wait_bar(ui, w, p);
+                    self.wait_undo_line(ui, p);
+                });
+            self.typing_tick(false);
+            return;
+        }
         let id = egui::Id::from("composer");
         let c = crate::ds::colors(&ctx);
         let focused = ctx.memory(|m| m.has_focus(id));
@@ -1481,6 +1494,15 @@ impl App {
                     crate::dashed_round_rect(ui.painter(), r, radius::CONTROL, Stroke::new(2.0, p.primary));
                     ui.painter().text(r.center(), Align2::CENTER_CENTER, tr("Anexar arquivo"), crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), p.foreground);
                     ui.add_space(8.0);
+                }
+                // folded: the wait's pill over the field (web data-ask-pill), and ✓ Feito's Desfazer
+                if let crate::waitbar::Show::Pill(w) = &wait {
+                    self.wait_pill(ui, w, p);
+                    ui.add_space(4.0);
+                }
+                if self.wbar.undo.is_some() {
+                    self.wait_undo_line(ui, p);
+                    ui.add_space(4.0);
                 }
                 let has_picks = picks.as_ref().is_some_and(|(_, items)| !items.is_empty());
                 // the suggestions' keys come before Enter-sends: Enter/Tab pick, ↑↓ move, Esc closes
