@@ -1525,6 +1525,7 @@ impl App {
         crate::avatar::paint_room(ui.ctx(), &painter, egui::Rect::from_center_size(pos2(x + 16.0, head_c), Vec2::splat(32.0)), &c.room, 9.0, icon.map(|v| (c.book.as_str(), v)));
         let close = egui::Rect::from_center_size(pos2(end - 16.0, head_c), Vec2::splat(32.0));
         let xr = ui.interact(close, egui::Id::new("home_detail_close"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        crate::ds::name(&xr, tr("Fechar"));
         if xr.hovered() {
             painter.rect_filled(close, radius::MD, p.accent);
         }

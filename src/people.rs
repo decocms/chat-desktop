@@ -707,12 +707,14 @@ impl App {
                 let x = row.right() - 4.0;
                 let deny = Rect::from_center_size(pos2(x - 12.0, row.center().y), Vec2::splat(24.0));
                 let deny_resp = ui.interact(deny, egui::Id::new(("req_deny", &email)), Sense::click());
+                crate::ds::name(&deny_resp, tr("Recusar"));
                 if deny_resp.hovered() {
                     ui.painter().rect_filled(deny, radius::SM, p.muted);
                 }
                 icons::paint(ui.painter(), deny.shrink(5.0), Icon::X, 14.0, p.muted_fg);
                 let ok = xs_button(ui.painter(), deny.left() - 4.0, row.center().y, tr("liberar"), Some(p.muted), p);
                 let ok_resp = ui.interact(ok, egui::Id::new(("req_ok", &email)), Sense::click());
+                crate::ds::name(&ok_resp, tr("liberar"));
                 let ago_s = a["ts"].as_i64().map(ago).unwrap_or_default();
                 let left = row.left() + 36.0;
                 let room_for = (ok.left() - 8.0 - left).max(20.0);
@@ -854,6 +856,7 @@ impl App {
                     let slot = Rect::from_center_size(pos2(x - 12.0, row.center().y), Vec2::splat(24.0));
                     if can_remove && (hot || mine) {
                         let xresp = ui.interact(slot, egui::Id::new(("member_rm", email)), Sense::click());
+                        crate::ds::name(&xresp, tr("Remover da sala"));
                         if xresp.hovered() {
                             ui.painter().rect_filled(slot, radius::SM, theme::mix(p.accent, p.bad, 0.15));
                         }
@@ -916,8 +919,10 @@ impl App {
                 if key == "invited" && !declined && self.live && (hot || mine) {
                     let rr = xs_button(ui.painter(), x, row.center().y, tr("reenviar"), None, p);
                     let rresp = ui.interact(rr, egui::Id::new(("member_resend", email)), Sense::click());
+                    crate::ds::name(&rresp, tr("reenviar"));
                     let cr = xs_button(ui.painter(), rr.left() - 2.0, row.center().y, tr("copiar"), None, p);
                     let cresp = ui.interact(cr, egui::Id::new(("member_copy", email)), Sense::click());
+                    crate::ds::name(&cresp, tr("copiar"));
                     if mine {
                         self.hits.insert("target_resend".into(), rr);
                         self.hits.insert("target_copy".into(), cr);
