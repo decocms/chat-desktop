@@ -384,6 +384,17 @@ fn components(ui: &mut Ui, p: &Palette, dark: bool) {
         ui.add(super::spinner::Spinner::new().size(16.0));
         ui.add(super::spinner::Spinner::new().size(super::checkbox::SIZE * 1.75));
     });
+    // Badge: every tone, the three sizes, an icon in the tone
+    let r = Rect::from_min_size(pos2(left, cy + 92.0), vec2(640.0, 28.0));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(r).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
+        use super::badge::{Badge, Size as B, Variant as V};
+        ui.spacing_mut().item_spacing.x = 8.0;
+        for (t, v) in [("3/5", V::Default), ("muted", V::Muted), ("entregue", V::Success), ("atenção", V::Warning), ("urgente", V::Destructive), ("agent", V::Agent), ("info", V::Info), ("novo", V::Brand)] {
+            ui.add(Badge::new(t).variant(v));
+        }
+        ui.add(Badge::new("sm").variant(V::Success).size(B::Sm));
+        ui.add(Badge::new("lg").variant(V::Agent).size(B::Lg).icon(Icon::Check));
+    });
     let r = Rect::from_min_size(pos2(left, cy + 80.0), vec2(640.0, 1.0));
     ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| {
         super::separator::separator(ui);

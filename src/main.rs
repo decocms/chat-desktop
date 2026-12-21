@@ -9832,9 +9832,7 @@ fn tasks_block(ui: &mut egui::Ui, e: &Epic, new_task: &mut String, acts: &mut ac
             ui.set_min_height(24.0);
             ui.label(RichText::new(i18n::tr("Tarefas")).font(semibold(14.0)));
             if !e.tasks.is_empty() {
-                Frame::new().stroke(Stroke::new(1.0, p.border)).corner_radius(radius::BUTTON).inner_margin(Margin::symmetric(8, 3)).show(ui, |ui| {
-                    ui.label(RichText::new(format!("{done}/{}", e.tasks.len())).font(semibold(12.0)));
-                });
+                ui.add(ds::badge::Badge::new(format!("{done}/{}", e.tasks.len()))); // web TaskList <Badge>
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let (bar, _) = ui.allocate_exact_size(vec2(96.0, 4.0), Sense::hover());
                     ui.painter().rect_filled(bar, 2.0, p.sidebar_accent);
