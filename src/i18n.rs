@@ -1252,6 +1252,7 @@ const TABLE: &[(&str, &str)] = &[
     ("concluído", "done"),
     ("Arquivos desta thread", "Files from this thread"),
     ("Call", "Call"),
+    ("Call sem gravar", "Call without recording"),
     ("Reabrir thread", "Reopen thread"),
     ("Thread marcada como feita", "Thread marked as done"),
     ("Thread reaberta", "Thread reopened"),

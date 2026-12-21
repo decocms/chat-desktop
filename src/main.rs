@@ -324,8 +324,6 @@ enum Ev {
     Call { book: String, call: call::RoomCall },
     /// A DM's call rings you, or that ring stopped (live.rs `Out::Ring`).
     Ring(serde_json::Value),
-    /// /api/me's flags (who may use calls).
-    Flags(serde_json::Value),
     /// An /api/me answer as it came (live.rs `Out::MeCopy`): the account's copy on this device (`Cache`).
     MeCopy(serde_json::Value),
     /// Someone types in a room's thread, stopped, or wrote there (live.rs `Out::Typing`).
@@ -390,7 +388,6 @@ fn ev_of(o: live::Out) -> Ev {
         live::Out::Work(r) => Ev::Work(r),
         live::Out::Call { book, call } => Ev::Call { book, call },
         live::Out::Ring(v) => Ev::Ring(v),
-        live::Out::Flags(f) => Ev::Flags(f),
         live::Out::Typing { book, by, thread, start, message } => Ev::Typing { book, by, thread, start, message },
     }
 }
@@ -2498,7 +2495,6 @@ impl App {
                     };
                     self.typers.apply(&book, e, typing::now_ms());
                 }
-                Ev::Flags(f) => self.calls.allowed = call::allowed(&json!({"flags": f}), !cache_on()) || std::env::var_os("DECO_CALL_DEMO").is_some(),
                 #[cfg(feature = "calls")]
                 Ev::CallHub(h) => {
                     if !self.me.is_empty() {
@@ -7948,7 +7944,7 @@ impl App {
                     // the room's call: "Iniciar chamada", the green phone before it (CallControls)
                     let peer_name = peer.as_ref().map(|_| room_title.split_whitespace().next().unwrap_or("").to_string());
                     if !channel {
-                        self.call_start_button(ui, peer_name.as_deref(), p);
+                        self.call_start_button(ui, peer_name.as_deref(), compact, p);
                     }
                     // a room's actions, before the call (web RoomHeader, #1385: they left the sidebar's top row):
                     // ☆ (a room of yours), 🔗 "Copiar link da sala", ⚡ "Webhooks", then "Convidar pessoas"
@@ -9364,6 +9360,9 @@ impl App {
         let (before, after) = text.split_once(mark).unwrap_or((text.as_str(), ""));
         let hhmm = local_time(&m.at).map(|t| t.format("%H:%M").to_string()).unwrap_or_default();
         let missed = line == notices::CallLine::Missed;
+        // CallLine.svelte: while the call is on and you are not in it, "Entrar na call" at the line's end
+        let join = (line == notices::CallLine::On && self.call_line_join(&room.room_id)).then(|| ds::button::Button::new(i18n::tr("Entrar na call")).variant(ds::button::Variant::Success).size(ds::button::Size::Sm).leading(icons::Icon::CallPhone).glyph(14.0));
+        let mut joined = false;
         Frame::new().inner_margin(Margin::symmetric(12, 4)).show(ui, |ui| {
             ui.set_width(row_w - 24.0);
             ui.horizontal(|ui| {
@@ -9381,13 +9380,22 @@ impl App {
                     job.append(&format!(" · {}", i18n::trf("Call de {n} min", &[("n", &n.to_string())])), 0.0, plain);
                 }
                 job.append(&hhmm, 4.0, egui::TextFormat { valign: egui::Align::Center, ..egui::TextFormat::simple(FontId::proportional(12.0), p.muted_fg) });
-                job.wrap.max_width = ui.available_width();
+                let bw = join.as_ref().map_or(0.0, |b| b.measure(ui).x + 12.0);
+                job.wrap.max_width = ui.available_width() - bw;
                 let g = ui.fonts_mut(|f| f.layout_job(job));
-                let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
+                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width() - bw, g.size().y), Sense::hover());
                 ui.painter().galley(r.min, g, p.muted_fg);
                 self.hits.insert(format!("call_line_{}", match line { notices::CallLine::On => "on", notices::CallLine::Missed => "missed", notices::CallLine::Ended(_) => "ended" }), disc.union(r));
+                if let Some(b) = join {
+                    let b = ui.add(b);
+                    self.hits.insert("call_line_join".into(), b.rect);
+                    joined = b.clicked();
+                }
             });
         });
+        if joined {
+            self.call_join(true);
+        }
     }
 
     /// The footer under a notice's or a call's line (acks, receipts, "Visto por"), in the message body's column: its own

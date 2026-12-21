@@ -1309,8 +1309,9 @@ In this repo:
   server: decocms/chat's `/api/books/<id>/call/{join,tracks,answer,close,leave}` as the person (src/calls.ts: the Worker
   holds the Cloudflare Realtime SFU's secret), the room's `call` event (`/realtime` live, for the rooms shown and the
   call you are in), `call.get` (every 30 s and after a reconnect/resync while in a call) and the commands `call.mute`,
-  `call.beat` (every 30 s: the room drops a session silent for 150 s), `call.usage`, `call.leave`. Who: /api/me
-  `flags.calls` (decocms/chat `NATIVE_CALLS`, off by default; missing = off), or `DECO_CALLS=1` in a scripted run.
+  `call.beat` (every 30 s: the room drops a session silent for 150 s), `call.usage`, `call.leave`. Who: everyone, as
+  the web (RoomScene `callReady`: the room's state has a `call`, i.e. the server has calls on); /api/me `flags.calls`
+  is no longer read.
   `src/call/mod.rs` (always built): the event read leniently, the view, session.ts's `planTracks` and `withDtx`.
   `src/call/api.rs`: the routes (`Api` trait; `Http` over person.rs). `src/call/hub.rs`: the app's one call (it outlives
   the room on screen; joining another room's call leaves the first) and session.ts's state machine (join: mic, room
@@ -1323,8 +1324,10 @@ In this repo:
   through the platform ADM with AEC/NS/AGC on; macOS asks the microphone permission (AVCaptureDevice; Info.plist's
   NSMicrophoneUsageDescription, written by bundle.sh only when APP_FEATURES has calls), refused or no input device = the "Não consegui usar o microfone." card with
   "Libere o acesso em Ajustes do Sistema" (Windows: Configurações). Scripted runs never open a device: the voice is
-  `DECO_CALL_AUDIO=<16-bit WAV>` (looped) or silence, nothing is played. `src/call_ui.rs`: the top bar's phone
-  ("Iniciar chamada" / "Ligar para {name}" after the tabs while the call is empty; the green phone with the count before
+  `DECO_CALL_AUDIO=<16-bit WAV>` (looped) or silence, nothing is played. `src/call_ui.rs`: the top bar's "Call"
+  (RoomHeader: phone + "Call", the label hidden on a narrow bar, after the tabs while the call is empty; where the room's
+  calls are recorded, `callRecorded`, a menu: "Iniciar chamada" / "Ligar para {name}" and "Call sem gravar", `norec=1`);
+  a call line of a call on that you are not in has "Entrar na call" (CallLine.svelte); the green phone with the count before
   them, "Entrar na call: …" / "Voltar para a call"), the sidebar's "Na call · n" row with faces and "Entrar na call"
   above the threads (not in a DM), and the panel over the foot (Na call / Conectando… / Reconectando…, where, Sair da
   call, the microphone, who is in it), or what ended the call. Built without the feature, a join opens the room in the
@@ -1409,9 +1412,8 @@ In this repo:
   is not there, and the web's foot is an accordion now (the desktop keeps its popover).
 - Dates ("Hoje", weekdays) stay Portuguese.
 - Calls (phase 1, feature `calls`, off in releases): audio only (no camera, screen, stage, recording consent,
-  hold music, transcript or the call lines' "Entrar": PR #57 draws the call lines); default devices only (no picker, no
-  device change mid-call); "Voltar para a call" opens the call's room (no stage); a call always starts recorded where the
-  room records (no "Call sem gravar"); libwebrtc giving up on the connection ends the call (the web keeps it until the
+  hold music or transcript); default devices only (no picker, no
+  device change mid-call); "Voltar para a call" opens the call's room (no stage); libwebrtc giving up on the connection ends the call (the web keeps it until the
   room drops it); the bench needs an SFU app's credentials, so CI checks the engine and the state machine, not a real call.
 - Emoji in text: a sequence the font draws as several glyphs (👨‍👩‍👧, 🇧🇷) is drawn one emoji wide and the rest of its
   line slides left, but wrapping, the caret and selection keep the font's wider spacing after it; emoji in code
