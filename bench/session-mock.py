@@ -697,6 +697,11 @@ class H(BaseHTTPRequestHandler):
         if self.path == "/api/archived" and mode == "menus":
             with lock:
                 return self.send(200, menus_archived())
+        if self.path.startswith("/api/books/") and self.path.endswith("/sandboxes"):
+            return self.send(200, {"connected": True, "claude": False, "sandboxes": [
+                {"id": "sb1", "name": "api", "vm_id": "vm1", "ready": True, "state": "running", "created_at": now - day, "rate": 0.13, "cost": 2.47},
+                {"id": "sb2", "name": None, "vm_id": "vm2", "ready": False, "state": "paused", "created_at": now - 2 * day, "rate": 0.0, "cost": 0.0,
+                 "cost_unknown": True, "error": "setup: npm install falhou", "log": "$ npm install\nnpm ERR! network"}]})
         if self.path.startswith("/auth/profile/"):
             return self.send(200, {"handle": "ana", "name": "Ana Teste", "avatar": None, "public": True, "self": True,
                                    "since": now - 90 * day,
