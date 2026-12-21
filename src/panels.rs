@@ -520,7 +520,7 @@ impl App {
                 }
             }
         }
-        // ⌥⌘N (Ctrl+Alt+N): "Nova thread" from anywhere, with the room picker (web AppShell `newThreadKey`)
+        // ⌘N (Ctrl+N; the web's ⌥⌘N too): "Nova thread" from anywhere, with the room picker (web AppShell `newThreadKey`)
         self.new_thread_key(ctx);
         // ⌘⇧K in the composer is its link shortcut (mdkeys.rs), not the search
         let in_composer = ctx.memory(|m| m.has_focus(egui::Id::from("composer")));
@@ -545,7 +545,7 @@ impl App {
         self.forward_picker(ctx, p);
         self.dialogs(ctx, p);
         self.broadcast_compose_ui(ctx, p);
-        // "Nova thread" (the Inbox's + menu, a room's +, ⌥⌘N): one dialog over any page (new_thread.rs)
+        // "Nova thread" (the Inbox's + menu, a room's +, ⌘N): one dialog over any page (new_thread.rs)
         self.new_thread_ui(ctx, p);
         crate::native_app::full_table(ctx, p);
         self.invite_dialog(ctx, p);
@@ -2574,7 +2574,7 @@ impl App {
                     match to.clone() {
                         None => {
                             // web NewMessage's "Nova thread" row first (layers-two-01, decocms/chat#1572), its keys
-                            // (⌥⌘N) on the right: the launcher with the room picker (new_thread.rs)
+                            // (⌘N) on the right: the launcher with the room picker (new_thread.rs)
                             let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
                             let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                             if resp.hovered() {
