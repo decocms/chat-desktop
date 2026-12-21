@@ -143,7 +143,7 @@ impl Issue {
 fn pill_layout(ui: &egui::Ui, msg: &str, raw: Option<&str>, width: f32, p: &Palette) -> (std::sync::Arc<egui::Galley>, Option<std::sync::Arc<egui::Galley>>, f32) {
     // icon 24 + gap 8 at the left, "Tentar de novo" (≈ 120) + gap 12 at the right, padding 16
     let text_w = (width - 32.0 - 32.0 - 132.0).max(80.0);
-    let g = ui.painter().layout(msg.to_owned(), ds::font(15.0, weight::REGULAR), p.destructive, text_w);
+    let g = ui.painter().layout(msg.to_owned(), ds::font(crate::ds::text::BASE.size, weight::REGULAR), p.destructive, text_w);
     let raw = raw.map(|r| ui.painter().layout(r.to_owned(), FontId::monospace(12.0), p.muted_fg, width - 32.0 - 32.0));
     // the text row (≥ 32 for the button), the "Ver detalhes" line (20), the raw block
     let h = 16.0 + g.size().y.max(32.0) + 4.0 + 20.0 + raw.as_ref().map_or(0.0, |r| 8.0 + r.size().y) + 12.0;
@@ -188,7 +188,7 @@ pub fn screen(ui: &mut egui::Ui, p: &Palette, s: &mut State) -> Act {
     let mark = if ds::is_dark(&ctx) { Art::LogoNegative } else { Art::Logo };
     painter.image(art(&ctx, mark).id(), Rect::from_min_size(pos2(x, y), Vec2::splat(48.0)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
     y += 48.0 + gap;
-    painter.text(pos2(x, y + 16.0), Align2::LEFT_CENTER, tr("Boas-vindas ao deco.chat"), ds::font(24.0, weight::MEDIUM), p.foreground);
+    painter.text(pos2(x, y + 16.0), Align2::LEFT_CENTER, tr("Boas-vindas ao deco.chat"), ds::font(crate::ds::text::XL2.size, weight::MEDIUM), p.foreground);
     y += 32.0 + 8.0;
     let line = if s.waiting {
         tr("Continue no navegador para entrar…")
@@ -197,7 +197,7 @@ pub fn screen(ui: &mut egui::Ui, p: &Palette, s: &mut State) -> Act {
     } else {
         tr("Carregando…")
     };
-    painter.text(pos2(x, y + 12.0), Align2::LEFT_CENTER, line, ds::font(16.0, weight::REGULAR), p.muted_fg);
+    painter.text(pos2(x, y + 12.0), Align2::LEFT_CENTER, line, ds::font(crate::ds::text::BASE.size, weight::REGULAR), p.muted_fg);
     y += 24.0 + gap;
 
     // "Entrar com a deco": the frame's 56 px pill (the DS's primary colors; Button's largest size is 48)
@@ -211,7 +211,7 @@ pub fn screen(ui: &mut egui::Ui, p: &Palette, s: &mut State) -> Act {
     let fill = rest.fill.lerp_to_gamma(hover.fill, t);
     painter.rect_filled(btn, radius::BUTTON.min(28.0), if ready { fill } else { fill.gamma_multiply(0.5) });
     let label = if s.waiting { tr("Esperando o navegador…") } else { tr("Entrar com a deco") };
-    painter.text(btn.center(), Align2::CENTER_CENTER, label, ds::font(16.0, weight::MEDIUM), rest.fg);
+    painter.text(btn.center(), Align2::CENTER_CENTER, label, ds::font(crate::ds::text::BASE.size, weight::MEDIUM), rest.fg);
     if ready {
         r.clone().on_hover_cursor(egui::CursorIcon::PointingHand);
     }
@@ -236,7 +236,7 @@ pub fn screen(ui: &mut egui::Ui, p: &Palette, s: &mut State) -> Act {
         // "Ver detalhes" / "Ocultar detalhes": the raw error, for whoever helps
         let fold = if s.details { tr("Ocultar detalhes") } else { tr("Ver detalhes") };
         let fy = rect.top() + 16.0 + row_h + 4.0;
-        let fg = painter.layout_no_wrap(fold.to_owned(), ds::font(13.0, weight::MEDIUM), p.muted_fg);
+        let fg = painter.layout_no_wrap(fold.to_owned(), ds::font(crate::ds::text::XS.size, weight::MEDIUM), p.muted_fg);
         let fr = Rect::from_min_size(pos2(tx, fy), vec2(fg.size().x, 20.0));
         let fresp = ui.interact(fr, Id::new("login_details"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         let fc = if fresp.hovered() { p.foreground } else { p.muted_fg };
@@ -267,7 +267,7 @@ pub fn session_bar(ui: &mut egui::Ui, p: &Palette, s: &State) -> (bool, Rect) {
     let (rect, _) = ui.allocate_exact_size(vec2(w, 48.0), Sense::hover());
     let painter = ui.painter();
     painter.rect(rect, radius::XL, p.card, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
-    let label = semibold(13.0);
+    let label = semibold(crate::ds::text::SM.size);
     let g = painter.layout_no_wrap(tr("Entrar de novo").into(), label.clone(), p.primary_fg);
     let button = Rect::from_min_size(pos2(rect.right() - 10.0 - g.size().x - 24.0, rect.center().y - 15.0), vec2(g.size().x + 24.0, 30.0));
     let ready = !s.waiting;
@@ -287,7 +287,7 @@ pub fn session_bar(ui: &mut egui::Ui, p: &Palette, s: &State) -> (bool, Rect) {
     };
     let mut job = egui::text::LayoutJob::default();
     job.append(tr("Sua sessão expirou"), 0.0, egui::TextFormat::simple(label, p.foreground));
-    job.append(&format!(" · {sub}"), 0.0, egui::TextFormat::simple(FontId::proportional(13.0), sub_c));
+    job.append(&format!(" · {sub}"), 0.0, egui::TextFormat::simple(crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), sub_c));
     job.wrap = egui::text::TextWrapping::truncate_at_width(button.left() - 12.0 - (dot.x + 12.0));
     let g = ui.fonts_mut(|f| f.layout_job(job));
     ui.painter().galley(pos2(dot.x + 12.0, rect.center().y - g.size().y / 2.0), g, p.foreground);

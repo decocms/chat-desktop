@@ -30,7 +30,7 @@ pub fn instructions(ui: &mut Ui, origin: &str, room: Option<&str>, intro: bool, 
     let code = |ui: &mut Ui, s: &str| {
         Frame::new().fill(c.muted).corner_radius(radius::CONTROL).inner_margin(Margin::same(12)).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.add(egui::Label::new(RichText::new(s).monospace().size(12.0).color(c.foreground)).wrap().selectable(true));
+            ui.add(egui::Label::new(RichText::new(s).monospace().size(crate::ds::text::XS.size).color(c.foreground)).wrap().selectable(true));
         });
     };
     let muted = |s: &str, size: f32| RichText::new(s).size(size).color(c.muted_foreground);
@@ -38,7 +38,7 @@ pub fn instructions(ui: &mut Ui, origin: &str, room: Option<&str>, intro: bool, 
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 12.0;
         if intro {
-            ui.label(RichText::new(tr(if room.is_some() { "Traga seu agent pra esta sala" } else { "Conecte seu agent" })).font(ds::font(16.0, weight::SEMIBOLD)).color(c.foreground));
+            ui.label(RichText::new(tr(if room.is_some() { "Traga seu agent pra esta sala" } else { "Conecte seu agent" })).font(ds::font(crate::ds::text::BASE.size, weight::SEMIBOLD)).color(c.foreground));
         }
         // the app first: it keeps a Claude in each room with no terminal
         ui.add(egui::Label::new(muted(tr("Instale o app deco.chat: cole isto no Terminal do Mac ou do Linux."), 14.0)).wrap());
@@ -47,7 +47,7 @@ pub fn instructions(ui: &mut Ui, origin: &str, room: Option<&str>, intro: bool, 
         if ui.add(Button::new(tr("Copiar"))).clicked() {
             copy = Some(line);
         }
-        if ui.add(egui::Label::new(RichText::new(tr("Windows: baixar .msi")).size(12.0).underline().color(c.foreground)).sense(egui::Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+        if ui.add(egui::Label::new(RichText::new(tr("Windows: baixar .msi")).size(crate::ds::text::XS.size).underline().color(c.foreground)).sense(egui::Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             let _ = crate::open_url(&format!("{origin}/download"));
         }
         if copied.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
@@ -57,7 +57,7 @@ pub fn instructions(ui: &mut Ui, origin: &str, room: Option<&str>, intro: bool, 
         if waiting {
             ui.label(muted(tr("esperando seu agent conectar…"), 12.0));
         }
-        egui::CollapsingHeader::new(RichText::new(tr("Só esta sessão do Claude Code (avançado)")).size(14.0).color(c.foreground)).id_salt("setup_session").show(ui, |ui| {
+        egui::CollapsingHeader::new(RichText::new(tr("Só esta sessão do Claude Code (avançado)")).size(crate::ds::text::SM.size).color(c.foreground)).id_salt("setup_session").show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
             ui.label(muted(tr("Cole no Claude Code, na pasta do projeto."), 14.0));
             let prompt = connect_prompt(origin, room);
@@ -66,26 +66,26 @@ pub fn instructions(ui: &mut Ui, origin: &str, room: Option<&str>, intro: bool, 
                 copy = Some(prompt);
             }
         });
-        egui::CollapsingHeader::new(RichText::new(tr("Claude.ai ou outro cliente")).size(14.0).color(c.foreground)).id_salt("setup_other").show(ui, |ui| {
+        egui::CollapsingHeader::new(RichText::new(tr("Claude.ai ou outro cliente")).size(crate::ds::text::SM.size).color(c.foreground)).id_salt("setup_other").show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
             let mcp = format!("{origin}/mcp");
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("Claude.ai:").strong().size(14.0).color(c.foreground));
-                ui.label(RichText::new(tr("Configurações → Conectores → Adicionar conector personalizado, e cole")).size(14.0).color(c.foreground));
-                ui.label(RichText::new(&mcp).monospace().size(13.0).color(c.foreground));
+                ui.label(RichText::new("Claude.ai:").strong().size(crate::ds::text::SM.size).color(c.foreground));
+                ui.label(RichText::new(tr("Configurações → Conectores → Adicionar conector personalizado, e cole")).size(crate::ds::text::SM.size).color(c.foreground));
+                ui.label(RichText::new(&mcp).monospace().size(crate::ds::text::SM.size).color(c.foreground));
                 if ui.add(Button::new(tr("Copiar")).variant(Variant::Ghost).size(Size::Sm)).clicked() {
                     copy = Some(mcp.clone());
                 }
             });
             let add = format!("claude mcp add --transport http deco-chat {origin}/mcp");
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(tr("Claude Code só com o conector:")).size(14.0).color(c.foreground));
-                ui.label(RichText::new(&add).monospace().size(13.0).color(c.foreground));
+                ui.label(RichText::new(tr("Claude Code só com o conector:")).size(crate::ds::text::SM.size).color(c.foreground));
+                ui.label(RichText::new(&add).monospace().size(crate::ds::text::SM.size).color(c.foreground));
                 if ui.add(Button::new(tr("Copiar")).variant(Variant::Ghost).size(Size::Sm)).clicked() {
                     copy = Some(add.clone());
                 }
             });
-            if ui.add(egui::Label::new(RichText::new(tr("Guia completo (llms.txt) →")).size(14.0).underline().color(c.foreground)).sense(egui::Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            if ui.add(egui::Label::new(RichText::new(tr("Guia completo (llms.txt) →")).size(crate::ds::text::SM.size).underline().color(c.foreground)).sense(egui::Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 let _ = crate::open_url(&format!("{origin}/llms.txt"));
             }
         });

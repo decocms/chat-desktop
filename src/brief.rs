@@ -943,7 +943,7 @@ fn preset(v: &mut View, b: &Brief, how: &str, en: bool) {
 /// A key cap inside a button (the web's KBD_CLASS): bordered, 11 px.
 fn kbd(painter: &egui::Painter, r: Rect, k: &str, fg: Color32, border: Color32) {
     painter.rect_stroke(r, radius::SM - 2.0, Stroke::new(1.0, border), egui::StrokeKind::Inside);
-    painter.text(r.center(), Align2::CENTER_CENTER, k, FontId::proportional(11.0), fg);
+    painter.text(r.center(), Align2::CENTER_CENTER, k, crate::ds::font(crate::ds::text::XS2.size, crate::ds::weight::REGULAR), fg);
 }
 
 fn galley(ui: &egui::Ui, text: impl Into<String>, font: FontId, color: Color32, width: f32) -> std::sync::Arc<egui::Galley> {
@@ -1536,7 +1536,7 @@ impl App {
             ui.fonts_mut(|f| f.layout_job(job))
         });
         let title_g = {
-            let mut job = LayoutJob::simple(row.title().to_string(), crate::ds::font(16.0, crate::ds::weight::SEMIBOLD), p.foreground, w - 32.0);
+            let mut job = LayoutJob::simple(row.title().to_string(), crate::ds::font(crate::ds::text::BASE.size, crate::ds::weight::SEMIBOLD), p.foreground, w - 32.0);
             job.wrap.max_rows = 2;
             ui.fonts_mut(|f| f.layout_job(job))
         };
@@ -1599,7 +1599,7 @@ impl App {
             let font = crate::ds::font(crate::ds::META, if strong { crate::ds::weight::SEMIBOLD } else { crate::ds::weight::REGULAR });
             let color = if strong { p.foreground } else { p.muted_fg };
             let lg = ui.painter().layout_no_wrap(label.into(), font, color);
-            let kw = (ui.painter().layout_no_wrap(k.into(), FontId::proportional(11.0), color).size().x + 8.0).max(16.0);
+            let kw = (ui.painter().layout_no_wrap(k.into(), crate::ds::font(crate::ds::text::XS2.size, crate::ds::weight::REGULAR), color).size().x + 8.0).max(16.0);
             let r = Rect::from_min_size(pos2(x, foot.center().y - 12.0), vec2(8.0 + kw + 6.0 + lg.size().x + 8.0, 24.0));
             let resp = ui.interact(r, egui::Id::new(("brief_key", id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             if resp.hovered() {
@@ -1621,7 +1621,7 @@ impl App {
         {
             let font = crate::ds::meta();
             let lg = ui.painter().layout_no_wrap(say(en, "Parar").into(), font.clone(), p.muted_fg);
-            let kg = ui.painter().layout_no_wrap("esc".into(), FontId::proportional(11.0), p.muted_fg);
+            let kg = ui.painter().layout_no_wrap("esc".into(), crate::ds::font(crate::ds::text::XS2.size, crate::ds::weight::REGULAR), p.muted_fg);
             let kw = kg.size().x + 8.0;
             let wdt = 8.0 + kw + 6.0 + lg.size().x + 8.0;
             let ex = foot.right() - 8.0 - wdt;

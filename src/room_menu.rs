@@ -592,7 +592,7 @@ impl App {
         }
         ctx.request_repaint_after(left.max(Duration::from_millis(16)));
         let screen = ctx.content_rect();
-        let font = crate::ds::font(14.0, crate::ds::weight::REGULAR);
+        let font = crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR);
         if !undo {
             let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("room_notice")));
             let galley = painter.layout_no_wrap(text, font, p.background);
@@ -607,7 +607,7 @@ impl App {
         // laid out first: the area sits on the pill alone (only it takes the pointer)
         let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("room_notice_undo_area")));
         let galley = painter.layout_no_wrap(text, font, p.background);
-        let label = painter.layout_no_wrap(tr("Desfazer").into(), crate::ds::font(14.0, crate::ds::weight::MEDIUM), p.background);
+        let label = painter.layout_no_wrap(tr("Desfazer").into(), crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::MEDIUM), p.background);
         // a small ghost button (h-7, px-2.5) inside the pill
         let button = vec2(label.size().x + 20.0, 28.0);
         let size = vec2(16.0 + galley.size().x + 12.0 + button.x + 6.0, button.y + 12.0);
@@ -725,7 +725,7 @@ impl App {
                 });
                 if let Some(e) = error {
                     ui.add_space(12.0);
-                    ui.label(egui::RichText::new(e.as_str()).size(14.0).color(p.destructive));
+                    ui.label(egui::RichText::new(e.as_str()).size(crate::ds::text::SM.size).color(p.destructive));
                 }
                 let title: String = name.trim().chars().take(120).collect();
                 if save && !*busy && !title.is_empty() {
@@ -798,7 +798,7 @@ fn confirm(app: &mut App, ctx: &egui::Context, id: &str, title: &str, help: &str
         });
         if let Some(e) = error {
             ui.add_space(12.0);
-            ui.label(egui::RichText::new(e.as_str()).size(14.0).color(p.destructive));
+            ui.label(egui::RichText::new(e.as_str()).size(crate::ds::text::SM.size).color(p.destructive));
         }
     });
     *close |= modal.close;

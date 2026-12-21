@@ -603,10 +603,10 @@ impl crate::App {
         egui::Frame::new().inner_margin(12).show(ui, |ui| {
             egui::Frame::new().fill(p.card).stroke(egui::Stroke::new(1.0, p.border)).corner_radius(radius::CONTROL).inner_margin(12).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(egui::RichText::new(trf("Este app quer {what}, como você:", &[("what", &what)])).size(14.0).color(p.foreground));
+                ui.label(egui::RichText::new(trf("Este app quer {what}, como você:", &[("what", &what)])).size(crate::ds::text::SM.size).color(p.foreground));
                 ui.add_space(6.0);
                 egui::ScrollArea::vertical().max_height(128.0).show(ui, |ui| {
-                    ui.label(egui::RichText::new(&detail).monospace().size(12.0).color(p.foreground));
+                    ui.label(egui::RichText::new(&detail).monospace().size(crate::ds::text::XS.size).color(p.foreground));
                 });
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {

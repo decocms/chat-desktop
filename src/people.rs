@@ -355,12 +355,12 @@ fn card_head(ui: &mut egui::Ui, w: f32, a: &AgentRow, st: MarkState, ring: Color
     let (r, _) = ui.allocate_exact_size(vec2(w, 30.0), Sense::hover());
     let tile = Rect::from_min_size(r.min, Vec2::splat(28.0));
     paint_tile(ui.painter(), tile, &a.via, st, ring, p);
-    let status = ui.painter().layout_no_wrap(mark_status(a, st).into(), FontId::proportional(12.0), p.foreground);
+    let status = ui.painter().layout_no_wrap(mark_status(a, st).into(), crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.foreground);
     let sx = r.right() - status.size().x;
     ui.painter().circle_filled(pos2(sx - 7.0, r.top() + 9.0), 3.0, st.color(p));
     ui.painter().galley(pos2(sx, r.top() + 9.0 - status.size().y / 2.0), status, p.foreground);
     let text_w = (sx - 16.0 - (tile.right() + 10.0)).max(20.0);
-    for (i, (text, font, color)) in [(mark_name(a), ds::font(14.0, ds::weight::MEDIUM), p.foreground), (mark_where(a), FontId::proportional(11.0), p.muted_fg)].into_iter().enumerate() {
+    for (i, (text, font, color)) in [(mark_name(a), ds::font(crate::ds::text::SM.size, ds::weight::MEDIUM), p.foreground), (mark_where(a), crate::ds::font(crate::ds::text::XS2.size, crate::ds::weight::REGULAR), p.muted_fg)].into_iter().enumerate() {
         let mut job = egui::text::LayoutJob::simple_singleline(text, font, color);
         job.wrap = egui::text::TextWrapping::truncate_at_width(if i == 0 { text_w } else { w - 38.0 });
         let g = ui.painter().layout_job(job);
@@ -874,7 +874,7 @@ impl App {
                 let mut on_mark = false;
                 if let Some((lead, st)) = row_model.marks.first() {
                     let more = row_model.marks.len() - 1;
-                    let plus = (more > 0).then(|| ui.painter().layout_no_wrap(format!("+{more}"), FontId::proportional(12.0), p.muted_fg));
+                    let plus = (more > 0).then(|| ui.painter().layout_no_wrap(format!("+{more}"), crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.muted_fg));
                     let cw = 4.0 + 20.0 + plus.as_ref().map_or(4.0, |g| 4.0 + g.size().x + 6.0);
                     let chip = Rect::from_min_size(pos2(x - cw, row.center().y - 14.0), vec2(cw, 28.0));
                     let over = ui.rect_contains_pointer(chip);
@@ -935,7 +935,7 @@ impl App {
                 }
                 if key == "invited" {
                     let t = if declined { tr("recusou") } else { tr("aguardando") };
-                    let g = ui.painter().layout_no_wrap(t.into(), FontId::proportional(11.0), p.muted_fg);
+                    let g = ui.painter().layout_no_wrap(t.into(), crate::ds::font(crate::ds::text::XS2.size, crate::ds::weight::REGULAR), p.muted_fg);
                     let b = Rect::from_min_size(pos2(x - 4.0 - g.size().x - 12.0, row.center().y - 9.0), vec2(g.size().x + 12.0, 18.0));
                     ui.painter().rect_filled(b, radius::FULL, p.muted);
                     ui.painter().galley(b.center() - g.size() / 2.0, g, p.muted_fg);
@@ -943,7 +943,7 @@ impl App {
                 }
                 // your row's hover: the short hint "Seus agents ›", muted, left of the marks
                 if row_model.you && self.live && hot && !on_mark {
-                    let g = ui.painter().layout_no_wrap(format!("{} ›", tr("Seus agents")), FontId::proportional(12.0), p.muted_fg);
+                    let g = ui.painter().layout_no_wrap(format!("{} ›", tr("Seus agents")), crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.muted_fg);
                     let gs = g.size();
                     if x - gs.x - 8.0 > row.left() + 140.0 {
                         ui.painter().galley(pos2(x - gs.x, row.center().y - gs.y / 2.0), g, p.muted_fg);
@@ -953,9 +953,9 @@ impl App {
                 // the name (and "você" after yours): a link to your DM with them (the web's `onopen`), not for an invite or yourself
                 let name = name_of(email);
                 let left = face.right() + 10.0;
-                let you = row_model.you.then(|| ui.painter().layout_no_wrap(tr("você").into(), FontId::proportional(12.0), p.muted_fg));
+                let you = row_model.you.then(|| ui.painter().layout_no_wrap(tr("você").into(), crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.muted_fg));
                 let text_w = (x - left - you.as_ref().map_or(0.0, |g| g.size().x + 6.0)).max(20.0);
-                let mut job = egui::text::LayoutJob::simple_singleline(name.clone(), ds::font(13.0, ds::weight::MEDIUM), p.foreground);
+                let mut job = egui::text::LayoutJob::simple_singleline(name.clone(), ds::font(crate::ds::text::SM.size, ds::weight::MEDIUM), p.foreground);
                 job.wrap = egui::text::TextWrapping::truncate_at_width(text_w);
                 let g = ui.painter().layout_job(job);
                 let nr = Rect::from_min_size(pos2(left, row.center().y - g.size().y / 2.0), g.size());
@@ -1023,8 +1023,8 @@ impl App {
                         ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
                         let (head, _) = ui.allocate_exact_size(vec2(w - 14.0, 44.0), Sense::hover());
                         let (title, sub) = team_agents_head(&room.title);
-                        ui.painter().text(pos2(head.left() + 10.0, head.top() + 14.0), Align2::LEFT_CENTER, title, ds::font(14.0, ds::weight::SEMIBOLD), p.foreground);
-                        ui.painter().text(pos2(head.left() + 10.0, head.top() + 32.0), Align2::LEFT_CENTER, sub, FontId::proportional(12.0), p.muted_fg);
+                        ui.painter().text(pos2(head.left() + 10.0, head.top() + 14.0), Align2::LEFT_CENTER, title, ds::font(crate::ds::text::SM.size, ds::weight::SEMIBOLD), p.foreground);
+                        ui.painter().text(pos2(head.left() + 10.0, head.top() + 32.0), Align2::LEFT_CENTER, sub, crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.muted_fg);
                         self.picker_body(ui, v, id, me, true, p);
                         // your "Aprovar sempre" rules in this room, under your agents (askbar.rs, web AgentsPane)
                         self.approve_rules(ui, p);
@@ -1117,7 +1117,7 @@ impl App {
         let bx = Rect::from_min_size(pos2(left, r.center().y - 10.0), Vec2::splat(20.0));
         crate::agents::dashed_round(ui.painter(), bx.shrink(0.75), 6.0, Stroke::new(1.5, theme::mix(p.background, p.muted_fg, 0.6)));
         icons::paint(ui.painter(), bx.shrink(4.5), Icon::Plus, 11.0, c);
-        ui.painter().text(pos2(bx.right() + 10.0, r.center().y), Align2::LEFT_CENTER, tr("Conectar agent"), ds::font(13.0, ds::weight::REGULAR), c);
+        ui.painter().text(pos2(bx.right() + 10.0, r.center().y), Align2::LEFT_CENTER, tr("Conectar agent"), ds::font(crate::ds::text::SM.size, ds::weight::REGULAR), c);
         self.hits.insert("team_connect".into(), r);
         resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
     }
@@ -1153,9 +1153,9 @@ impl App {
                         let (h, _) = ui.allocate_exact_size(vec2(inner, 26.0), Sense::hover());
                         let (before, after) = agents_of();
                         let mut job = egui::text::LayoutJob::default();
-                        let f = FontId::proportional(13.0);
+                        let f = crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR);
                         job.append(&before, 0.0, egui::TextFormat::simple(f.clone(), p.muted_fg));
-                        job.append(person, 0.0, egui::TextFormat::simple(ds::font(13.0, ds::weight::MEDIUM), p.foreground));
+                        job.append(person, 0.0, egui::TextFormat::simple(ds::font(crate::ds::text::SM.size, ds::weight::MEDIUM), p.foreground));
                         job.append(&after, 0.0, egui::TextFormat::simple(f.clone(), p.muted_fg));
                         job.wrap = egui::text::TextWrapping::truncate_at_width(inner - 40.0);
                         let g = ui.painter().layout_job(job);
@@ -1169,7 +1169,7 @@ impl App {
                             ui.spacing_mut().item_spacing = vec2(0.0, 6.0);
                             card_head(ui, iw, lead, *st, p.muted, p);
                             let sub = |ui: &mut egui::Ui, text: String| {
-                                let mut job = egui::text::LayoutJob::simple_singleline(text, FontId::proportional(11.0), p.muted_fg);
+                                let mut job = egui::text::LayoutJob::simple_singleline(text, crate::ds::font(crate::ds::text::XS2.size, crate::ds::weight::REGULAR), p.muted_fg);
                                 job.wrap = egui::text::TextWrapping::truncate_at_width(iw - 38.0);
                                 let g = ui.painter().layout_job(job);
                                 let (r, _) = ui.allocate_exact_size(vec2(iw, g.size().y), Sense::hover());
@@ -1181,25 +1181,25 @@ impl App {
                             if let Some((meters, stale)) = usage_meters(&lead.usage, now) {
                                 let fade = |c: Color32| if stale { c.gamma_multiply(0.6) } else { c };
                                 let (r, _) = ui.allocate_exact_size(vec2(iw, 14.0), Sense::hover());
-                                ui.painter().text(pos2(r.left() + 38.0, r.center().y), Align2::LEFT_CENTER, tr("Uso"), ds::font(11.0, ds::weight::SEMIBOLD), fade(p.foreground));
+                                ui.painter().text(pos2(r.left() + 38.0, r.center().y), Align2::LEFT_CENTER, tr("Uso"), ds::font(crate::ds::text::XS2.size, ds::weight::SEMIBOLD), fade(p.foreground));
                                 for m in &meters {
                                     let label = if m.resets.is_empty() { meter_label(m.key).to_string() } else { format!("{} · {}", meter_label(m.key), trf("renova {when}", &[("when", &m.resets)])) };
                                     let (r, _) = ui.allocate_exact_size(vec2(iw, 14.0), Sense::hover());
-                                    ui.painter().text(pos2(r.left() + 38.0, r.center().y), Align2::LEFT_CENTER, label, FontId::proportional(11.0), fade(p.muted_fg));
-                                    ui.painter().text(pos2(r.right(), r.center().y), Align2::RIGHT_CENTER, format!("{}%", m.pct), FontId::proportional(11.0), fade(p.foreground));
+                                    ui.painter().text(pos2(r.left() + 38.0, r.center().y), Align2::LEFT_CENTER, label, crate::ds::font(crate::ds::text::XS2.size, crate::ds::weight::REGULAR), fade(p.muted_fg));
+                                    ui.painter().text(pos2(r.right(), r.center().y), Align2::RIGHT_CENTER, format!("{}%", m.pct), crate::ds::font(crate::ds::text::XS2.size, crate::ds::weight::REGULAR), fade(p.foreground));
                                     let (bar, _) = ui.allocate_exact_size(vec2(iw, 6.0), Sense::hover());
                                     usage_bar(ui.painter(), Rect::from_min_max(pos2(bar.left() + 38.0, bar.center().y - 2.0), pos2(bar.right(), bar.center().y + 2.0)), m, p.background, stale, p);
                                     if let Some(pace) = &m.pace {
                                         let c = if matches!(pace.state, PaceState::Out(_)) { p.warning } else { p.foreground };
                                         let (r, _) = ui.allocate_exact_size(vec2(iw, 14.0), Sense::hover());
-                                        ui.painter().text(pos2(r.left() + 38.0, r.center().y), Align2::LEFT_CENTER, pace_sentence(m.key, pace), FontId::proportional(11.0), fade(c));
+                                        ui.painter().text(pos2(r.left() + 38.0, r.center().y), Align2::LEFT_CENTER, pace_sentence(m.key, pace), crate::ds::font(crate::ds::text::XS2.size, crate::ds::weight::REGULAR), fade(c));
                                     }
                                 }
                             }
                             if let Some(n) = lead.ctx {
                                 let (r, _) = ui.allocate_exact_size(vec2(iw, 14.0), Sense::hover());
-                                ui.painter().text(pos2(r.left() + 38.0, r.center().y), Align2::LEFT_CENTER, tr("Contexto"), FontId::proportional(11.0), p.muted_fg);
-                                ui.painter().text(pos2(r.right(), r.center().y), Align2::RIGHT_CENTER, format!("{n}%"), FontId::proportional(11.0), p.foreground);
+                                ui.painter().text(pos2(r.left() + 38.0, r.center().y), Align2::LEFT_CENTER, tr("Contexto"), crate::ds::font(crate::ds::text::XS2.size, crate::ds::weight::REGULAR), p.muted_fg);
+                                ui.painter().text(pos2(r.right(), r.center().y), Align2::RIGHT_CENTER, format!("{n}%"), crate::ds::font(crate::ds::text::XS2.size, crate::ds::weight::REGULAR), p.foreground);
                                 let (bar, _) = ui.allocate_exact_size(vec2(iw, 4.0), Sense::hover());
                                 let bar = Rect::from_min_max(pos2(bar.left() + 38.0, bar.top()), bar.max);
                                 ui.painter().rect_filled(bar, radius::FULL, p.background);
@@ -1225,8 +1225,8 @@ impl App {
                                     for (i, m) in meters.iter().enumerate() {
                                         let x0 = r.left() + 38.0 + i as f32 * (half + 16.0);
                                         let fade = |c: Color32| if stale { c.gamma_multiply(0.6) } else { c };
-                                        let lg = ui.painter().layout_no_wrap(meter_label(m.key).into(), FontId::proportional(11.0), fade(p.muted_fg));
-                                        let pg = ui.painter().layout_no_wrap(format!("{}%", m.pct), FontId::proportional(11.0), fade(p.foreground));
+                                        let lg = ui.painter().layout_no_wrap(meter_label(m.key).into(), crate::ds::font(crate::ds::text::XS2.size, crate::ds::weight::REGULAR), fade(p.muted_fg));
+                                        let pg = ui.painter().layout_no_wrap(format!("{}%", m.pct), crate::ds::font(crate::ds::text::XS2.size, crate::ds::weight::REGULAR), fade(p.foreground));
                                         let (lw, pw) = (lg.size().x, pg.size().x);
                                         ui.painter().galley(pos2(x0, r.center().y - lg.size().y / 2.0), lg, p.muted_fg);
                                         ui.painter().galley(pos2(x0 + half - pw, r.center().y - pg.size().y / 2.0), pg, p.foreground);
@@ -1236,7 +1236,7 @@ impl App {
                                         }
                                     }
                                 } else if let Some(line) = fallback_line(a, mine) {
-                                    let mut job = egui::text::LayoutJob::simple_singleline(line, FontId::proportional(11.0), p.muted_fg);
+                                    let mut job = egui::text::LayoutJob::simple_singleline(line, crate::ds::font(crate::ds::text::XS2.size, crate::ds::weight::REGULAR), p.muted_fg);
                                     job.wrap = egui::text::TextWrapping::truncate_at_width(iw - 38.0);
                                     let g = ui.painter().layout_job(job);
                                     let (r, _) = ui.allocate_exact_size(vec2(iw, g.size().y), Sense::hover());

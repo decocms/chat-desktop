@@ -488,7 +488,7 @@ fn tabs_ui(ui: &mut egui::Ui, bar: &Bar, open: &[Ask], hits: &mut Hits, p: &Pale
                 });
                 for (tab, lead, label, hit) in tabs.chain([(Tab::Review, Err(Icon::List), tr("Revisar").to_string(), "ask_tab_review".to_string())]) {
                     let here = tab == on;
-                    let font = medium(12.0);
+                    let font = medium(crate::ds::text::XS.size);
                     let number = lead.as_ref().ok().map(|n| ui.fonts_mut(|f| f.layout_no_wrap(n.clone(), font.clone(), Color32::PLACEHOLDER)));
                     let lead_w = number.as_ref().map_or(12.0, |g| g.size().x);
                     let g = one_line(ui, &label, font, Color32::PLACEHOLDER, 160.0 - 20.0 - lead_w - 6.0);
@@ -520,7 +520,7 @@ fn tabs_ui(ui: &mut egui::Ui, bar: &Bar, open: &[Ask], hits: &mut Hits, p: &Pale
 fn review_ui(ui: &mut egui::Ui, bar: &Bar, open: &[Ask], hits: &mut Hits, p: &Palette) -> Option<Did> {
     let mut did = None;
     ui.spacing_mut().item_spacing.y = 8.0;
-    ui.label(egui::RichText::new(tr("Revise suas respostas")).font(medium(14.0)).color(p.foreground));
+    ui.label(egui::RichText::new(tr("Revise suas respostas")).font(medium(crate::ds::text::SM.size)).color(p.foreground));
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 4.0;
         for (i, a) in open.iter().enumerate() {
@@ -533,7 +533,7 @@ fn review_ui(ui: &mut egui::Ui, bar: &Bar, open: &[Ask], hits: &mut Hits, p: &Pa
             let room = pen.left() - 8.0 - (r.left() + 12.0 + name.size().x + 8.0);
             ui.painter().galley(pos2(r.left() + 12.0, r.center().y - name.size().y / 2.0), name, p.muted_fg);
             let said = match bar.answers.get(&a.id) {
-                Some(t) => one_line(ui, option_label(t), medium(14.0), p.foreground, room),
+                Some(t) => one_line(ui, option_label(t), medium(crate::ds::text::SM.size), p.foreground, room),
                 None => {
                     let mut job = LayoutJob::default();
                     job.append(tr("sem resposta"), 0.0, TextFormat { italics: true, ..TextFormat::simple(ds::body(ds::weight::REGULAR), p.muted_fg) });
@@ -607,7 +607,7 @@ fn bar_ui(ui: &mut egui::Ui, bar: &mut Bar, open: &[Ask], keys: bool, now: Insta
             icons::paint(ui.painter(), b, Icon::Clock, 14.0, p.muted_fg);
             let mut job = LayoutJob::default();
             let line = |font, color| TextFormat { line_height: Some(24.0), valign: egui::Align::Center, ..TextFormat::simple(font, color) };
-            job.append(tr(a.view.kind.title()), 0.0, line(medium(14.0), p.foreground));
+            job.append(tr(a.view.kind.title()), 0.0, line(medium(crate::ds::text::SM.size), p.foreground));
             if !a.view.header.is_empty() {
                 job.append(&format!(" · {}", a.view.header), 0.0, line(ds::body(ds::weight::REGULAR), p.muted_fg));
             }
@@ -764,11 +764,11 @@ impl App {
         if !a.view.header.is_empty() {
             title = format!("{title} · {}", a.view.header);
         }
-        let back = ui.fonts_mut(|f| f.layout_no_wrap(tr("voltar pro pedido").to_string(), medium(12.0), p.muted_fg));
-        let count = (open.len() > 1).then(|| ui.fonts_mut(|f| f.layout_no_wrap(open.len().to_string(), medium(12.0), p.background)));
+        let back = ui.fonts_mut(|f| f.layout_no_wrap(tr("voltar pro pedido").to_string(), medium(crate::ds::text::XS.size), p.muted_fg));
+        let count = (open.len() > 1).then(|| ui.fonts_mut(|f| f.layout_no_wrap(open.len().to_string(), medium(crate::ds::text::XS.size), p.background)));
         let count_w = count.as_ref().map_or(0.0, |g| g.size().x + 12.0 + 6.0);
         let fixed = 10.0 + 12.0 + 6.0 + count_w + 6.0 + back.size().x + 10.0;
-        let g = one_line(ui, &title, medium(12.0), p.foreground, ui.available_width() - fixed);
+        let g = one_line(ui, &title, medium(crate::ds::text::XS.size), p.foreground, ui.available_width() - fixed);
         ui.add_space(4.0);
         let click = ui
             .horizontal_wrapped(|ui| {
@@ -943,7 +943,7 @@ impl App {
         };
         ui.add_space(12.0);
         let n = if rules.is_empty() { String::new() } else { format!(" {}", rules.len()) };
-        text(ui, format!("{}{n}", tr("Aprovar sempre")), medium(14.0), p.foreground);
+        text(ui, format!("{}{n}", tr("Aprovar sempre")), medium(crate::ds::text::SM.size), p.foreground);
         text(ui, tr("Pedidos de permissão dos seus agents que a sala aprova sozinha. As regras são suas e valem só nesta sala.").into(), ds::meta(), p.muted_fg);
         ui.add_space(4.0);
         let busy = self.nav.busy || !self.live;
@@ -1007,7 +1007,7 @@ impl App {
         let mut job = LayoutJob::default();
         let count = crate::i18n::trf(if n == 1 { "{n} precisa de você" } else { "{n} precisam de você" }, &[("n", &n.to_string())]);
         job.append(&format!("{count} · "), 0.0, TextFormat::simple(ds::meta(), if hot { p.foreground } else { p.muted_fg }));
-        job.append(tr("Abrir Inbox"), 0.0, TextFormat::simple(medium(12.0), p.foreground));
+        job.append(tr("Abrir Inbox"), 0.0, TextFormat::simple(medium(crate::ds::text::XS.size), p.foreground));
         job.wrap = TextWrapping::truncate_at_width(row.width() - 22.0 - 10.0);
         let g = ui.fonts_mut(|f| f.layout_job(job));
         ui.painter().galley(pos2(row.left() + 22.0, row.center().y - g.size().y / 2.0), g, p.foreground);

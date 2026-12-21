@@ -703,7 +703,7 @@ impl App {
                     folder_name(self.folders.iter().find(|x| x.id == f), first)
                 };
                 if let Some((icon, text)) = drop_hint(d.intent.as_ref(), from.as_deref(), |t| !rail::rooms_of(&d.base, t).is_empty(), names) {
-                    let g = painter.layout_no_wrap(text, crate::ds::font(12.0, crate::ds::weight::MEDIUM), p.background);
+                    let g = painter.layout_no_wrap(text, crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::MEDIUM), p.background);
                     let r = Rect::from_min_size(pos2(pos.x + 16.0, pos.y - (g.size().y + 8.0) / 2.0), vec2(g.size().x + 30.0, g.size().y + 8.0));
                     painter.extend(crate::ds::elevation::outer(r, 6.0, &crate::ds::elevation::SHADOW_LG));
                     painter.rect_filled(r, radius::SM, p.foreground);
@@ -821,7 +821,7 @@ impl App {
                 if !made {
                     hint = format!("{hint} · {}", trf(if rooms == 1 { "{n} sala" } else { "{n} salas" }, &[("n", &n_rooms)]));
                 }
-                ui.label(egui::RichText::new(hint).font(ds::font(12.0, ds::weight::REGULAR)).color(p.muted_fg));
+                ui.label(egui::RichText::new(hint).font(ds::font(crate::ds::text::XS.size, ds::weight::REGULAR)).color(p.muted_fg));
             });
         });
         self.hits.insert("folder_name_field".into(), area.response.rect);

@@ -574,7 +574,7 @@ impl App {
                 } else {
                     let ext: String = str_of(f, "name").rsplit('.').next().unwrap_or("").chars().take(4).collect::<String>().to_uppercase();
                     icons::paint(ui.painter(), Rect::from_center_size(top.center() - vec2(0.0, 11.0), Vec2::splat(24.0)), Icon::Doc, 24.0, p.muted_fg);
-                    ui.painter().text(top.center() + vec2(0.0, 16.0), Align2::CENTER_CENTER, ext, ds::font(11.0, weight::SEMIBOLD), p.muted_fg);
+                    ui.painter().text(top.center() + vec2(0.0, 16.0), Align2::CENTER_CENTER, ext, ds::font(crate::ds::text::XS2.size, weight::SEMIBOLD), p.muted_fg);
                 }
                 ui.painter().rect_stroke(r, radius::LG, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
                 let name = str_of(f, "name");
@@ -586,7 +586,7 @@ impl App {
                 };
                 let ts = f["ts"].as_f64().map(|t| ago(t as i64)).unwrap_or_default();
                 let meta = [name_of(str_of(f, "author")), ts, last].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
-                let g = cut(ui, &meta, ds::font(11.0, weight::REGULAR), p.muted_fg, w - 20.0);
+                let g = cut(ui, &meta, ds::font(crate::ds::text::XS2.size, weight::REGULAR), p.muted_fg, w - 20.0);
                 ui.painter().galley(pos2(r.left() + 10.0, top.bottom() + 30.0 + (16.0 - g.size().y) / 2.0), g, p.muted_fg);
                 if resp.has_focus() && elevation::keyboard_focus(ui.ctx()) {
                     elevation::focus_ring(ui.painter(), r, radius::LG, ds::colors(ui.ctx()).ring);

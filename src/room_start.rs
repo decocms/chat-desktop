@@ -124,7 +124,7 @@ impl App {
             egui::Panel::top("room_feedback").frame(Frame::new().fill(p.background).inner_margin(Margin { left: 16, right: 16, top: 8, bottom: 0 })).show_separator_line(false).resizable(false).show(ui, |ui| {
                 Frame::new().stroke(Stroke::new(1.0, p.border)).corner_radius(crate::ds::radius::SURFACE).inner_margin(Margin::same(12)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.label(RichText::new(format!("✻ {}", tr(text))).size(14.0).color(p.success));
+                    ui.label(RichText::new(format!("✻ {}", tr(text))).size(crate::ds::text::SM.size).color(p.success));
                 });
             });
         }
@@ -142,7 +142,7 @@ impl App {
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 4.0;
                         let line = |ui: &mut egui::Ui, t: String| {
-                            ui.label(RichText::new(t).size(14.0).color(p.foreground));
+                            ui.label(RichText::new(t).size(crate::ds::text::SM.size).color(p.foreground));
                         };
                         ui.label(RichText::new(tr("Começando a sala")).font(crate::ds::body(crate::ds::weight::MEDIUM)).color(p.foreground));
                         line(ui, format!("✓ {}", tr("Sala criada")));
@@ -222,9 +222,9 @@ impl App {
                 crate::chat_channel::paint(ui.ctx(), ui.painter(), r);
                 ui.add_space(12.0);
             }
-            ui.label(RichText::new(heading).size(22.0).color(p.foreground));
+            ui.label(RichText::new(heading).size(crate::ds::text::XL2.size).color(p.foreground));
             ui.add_space(8.0);
-            ui.add(egui::Label::new(RichText::new(body).size(14.0).color(p.muted_fg)).wrap());
+            ui.add(egui::Label::new(RichText::new(body).size(crate::ds::text::SM.size).color(p.muted_fg)).wrap());
             if step == 3 && has_agent != Some(true) {
                 // the web's SetupInstructions (setup.rs), as the dialog shows it
                 ui.add_space(12.0);
@@ -232,7 +232,7 @@ impl App {
             }
             ui.add_space(16.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("{} / 4", step + 1)).size(12.0).color(p.muted_fg));
+                ui.label(RichText::new(format!("{} / 4", step + 1)).size(crate::ds::text::XS.size).color(p.muted_fg));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     let n = ui.add(Button::new(if step == 3 { tr("Entrar na sala") } else { tr("Próximo") }));

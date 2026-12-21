@@ -365,11 +365,11 @@ impl crate::App {
             } else {
                 trf("agent parado {when}", &[("when", &st.idle_ms.map(idle_label).unwrap_or_default())]).trim().to_string()
             };
-            ui.label(egui::RichText::new(text).size(13.0).color(if st.active { p.foreground } else { p.muted_fg }));
+            ui.label(egui::RichText::new(text).size(crate::ds::text::XS.size).color(if st.active { p.foreground } else { p.muted_fg }));
             // another room's agent: say which room
             if let Some(room) = st.room.as_deref().filter(|r| Some(*r) != self.room_id.as_deref()) {
                 let title = self.rooms.iter().find(|r| r.room_id == room).map_or(room.to_string(), |r| r.title.clone());
-                ui.label(egui::RichText::new(trf("em {room}", &[("room", &title)])).size(13.0).color(p.muted_fg));
+                ui.label(egui::RichText::new(trf("em {room}", &[("room", &title)])).size(crate::ds::text::XS.size).color(p.muted_fg));
             }
         });
         ui.add_space(6.0);
@@ -383,9 +383,9 @@ impl crate::App {
                 resp
             };
             if !tab.title.is_empty() {
-                line(ui, &tab.title, semibold(14.0), p.foreground);
+                line(ui, &tab.title, semibold(crate::ds::text::SM.size), p.foreground);
             }
-            line(ui, &tab.url, FontId::proportional(12.5), p.muted_fg).on_hover_text(&tab.url);
+            line(ui, &tab.url, crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.muted_fg).on_hover_text(&tab.url);
         }
         ui.add_space(10.0);
         // the tab, as wide as the pane, its own aspect
@@ -404,10 +404,10 @@ impl crate::App {
             None => {
                 ui.painter().rect(r, crate::ds::radius::MD, p.muted, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
                 let text = if st.tab.is_some() { tr("Conectando ao browser…") } else { tr("Nenhuma aba aberta.") };
-                ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, text, FontId::proportional(13.0), p.muted_fg);
+                ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, text, crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.muted_fg);
             }
         }
         ui.add_space(8.0);
-        ui.label(egui::RichText::new(tr("Só visualização: a janela do Chrome continua neste computador.")).size(12.0).color(p.muted_fg));
+        ui.label(egui::RichText::new(tr("Só visualização: a janela do Chrome continua neste computador.")).size(crate::ds::text::XS.size).color(p.muted_fg));
     }
 }
