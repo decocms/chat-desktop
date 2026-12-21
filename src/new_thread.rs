@@ -2,9 +2,9 @@
 //! approved mock v2, Viktor, deco.chat 9b945d22): one dialog for the whole app, in the middle of the window
 //! (decocms/chat#1580).
 //!
-//! - Where it opens: the Inbox's + ("Nova mensagem", its first row "Nova thread" with ⌥⌘N on its right), a room's +
-//!   (the top bar of the room's list) and ⌥⌘N (Ctrl+Alt+N off a Mac) from anywhere.
-//! - Room: from the Inbox and ⌥⌘N, a picker at the header's right ("em [sala ⌄]"), starting on the room on screen,
+//! - Where it opens: the Inbox's + ("Nova mensagem", its first row "Nova thread" with ⌘N on its right), a room's +
+//!   (the top bar of the room's list) and ⌘N (Ctrl+N off a Mac) from anywhere; on a Mac the web's ⌥⌘N works too.
+//! - Room: from the Inbox and ⌘N, a picker at the header's right ("em [sala ⌄]"), starting on the room on screen,
 //!   else the room you opened last; search, Recentes (the nine opened last, ⌘1…⌘9), Outras salas (by name), "atual".
 //!   ⌘↑ / ⌘↓ step through the rooms from the field ("Agora em X"). From a room's +, the room is fixed: "Nova thread em
 //!   X", no picker.
@@ -124,14 +124,24 @@ pub fn launcher_key(key: Key, m: Modifiers) -> Option<LauncherKey> {
     }
 }
 
-/// ⌥⌘N (Ctrl+Alt+N off a Mac) opens the launcher from anywhere (web isLauncherShortcut). The physical key too, as the
-/// web's `code`: ⌥N types a dead key on a Mac. Not ⌘N, not ⌘⇧N.
+/// ⌘N (Ctrl+N off a Mac) opens the launcher from anywhere. Divergence (Viktor, Dec 2026): the web takes ⌥⌘N
+/// (isLauncherShortcut) because a page cannot have ⌘N, the browser's new window; the app has no ⌘N of its own (its
+/// menu bar has only Editar), so it takes ⌘N. On a Mac the web's ⌥⌘N works too, by the physical key as well (web
+/// `code`: ⌥N types a dead key on a Mac). Not Ctrl+Alt+N off a Mac: that is AltGr+N, a letter on some layouts (ń).
+/// ⌘N goes by the key alone: by the physical key it would take another letter's ⌘ on a layout like Dvorak. Not ⌘⇧N.
 pub fn is_launcher_shortcut(key: Key, physical: Option<Key>, m: Modifiers) -> bool {
-    (key == Key::N || physical == Some(Key::N)) && m.alt && m.command && !m.shift && !(m.mac_cmd && m.ctrl)
+    if !m.command || m.shift || (m.mac_cmd && m.ctrl) {
+        return false;
+    }
+    if m.alt {
+        m.mac_cmd && (key == Key::N || physical == Some(Key::N))
+    } else {
+        key == Key::N
+    }
 }
 
 /// The keys that open it, as this computer writes them (web newThreadShortcut).
-pub const SHORTCUT: &str = if cfg!(target_os = "macos") { "⌥⌘N" } else { "Ctrl+Alt+N" };
+pub const SHORTCUT: &str = if cfg!(target_os = "macos") { "⌘N" } else { "Ctrl+N" };
 
 /// A launcher's draft (web LauncherDraft): Esc keeps it while the app runs; the Inbox's keeps its room too.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -387,7 +397,7 @@ impl App {
         }
     }
 
-    /// ⌥⌘N from anywhere (web AppShell's keydown): Nova thread with the picker, unless it is open.
+    /// ⌘N (or the web's ⌥⌘N) from anywhere (web AppShell's keydown): Nova thread with the picker, unless it is open.
     pub(crate) fn new_thread_key(&mut self, ctx: &egui::Context) {
         let hit = ctx.input_mut(|i| {
             let at = i.events.iter().position(|e| matches!(e, egui::Event::Key { key, physical_key, pressed: true, modifiers, .. } if is_launcher_shortcut(*key, *physical_key, *modifiers)));
@@ -781,12 +791,24 @@ mod tests {
         assert_eq!(launcher_key(Key::Enter, Modifiers::NONE), None);
         assert_eq!(launcher_key(Key::Enter, cmd | Modifiers::SHIFT), None);
         assert_eq!(launcher_key(Key::A, cmd), None);
-        // ⌥⌘N, by the key or the physical key (⌥N is a dead key on a Mac); not ⌘N or ⌘⇧N
-        assert!(is_launcher_shortcut(Key::N, None, cmd | Modifiers::ALT));
-        assert!(is_launcher_shortcut(Key::Quote, Some(Key::N), cmd | Modifiers::ALT));
-        assert!(!is_launcher_shortcut(Key::N, None, cmd));
-        assert!(!is_launcher_shortcut(Key::N, None, cmd | Modifiers::SHIFT));
-        assert!(!is_launcher_shortcut(Key::N, None, cmd | Modifiers::ALT | Modifiers::SHIFT));
+        // ⌘N on a Mac, Ctrl+N elsewhere, by the key
+        let mac = Modifiers::MAC_CMD | Modifiers::COMMAND;
+        let ctrl = Modifiers::CTRL | Modifiers::COMMAND;
+        assert!(is_launcher_shortcut(Key::N, None, mac));
+        assert!(is_launcher_shortcut(Key::N, Some(Key::N), ctrl));
+        // not by the physical key alone: on Dvorak the N key's place types B, and ⌘B is not ⌘N
+        assert!(!is_launcher_shortcut(Key::B, Some(Key::N), mac));
+        // the web's ⌥⌘N on a Mac, by the key or the physical key (⌥N is a dead key on a Mac)
+        assert!(is_launcher_shortcut(Key::N, None, mac | Modifiers::ALT));
+        assert!(is_launcher_shortcut(Key::Quote, Some(Key::N), mac | Modifiers::ALT));
+        // not Ctrl+Alt+N off a Mac (AltGr+N types ń on some layouts)
+        assert!(!is_launcher_shortcut(Key::N, Some(Key::N), ctrl | Modifiers::ALT));
+        // not N alone, ⌥N, ⌘⇧N, ⌥⌘⇧N or ⌃⌘N
+        assert!(!is_launcher_shortcut(Key::N, None, Modifiers::NONE));
+        assert!(!is_launcher_shortcut(Key::N, None, Modifiers::ALT));
+        assert!(!is_launcher_shortcut(Key::N, None, mac | Modifiers::SHIFT));
+        assert!(!is_launcher_shortcut(Key::N, None, mac | Modifiers::ALT | Modifiers::SHIFT));
+        assert!(!is_launcher_shortcut(Key::N, None, mac | Modifiers::CTRL));
     }
 
     #[test]

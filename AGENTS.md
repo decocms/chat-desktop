@@ -264,6 +264,13 @@ In this repo:
   Checks before a send as the web's submit: uploads done, the reply still there, ≤ 4000 characters; errors in the web's
   words (`outbox::error_text` = composer/model.ts composerError). A failed upload's card has "Tentar novamente" (the
   bytes are kept until the room has the file); ⌘V of files copied in Finder attaches them (arboard `file_list`).
+- `src/new_thread.rs`: "Nova thread" (decocms/chat#1572/#1577/#1580), one dialog from the Inbox's + menu, a room's +
+  and ⌘N (Ctrl+N off a Mac). The Inbox and ⌘N open it with a room picker in the header (Recentes ⌘1–9, Outras salas,
+  ⌘↑/⌘↓); a room's + fixes the room. Its field is the room's own composer (composer.rs `composer` with `App::launching`).
+  Enter = `epic` + `msg`, then open; ⌘Enter = make and stay ("Thread criada em X · Abrir"); Esc keeps a draft per room.
+  `DECO_NEW_THREAD_DEMO=inbox|picker|room` draws it; screenshots.sh `new-thread-mention*`. Divergence (Viktor, Dec
+  2026): the web opens it with ⌥⌘N because a page cannot take ⌘N; the app takes ⌘N, and on a Mac ⌥⌘N works too (not
+  Ctrl+Alt+N off a Mac: AltGr+N types a letter on some layouts).
 - `src/thread_menu.rs`: also ⌘⇧E (Ctrl+Shift+E off a Mac), the web's RoomHeader key: the open thread is done, or open again
   (the same `row_status` as the menu, its notice). Nothing in the main thread; the composer keeps it for its code block.
   The status pill's tooltip and the menu's status item show the keys.
