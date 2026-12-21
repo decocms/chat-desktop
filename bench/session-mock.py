@@ -700,7 +700,11 @@ class H(BaseHTTPRequestHandler):
         if self.path.startswith("/auth/profile/"):
             return self.send(200, {"handle": "ana", "name": "Ana Teste", "avatar": None, "public": True, "self": True,
                                    "since": now - 90 * day,
-                                   "totals": {"tokens": 48_000_000, "messages": 1200, "deploys": 30, "limits": 4}})
+                                   "totals": {"tokens": 48_000_000, "messages": 1200, "deploys": 30, "limits": 4},
+                                   "days": [{"day": time.strftime("%Y-%m-%d", time.gmtime((now - (29 - i) * day) / 1000)),
+                                             "tokens": [0, 2, 5, 1, 0, 8, 3][i % 7] * 300_000} for i in range(30)],
+                                   "limits": {"five_hour": {"p": 42, "r": int(now / 1000) + 7200}, "seven_day": {"p": 86, "r": int(now / 1000) + 3 * 86400}},
+                                   "hits": [{"kind": "five_hour", "at": now - 5 * day}]})
         if self.path.startswith("/api/me"):
             if mode == "chat-channel":
                 return self.send(200, channel_me())
