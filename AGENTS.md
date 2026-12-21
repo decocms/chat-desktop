@@ -300,6 +300,18 @@ In this repo:
   nor with reduced motion. The Inbox's Pra você list slides the same way (smart_inbox.rs `conversas_list`), and your
   send puts its thread row on top of the read ones at once for 30 s (`App::sent_to`/`sent_at`, web home/personal.ts
   `sent`/`bump`, ACTIVITY_MS; max only).
+- `src/list_sort.rs` (rules unit-tested, plus the ⇅ button, menu, active line and empty line on `App`): ⇅ "Ordenar e
+  mostrar" (Pamela, Dec 2026; the same on the web, iOS and Android). In the list's bar right before 🔍: a room
+  `📌 · ⇅ · 🔍` (the desktop has no "Não lidas" button), the Inbox `+ · ⇅ · 🔍` (it orders the tab shown: Pra você is
+  list `inbox`, DMs `dms`; a room's threads `room:<id>`). Mostrar: Todas, Esperando você (the row's @, red number,
+  ask or what waits on you), Esperando resposta (approximated: you wrote last and it is not done; no "waiting on the
+  other person" clock exists yet). Ordenar: Recentes (default: each list's time order, decocms/chat#1523),
+  Notificações primeiro (`inbox::notified_first`, #1545: which was the default before ⇅), Abertas primeiro (open, then
+  done, #157 / decocms/chat#1090; not in the DMs, a stored one reads as Recentes). The open row is never filtered out
+  and keeps its place (`hold_open` / `hold_place` after `arrange`); the pinned "chat" is outside the list. Off the
+  default ⇅ is pressed (foreground fill) and grey chips under the bar say what changed (× resets that group); a filter
+  with nothing in it says "Nada esperando você agora." with "Mostrar todas". Kept per person and list in eframe storage
+  `list_sort` (`<email>|<list>` → `{show, sort}`, this computer's). Prints: screenshots.sh `sort-*`.
 - `src/room_for_you.rs` (state, no egui): the room's "Pra você" chip follows the server, as the web's (RoomScene
   `scopedForYou`, room-sidebar/inbox.ts `scopedForYou` / `scopedForYouPreview`): `GET /api/inbox/threads?room=`
   (paged, `scope_complete`); a row is in when open, not dismissed, and the server lists it, it waits on you, or it is in

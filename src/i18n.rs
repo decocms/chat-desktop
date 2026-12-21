@@ -7,6 +7,26 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 /// (pt-BR, English)
 const TABLE: &[(&str, &str)] = &[
+    // ⇅ Ordenar e mostrar (list_sort.rs); "Todas", "Recentes", "Esperando você" and "Restaurar" are already below
+    ("Ordenar e mostrar", "Sort and show"),
+    ("Ordenar e mostrar (alterado)", "Sort and show (changed)"),
+    ("Mostrar", "Show"),
+    ("Ordenar", "Sort"),
+    ("padrão", "default"),
+    ("Pedem algo a você", "They ask you for something"),
+    ("Esperando resposta", "Waiting for a reply"),
+    ("Você escreveu por último", "You wrote last"),
+    ("Mais novo primeiro", "Newest first"),
+    ("Notificações primeiro", "Notifications first"),
+    ("@ e números no topo", "@ and counts on top"),
+    ("Abertas primeiro", "Open first"),
+    ("Abertas por recência, feitas no fim", "Open by recency, done at the end"),
+    ("Só para o Inbox, só para você", "Only for the Inbox, only for you"),
+    ("Só para suas DMs, só para você", "Only for your DMs, only for you"),
+    ("Só para esta sala, só para você", "Only for this room, only for you"),
+    ("Nada esperando você agora.", "Nothing waiting on you right now."),
+    ("Nada esperando resposta agora.", "Nothing waiting for a reply right now."),
+    ("Mostrar todas", "Show all"),
     ("Prazo (ex.: sex, qua 23h, 06/11). Vazio tira o prazo:", "Due (e.g. fri, wed 11pm, 11/06). Empty removes it:"),
     ("Apagar task", "Delete task"),
     ("Prazo", "Due"),

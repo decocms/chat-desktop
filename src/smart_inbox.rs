@@ -46,6 +46,13 @@ use egui::{Align2, Rect, Sense, Stroke, Vec2, pos2, vec2};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
+/// What ⇅ reads of a DM's or group's row (list_sort.rs): a badge (what waits on you there, or a person's unread
+/// lines: the row's @, dot or red number), that it waits on you (the same), you (not an agent) wrote last; never done.
+pub(crate) fn convo_facts(r: &RoomRef, me: &str) -> crate::list_sort::Facts {
+    let badge = r.waits > 0 || r.unread.as_deref() == Some("human");
+    crate::list_sort::Facts { badge, you: badge, mine_last: !r.last_agent && !r.last_by.is_empty() && r.last_by == me, done: false }
+}
+
 /// The web's isSmartInboxId: "si" + 20 hex.
 pub fn is_id(id: &str) -> bool {
     id.len() == 22 && id.starts_with("si") && id[2..].bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -726,8 +733,10 @@ impl App {
         let head = Rect::from_min_max(area.min, pos2(area.right(), area.top() + 52.0));
         // + then 🔍, 30 pt as the chips, 12 in from the edge: search is always the bar's last button (decocms/chat#1402,
         // #1414, #1429). Its scope: the open DM or group, else the Inbox (a thread the Inbox opened too).
+        // + · ⇅ · 🔍: ⇅ (list_sort.rs) right before search; it orders the tab shown (Pra você or DMs)
         let search_r = Rect::from_center_size(pos2(area.right() - 12.0 - 15.0, head.center().y), Vec2::splat(30.0));
-        let plus = search_r.translate(vec2(-32.0, 0.0));
+        let sort_r = search_r.translate(vec2(-32.0, 0.0));
+        let plus = sort_r.translate(vec2(-32.0, 0.0));
         let current = self.room_id.clone();
         let convo = current.as_deref().is_some_and(|id| self.is_conversation(id));
         let ptr = egui::CursorIcon::PointingHand;
@@ -752,11 +761,17 @@ impl App {
             if crate::ds::tooltip::DsTooltip::ds_tooltip(pr, tr("Nova mensagem")).clicked() {
                 self.nav.dialog = Some(crate::panels::Dialog::NewDm { query: String::new(), to: None, text: String::new(), picked: Default::default() });
             }
+            self.sort_button(ui, sort_r, &self.smart_sort_list(), p);
             self.sidebar_search_button(ui, search_r, convo, p);
         }
         ui.painter().hline(area.x_range(), head.bottom() - 0.5, Stroke::new(1.0, p.border));
-        // "chat", the Inbox, pinned on top of both tabs (inbox_chat.rs, web ChatPinned)
-        let top = head.bottom() + 8.0;
+        // the ⇅ choices off their default, under the bar; then "chat", the Inbox, pinned on top of both tabs, outside
+        // the order and the filter (inbox_chat.rs, web ChatPinned)
+        let mut top = head.bottom() + 8.0;
+        if !self.inbox_search {
+            let list = self.smart_sort_list();
+            top += self.sort_line(ui, area.left() + 12.0, area.right() - 12.0, top, &list);
+        }
         let pinned = self.chat_pinned(ui, Rect::from_min_max(pos2(area.left(), top), area.max), p);
         let mut list = Rect::from_min_max(pos2(area.left(), top + pinned), area.max);
         // the tab switch: 0.75rem from the tab's side to its place in 200 ms, ease-out, fading in (web #12852)
@@ -785,6 +800,11 @@ impl App {
         self.conversas_list(&mut lui, list, p);
     }
 
+
+    /// The ⇅ list of the Inbox's tab shown (list_sort.rs): Pra você is `inbox`, DMs `dms`.
+    pub(crate) fn smart_sort_list(&self) -> crate::list_sort::List {
+        if self.smart.dms { crate::list_sort::List::Dms } else { crate::list_sort::List::Inbox }
+    }
 
     /// The sidebar bar's 🔍 (last button), with its scope's tooltip; a click or "/" opens the field over the bar.
     pub(crate) fn sidebar_search_button(&mut self, ui: &mut egui::Ui, search_r: Rect, convo: bool, p: &Palette) {
@@ -864,12 +884,27 @@ impl App {
         let sent = self.sent_now();
         let mut rows = todas(&threads, &self.waits, crate::groups::conversations(&dms, &groups), &sent);
         rows.retain(|c| !self.smart.gone.contains(&c.key()) && !self.smart.dismissals.hides(&c.key()));
-        // the rows with a red number first, each part newest first (web ThreadInbox notifiedFirst, decocms/chat#1545):
-        // a thread's number (`state_badge`), a DM's or group's (its `waits`); bold moves nothing
-        let mut rows = crate::inbox::notified_first(rows, |c| match c {
-            Conv::Thread(t) if self.notify.level(&t.book_id) != crate::mute::Level::Nothing => thread_unread(&self.thread_counts, t),
-            Conv::Thread(_) => 0,
-            Conv::Convo(cv) => cv.room().waits.into(),
+        // the row open beside the list (a thread the Inbox opened, or a DM / group)
+        let open_key = match (&current.0, &current.1) {
+            (Some(r), View::Epic(t)) => Some(format!("{r}/{t}")),
+            (Some(r), _) => Some(format!("dm:{r}")),
+            _ => None,
+        };
+        // ⇅ (list_sort.rs): Mostrar's filter, never the open row, and Ordenar; Recentes is `todas`' order, newest first;
+        // Notificações primeiro the rows with a red number or an @ first, each part newest first (web ThreadInbox
+        // notifiedFirst, decocms/chat#1545): a thread's (`state_badge`), a DM's or group's (its `waits`, its unread)
+        let sort_list = crate::list_sort::List::Inbox;
+        let sort_prefs = self.sort_prefs(&sort_list);
+        let mut rows = crate::list_sort::arrange(rows, sort_prefs, &sort_list, |c| open_key.as_deref() == Some(c.key().as_str()), |c| match c {
+            Conv::Thread(t) => {
+                let level = self.notify.level(&t.book_id);
+                let mention = self.waits.iter().any(|w| w.book_id == t.book_id && w.thread == t.thread && w.r#ref.starts_with('m'));
+                let badge = !t.done && crate::state_badge(mention, thread_unread(&self.thread_counts, t), level) != Signal::None;
+                let ask = !t.done && crate::inbox_ask::inbox_ask(self.waits.iter().filter(|w| w.book_id == t.book_id && w.thread == t.thread)).is_some();
+                let mine_last = t.last.as_ref().is_some_and(|l| l.author == me && l.kind.as_deref() != Some("agent"));
+                crate::list_sort::Facts { badge, you: badge || ask, mine_last, done: t.done }
+            }
+            Conv::Convo(cv) => convo_facts(cv.room(), &me),
         });
         // no row before the Inbox's first page (web ThreadInbox `loading`, decocms/chat#1516): the DMs alone would draw
         // rows that the page then moves; while a page is on its way, the order drawn last stays (`hold_order`)
@@ -882,11 +917,6 @@ impl App {
         }
         // the row open beside the list keeps the place it was drawn at when it opened, however it opened, until
         // another opens (web threadInbox.ts openPlace / keepOpen): reading it takes its red number
-        let open_key = match (&current.0, &current.1) {
-            (Some(r), View::Epic(t)) => Some(format!("{r}/{t}")),
-            (Some(r), _) => Some(format!("dm:{r}")),
-            _ => None,
-        };
         self.smart.hold = open_place(self.smart.hold.take(), open_key.as_deref(), &self.smart.drawn);
         hold_open(&mut rows, Conv::key, self.smart.hold.as_ref());
         self.smart.drawn = rows.iter().enumerate().map(|(i, c)| (c.key(), i)).collect();
@@ -903,6 +933,8 @@ impl App {
             ui.spacing_mut().item_spacing.y = 0.0;
             if loading {
                 crate::panels::loading_rows(ui, list.width(), p);
+            } else if rows.is_empty() && sort_prefs.show != crate::list_sort::Show::All {
+                self.sort_empty(ui, &sort_list, p);
             } else if rows.is_empty() {
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {

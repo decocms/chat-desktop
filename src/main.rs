@@ -52,6 +52,7 @@ mod i18n;
 mod icons;
 mod inbox;
 mod inbox_chat;
+mod list_sort;
 mod invite_dialog;
 mod invites;
 mod jobs;
@@ -1123,6 +1124,8 @@ struct App {
     chip_landing: ChipLanding,
     /// The open room's Pra você from the server (room_for_you.rs, web RoomScene `scopedForYou`).
     room_for_you: room_for_you::Scope,
+    /// ⇅ Ordenar e mostrar: each person's choice per list (list_sort.rs), this computer's.
+    list_sort: list_sort::Store,
     /// DECO_FRAMES: the UI's time per frame.
     frame_times: Vec<Duration>,
     born: Instant,
@@ -1490,6 +1493,7 @@ impl App {
             thread_drawn: Vec::new(),
             chip_landing: ChipLanding::default(),
             room_for_you: room_for_you::Scope::default(),
+            list_sort: cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, list_sort::KEY)).unwrap_or_default(),
             frame_times: vec![],
             born: Instant::now(),
             acts: actions::Acts::default(),
@@ -3619,6 +3623,8 @@ struct InboxLine {
     for_you: bool,
     /// The last interaction (ms): the row's time and the order.
     at: i64,
+    /// You (not your agent) wrote its last loaded message: ⇅ Esperando resposta (list_sort.rs).
+    mine_last: bool,
     /// The last message: who ("Você", the agent or the person) and its line.
     last: Option<(LastWho, String)>,
     /// Its tasks: (done, total). The row shows "done/total" under its time, a ✓ to mark the thread done once all are.
@@ -3630,6 +3636,13 @@ struct InboxLine {
 }
 
 impl InboxLine {
+    /// What ⇅ reads of the row (list_sort.rs): its badge (an @ or a red number on an open thread, as the row draws it),
+    /// whether it waits on you (something waits on you there, an @ or a red number), you wrote last, done.
+    fn sort_facts(&self) -> list_sort::Facts {
+        let badge = !self.done && (self.mention || self.needs_you > 0);
+        list_sort::Facts { badge, you: badge || (!self.done && self.need), mine_last: self.mine_last, done: self.done }
+    }
+
     /// The row's bold: `inbox::thread_bold`, as every list of threads (web room-scope `boldIn`, decocms/chat#1535). The
     /// room knows whether you saw the thread's newest line (`unread`, already plain when dismissed), so its read point
     /// is just before or at that line (web shared/state/facts.ts).
@@ -3676,6 +3689,55 @@ fn inbox_order(a: &InboxLine, b: &InboxLine) -> std::cmp::Ordering {
 fn hold_place(hold: &mut Option<(String, usize)>, open: Option<String>, drawn: &[String]) {
     if hold.as_ref().map(|h| &h.0) != open.as_ref() {
         *hold = open.and_then(|k| drawn.iter().position(|d| *d == k).map(|i| (k, i)));
+    }
+}
+
+#[cfg(test)]
+mod list_sort_room_tests {
+    use super::*;
+
+    /// ⇅ in a room's list (list_sort.rs): what each thread's row gives `arrange`, and the list each choice draws.
+    #[test]
+    fn a_rooms_threads_by_each_choice() {
+        let room: Room = serde_json::from_value(json!({
+            "room_id": "r", "title": "R",
+            "epics": [
+                {"id": "mine", "title": "A", "status": "doing", "last": 1796190000000.0},
+                {"id": "red", "title": "B", "status": "doing", "last": 1796180000000.0},
+                {"id": "done_mine", "title": "C", "status": "done", "last": 1796170000000.0},
+                {"id": "quiet", "title": "D", "status": "todo", "last": 1796160000000.0},
+                {"id": "asks", "title": "E", "status": "doing", "last": 1796150000000.0}
+            ],
+            "messages": [
+                {"id": 1, "at": "2026-12-01T10:00:00Z", "epic_id": "mine", "from": "Ana <ana@x.test>", "text": "pode ver?"},
+                {"id": 2, "at": "2026-12-01T10:00:00Z", "epic_id": "red", "from": "Bia <bia@x.test>", "text": "oi"},
+                {"id": 3, "at": "2026-12-01T10:00:00Z", "epic_id": "done_mine", "from": "Ana <ana@x.test>", "text": "feito"},
+                {"id": 4, "at": "2026-12-01T10:00:00Z", "epic_id": "quiet", "from": "Bia <bia@x.test>", "text": "ok"}
+            ]
+        }))
+        .unwrap();
+        let waiting: std::collections::HashSet<&str> = ["asks"].into_iter().collect();
+        let mut lines = inbox_lines(&room, "ana@x.test", &[], &waiting, &Default::default());
+        for l in lines.iter_mut() {
+            if l.id == "red" {
+                l.needs_you = 2;
+            }
+        }
+        lines.sort_by(inbox_order);
+        let list = list_sort::List::Room("r".into());
+        let go = |show, sort, open: Option<&str>| -> Vec<String> {
+            let rows: Vec<&InboxLine> = lines.iter().collect();
+            list_sort::arrange(rows, list_sort::Prefs { show, sort }, &list, |r| open == Some(r.id.as_str()), |r| r.sort_facts()).into_iter().map(|r| r.id.clone()).collect()
+        };
+        use list_sort::{Show, Sort};
+        // Recentes: the room's time order, untouched (the red row is not lifted: that is Notificações primeiro now)
+        assert_eq!(go(Show::All, Sort::Recent, None), ["mine", "red", "done_mine", "quiet", "asks"]);
+        assert_eq!(go(Show::All, Sort::Notif, None), ["red", "mine", "done_mine", "quiet", "asks"]);
+        assert_eq!(go(Show::All, Sort::Open, None), ["mine", "red", "quiet", "asks", "done_mine"]);
+        assert_eq!(go(Show::You, Sort::Recent, None), ["red", "asks"]);
+        assert_eq!(go(Show::Them, Sort::Recent, None), ["mine"]);
+        // the open thread stays under any filter
+        assert_eq!(go(Show::Them, Sort::Recent, Some("quiet")), ["mine", "quiet"]);
     }
 }
 
@@ -4133,6 +4195,7 @@ fn inbox_lines(room: &Room, me: &str, handles: &[String], waiting: &std::collect
                 at: row_at(msgs.last().map(|m| msg_ms(m)), e.last, e.created, sending.get(&e.id).copied()),
                 unloaded: if last.is_some() { 0 } else { room.live.as_ref().and_then(|l| l.counts.get(&e.id).copied()).unwrap_or(0) },
                 needs_you: 0,
+                mine_last: last.as_ref().is_some_and(|(w, _)| matches!(w, LastWho::You)),
                 last,
                 tasks,
             }
@@ -4859,6 +4922,7 @@ impl eframe::App for App {
         if cache_on() {
             eframe::set_value(storage, onboarding::KEY, &self.onb.seen);
             eframe::set_value(storage, room_start::KEY, &self.room_start.seen);
+            eframe::set_value(storage, list_sort::KEY, &self.list_sort);
             // the device's, not the account's (a sign-out keeps it, as the theme)
             storage.set_string(folders::WIDE_KEY, if self.rail_ui.wide { "1" } else { "0" }.into());
             storage.set_string(LANG_KEY, i18n::chosen().into());
@@ -6354,6 +6418,7 @@ impl App {
                 self.chip_landing.land(&room.room_id, loading || scope_loading || scope_failed, n_you, &mut self.filter);
                 let landed_on = self.filter;
                 let pins_id = egui::Id::new("inbox_pins_open");
+                let sort_list = list_sort::List::Room(room.room_id.clone());
                 let mut searching = self.inbox_search;
                 let mut pins_open = ui.ctx().data(|d| d.get_temp::<bool>(pins_id)).unwrap_or(false);
                 // h-8 px-3 pb-2, 12 in from the sidebar's edges; 30 pt controls for the 14 px text (desktop's call)
@@ -6404,8 +6469,11 @@ impl App {
                     parity::mark(ui, "sidebar.chips", row); // web [data-sidebar-inbox] [role=tablist]
                     // 🔍 then 📌: as tall as the chips, rounded-lg, muted until hover (the pin's pressed state is inverted)
                     // 📌 then 🔍: search is always the bar's last button (decocms/chat#1402)
+                    // 📌 · ⇅ · 🔍 (list_sort.rs: ⇅ right before search)
                     let search_r = egui::Rect::from_min_size(pos2(br - bar_h, bar_y), Vec2::splat(bar_h));
-                    let pin_r = search_r.translate(vec2(-(bar_h + 2.0), 0.0));
+                    let sort_r = search_r.translate(vec2(-(bar_h + 2.0), 0.0));
+                    let pin_r = sort_r.translate(vec2(-(bar_h + 2.0), 0.0));
+                    self.sort_button(ui, sort_r, &sort_list, p);
                     let s = ui.interact(search_r, egui::Id::new("inbox_search_btn"), Sense::click()).on_hover_cursor(ptr).ds_tooltip(i18n::tr("Buscar na sala (/)"));
                     if s.hovered() {
                         ui.painter().rect_filled(search_r, radius::LG, p.sidebar_accent);
@@ -6458,6 +6526,10 @@ impl App {
                 }
                 let foot_top = foot.top() - call_h;
                 let mut list_top = bar_y + bar_h + 7.5;
+                // the ⇅ choices off their default, under the bar (list_sort.rs)
+                if !searching {
+                    list_top += self.sort_line(ui, bl, br, list_top, &sort_list);
+                }
                 if loading {
                     skeleton::threads(ui.painter(), l, r, list_top, skeleton::ink(ui.ctx(), p));
                     return;
@@ -6623,13 +6695,15 @@ impl App {
                 // inbox_order (web conversationOrder): the latest interaction first; open and done mixed;
                 // nothing pins a row (what waits on you shows in its badge). The search's hits go by time alone, as the web's
                 // threadHits.
+                let sort_prefs = self.sort_prefs(&sort_list);
                 if searching && !query.is_empty() {
                     rows.sort_by(|a, b| b.at.cmp(&a.at));
                 } else {
                     rows.sort_by(|a, b| inbox_order(a, b));
-                    // the threads with a red number first, each part newest first (web InboxList notifiedFirst,
-                    // decocms/chat#1545); bold moves nothing
-                    rows = inbox::notified_first(rows, |r| if r.done { 0 } else { r.needs_you.into() });
+                    // then ⇅ (list_sort.rs): Mostrar's filter (never the open row) and Ordenar (Recentes is this order;
+                    // Notificações primeiro the red rows first, web notifiedFirst, decocms/chat#1545; Abertas primeiro
+                    // the open threads first, #157)
+                    rows = list_sort::arrange(rows, sort_prefs, &sort_list, |r| open.as_deref() == Some(r.id.as_str()), |r| r.sort_facts());
                     smart_inbox::hold_open(&mut rows, |r| key(&r.id), self.thread_hold.as_ref());
                     self.thread_drawn = rows.iter().map(|r| key(&r.id)).collect();
                 }
@@ -6637,7 +6711,9 @@ impl App {
                 // threads." instead of the empty state; the foot is "Tentar de novo" instead of the next page
                 let you_failed = filter == "you" && !(searching && !query.is_empty()) && scope_failed;
                 // "Pra você" with nothing in it: the room's open threads and who posted in them last (open_threads)
-                let open_now = (rows.is_empty() && filter == "you" && !(searching && !query.is_empty()) && !you_failed).then(|| open_threads(&lines, &room.messages, 3));
+                // ⇅'s filter with nothing in it: its own line and "Mostrar todas" (list_sort.rs)
+                let sort_empty = rows.is_empty() && sort_prefs.show != list_sort::Show::All && !(searching && !query.is_empty()) && !you_failed && !loading;
+                let open_now = (rows.is_empty() && filter == "you" && !(searching && !query.is_empty()) && !you_failed && !sort_empty).then(|| open_threads(&lines, &room.messages, 3));
                 // Pra você's foot (web InboxList `nextPage`): more of the room's preview, then the server's next page
                 let foot_more = filter == "you" && !(searching && !query.is_empty()) && !you_failed && (local_more || self.room_for_you.has_next());
                 let mut to_all = false;
@@ -6651,6 +6727,8 @@ impl App {
                             self.hits.insert("for_you_open_threads".into(), pill); // probes: the pill
                         }
                         to_all = clicked;
+                    } else if sort_empty {
+                        self.sort_empty(ui, &sort_list, p);
                     } else if rows.is_empty() && you_failed {
                         // px-3 py-6 text-center text-[13px] text-muted-foreground
                         let (b, _) = ui.allocate_exact_size(vec2(mid.width(), 68.0), Sense::hover());
@@ -6899,6 +6977,14 @@ impl App {
             // by time, your send of a moment ago over the server's (web intents.ts `sent`, smart_inbox.rs `by_sent`)
             let sent = self.sent_now();
             let mut convos = smart_inbox::by_sent(groups::conversations(&talked, &groups), &sent);
+            // the Inbox's DMs tab: ⇅'s filter (never the open row) and order (list_sort.rs; no Abertas primeiro)
+            let sort_prefs = self.sort_prefs(&list_sort::List::Dms);
+            if flat {
+                convos = list_sort::arrange(convos, sort_prefs, &list_sort::List::Dms, |c| current == Some(c.room().room_id.as_str()), |c| smart_inbox::convo_facts(c.room(), &me));
+            }
+            if flat && convos.is_empty() && sort_prefs.show != list_sort::Show::All {
+                self.sort_empty(ui, &list_sort::List::Dms, p);
+            }
             if flat {
                 // the DMs tab keeps the open row in its place (smart_inbox.rs `hold_dm`)
                 smart_inbox::hold_dm(&mut convos, |c| c.room().room_id.clone(), current, &mut self.smart.dm_hold);

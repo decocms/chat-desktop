@@ -25,16 +25,22 @@ pub fn metrics(size: Size) -> (f32, f32, f32, f32, f32) {
 pub struct Chip {
     text: String,
     icon: Option<Icon>,
+    trailing: Option<Icon>,
     size: Size,
     click: bool,
 }
 
 impl Chip {
     pub fn new(text: impl Into<String>) -> Self {
-        Self { text: text.into(), icon: None, size: Size::Sm, click: false }
+        Self { text: text.into(), icon: None, trailing: None, size: Size::Sm, click: false }
     }
     pub fn icon(mut self, icon: Icon) -> Self {
         self.icon = Some(icon);
+        self
+    }
+    /// An icon after the text (a removable chip's ×: the ⇅ menu's active line).
+    pub fn trailing(mut self, icon: Icon) -> Self {
+        self.trailing = Some(icon);
         self
     }
     pub fn size(mut self, size: Size) -> Self {
@@ -59,7 +65,8 @@ impl Widget for Chip {
         };
         let g = ui.painter().layout_no_wrap(self.text.clone(), font(size, w), fg);
         let lead = self.icon.map_or(0.0, |_| icon + gap);
-        let (rect, resp) = ui.allocate_exact_size(vec2(pad * 2.0 + lead + g.size().x, h), if self.click { Sense::click() } else { Sense::hover() });
+        let trail = self.trailing.map_or(0.0, |_| icon + gap);
+        let (rect, resp) = ui.allocate_exact_size(vec2(pad * 2.0 + lead + g.size().x + trail, h), if self.click { Sense::click() } else { Sense::hover() });
         let text = self.text.clone();
         resp.widget_info(|| WidgetInfo::labeled(if self.click { WidgetType::Button } else { WidgetType::Label }, ui.is_enabled(), &text));
         let fill = if self.click && resp.hovered() { c.accent } else { c.card };
@@ -71,7 +78,12 @@ impl Widget for Chip {
             icons::paint(ui.painter(), Rect::from_center_size(pos2(x + icon / 2.0, rect.center().y), vec2(icon, icon)), i, icon, fg);
             x += icon + gap;
         }
+        let text_w = g.size().x;
         ui.painter().galley(pos2(x, rect.center().y - g.size().y / 2.0), g, fg);
+        if let Some(i) = self.trailing {
+            let at = x + text_w + gap + icon / 2.0;
+            icons::paint(ui.painter(), Rect::from_center_size(pos2(at, rect.center().y), vec2(icon, icon)), i, icon, fg);
+        }
         if self.click && resp.has_focus() && elevation::keyboard_focus(&ctx) {
             elevation::focus_ring(ui.painter(), rect, h / 2.0, c.ring);
         }
