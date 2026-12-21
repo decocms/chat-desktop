@@ -535,8 +535,8 @@ impl App {
             job.wrap = egui::text::TextWrapping::truncate_at_width(128.0 - 4.0 - 16.0 - 4.0 - 22.0);
             let g = ui.fonts_mut(|fo| fo.layout_job(job));
             let chip = Rect::from_min_size(pos2(x, rect.center().y - 12.0), vec2(4.0 + 16.0 + 4.0 + g.size().x + 22.0, 24.0));
-            ds::elevation::paint_outer(ui.painter(), chip, 12.0, &ds::elevation::edge(ds::is_dark(ui.ctx()), c));
-            ui.painter().rect_filled(chip, 12.0, p.background);
+            ds::elevation::paint_outer(ui.painter(), chip, radius::FULL, &ds::elevation::edge(ds::is_dark(ui.ctx()), c));
+            ui.painter().rect_filled(chip, radius::FULL, p.background);
             crate::avatar::paint(ui.ctx(), ui.painter(), Rect::from_center_size(pos2(chip.left() + 12.0, chip.center().y), Vec2::splat(16.0)), &f.person);
             ui.painter().galley(pos2(chip.left() + 24.0, chip.center().y - g.size().y / 2.0), g, p.foreground);
             let xr = Rect::from_center_size(pos2(chip.right() - 12.0, chip.center().y), Vec2::splat(20.0));
@@ -658,7 +658,7 @@ impl App {
                 let first = if f.person == self.me_email() { tr("Você").to_string() } else { self.name_of(&f.person).split_whitespace().next().unwrap_or("").to_string() };
                 let g = ui.painter().layout_no_wrap(first.clone(), ds::meta(), p.foreground);
                 let (chip, _) = ui.allocate_exact_size(vec2(4.0 + 16.0 + 4.0 + g.size().x + 22.0, 24.0), Sense::hover());
-                ui.painter().rect(chip, 12.0, p.background, egui::Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+                ui.painter().rect(chip, radius::FULL, p.background, egui::Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
                 crate::avatar::paint(ui.ctx(), ui.painter(), Rect::from_center_size(pos2(chip.left() + 12.0, chip.center().y), Vec2::splat(16.0)), &f.person);
                 ui.painter().galley(pos2(chip.left() + 24.0, chip.center().y - g.size().y / 2.0), g, p.foreground);
                 let xr = Rect::from_center_size(pos2(chip.right() - 12.0, chip.center().y), Vec2::splat(20.0));

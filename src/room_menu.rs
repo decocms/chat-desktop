@@ -653,7 +653,7 @@ impl App {
                     let resp = resp.ds_tooltip(tr("Trocar ícone")).on_hover_cursor(egui::CursorIcon::PointingHand);
                     avatar::paint_room(ui.ctx(), ui.painter(), cell, &room.title, 14.0, room.icon.map(|v| (room.room_id.as_str(), v)));
                     if *icon_busy {
-                        ui.painter().rect_filled(cell, 14.0, p.foreground.gamma_multiply(0.5));
+                        ui.painter().rect_filled(cell, crate::ds::radius::XL, p.foreground.gamma_multiply(0.5));
                     }
                     // the camera badge: size-5, -1 off the corner, background + border + shadow-xs
                     let badge = Rect::from_center_size(cell.right_bottom() - vec2(6.0, 6.0), Vec2::splat(20.0));

@@ -398,11 +398,11 @@ impl crate::App {
         self.hits.insert("browser_frame".into(), r);
         match tex {
             Some(t) => {
-                egui::Image::new((t.id(), size)).corner_radius(8.0).paint_at(ui, r);
-                ui.painter().rect_stroke(r, 8.0, Stroke::new(1.0, p.border), egui::StrokeKind::Outside);
+                egui::Image::new((t.id(), size)).corner_radius(crate::ds::radius::MD).paint_at(ui, r);
+                ui.painter().rect_stroke(r, crate::ds::radius::MD, Stroke::new(1.0, p.border), egui::StrokeKind::Outside);
             }
             None => {
-                ui.painter().rect(r, 8.0, p.muted, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+                ui.painter().rect(r, crate::ds::radius::MD, p.muted, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
                 let text = if st.tab.is_some() { tr("Conectando ao browser…") } else { tr("Nenhuma aba aberta.") };
                 ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, text, FontId::proportional(13.0), p.muted_fg);
             }

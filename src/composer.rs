@@ -1950,7 +1950,7 @@ impl App {
                                         None if pick.agent.is_some() => {
                                             let kind = pick.agent.as_deref().unwrap_or("");
                                             let (glyph, bg, fg) = crate::theme::agent_glyph(kind, p);
-                                            ui.painter().rect_filled(lead_rect, 6.0, bg);
+                                            ui.painter().rect_filled(lead_rect, radius::SM, bg);
                                             ui.painter().text(lead_rect.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(12.0), fg);
                                         }
                                         // Avatar xs circle, fallback "@": the solid tone of "@" (bg-brand text-brand-green-dark)

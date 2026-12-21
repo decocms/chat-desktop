@@ -443,7 +443,7 @@ fn plot(ui: &mut Ui, c: &Chart, p: &Palette) {
     if c.kind == Kind::Bar {
         if let Some(i) = hover {
             let r = Rect::from_x_y_ranges(x_of(i) - band / 2.0..=x_of(i) + band / 2.0, plot_r.y_range());
-            painter.rect_filled(r, 4.0, p.muted.gamma_multiply(0.8));
+            painter.rect_filled(r, radius::XS, p.muted.gamma_multiply(0.8));
         }
         let groups = if c.stack { 1 } else { c.series.len() };
         let thick = ((band * 0.72 - 2.0 * (groups - 1) as f32) / groups as f32).clamp(2.0, 24.0);
@@ -571,7 +571,7 @@ fn hbars(ui: &mut Ui, c: &Chart, p: &Palette) {
     for i in 0..n {
         let row = Rect::from_min_size(pos2(rect.min.x, rect.min.y + row_h * i as f32), vec2(w, row_h));
         if hover == Some(i) {
-            painter.rect_filled(row, 4.0, p.muted.gamma_multiply(0.8));
+            painter.rect_filled(row, radius::XS, p.muted.gamma_multiply(0.8));
         }
         let label = clip(ui, &c.xs[i], label_w - 12.0);
         painter.text(pos2(row.min.x + 2.0, row.center().y), Align2::LEFT_CENTER, label, font(12.0), p.foreground);
@@ -716,7 +716,7 @@ pub fn stat(ui: &mut Ui, s: &Stat, p: &Palette) {
                 // the meter: the track is a light step of the fill's hue
                 ui.add_space(4.0);
                 let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 4.0), Sense::hover());
-                ui.painter().rect_filled(r, 2.0, p.series[0].gamma_multiply(0.18));
+                ui.painter().rect_filled(r, radius::FULL, p.series[0].gamma_multiply(0.18));
                 let f = (v.unwrap_or(0.0) / max).clamp(0.0, 1.0) as f32;
                 if f > 0.0 {
                     let w = (r.width() * f).max(4.0);

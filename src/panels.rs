@@ -263,7 +263,7 @@ fn chip(ui: &mut egui::Ui, email: &str, name: &str, busy: bool, hits: &mut HashM
     job.wrap = egui::text::TextWrapping::truncate_at_width(160.0);
     let g = ui.fonts_mut(|f| f.layout_job(job));
     let (rect, _) = ui.allocate_exact_size(vec2(4.0 + 16.0 + 4.0 + g.size().x + 4.0 + 16.0 + 4.0, 24.0), Sense::hover());
-    ui.painter().rect(rect, 12.0, p.background, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+    ui.painter().rect(rect, radius::FULL, p.background, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
     crate::avatar::paint(ui.ctx(), ui.painter(), egui::Rect::from_center_size(pos2(rect.left() + 12.0, rect.center().y), Vec2::splat(16.0)), email);
     ui.painter().galley(pos2(rect.left() + 24.0, rect.center().y - g.size().y / 2.0), g, p.foreground);
     let x = egui::Rect::from_center_size(pos2(rect.right() - 12.0, rect.center().y), Vec2::splat(16.0));
@@ -699,7 +699,7 @@ impl App {
         painter.vline(col.right(), col.y_range(), Stroke::new(1.0, p.border));
         let ask = egui::Rect::from_min_size(col.min + vec2(0.0, 16.0), vec2(col.width() - 16.0, 56.0));
         let ar = ui.interact(ask, egui::Id::new("home_ask"), Sense::click()).on_hover_cursor(egui::CursorIcon::Text);
-        painter.rect_filled(ask, 12.0, p.muted);
+        painter.rect_filled(ask, radius::XL, p.muted);
         icons::paint(&painter, egui::Rect::from_center_size(pos2(ask.left() + 22.0, ask.center().y), Vec2::splat(16.0)), Icon::Plus, 16.0, p.muted_fg);
         painter.text(pos2(ask.left() + 46.0, ask.center().y), Align2::LEFT_CENTER, tr("O que vamos resolver?"), FontId::proportional(15.0), p.subtle_fg);
         painter.circle_filled(pos2(ask.right() - 22.0, ask.center().y), 16.0, crate::theme::mix(p.muted, p.primary, 0.4));
@@ -1206,7 +1206,7 @@ impl App {
         if zero {
             // the cube on the brand's tint (web data-briefing-zero: size-14 rounded-2xl bg-brand-lime-tint, VibeCube)
             let r = egui::Rect::from_min_size(pos2(x, y), Vec2::splat(tile));
-            painter.rect_filled(r, 16.0, crate::theme::mix(p.background, p.brand, 0.22));
+            painter.rect_filled(r, radius::SURFACE, crate::theme::mix(p.background, p.brand, 0.22));
             painter.add(crate::cube::callback(egui::Rect::from_center_size(r.center(), Vec2::splat(40.0)), &crate::cube::Spin::default(), ui.visuals().dark_mode));
             self.hits.insert("briefing_zero".into(), r);
             y += tile + 20.0;
@@ -1307,8 +1307,8 @@ impl App {
         let kbd = |kx: &mut f32, k: &str| {
             let g = painter.layout_no_wrap(k.into(), ds::font(11.0, weight::REGULAR), p.muted_fg);
             let r = egui::Rect::from_min_size(pos2(*kx, y), vec2(g.size().x + 12.0, 18.0));
-            painter.rect_filled(r, 4.0, p.background);
-            painter.rect_stroke(r, 4.0, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+            painter.rect_filled(r, radius::XS, p.background);
+            painter.rect_stroke(r, radius::XS, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
             painter.galley(ds::text_pos(r.left() + 6.0, r.center().y, &g), g, p.muted_fg);
             *kx = r.right() + 4.0;
         };
@@ -1380,7 +1380,7 @@ impl App {
                     (Some(agent), Some(creator)) => {
                         let (glyph, bg, fg) = crate::theme::agent_glyph(agent.via.as_deref().unwrap_or("claude"), p);
                         let mark = egui::Rect::from_center_size(face.center(), Vec2::splat(28.0));
-                        painter.rect_filled(mark, 8.0, bg);
+                        painter.rect_filled(mark, radius::MD, bg);
                         painter.text(mark.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(13.0), fg);
                         let corner = egui::Rect::from_center_size(mark.max - vec2(2.0, 2.0), Vec2::splat(14.0));
                         painter.circle_filled(corner.center(), 8.0, p.background);
@@ -1402,7 +1402,7 @@ impl App {
                 // web AgentMark: the agent's square in its color, its glyph in white
                 let (glyph, bg, fg) = crate::theme::agent_glyph("claude", p);
                 let mark = egui::Rect::from_center_size(face.center(), Vec2::splat(28.0));
-                painter.rect_filled(mark, 8.0, bg);
+                painter.rect_filled(mark, radius::MD, bg);
                 painter.text(mark.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(13.0), fg);
             }
             _ if !c.author.is_empty() => {
@@ -2250,10 +2250,10 @@ impl App {
             if track.width() > 8.0 && !failed {
                 let hit = track.expand2(vec2(0.0, 10.0));
                 let tr_resp = ui.interact(hit, egui::Id::new(("audio_track", &id)), Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::PointingHand);
-                ui.painter().rect_filled(track, 2.0, c.input);
+                ui.painter().rect_filled(track, radius::FULL, c.input);
                 let frac = total.filter(|t| *t > 0.0).map_or(0.0, |t| (at / t).clamp(0.0, 1.0) as f32);
                 let done = egui::Rect::from_min_max(track.min, pos2(track.left() + track.width() * frac, track.max.y));
-                ui.painter().rect_filled(done, 2.0, p.foreground);
+                ui.painter().rect_filled(done, radius::FULL, p.foreground);
                 if frac > 0.0 || tr_resp.hovered() {
                     ui.painter().circle_filled(pos2(done.right(), track.center().y), 5.0, p.foreground);
                 }
@@ -3036,8 +3036,8 @@ pub(crate) fn loading_rows(ui: &mut egui::Ui, width: f32, p: &Palette) {
         let (r, _) = ui.allocate_exact_size(vec2(width, 62.0), Sense::hover());
         let bar = |x: f32, y: f32, w: f32| egui::Rect::from_min_size(pos2(r.left() + x, r.top() + y), vec2(w, 14.0));
         ui.painter().circle_filled(pos2(r.left() + 26.0, r.top() + 20.0), 12.0, p.muted);
-        ui.painter().rect_filled(bar(52.0, 13.0, (r.width() - 64.0) * 0.4), 4.0, p.muted);
-        ui.painter().rect_filled(bar(52.0, 35.0, (r.width() - 64.0) * if i % 2 == 1 { 0.75 } else { 0.92 }), 4.0, p.muted);
+        ui.painter().rect_filled(bar(52.0, 13.0, (r.width() - 64.0) * 0.4), radius::XS, p.muted);
+        ui.painter().rect_filled(bar(52.0, 35.0, (r.width() - 64.0) * if i % 2 == 1 { 0.75 } else { 0.92 }), radius::XS, p.muted);
     }
 }
 

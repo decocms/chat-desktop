@@ -579,7 +579,7 @@ pub fn meter_label(key: &str) -> &'static str {
 pub(crate) fn switch(painter: &egui::Painter, r: Rect, on: bool, enabled: bool, p: &Palette) {
     let fade = |c: Color32| if enabled { c } else { theme::mix(p.background, c, 0.5) };
     let track = if on { p.primary } else { theme::mix(p.background, p.foreground, 0.15) };
-    painter.rect_filled(r, 9.0, fade(track));
+    painter.rect_filled(r, radius::FULL, fade(track));
     let x = if on { r.right() - 9.0 } else { r.left() + 9.0 };
     painter.circle_filled(pos2(x, r.center().y), 7.0, fade(p.background));
 }
@@ -741,7 +741,7 @@ impl App {
         let domain = org.as_ref().and_then(|o| s(&o["domain"])).filter(|_| !id.starts_with("dm"));
         let rows = 1 + domain.is_some() as usize;
         let card = Rect::from_min_size(ui.cursor().min, vec2(w, 40.0 * rows as f32));
-        ui.painter().rect(card, 12.0, p.card, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+        ui.painter().rect(card, radius::XL, p.card, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
         let (r0, resp) = ui.allocate_exact_size(vec2(w, 40.0), Sense::click());
         if resp.hovered() {
             ui.painter().rect_filled(r0.shrink(1.0), egui::CornerRadius { nw: 11, ne: 11, sw: if rows == 1 { 11 } else { 0 }, se: if rows == 1 { 11 } else { 0 } }, p.accent);
@@ -937,7 +937,7 @@ impl App {
                     let t = if declined { tr("recusou") } else { tr("aguardando") };
                     let g = ui.painter().layout_no_wrap(t.into(), FontId::proportional(11.0), p.muted_fg);
                     let b = Rect::from_min_size(pos2(x - 4.0 - g.size().x - 12.0, row.center().y - 9.0), vec2(g.size().x + 12.0, 18.0));
-                    ui.painter().rect_filled(b, 9.0, p.muted);
+                    ui.painter().rect_filled(b, radius::FULL, p.muted);
                     ui.painter().galley(b.center() - g.size() / 2.0, g, p.muted_fg);
                     x = b.left() - 4.0;
                 }
@@ -1202,7 +1202,7 @@ impl App {
                                 ui.painter().text(pos2(r.right(), r.center().y), Align2::RIGHT_CENTER, format!("{n}%"), FontId::proportional(11.0), p.foreground);
                                 let (bar, _) = ui.allocate_exact_size(vec2(iw, 4.0), Sense::hover());
                                 let bar = Rect::from_min_max(pos2(bar.left() + 38.0, bar.top()), bar.max);
-                                ui.painter().rect_filled(bar, 2.0, p.background);
+                                ui.painter().rect_filled(bar, radius::FULL, p.background);
                                 ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * n as f32 / 100.0, bar.height())), 2.0, p.muted_fg);
                             }
                             if let Some(line) = foot_line(lead) {

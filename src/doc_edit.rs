@@ -396,7 +396,7 @@ impl App {
             let resp = ui.interact(r, egui::Id::new("doc_versions"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             self.hits.insert("doc_versions".into(), r);
             let c = crate::ds::colors(ui.ctx());
-            ui.painter().rect_filled(r, 14.0, if resp.hovered() || self.doc.picker { c.secondary_hover } else { p.muted });
+            ui.painter().rect_filled(r, radius::XL, if resp.hovered() || self.doc.picker { c.secondary_hover } else { p.muted });
             if resp.has_focus() && crate::ds::elevation::keyboard_focus(ui.ctx()) {
                 crate::ds::elevation::focus_ring(ui.painter(), r, 14.0, c.ring);
             }

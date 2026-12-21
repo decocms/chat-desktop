@@ -376,8 +376,8 @@ pub fn footer(ui: &egui::Ui, rect: Rect, key: i64, f: &Footer, live: &Extra, p: 
         let ring = if resp.hovered() { p.accent } else { p.background };
         stack(ui, pos2(first_left, y), &faces, ring, p);
         if let Some((r, g, read)) = check {
-            painter.rect_filled(r.expand(2.0), 8.0, ring);
-            painter.rect_filled(r, 6.0, p.muted);
+            painter.rect_filled(r.expand(2.0), radius::MD, ring);
+            painter.rect_filled(r, radius::SM, p.muted);
             let at = pos2(r.left() + 4.0, r.center().y - g.size().y / 2.0);
             if read {
                 // read: the two ticks almost on top of each other, as WhatsApp (and the sidebar's preview) draws them

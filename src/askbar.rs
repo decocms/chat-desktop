@@ -495,7 +495,7 @@ fn tabs_ui(ui: &mut egui::Ui, bar: &Bar, open: &[Ask], hits: &mut Hits, p: &Pale
                     let (r, resp) = ui.allocate_exact_size(vec2(10.0 + lead_w + 6.0 + g.size().x + 10.0, 28.0), Sense::click());
                     resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, here, &label));
                     let fg = if here { p.background } else if resp.hovered() { p.foreground } else { p.muted_fg };
-                    ui.painter().rect(r, 14.0, if here { p.foreground } else { p.background }, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+                    ui.painter().rect(r, radius::FULL, if here { p.foreground } else { p.background }, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
                     let at = pos2(r.left() + 10.0, r.center().y);
                     match (number, lead) {
                         (Some(n), _) => {
@@ -775,7 +775,7 @@ impl App {
                 ui.spacing_mut().item_spacing = vec2(8.0, 4.0);
                 let (r, resp) = ui.allocate_exact_size(vec2(fixed + g.size().x, 28.0), Sense::click());
                 let pa = ui.painter();
-                pa.rect(r, 14.0, if resp.hovered() { p.accent } else { p.muted }, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+                pa.rect(r, radius::XL, if resp.hovered() { p.accent } else { p.muted }, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
                 icons::paint(pa, Rect::from_center_size(pos2(r.left() + 16.0, r.center().y), Vec2::splat(12.0)), Icon::Clock, 12.0, p.foreground);
                 let mut x = r.left() + 28.0;
                 let tw = g.size().x;
@@ -783,7 +783,7 @@ impl App {
                 x += tw + 6.0;
                 if let Some(n) = count {
                     let b = Rect::from_min_size(pos2(x, r.center().y - 8.0), vec2(n.size().x + 12.0, 16.0));
-                    pa.rect_filled(b, 8.0, p.foreground);
+                    pa.rect_filled(b, radius::MD, p.foreground);
                     pa.galley(b.center() - n.size() / 2.0, n, p.background);
                     x = b.right() + 6.0;
                 }
