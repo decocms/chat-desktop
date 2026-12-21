@@ -1,56 +1,45 @@
-//! The guided onboarding (Rafael, Dec 2026): after the login (login.rs), once per account,
+//! What comes after a login (Rafael, Dec 2026), once per account: the first run is a chat with @chat (welcome.rs,
+//! the web's welcome, decocms/chat#1312 web/features/welcome), no dialogs and no step counter. This file keeps what
+//! the chat shares with the rest of the app:
 //!
-//! 1. **Boas-vindas**: what deco.chat is, in three lines, and who you are: your name (filled with /api/me's) and your
-//!    @ (filled with the one the server made, `GET /auth/profile/<email>`), by the web's rules (`HANDLE_RE`,
-//!    shared/schemas.ts; agent names are taken, shared/agentNames.ts). Saved with the web's routes: `POST /api/me
-//!    {name}` and `POST /api/me/handle {handle}` (409 `taken`, 400 `invalid`). The server has no "is it free?"
-//!    route, so a taken @ shows when Continuar saves it.
-//! 2. **Salas**: the rooms open to your company that you did not join (`GET /api/org/rooms`, as the rail's
-//!    "Salas da empresa", company.rs), all of them in a tall list with a search; each row's Entrar joins at once
-//!    (`POST /api/books/<id>/request`), the room goes on the rail and the row says "Na sala". "Criar uma sala" opens
-//!    a field to start one (`POST /api/books/start {text}`, "Nova sala"'s). Skipped when there is nothing to join and
-//!    you have rooms already.
-//! 3. **Tour**: a spotlight over each area of the app (the cube's inbox, the rooms, the room's topics, the composer,
-//!    the doc, Nova sala, Buscar, the guide) with a card beside it; stops that are not on screen are passed.
+//! - **Your agent** (paper cut 5): this computer is checked first (local_agents.rs): not installed → "Como instalar";
+//!   not logged in → "Entre no Claude Code" and the command; the CLI without a session → "Conectar" (its login). Once
+//!   this computer reports the agent (`machines[].kinds` of the Inbox room's `GET /api/books/<id>/agents`, read every
+//!   3 s), it is added as yours in one go (`POST /api/books/<id>/room-agents`, Adicionar agent's step 2, with the next
+//!   free name): "Esperando…" → "Conectando…" → "Online ✓", with no copy and paste.
+//! - **The company's rooms** you can join (`GET /api/org/rooms`, as the rail's "Salas da empresa", company.rs), each
+//!   with its own Entrar (`POST /api/books/<id>/request`), and a new room (`POST /api/books/start {text}`).
+//! - **The tour**: a spotlight over each area of the app with a card beside it. It no longer runs after the first run
+//!   (the chat says how the app works, and the app comes in around it); the rail's 📖 menu still has "Ver o tour".
 //!
-//! Finished or skipped, it is kept per account (eframe storage `onboarding`, not an account key: signing out keeps
-//! it); the rail's 📖 menu has "Ver o tour" to see the tour again. It starts after a login made in this
-//! window (an update never shows it to someone already signed in) and only in a normal launch; `DECO_ONBOARDING=
-//! welcome|taken|rooms[:<id>,…][@<scroll>]|tour|tour:<n>` opens a step in a scripted run (screenshots).
+//! Kept per account (eframe storage `onboarding`, not an account key: signing out keeps it). It starts after a login
+//! made in this window (an update never shows it to someone already signed in) and only in a normal launch.
+//! `DECO_ONBOARDING=chat[:<flags>]|tour|tour:<n>` opens it in a scripted run (screenshots; welcome.rs has the flags).
 
 use crate::App;
 use crate::Cmd;
 use crate::api::RoomRef;
 use crate::company::{OrgRoom, corporate_domain};
 use crate::ds::button::{Button, Size as BtnSize, Variant};
-use crate::ds::dialog::{self, Dialog};
 use crate::ds::elevation::{self, SHADOW_LG};
 use crate::ds::float::{self, Align, Side};
-use crate::ds::input::{self, Input};
 use crate::ds::{self, weight};
 use crate::i18n::{tr, trf};
 use crate::icons::{self, Icon};
 use crate::jobs::Job;
-use crate::login::{self, Art};
+use crate::local_agents::{self, Here, Local};
 use crate::theme::Palette;
+use crate::welcome::{Chat, Said};
 use egui::{Align2, Color32, Context, Id, Key, Order, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
-/// eframe storage: email → how the onboarding ended.
+/// eframe storage: email → how the first run ended.
 pub const KEY: &str = "onboarding";
 
-/// Where the onboarding is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Step {
-    Welcome,
-    Rooms,
-    /// The tour at stop `n` of `STOPS`.
-    Tour(usize),
-}
-
-/// What the person did on a step.
+/// What the person did on a tour stop.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Continue,
@@ -67,50 +56,108 @@ pub enum Outcome {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Next {
-    Go(Step),
+    /// The tour at this stop.
+    Go(usize),
     Finish(Outcome),
 }
 
-/// The flow. `rooms_step`: there is something to join, or no room yet. `stops[i]`: tour stop `i` is on screen.
-pub fn advance(step: Step, action: Action, rooms_step: bool, stops: &[bool]) -> Next {
-    let tour = || stops.iter().position(|&on| on).map_or(Next::Finish(Outcome::Completed), |i| Next::Go(Step::Tour(i)));
-    match (step, action) {
-        (Step::Welcome, Action::Continue | Action::Skip) if rooms_step => Next::Go(Step::Rooms),
-        (Step::Welcome, Action::Continue | Action::Skip) => tour(),
-        (Step::Welcome, Action::Back) => Next::Go(Step::Welcome),
-        (Step::Rooms, Action::Continue | Action::Skip) => tour(),
-        (Step::Rooms, Action::Back) => Next::Go(Step::Welcome),
-        (Step::Tour(i), Action::Continue) => {
-            (i + 1..stops.len()).find(|&j| stops[j]).map_or(Next::Finish(Outcome::Completed), |j| Next::Go(Step::Tour(j)))
-        }
-        (Step::Tour(i), Action::Back) => Next::Go(Step::Tour((0..i).rev().find(|&j| stops[j]).unwrap_or(i))),
-        (Step::Tour(_), Action::Skip) => Next::Finish(Outcome::Skipped),
+/// The tour from stop `i`. `stops[i]`: stop `i` is on screen (the others are passed).
+pub fn advance(i: usize, action: Action, stops: &[bool]) -> Next {
+    match action {
+        Action::Continue => (i + 1..stops.len()).find(|&j| stops[j]).map_or(Next::Finish(Outcome::Completed), Next::Go),
+        Action::Back => Next::Go((0..i).rev().find(|&j| stops[j]).unwrap_or(i)),
+        Action::Skip => Next::Finish(Outcome::Skipped),
     }
 }
 
-// ---- the @ (the web's rules) ----
+// ---- the agent (paper cut 5) ----
 
-/// Why an @ can't be yours.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HandleNote {
-    /// Not 2–24 of a-z, 0-9, ".", "_", "-" starting with a letter or digit.
-    Invalid,
-    /// Someone has it (the server's 409), or it is an agent's name.
-    Taken,
+/// Where your agent is, for the Agent step's status line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AgentState {
+    /// Not installed on this computer: "Como instalar".
+    Missing,
+    /// Installed, not logged in: "Entre no Claude Code" and the command.
+    LoggedOut,
+    /// `deco-chat doctor --fix` is installing it (doctor.rs).
+    Installing,
+    /// The CLI has no session here: "Conectar" (its login).
+    NoComputer,
+    /// Waiting for this computer to report it.
+    Waiting,
+    /// Being added (or added, not online yet; or the CLI's login is open).
+    Connecting,
+    /// Online, with its @name.
+    Online(String),
 }
 
-impl HandleNote {
-    pub fn message(self) -> &'static str {
-        match self {
-            HandleNote::Invalid => tr("Use 2 a 24 letras, números, ponto, _ ou -."),
-            HandleNote::Taken => tr("Alguém já usa esse @."),
-        }
+/// One of your agents of `kind` in the room's agents read: its @name and whether it is online.
+pub fn yours_of(data: Option<&Value>, kind: &str) -> Vec<(String, bool)> {
+    data.map(crate::agents::yours).unwrap_or_default().iter().filter(|a| a["kind"] == kind).map(|a| (a["name"].as_str().unwrap_or(kind).to_string(), a["online"] == true)).collect()
+}
+
+/// The status line's state, from the room's agents read (`data`), this computer's check (`local`), the CLI's session
+/// (`cli_in`, `cli_opening`: its login runs) and an add on its way (`adding`).
+pub fn agent_state(kind: &str, data: Option<&Value>, local: Option<&Local>, cli_in: bool, cli_opening: bool, adding: bool) -> AgentState {
+    let mine = yours_of(data, kind);
+    if let Some((name, _)) = mine.iter().find(|(_, on)| *on) {
+        return AgentState::Online(name.clone());
     }
+    match local.map(Local::here) {
+        Some(Here::Missing) => return AgentState::Missing,
+        Some(Here::LoggedOut) => return AgentState::LoggedOut,
+        Some(Here::Ready) | None => {}
+    }
+    if !cli_in {
+        return if cli_opening { AgentState::Connecting } else { AgentState::NoComputer };
+    }
+    if adding || !mine.is_empty() { AgentState::Connecting } else { AgentState::Waiting }
 }
 
-/// What the server makes of what you typed (src/profile.ts setHandle): trimmed, no leading @, lowercase, no accents.
-pub fn normalize_handle(typed: &str) -> String {
-    plain(typed.trim().trim_start_matches('@'))
+/// The computer to add the agent on: online, not a sandbox, with `kind` installed; this one (`here`) first.
+pub fn machine_for(data: &Value, kind: &str, here: &str) -> Option<String> {
+    let ok: Vec<&Value> = data["machines"].as_array()?.iter().filter(|m| m["online"] == true && m["kind"] != "sandbox" && m["kinds"].get(kind).is_some_and(|v| !v.is_null())).collect();
+    ok.iter().find(|m| m["name"] == here).or(ok.first()).and_then(|m| m["id"].as_str()).map(String::from)
+}
+
+/// The web's rule (decocms/chat web/features/onboarding/model.ts `onboardingEligible`, reused by `welcomeEligible`):
+/// signed in, no room yet, and its first run not finished or skipped here. Someone with a room is an existing person and
+/// never sees it.
+pub fn eligible(rooms: usize, seen: bool) -> bool {
+    rooms == 0 && !seen
+}
+
+/// A room for the rule: not your Inbox (POST /api/smart-inbox makes it for anyone) and not the official @chat
+/// channel (the server's, chat_channel.rs), which a new account may already have.
+pub fn counts_as_room(id: &str) -> bool {
+    !crate::smart_inbox::is_id(id) && !crate::chat_channel::is_id(id)
+}
+
+/// How long before "Não apareceu?" (the web's LATE_MS).
+pub const LATE: Duration = Duration::from_secs(60);
+
+/// The Agent step's state.
+#[derive(Default)]
+pub struct AgentStep {
+    pub pick: Option<&'static str>,
+    pub picked_at: Option<Instant>,
+    /// The room the agent is added in and read from: your Inbox (else your first room).
+    pub room: Option<String>,
+    pub asked_room: bool,
+    /// The room's `GET /api/books/<id>/agents`, newest.
+    pub data: Option<Value>,
+    pub reading: bool,
+    pub next_read: Option<Instant>,
+    pub next_local: Option<Instant>,
+    pub adding: bool,
+    /// Added once in this onboarding (never twice, even before the read shows it).
+    pub added: bool,
+    pub failed: bool,
+    /// "Copiar prompt" was clicked (its label says Copiado for a moment).
+    pub copied: Option<Instant>,
+    /// A `doctor --fix` was running: when it ends, this computer is checked again (and the core restarted when the
+    /// CLI's list missed the new install, agents.rs `recheck_agents`).
+    pub fixing: bool,
 }
 
 /// Lowercase without the accents (the server's NFD and dropping U+0300–U+036F), every other character kept.
@@ -130,50 +177,6 @@ fn plain(s: &str) -> String {
         })
         .collect()
 }
-
-/// shared/agentNames.ts `AGENT_HANDLE`: `agent`, `claude`, `codex`, alone or with `-<1 to 3 digits>`.
-fn agent_handle(h: &str) -> bool {
-    ["agent", "claude", "codex"].iter().any(|base| {
-        h.strip_prefix(base).is_some_and(|rest| rest.is_empty() || rest.strip_prefix('-').is_some_and(|n| (1..=3).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_digit())))
-    })
-}
-
-/// shared/schemas.ts `HANDLE_RE` (`^[a-z0-9][a-z0-9._-]{1,23}$`) on the normalized @, and the agents' names.
-pub fn check_handle(typed: &str) -> Result<String, HandleNote> {
-    let h = normalize_handle(typed);
-    let lead = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
-    let ok = (2..=24).contains(&h.len()) && h.bytes().next().is_some_and(lead) && h.bytes().all(|b| lead(b) || matches!(b, b'.' | b'_' | b'-'));
-    match (ok, agent_handle(&h)) {
-        (false, _) => Err(HandleNote::Invalid),
-        (true, true) => Err(HandleNote::Taken),
-        (true, false) => Ok(h),
-    }
-}
-
-/// The server's default @ (src/profile.ts `slug`), for when the profile can't be read: the name (or the email's
-/// user) without accents, every other run of characters a "-", at most 24, "pessoa" when nothing is left.
-pub fn suggest_handle(name: &str, email: &str) -> String {
-    let base = if name.trim().is_empty() { email.split('@').next().unwrap_or("") } else { name };
-    let mut out = String::new();
-    for c in plain(base).chars() {
-        if c.is_ascii_lowercase() || c.is_ascii_digit() {
-            out.push(c);
-        } else if !out.ends_with('-') {
-            out.push('-');
-        }
-    }
-    let s: String = out.trim_matches('-').chars().take(24).collect();
-    let s = s.trim_end_matches('-').to_string();
-    if s.is_empty() { "pessoa".into() } else { s }
-}
-
-/// The name as POST /api/me keeps it: one line, at most 60.
-fn clean_name(n: &str) -> Option<String> {
-    let n = n.split_whitespace().collect::<Vec<_>>().join(" ");
-    (!n.is_empty() && n.chars().count() <= 60).then_some(n)
-}
-
-// ---- the rooms ----
 
 /// Where a room's Entrar is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -201,12 +204,13 @@ pub struct Stop {
     pub body: &'static str,
 }
 
-pub const STOPS: [Stop; 8] = [
+pub const STOPS: [Stop; 9] = [
     Stop { key: "rail_home", title: "Caixa de entrada", body: "Menções, pedidos e respostas dos agents, de todas as salas, chegam aqui." },
     Stop { key: "rail_rooms", title: "Suas salas", body: "Cada quadrado é uma sala. Clique com o botão direito pra editar, mover pra uma pasta ou arquivar." },
     Stop { key: "sidebar", title: "Tópicos", body: "Cada assunto da sala vira um tópico, com dono e status." },
     Stop { key: "composer", title: "Escreva aqui", body: "Sua mensagem vai pra sala toda. Com @, você chama uma pessoa ou um agent." },
     Stop { key: "doc", title: "O doc da sala", body: "O que a sala decidiu fica escrito aqui. Pessoas e agents editam o mesmo doc." },
+    Stop { key: "agent_foot", title: "Seu agent", body: "Aqui você vê se seu agent está online. Clique pra ligar ou desligar ele nesta sala." },
     Stop { key: "rail_new", title: "Nova sala", body: "Um projeto novo começa aqui. Quem você citar recebe o convite." },
     Stop { key: "rail_search", title: "Buscar", body: "Procure salas, mensagens e pessoas. Atalho: {key}K." },
     Stop { key: "rail_guide", title: "Guia e tour", body: "Aqui ficam o guia do deco.chat e este tour, se quiser ver de novo." },
@@ -217,49 +221,54 @@ pub fn stops_on(hits: &crate::probe::Hits) -> Vec<bool> {
     STOPS.iter().map(|s| hits.get(s.key).is_some_and(|r| r.is_positive())).collect()
 }
 
+
 #[derive(Default)]
 pub struct Onboarding {
-    pub step: Option<Step>,
-    /// A login just happened in this window: the account's onboarding starts once /api/me says who it is.
+    /// The tour at this stop (the rail's 📖 "Ver o tour").
+    pub tour: Option<usize>,
+    /// The first run's chat (welcome.rs) while it is on screen.
+    pub chat: Option<Chat>,
+    /// A login just happened in this window (kept for the log; the rule is `eligible`).
     pub pending: bool,
+    /// The live rooms list (/api/me's books) came at least once in this process: the disk cache's is not the rule's.
+    pub rooms_seen: bool,
     /// /api/me answered in this process (the email on screen before it may be the cache's).
     pub me_seen: bool,
     /// How it ended, per account.
     pub seen: BTreeMap<String, Outcome>,
-    name: String,
-    name_was: String,
-    handle: String,
-    handle_was: String,
-    note: Option<HandleNote>,
-    /// /auth/profile was asked (its @ fills the field).
-    profile_asked: bool,
-    busy: bool,
-    error: Option<String>,
+    /// The chat once it is over: your DM with @chat, its lines, per account (eframe storage `welcome::DM_KEY`).
+    pub dm: BTreeMap<String, Vec<Said>>,
+    /// When the DM took the window (its sidebar and chat come in, welcome.rs `DM_IN`).
+    pub dm_at: Option<Instant>,
     /// The company's rooms you can join (None: on their way). Joined ones stay, marked in `joins`.
-    rooms: Option<Vec<OrgRoom>>,
+    pub rooms: Option<Vec<OrgRoom>>,
     /// Each room's Entrar, by id.
-    joins: BTreeMap<String, Join>,
+    pub joins: BTreeMap<String, Join>,
     /// The rooms list's search.
-    search: String,
-    /// "Criar uma sala" opened the field.
-    creating: bool,
-    new_room: String,
-    /// A scripted run's scroll of the rooms list (DECO_ONBOARDING `rooms:…@<px>`), used once.
-    scroll: Option<f32>,
+    pub search: String,
     /// Frames the tour's stop has been off screen (passed after a few: a room may still be opening).
     missing: u32,
     /// DECO_ONBOARDING, until it ran.
     forced: Option<String>,
+    /// Your agent.
+    pub agent: AgentStep,
 }
 
 impl Onboarding {
-    pub fn new(seen: BTreeMap<String, Outcome>) -> Self {
-        Onboarding { seen, forced: std::env::var("DECO_ONBOARDING").ok().filter(|v| !v.is_empty()), ..Default::default() }
+    pub fn new(seen: BTreeMap<String, Outcome>, dm: BTreeMap<String, Vec<Said>>) -> Self {
+        // `--onboarding` (or DECO_ONBOARDING=1): the web's `?onboarding=1`, the whole first run again for anyone
+        let flag = std::env::args().any(|a| a == "--onboarding").then(|| "1".to_string());
+        Onboarding { seen, dm, forced: std::env::var("DECO_ONBOARDING").ok().filter(|v| !v.is_empty()).or(flag), ..Default::default() }
     }
 
-    /// Whether onboarding may run in this process: a normal launch, or a scripted one that asked for it.
+    /// Whether the first run may start in this process: a normal launch, or a scripted one that asked for it.
     pub fn allowed(cache_on: bool) -> bool {
         cache_on || std::env::var_os("DECO_ONBOARDING").is_some()
+    }
+
+    /// The chat or the tour is on screen (the agents' dialog waits, paper cut 3).
+    pub fn active(&self) -> bool {
+        self.tour.is_some() || self.chat.is_some()
     }
 }
 
@@ -268,28 +277,7 @@ impl App {
         crate::jobs::origin()
     }
 
-    /// Opens the onboarding at `step` (the welcome fills itself from /api/me and the profile).
-    pub(crate) fn onboarding_start(&mut self, step: Step) {
-        let o = &mut self.onb;
-        (o.step, o.busy, o.error, o.missing) = (Some(step), false, None, 0);
-        if matches!(step, Step::Welcome | Step::Rooms) {
-            o.name = self.my_name.clone();
-            o.name_was = self.my_name.clone();
-            if o.handle.is_empty() {
-                o.handle = suggest_handle(&self.my_name, &self.me);
-            }
-            if !o.profile_asked && !self.me.is_empty() {
-                o.profile_asked = true;
-                let path = format!("/auth/profile/{}", crate::person::url_encode(&self.me));
-                self.nav.jobs.write(Job::Write("onb_profile"), Self::onb_origin(), move |pe| pe.get(&path));
-            }
-            if self.onb.rooms.is_none() {
-                self.onboarding_read_rooms();
-            }
-        }
-    }
-
-    fn onboarding_read_rooms(&mut self) {
+    pub(crate) fn onboarding_read_rooms(&mut self) {
         if corporate_domain(&self.me).is_none() {
             self.onb.rooms = Some(Vec::new()); // no company: nothing to join
             return;
@@ -297,71 +285,52 @@ impl App {
         self.nav.jobs.write(Job::Write("onb_rooms"), Self::onb_origin(), |pe| pe.get("/api/org/rooms"));
     }
 
-    /// Once /api/me said who you are: a login made here starts this account's onboarding, once.
+    /// Once /api/me said who you are and which rooms you have: a new person's first run (the web's `welcomeEligible`).
     fn onboarding_me(&mut self) {
-        if self.onb.pending && self.onb.me_seen && self.live && !self.me.is_empty() {
+        if !(self.onb.me_seen && self.onb.rooms_seen && self.dms_known && self.live && !self.me.is_empty()) || self.onb.active() || !Onboarding::allowed(crate::cache_on()) {
+            return;
+        }
+        let rooms = self.rooms.iter().filter(|r| counts_as_room(&r.room_id)).count() + self.dms.len() + self.groups.len();
+        if eligible(rooms, self.onb.seen.contains_key(&self.me)) {
+            eprintln!("onboarding: a new account (no room yet): the welcome starts");
             self.onb.pending = false;
-            if self.onb.seen.contains_key(&self.me) || self.onb.step.is_some() {
-                return;
-            }
-            self.onboarding_start(Step::Welcome);
+            self.welcome_start("");
+        }
+    }
+
+    /// "Rever onboarding" (the rail's 📖 menu, `--onboarding`, DECO_ONBOARDING=1): the welcome from the start, live,
+    /// for anyone, as the web's `?onboarding=1`. What it ends with is not kept (`welcome_keep`).
+    pub(crate) fn onboarding_again(&mut self) {
+        self.onb.agent = AgentStep::default();
+        self.onb.joins.clear();
+        self.onb.rooms = None;
+        self.welcome_start("live");
+        if let Some(c) = self.onb.chat.as_mut() {
+            c.forced = true;
         }
     }
 
     /// The rail's 📖 menu: "Ver o tour".
     pub(crate) fn tour_again(&mut self) {
         let stops = stops_on(&self.hits);
-        let first = stops.iter().position(|&on| on).unwrap_or(0);
-        self.onboarding_start(Step::Tour(first));
+        self.onb.tour = Some(stops.iter().position(|&on| on).unwrap_or(0));
+        self.onb.missing = 0;
     }
 
-    fn onboarding_go(&mut self, action: Action) {
-        let Some(step) = self.onb.step else { return };
-        let rooms_step = self.rooms.is_empty() || self.onb.rooms.as_ref().is_none_or(|r| !r.is_empty());
-        match advance(step, action, rooms_step, &stops_on(&self.hits)) {
-            Next::Go(s) => self.onboarding_start(s),
-            Next::Finish(outcome) => {
-                self.onb.step = None;
-                if !self.me.is_empty() {
-                    self.onb.seen.insert(self.me.clone(), outcome);
-                }
-            }
+    fn tour_go(&mut self, action: Action) {
+        let Some(i) = self.onb.tour else { return };
+        match advance(i, action, &stops_on(&self.hits)) {
+            Next::Go(j) => self.onb.tour = Some(j),
+            Next::Finish(_) => self.onb.tour = None,
         }
     }
 
     /// An onboarding job answered (panels.rs nav_frame).
     pub(crate) fn onboarding_answered(&mut self, kind: &str, r: Result<Value, String>) {
         match kind {
-            "onb_profile" => {
-                // the server's @ (made on this read if you had none); a failed read keeps the suggestion
-                if let Some(h) = r.ok().and_then(|v| v["handle"].as_str().map(String::from)).filter(|h| !h.is_empty()) {
-                    if self.onb.handle == suggest_handle(&self.my_name, &self.me) || self.onb.handle.is_empty() {
-                        self.onb.handle = h.clone();
-                    }
-                    self.onb.handle_was = h;
-                }
-            }
             "onb_rooms" => {
                 let rooms = r.ok().and_then(|v| serde_json::from_value::<Vec<OrgRoom>>(v["rooms"].clone()).ok()).unwrap_or_default();
                 self.onb.rooms = Some(rooms);
-            }
-            "onb_save" => {
-                self.onb.busy = false;
-                match r {
-                    Ok(v) => {
-                        if let Some(n) = v["name"].as_str() {
-                            (self.my_name, self.onb.name_was) = (n.to_string(), n.to_string());
-                        }
-                        if let Some(h) = v["handle"].as_str() {
-                            (self.onb.handle, self.onb.handle_was) = (h.to_string(), h.to_string());
-                        }
-                        self.tx.send(Cmd::Me).ok();
-                        self.onboarding_go(Action::Continue);
-                    }
-                    Err(e) if e.contains("taken") => self.onb.note = Some(HandleNote::Taken),
-                    Err(e) if e.contains("invalid") => self.onb.note = Some(HandleNote::Invalid),
-                    Err(e) => self.onb.error = Some(crate::outbox::readable(e)),
-                }
             }
             "onb_join" => {
                 // the job answers with the room either way (one job a row)
@@ -382,55 +351,45 @@ impl App {
                     self.onb.joins.insert(id, Join::Failed);
                 }
             }
-            "onb_create" => {
-                self.onb.busy = false;
-                match r {
-                    Ok(v) => {
-                        self.onb.new_room.clear();
-                        self.tx.send(Cmd::Me).ok();
-                        self.tx.send(Cmd::Inbox).ok();
-                        if let Some(id) = v["id"].as_str().map(String::from) {
-                            self.open_room(&id);
-                        }
-                        self.onboarding_go(Action::Continue);
-                    }
-                    Err(e) => self.onb.error = Some(crate::outbox::readable(e)),
+            "onb_inbox" => {
+                // your Inbox room (POST /api/smart-inbox), else your first room
+                let id = r.ok().and_then(|v| v["body"]["id"].as_str().map(String::from)).filter(|id| crate::smart_inbox::is_id(id));
+                if let Some(id) = &id {
+                    self.smart.id.get_or_insert_with(|| id.clone());
+                }
+                self.onb.agent.room = id.or_else(|| self.rooms.first().map(|r| r.room_id.clone()));
+            }
+            "onb_agents" => {
+                self.onb.agent.reading = false;
+                if let Ok(v) = r {
+                    self.onb.agent.data = Some(v);
                 }
             }
+            "onb_add" => {
+                self.onb.agent.adding = false;
+                match r {
+                    Ok(_) => {
+                        self.onb.agent.added = true;
+                        self.onb.agent.next_read = None; // read at once
+                    }
+                    Err(e) => {
+                        eprintln!("onboarding: the agent was not added: {e}");
+                        self.onb.agent.failed = true;
+                    }
+                }
+            }
+            "onb_create" => self.welcome_created(r),
+            // the room the welcome ended in: your agent called there (welcome.rs `welcome_land`)
+            "onb_land" => match r {
+                Ok(v) => eprintln!("onboarding: called @{} in {}", v["agent"].as_str().unwrap_or(""), v["room"].as_str().unwrap_or("")),
+                Err(e) => eprintln!("onboarding: could not call your agent in the room: {e}"),
+            },
             _ => {}
         }
     }
 
-    /// Continuar on the welcome: the name and @ that changed are saved, then the next step.
-    fn onboarding_save(&mut self) {
-        let Some(name) = clean_name(&self.onb.name) else { return };
-        let handle = match check_handle(&self.onb.handle) {
-            Ok(h) => h,
-            Err(n) => {
-                self.onb.note = Some(n);
-                return;
-            }
-        };
-        let name = (name != self.onb.name_was).then_some(name);
-        let handle = (handle != self.onb.handle_was).then_some(handle);
-        if name.is_none() && handle.is_none() {
-            return self.onboarding_go(Action::Continue);
-        }
-        (self.onb.busy, self.onb.error) = (true, None);
-        self.nav.jobs.write(Job::Write("onb_save"), Self::onb_origin(), move |pe| {
-            let mut out = json!({});
-            if let Some(n) = name {
-                out["name"] = pe.api_post("/api/me", json!({ "name": n }))?["name"].clone();
-            }
-            if let Some(h) = handle {
-                out["handle"] = pe.api_post("/api/me/handle", json!({ "handle": h }))?["handle"].clone();
-            }
-            Ok(out)
-        });
-    }
-
     /// A row's Entrar: that room, now.
-    fn onboarding_join(&mut self, id: String) {
+    pub(crate) fn onboarding_join(&mut self, id: String) {
         self.onb.joins.insert(id.clone(), Join::Joining);
         self.nav.jobs.write(Job::Write("onb_join"), Self::onb_origin(), move |pe| {
             let ok = pe.api_post(&format!("/api/books/{id}/request"), json!({})).is_ok();
@@ -438,211 +397,68 @@ impl App {
         });
     }
 
-    /// Continuar on the rooms: the room in the field created (if any), then the tour.
-    fn onboarding_create(&mut self) {
-        let text = self.onb.new_room.trim().to_string();
-        if text.is_empty() {
-            return self.onboarding_go(Action::Continue);
+    /// The agent's reads and its one add (the welcome's waiting card), once a frame while it waits.
+    pub(crate) fn agent_tick(&mut self, ctx: &Context) {
+        let now = Instant::now();
+        let a = &mut self.onb.agent;
+        // this computer's agents: at once, then every 6 s (a new install or login shows by itself)
+        if a.next_local.is_none_or(|t| now >= t) {
+            a.next_local = Some(now + Duration::from_secs(6));
+            self.local.refresh(ctx);
         }
-        (self.onb.busy, self.onb.error) = (true, None);
-        self.nav.jobs.write(Job::Write("onb_create"), Self::onb_origin(), move |pe| pe.api_post("/api/books/start", json!({ "text": text })));
-    }
-
-    /// Once a frame, over everything: the step on screen.
-    pub(crate) fn onboarding_frame(&mut self, ctx: &Context, p: &Palette) {
-        self.onboarding_me();
-        // /api/me's name can come a moment after the welcome opened
-        if self.onb.step == Some(Step::Welcome) && self.onb.name.is_empty() && self.onb.name_was.is_empty() && !self.my_name.is_empty() {
-            (self.onb.name, self.onb.name_was) = (self.my_name.clone(), self.my_name.clone());
-        }
-        if let Some(f) = self.onb.forced.clone().filter(|_| self.live && !self.me.is_empty() && !self.my_name.is_empty()) {
-            self.onb.forced = None;
-            match f.as_str() {
-                r if r.starts_with("rooms") => {
-                    // `rooms:<id>,<id>@<px>`: those joined already, the list scrolled
-                    let (ids, scroll) = r.strip_prefix("rooms:").unwrap_or("").split_once('@').map_or((r.strip_prefix("rooms:").unwrap_or(""), None), |(i, s)| (i, s.parse().ok()));
-                    self.onb.joins = ids.split(',').filter(|id| !id.is_empty()).map(|id| (id.to_string(), Join::Joined)).collect();
-                    self.onb.scroll = scroll;
-                    self.onboarding_start(Step::Rooms);
-                }
-                "taken" => {
-                    self.onboarding_start(Step::Welcome);
-                    (self.onb.handle, self.onb.note) = ("ana".into(), Some(HandleNote::Taken));
-                }
-                t if t.starts_with("tour") => self.onboarding_start(Step::Tour(t.strip_prefix("tour:").and_then(|n| n.parse().ok()).unwrap_or(0))),
-                _ => self.onboarding_start(Step::Welcome),
+        let a = &mut self.onb.agent;
+        if a.room.is_none() {
+            if let Some(id) = self.smart.id.clone() {
+                a.room = Some(id);
+            } else if !a.asked_room {
+                a.asked_room = true;
+                self.nav.jobs.write(Job::Write("onb_inbox"), Self::onb_origin(), |pe| {
+                    let (status, body) = pe.api_post_status("/api/smart-inbox", json!({}))?;
+                    Ok(json!({"status": status, "body": body}))
+                });
             }
         }
-        match self.onb.step {
-            None => {}
-            Some(Step::Welcome) => self.welcome(ctx, p),
-            Some(Step::Rooms) => self.rooms_step(ctx, p),
-            Some(Step::Tour(i)) => self.tour(ctx, p, i),
+        let a = &mut self.onb.agent;
+        if let Some(room) = a.room.clone()
+            && !a.reading
+            && a.next_read.is_none_or(|t| now >= t)
+        {
+            a.reading = true;
+            a.next_read = Some(now + Duration::from_secs(3));
+            self.nav.jobs.write(Job::Write("onb_agents"), Self::onb_origin(), move |pe| pe.get(&format!("/api/books/{room}/agents")));
         }
-    }
-
-    // ---- 1. Boas-vindas ----
-
-    fn welcome(&mut self, ctx: &Context, p: &Palette) {
-        let shown = Dialog::new("onb_welcome").alert().width(480.0).busy(self.onb.busy).show(ctx, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            banner(ui, 1);
-            ui.add_space(24.0);
-            // no name yet: it is confirmed on this step
-            heading(ui, tr("Antes de começar"), p);
-            ui.add_space(10.0);
-            para(ui, tr("Aqui você trabalha com seu time e com os agents. Cada projeto ganha uma sala, e seu Claude trabalha nela com você."), p);
-            ui.add_space(16.0);
-            for (icon, line) in [
-                (Icon::MessageCircle, tr("Cada sala tem conversa, doc e tarefas")),
-                (Icon::AtSign, tr("Use @ pra chamar uma pessoa ou um agent")),
-                (Icon::Inbox, tr("O que precisa de você aparece na caixa de entrada")),
-            ] {
-                feature(ui, icon, line, p);
-            }
-            ui.add_space(24.0);
-            input::label(ui, tr("Seu nome"));
-            let name_bad = clean_name(&self.onb.name).is_none();
-            let name_shown_bad = name_bad && !self.onb.name.is_empty();
-            let r = Input::new(&mut self.onb.name).id(Id::new("onb_name")).hint(tr("Nome e sobrenome")).invalid(name_shown_bad).show(ui);
-            if r.response.changed() {
-                self.onb.error = None;
-            }
-            ui.add_space(16.0);
-            input::label(ui, tr("Seu @"));
-            let r = Input::new(&mut self.onb.handle).id(Id::new("onb_handle")).hint("ana-silva").invalid(self.onb.note.is_some()).show(ui);
-            if r.response.changed() {
-                // the web clears its note as you type; an @ that can't be one says so at once
-                self.onb.note = check_handle(&self.onb.handle).err().filter(|n| *n == HandleNote::Invalid && !self.onb.handle.is_empty());
-            }
-            ui.add_space(8.0);
-            let (help, color) = match self.onb.note {
-                Some(n) => (n.message().to_string(), p.destructive),
-                None => match check_handle(&self.onb.handle) {
-                    Ok(h) => (trf("Nas mensagens, te chamam de @{handle}. Esse @ é só seu.", &[("handle", &h)]), p.muted_fg),
-                    Err(_) => (tr("É como te chamam nas mensagens. Esse @ é só seu.").to_string(), p.muted_fg),
-                },
-            };
-            small(ui, &help, color);
-            if let Some(e) = &self.onb.error {
-                ui.add_space(8.0);
-                small(ui, e, p.destructive);
-            }
-            let ok = !name_bad && check_handle(&self.onb.handle).is_ok() && !self.onb.busy;
-            let mut act = None;
-            dialog::footer(ui, |ui| {
-                let label = if self.onb.busy { tr("Salvando…") } else { tr("Continuar") };
-                if ui.add_enabled(ok, Button::new(label)).clicked() {
-                    act = Some(Action::Continue);
-                }
-                if ui.add_enabled(!self.onb.busy, Button::new(tr("Pular")).variant(Variant::Ghost)).clicked() {
-                    act = Some(Action::Skip);
-                }
-            });
-            let enter = ok && ui.input(|i| i.key_pressed(Key::Enter));
-            if enter { Some(Action::Continue) } else { act }
-        });
-        self.hits.insert("onb_welcome".into(), shown.rect);
-        match shown.inner {
-            Some(Action::Continue) => self.onboarding_save(),
-            Some(a @ (Action::Skip | Action::Back)) => self.onboarding_go(a),
-            None if shown.close => self.onboarding_go(Action::Skip),
-            None => {}
+        // picked, and this computer reports it: add it as yours (the wizard's step 2, with the next free name)
+        let a = &self.onb.agent;
+        if let (Some(kind), Some(data), Some(room)) = (a.pick, a.data.clone(), a.room.clone())
+            && !a.adding
+            && !a.added
+            && !a.failed
+            && yours_of(Some(&data), kind).is_empty()
+            && let Some(machine) = machine_for(&data, kind, &local_agents::machine_name())
+        {
+            let taken: Vec<String> = crate::agents::rows(&data, &self.me).into_iter().map(|r| r.name).collect();
+            let body = json!({"machine": machine, "kind": kind, "name": crate::agents::free_name(kind, &taken)});
+            eprintln!("onboarding: adding {kind} on {machine}");
+            self.onb.agent.adding = true;
+            self.nav.jobs.write(Job::Write("onb_add"), Self::onb_origin(), move |pe| pe.api_post(&format!("/api/books/{room}/room-agents"), body));
         }
-    }
-
-    // ---- 2. Salas ----
-
-    fn rooms_step(&mut self, ctx: &Context, p: &Palette) {
-        // the list takes what the window leaves: tall on a tall window, never under five rows
-        let list_h = (ctx.content_rect().height() - 470.0).clamp(300.0, 520.0);
-        let shown = Dialog::new("onb_rooms").alert().width(520.0).busy(self.onb.busy).show(ctx, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            banner(ui, 2);
-            ui.add_space(24.0);
-            let org = self.onb.rooms.clone();
-            let domain = corporate_domain(&self.me).unwrap_or_default();
-            let has_org = org.as_ref().is_some_and(|r| !r.is_empty());
-            match &org {
-                Some(rooms) if !rooms.is_empty() => {
-                    heading(ui, tr("Salas da sua empresa"), p);
-                    ui.add_space(10.0);
-                    para(ui, &trf("Quem tem e-mail @{domain} pode entrar nestas salas. Entre nas que fazem sentido pra você.", &[("domain", &domain)]), p);
-                    ui.add_space(16.0);
-                    if rooms.len() > 6 {
-                        let _ = Input::new(&mut self.onb.search).id(Id::new("onb_room_search")).hint(tr("Buscar sala")).show(ui);
-                        ui.add_space(12.0);
-                    }
-                    self.org_list(ui, rooms, list_h, p);
-                }
-                Some(_) => {
-                    heading(ui, tr("Sua primeira sala"), p);
-                    ui.add_space(10.0);
-                    para(ui, tr("Conte o que é o projeto e com quem. Quem você citar recebe o convite."), p);
-                }
-                None => {
-                    heading(ui, tr("Salas da sua empresa"), p);
-                    ui.add_space(10.0);
-                    para(ui, tr("Carregando salas…"), p);
-                }
-            }
-            // the field: always without company rooms, after "Criar uma sala" with them
-            let field = org.is_some() && (!has_org || self.onb.creating);
-            if field {
-                ui.add_space(16.0);
-                if has_org {
-                    input::label(ui, tr("Criar uma sala"));
-                }
-                let _ = Input::area(&mut self.onb.new_room).id(Id::new("onb_new_room")).rows(2).hint(tr("Ex.: viagem de avião pra SP com os dogs, eu e a Alexia")).show(ui);
-            }
-            if let Some(e) = &self.onb.error {
-                ui.add_space(8.0);
-                small(ui, e, p.destructive);
-            }
-            let creating = field && !self.onb.new_room.trim().is_empty();
-            let label = match (self.onb.busy, creating) {
-                (true, _) => tr("Criando…"),
-                (false, true) => tr("Criar e continuar"),
-                (false, false) => tr("Continuar"),
-            };
-            let mut act = None;
-            dialog::footer(ui, |ui| {
-                if ui.add_enabled(!self.onb.busy, Button::new(label)).clicked() {
-                    act = Some(Action::Continue);
-                }
-                if has_org && !self.onb.creating && ui.add_enabled(!self.onb.busy, Button::new(tr("Criar uma sala")).variant(Variant::Outline)).clicked() {
-                    self.onb.creating = true;
-                }
-                if ui.add_enabled(!self.onb.busy, Button::new(tr("Voltar")).variant(Variant::Ghost)).clicked() {
-                    act = Some(Action::Back);
-                }
-            });
-            act
-        });
-        self.hits.insert("onb_rooms".into(), shown.rect);
-        match shown.inner {
-            Some(Action::Continue) => self.onboarding_create(),
-            Some(a @ (Action::Skip | Action::Back)) => self.onboarding_go(a),
-            None if shown.close => self.onboarding_go(Action::Skip),
-            None => {}
-        }
+        ctx.request_repaint_after(Duration::from_millis(500));
     }
 
     /// The company's rooms as the rail's list shows them (company.rs), each with its own Entrar.
-    fn org_list(&mut self, ui: &mut egui::Ui, rooms: &[OrgRoom], max_h: f32, p: &Palette) {
+    pub(crate) fn org_list(&mut self, ui: &mut egui::Ui, rooms: &[OrgRoom], max_h: f32, p: &Palette) {
         let w = ui.available_width();
         let shown = matching(rooms, &self.onb.search);
         if shown.is_empty() {
             ui.add_space(24.0);
-            small(ui, &trf("Nenhuma sala com “{q}”.", &[("q", self.onb.search.trim())]), p.muted_fg);
+            ui.label(egui::RichText::new(trf("Nenhuma sala com “{q}”.", &[("q", self.onb.search.trim())])).font(ds::meta()).color(p.muted_fg));
             ui.add_space(24.0);
             return;
         }
         let mut join = None;
-        let mut area = egui::ScrollArea::vertical().id_salt("onb_org").max_height(max_h).auto_shrink([false, true]);
-        if let Some(y) = self.onb.scroll.take() {
-            area = area.vertical_scroll_offset(y);
-        }
+        // in a chat line (a horizontal row) the list takes its own height, up to `max_h`, not the row's
+        let tall = (shown.len() as f32 * 64.0).min(max_h);
+        let area = egui::ScrollArea::vertical().id_salt("onb_org").max_height(max_h).min_scrolled_height(tall).auto_shrink([false, true]);
         ui.scope(|ui| {
             ui.spacing_mut().scroll.fade = crate::SIDEBAR_FADE;
             area.show(ui, |ui| {
@@ -688,7 +504,7 @@ impl App {
                     };
                     let text_l = face.right() + 12.0;
                     let text_w = inner.right() - right_w - 16.0 - text_l;
-                    let mut job = egui::text::LayoutJob::simple_singleline(room.title.clone(), ds::font(14.0, weight::MEDIUM), p.foreground);
+                    let mut job = egui::text::LayoutJob::simple_singleline(room.title.clone(), ds::font(crate::ds::text::SM.size, weight::MEDIUM), p.foreground);
                     job.wrap = egui::text::TextWrapping::truncate_at_width(text_w);
                     let g = ui.fonts_mut(|f| f.layout_job(job));
                     ui.painter().galley(pos2(text_l, row.center().y - 19.0), g, p.foreground);
@@ -711,7 +527,26 @@ impl App {
         }
     }
 
-    // ---- 3. Tour ----
+
+    /// Once a frame, over everything: the tour, and what starts the first run.
+    pub(crate) fn onboarding_frame(&mut self, ctx: &Context, p: &Palette) {
+        self.onboarding_me();
+        if let Some(f) = self.onb.forced.clone().filter(|_| self.live && !self.me.is_empty()) {
+            self.onb.forced = None;
+            match f.as_str() {
+                "1" => self.onboarding_again(),
+                // the rule alone, in a scripted run (bench/onboarding.sh eligible-*): `onboarding_me` decides
+                "auto" => {}
+                t if t.starts_with("tour") => self.onb.tour = Some(t.strip_prefix("tour:").and_then(|n| n.parse().ok()).unwrap_or(0)),
+                c => self.welcome_start(c.strip_prefix("chat").unwrap_or("").trim_start_matches(':')),
+            }
+        }
+        if let Some(i) = self.onb.tour {
+            self.tour(ctx, p, i);
+        }
+    }
+
+    // ---- the tour ----
 
     fn tour(&mut self, ctx: &Context, p: &Palette, i: usize) {
         let stops = stops_on(&self.hits);
@@ -720,7 +555,7 @@ impl App {
             self.onb.missing += 1;
             if self.onb.missing > 3 {
                 self.onb.missing = 0;
-                self.onboarding_go(Action::Continue);
+                self.tour_go(Action::Continue);
             }
             ctx.request_repaint();
             return;
@@ -759,21 +594,19 @@ impl App {
             let side = if hole.width() > screen.width() * 0.4 { Side::Top } else if hole.center().x > screen.center().x { Side::Left } else { Side::Right };
             let placed = float::place(hole, vec2(w, h), side, Align::Start, 12.0, screen.shrink(12.0));
             let card = placed.rect;
-            elevation::paint_outer(painter, card, 16.0, &SHADOW_LG);
-            painter.rect(card, 16.0, p.popover, Stroke::new(1.0, p.border), StrokeKind::Inside);
+            elevation::paint_outer(painter, card, crate::ds::radius::SURFACE, &SHADOW_LG);
+            painter.rect(card, crate::ds::radius::SURFACE, p.popover, Stroke::new(1.0, p.border), StrokeKind::Inside);
             let x = card.left() + 16.0;
             let mut y = card.top() + 16.0;
-            let count = trf("{n} de {total}", &[("n", &(pos + 1).to_string()), ("total", &shown.len().to_string())]);
-            painter.text(pos2(x, y + 8.0), Align2::LEFT_CENTER, count, ds::meta(), p.muted_fg);
-            // the progress: one short bar a stop
+            // the progress: one short bar a stop, no "n de m" (the steps' header counts the steps; paper cut 22)
             let seg = 14.0;
             for k in 0..shown.len() {
-                let sx = card.right() - 16.0 - (shown.len() - k) as f32 * (seg + 4.0) + 4.0;
+                let sx = x + k as f32 * (seg + 4.0);
                 let c = if k <= pos { p.foreground } else { p.border };
                 painter.rect_filled(Rect::from_min_size(pos2(sx, y + 7.0), vec2(seg, 3.0)), 1.5, c);
             }
             y += 16.0 + 8.0;
-            painter.text(pos2(x, y + 11.0), Align2::LEFT_CENTER, tr(stop.title), ds::font(16.0, weight::MEDIUM), p.foreground);
+            painter.text(pos2(x, y + 11.0), Align2::LEFT_CENTER, tr(stop.title), ds::font(crate::ds::text::BASE.size, weight::MEDIUM), p.foreground);
             y += 22.0 + 6.0;
             let bh = bg.size().y;
             painter.galley(pos2(x, y), bg, p.muted_fg);
@@ -813,64 +646,7 @@ impl App {
             }
         });
         if let Some(a) = act.or(keys) {
-            self.onboarding_go(a);
+            self.tour_go(a);
         }
     }
-}
-
-/// The steps' header: the login's green with its bolt, the negative deco mark, "Passo n de 2".
-fn banner(ui: &mut egui::Ui, n: u32) {
-    let ctx = ui.ctx().clone();
-    let w = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(vec2(w, 104.0), Sense::hover());
-    let bolt = login::art(&ctx, Art::Bolt);
-    let [bw, bh] = bolt.size().map(|v| v as f32);
-    // the bolt's middle bar across the band, at the band's aspect
-    let vh = (bw * rect.height() / rect.width()) / bh;
-    let uv = Rect::from_min_max(pos2(0.0, 0.40), pos2(1.0 - 2.0 / bw, 0.40 + vh));
-    ui.painter().rect_filled(rect, ds::radius::XL, login::green(&ctx));
-    egui::Image::new((bolt.id(), rect.size())).uv(uv).corner_radius(ds::radius::XL).paint_at(ui, rect);
-    let logo = login::art(&ctx, Art::LogoNegative);
-    ui.painter().image(logo.id(), Rect::from_min_size(pos2(rect.left() + 20.0, rect.center().y - 20.0), Vec2::splat(40.0)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-    let c = ds::colors(&ctx);
-    let step = trf("Passo {n} de 2", &[("n", &n.to_string())]);
-    let g = ui.painter().layout_no_wrap(step, ds::font(12.0, weight::MEDIUM), c.brand_foreground);
-    let pill = Rect::from_min_size(pos2(rect.right() - 20.0 - g.size().x - 20.0, rect.top() + 16.0), vec2(g.size().x + 20.0, 24.0));
-    ui.painter().rect_filled(pill, 12.0, c.brand);
-    ui.painter().galley(pill.center() - g.size() / 2.0, g, c.brand_foreground);
-}
-
-fn heading(ui: &mut egui::Ui, text: &str, p: &Palette) {
-    let w = ui.available_width();
-    let g = ui.painter().layout(text.to_owned(), ds::font(dialog::TITLE_SIZE, weight::MEDIUM), p.foreground, w);
-    let (r, _) = ui.allocate_exact_size(vec2(w, g.size().y), Sense::hover());
-    ui.painter().galley(r.min, g, p.foreground);
-}
-
-/// A description: muted body text with room between its lines.
-fn para(ui: &mut egui::Ui, text: &str, p: &Palette) {
-    let w = ui.available_width();
-    let format = egui::TextFormat { font_id: ds::body(weight::REGULAR), color: p.muted_fg, line_height: Some(22.0), ..Default::default() };
-    let mut job = egui::text::LayoutJob::single_section(text.to_owned(), format);
-    job.wrap.max_width = w;
-    let g = ui.fonts_mut(|f| f.layout_job(job));
-    let (r, _) = ui.allocate_exact_size(vec2(w, g.size().y), Sense::hover());
-    ui.painter().galley(r.min, g, p.muted_fg);
-}
-
-fn small(ui: &mut egui::Ui, text: &str, color: Color32) {
-    let w = ui.available_width();
-    let g = ui.painter().layout(text.to_owned(), ds::meta(), color, w);
-    let (r, _) = ui.allocate_exact_size(vec2(w, g.size().y), Sense::hover());
-    ui.painter().galley(r.min, g, color);
-}
-
-/// One of the welcome's three lines: a 28 px tile with its icon, the line beside it.
-fn feature(ui: &mut egui::Ui, icon: Icon, line: &str, p: &Palette) {
-    let w = ui.available_width();
-    let (r, _) = ui.allocate_exact_size(vec2(w, 42.0), Sense::hover());
-    let tile = Rect::from_min_size(pos2(r.left(), r.center().y - 15.0), Vec2::splat(30.0));
-    ui.painter().rect_filled(tile, ds::radius::MD, p.muted);
-    icons::paint(ui.painter(), tile, icon, 16.0, p.foreground);
-    ui.painter().text(pos2(tile.right() + 12.0, r.center().y), Align2::LEFT_CENTER, line, ds::body(weight::REGULAR), p.foreground);
 }

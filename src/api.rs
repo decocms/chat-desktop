@@ -375,6 +375,9 @@ pub struct Message {
     /// a system, its own name (`via`), its picture and the BOT tag, never "de <pessoa>".
     #[serde(default)]
     pub bot: Option<Bot>,
+    /// It answers a question of an agent (live `answers_ask`): not a request for the queue.
+    #[serde(default)]
+    pub answers_ask: bool,
     /// Live only: the emails of the people it mentions, as the server read them (`refs.people`). None: a message
     /// without `refs` (its mention links say it).
     #[serde(default)]

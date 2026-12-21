@@ -197,7 +197,7 @@ pub fn show(ui: &mut egui::Ui, row: &Row, w: f32, p: &Palette, hits: &mut Hits) 
     let on = resp.hovered() || pop.open;
     let (ink, under) = if on { (p.foreground, theme::mix(p.background, p.accent, 0.55)) } else { (fg, p.background) };
     if on {
-        ui.painter().rect_filled(button, 10.0, under);
+        ui.painter().rect_filled(button, crate::ds::radius::CONTROL, under);
     }
     let (mut x, y) = (button.left() + 6.0, button.center().y);
     for icon in icons {

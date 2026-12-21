@@ -102,7 +102,7 @@ pub fn show(ui: &mut Ui, id: &str, poll: &Poll, can_vote: bool, can_close: bool,
         let inner = w - 2.0 * PAD;
         ui.set_width(inner);
         // the question wraps beside the count, both on one baseline
-        let count = ui.painter().layout_no_wrap(votes_text(poll.votes()), ds::meta(), p.muted_fg);
+        let count = ds::tabular(ui.painter(), votes_text(poll.votes()), ds::meta(), p.muted_fg);
         let title = ds::font(ds::BODY, weight::MEDIUM);
         let mut job = egui::text::LayoutJob::simple(poll.question.clone(), title, p.foreground, (inner - count.size().x - GAP).max(40.0));
         job.sections.iter_mut().for_each(|s| s.format.line_height = Some(20.0));
@@ -147,7 +147,7 @@ fn option(ui: &mut Ui, id: &str, i: usize, row: &Row, can_vote: bool, w: f32, na
     // ✓ and the trophy fade in and move the label over
     let mark = motion::tween(&ctx, key.with("check"), if marked { 1.0 } else { 0.0 }, 0.15, motion::EASE);
     let pct_color = if row.mine { p.purple_text } else { p.muted_fg };
-    let pct = ui.painter().layout_no_wrap(format!("{}%", row.percent), ds::font(12.0, if row.mine { weight::SEMIBOLD } else { weight::REGULAR }), pct_color);
+    let pct = ds::tabular(ui.painter(), format!("{}%", row.percent), ds::font(crate::ds::text::XS.size, if row.mine { weight::SEMIBOLD } else { weight::REGULAR }), pct_color);
     let shown = row.voters.len().min(FACES) + usize::from(row.voters.len() > FACES);
     let faces_w = if shown == 0 { 0.0 } else { FACE + FACE_STEP * (shown - 1) as f32 };
     let right = pct.size().x + 8.0 + if shown > 0 { faces_w + 8.0 } else { 0.0 };
@@ -235,7 +235,7 @@ fn voters_card(ctx: &egui::Context, id: Id, trigger: &egui::Response, row: &Row,
         ui.painter().add(egui::Shape::Vec(elevation::surface(at, radius::SURFACE, ds::colors(ctx).popover, None, &elevation::edge_raised(ds::is_dark(ctx), ds::colors(ctx)))));
         let x = at.left() + 12.0;
         let painter = ui.painter().with_clip_rect(at);
-        painter.text(pos2(x, at.top() + 18.0), Align2::LEFT_CENTER, format!("{} · {}", row.label, votes_text(row.voters.len())), ds::font(12.0, weight::MEDIUM), p.foreground);
+        painter.text(pos2(x, at.top() + 18.0), Align2::LEFT_CENTER, format!("{} · {}", row.label, votes_text(row.voters.len())), ds::font(crate::ds::text::XS.size, weight::MEDIUM), p.foreground);
         for (k, email) in row.voters.iter().enumerate() {
             let face = Rect::from_min_size(pos2(x, at.top() + 10.0 + 16.0 + 12.0 + 34.0 * k as f32), Vec2::splat(24.0));
             crate::avatar::paint(ctx, &painter, face, email);

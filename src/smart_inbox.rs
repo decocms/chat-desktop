@@ -9,8 +9,8 @@
 //! - the sidebar is "Pra você | DMs" (web SmartSidebar, web d38765e6), as a room sidebar's chips (`smart_tabs`, no
 //!   number on them: Pamela, Dec 2026): Pra você one flat
 //!   list, newest first, of the threads you follow (`/api/inbox/threads`, the home's read, kept while the list shows;
-//!   no rooms: being in one is not following its threads) and your DMs and groups, the rows with a red number first, then the rest, each part newest first (`notified_first`,
-//!   decocms/chat#1545; bold moves nothing: thread 000df478);
+//!   no rooms: being in one is not following its threads) and your DMs and groups, newest first (a red number or bold moves nothing: thread 000df478, df22340d msg 4594,
+//!   decocms/chat#1556);
 //!   DMs the same rows in one list by time, "Você" among them once written in (`dm_tab`, DmNav without its header), with the + of a
 //!   new DM. A thread's row has the face
 //!   of who opened it with its room's icon in the corner, and its unsent draft ("Rascunho: …") over the last line. A
@@ -511,7 +511,7 @@ pub struct Smart {
 /// same pace each day would be by now.
 fn meter(painter: &egui::Painter, r: Rect, value: f64, expected: Option<f64>, p: &Palette) {
     let track = Rect::from_center_size(r.center(), vec2(r.width(), 6.0));
-    painter.rect_filled(track, 3.0, theme::mix(p.card, p.foreground, 0.1));
+    painter.rect_filled(track, radius::FULL, theme::mix(p.card, p.foreground, 0.1));
     let w = (value.clamp(0.0, 100.0) / 100.0) as f32 * track.width();
     if w > 0.0 {
         painter.rect_filled(Rect::from_min_size(track.min, vec2(w.max(6.0), track.height())), 3.0, p.primary);
@@ -758,7 +758,8 @@ impl App {
         // "chat", the Inbox, pinned on top of both tabs (inbox_chat.rs, web ChatPinned)
         let top = head.bottom() + 8.0;
         let pinned = self.chat_pinned(ui, Rect::from_min_max(pos2(area.left(), top), area.max), p);
-        let mut list = Rect::from_min_max(pos2(area.left(), top + pinned), area.max);
+        let list = Rect::from_min_max(pos2(area.left(), top + pinned), area.max);
+        let mut list = self.welcome_dm_row(ui, list, p); // your DM with @chat, under the pinned Inbox (welcome.rs)
         // the tab switch: 0.75rem from the tab's side to its place in 200 ms, ease-out, fading in (web #12852)
         let mut lui = ui.new_child(egui::UiBuilder::new().id_salt("smart_list").max_rect(list));
         lui.set_clip_rect(list.intersect(ui.clip_rect()));
@@ -864,13 +865,6 @@ impl App {
         let sent = self.sent_now();
         let mut rows = todas(&threads, &self.waits, crate::groups::conversations(&dms, &groups), &sent);
         rows.retain(|c| !self.smart.gone.contains(&c.key()) && !self.smart.dismissals.hides(&c.key()));
-        // the rows with a red number first, each part newest first (web ThreadInbox notifiedFirst, decocms/chat#1545):
-        // a thread's number (`state_badge`), a DM's or group's (its `waits`); bold moves nothing
-        let mut rows = crate::inbox::notified_first(rows, |c| match c {
-            Conv::Thread(t) if self.notify.level(&t.book_id) != crate::mute::Level::Nothing => thread_unread(&self.thread_counts, t),
-            Conv::Thread(_) => 0,
-            Conv::Convo(cv) => cv.room().waits.into(),
-        });
         // no row before the Inbox's first page (web ThreadInbox `loading`, decocms/chat#1516): the DMs alone would draw
         // rows that the page then moves; while a page is on its way, the order drawn last stays (`hold_order`)
         let loading = self.inbox.data.is_none() && self.inbox.error.is_none();
@@ -881,7 +875,7 @@ impl App {
             hold_order(&mut rows, Conv::key, &self.smart.drawn);
         }
         // the row open beside the list keeps the place it was drawn at when it opened, however it opened, until
-        // another opens (web threadInbox.ts openPlace / keepOpen): reading it takes its red number
+        // another opens (web threadInbox.ts openPlace / keepOpen): a new message in it would move it while you read it
         let open_key = match (&current.0, &current.1) {
             (Some(r), View::Epic(t)) => Some(format!("{r}/{t}")),
             (Some(r), _) => Some(format!("dm:{r}")),
@@ -962,7 +956,7 @@ impl App {
                                 }
                                 // the room's icon in the face's corner (the web's composite avatar)
                                 let small = Rect::from_center_size(rect.right_bottom() - vec2(3.0, 3.0), Vec2::splat(16.0));
-                                painter.rect_filled(small.expand(2.0), 6.0, p.sidebar);
+                                painter.rect_filled(small.expand(2.0), radius::SM, p.sidebar);
                                 crate::avatar::paint_room(painter.ctx(), painter, small, &room_title, 4.0, icon.map(|v| (book.as_str(), v)));
                             },
                             p,

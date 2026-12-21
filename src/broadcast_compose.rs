@@ -508,7 +508,7 @@ fn chip(ui: &mut egui::Ui, key: &str, label: &str, face: Option<&str>, tip: Stri
     let g = ui.fonts_mut(|f| f.layout_job(job));
     let lead = if face.is_some() { 20.0 } else { 0.0 };
     let (rect, _) = ui.allocate_exact_size(vec2(8.0 + lead + g.size().x + 4.0 + 16.0 + 4.0, 26.0), Sense::hover());
-    ui.painter().rect(rect, 13.0, p.background, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+    ui.painter().rect(rect, radius::XL, p.background, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
     if let Some(email) = face {
         crate::avatar::paint(ui.ctx(), ui.painter(), egui::Rect::from_center_size(pos2(rect.left() + 14.0, rect.center().y), Vec2::splat(16.0)), email);
     }

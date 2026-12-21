@@ -217,7 +217,7 @@ pub fn room_files(room: &Room) -> Vec<Value> {
 /// An audio's file line, "name · size" in 12 pt on one line: a long name is cut with "…" so the size still shows in
 /// `w`. The text drawn, and whether it was cut.
 fn caption(ui: &egui::Ui, name: &str, size: &str, w: f32, color: Color32) -> (std::sync::Arc<egui::Galley>, bool) {
-    let line = |t: String| ui.fonts_mut(|fo| fo.layout_no_wrap(t, FontId::proportional(12.0), color));
+    let line = |t: String| ui.fonts_mut(|fo| fo.layout_no_wrap(t, crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), color));
     let g = line(format!("{name} · {size}"));
     if g.size().x <= w {
         return (g, false);
@@ -241,7 +241,7 @@ fn is_image(f: &Value) -> bool {
 /// A section title in the pane (the web's PaneHeader): 15 px semibold, a count after it.
 pub(crate) fn pane_header(ui: &mut egui::Ui, title: &str, count: Option<usize>, p: &Palette) -> egui::Rect {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
-    let g = ui.painter().layout_no_wrap(title.into(), semibold(15.0), p.foreground);
+    let g = ui.painter().layout_no_wrap(title.into(), semibold(crate::ds::text::BASE.size), p.foreground);
     let w = g.size().x;
     ui.painter().galley(pos2(r.left(), r.center().y - g.size().y / 2.0), g, p.foreground);
     if let Some(n) = count.filter(|n| *n > 0) {
@@ -259,11 +259,11 @@ pub(crate) fn button(ui: &mut egui::Ui, label: &str, primary: bool, _p: &Palette
 /// its x was clicked.
 fn chip(ui: &mut egui::Ui, email: &str, name: &str, busy: bool, hits: &mut HashMap<String, egui::Rect>, p: &Palette) -> bool {
     let label = if name.is_empty() { email } else { name };
-    let mut job = egui::text::LayoutJob::simple_singleline(label.to_string(), FontId::proportional(12.0), p.foreground);
+    let mut job = egui::text::LayoutJob::simple_singleline(label.to_string(), crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.foreground);
     job.wrap = egui::text::TextWrapping::truncate_at_width(160.0);
     let g = ui.fonts_mut(|f| f.layout_job(job));
     let (rect, _) = ui.allocate_exact_size(vec2(4.0 + 16.0 + 4.0 + g.size().x + 4.0 + 16.0 + 4.0, 24.0), Sense::hover());
-    ui.painter().rect(rect, 12.0, p.background, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+    ui.painter().rect(rect, radius::FULL, p.background, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
     crate::avatar::paint(ui.ctx(), ui.painter(), egui::Rect::from_center_size(pos2(rect.left() + 12.0, rect.center().y), Vec2::splat(16.0)), email);
     ui.painter().galley(pos2(rect.left() + 24.0, rect.center().y - g.size().y / 2.0), g, p.foreground);
     let x = egui::Rect::from_center_size(pos2(rect.right() - 12.0, rect.center().y), Vec2::splat(16.0));
@@ -341,7 +341,7 @@ impl App {
                 Job::Write("invite_answer") => self.invite_answered(r),
                 Job::Write(kind) if crate::access::answers(kind) => self.access_answered(kind, r),
                 Job::Write(kind @ ("org_rooms" | "org_join" | "org_seen")) => self.company_answered(kind, r),
-                Job::Write(kind @ ("onb_profile" | "onb_rooms" | "onb_save" | "onb_join" | "onb_create")) => self.onboarding_answered(kind, r),
+                Job::Write(kind @ ("onb_rooms" | "onb_join" | "onb_create" | "onb_inbox" | "onb_agents" | "onb_add" | "onb_land")) => self.onboarding_answered(kind, r),
                 Job::Write(kind @ ("rail" | "rail_folder" | "rail_read")) => self.rail_wrote(kind, r),
                 Job::Write(kind) if crate::room_menu::answers(kind) => self.room_wrote(kind, r),
                 Job::Write(kind) if crate::settings::answers(kind) => self.settings_answered(kind, r),
@@ -533,8 +533,43 @@ impl App {
         crate::native_app::full_table(ctx, p);
         self.invite_dialog(ctx, p);
         self.relogin_dialog(ctx, p);
+        self.core_failed_dialog(ctx, p);
         self.smart_agents_modal(ctx, p);
         self.room_overlays(ctx, p);
+    }
+
+    /// The core (the bundled CLI's `watch` and its herdr-core `hc`) ended right after it started (tray.rs `core_end`):
+    /// the app used to quit without a word. Now the window stays with why, "Tentar de novo" (the core starts again) and
+    /// "Sair" (paper cut 16). `DECO_CORE_FAIL_DEMO=<why>` draws it.
+    pub(crate) fn core_failed_dialog(&mut self, ctx: &egui::Context, p: &Palette) {
+        let why = std::env::var("DECO_CORE_FAIL_DEMO").ok().or_else(|| self.tray.as_ref().and_then(|t| t.down.clone()));
+        let Some(why) = why else { return };
+        let shown = DsDialog::new("core_failed")
+            .alert()
+            .title(tr("Os agents deste computador não iniciaram"))
+            .description(tr("O deco.chat continua aberto, mas sem os agents daqui. Tente de novo; se repetir, reinstale o app."))
+            .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                if !why.is_empty() {
+                    egui::Frame::new().fill(p.muted).corner_radius(radius::CONTROL).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.add(egui::Label::new(RichText::new(&why).font(FontId::monospace(12.0)).color(p.muted_fg)).wrap());
+                    });
+                }
+                dialog::footer(ui, |ui| {
+                    let again = button(ui, tr("Tentar de novo"), true, p);
+                    self.hits.insert("core_retry".into(), again.rect);
+                    (again.clicked(), button(ui, tr("Sair"), false, p).clicked())
+                })
+            });
+        self.hits.insert("core_failed".into(), shown.rect);
+        let (again, quit) = shown.inner;
+        if again && let Some(t) = self.tray.as_mut() {
+            t.restart_core();
+        }
+        if quit {
+            crate::tray::quit(ctx);
+        }
     }
 
     /// The agents' login refused (tray.rs `read_relogin`), from `logic`: it runs while the window is hidden or
@@ -557,26 +592,34 @@ impl App {
     fn relogin_dialog(&mut self, ctx: &egui::Context, p: &Palette) {
         use crate::tray_menu::Relogin;
         let state = self.relogin();
-        if state == Relogin::Fine || self.relogin_hidden {
+        // never over the onboarding (paper cut 3): its own Agent step connects this computer
+        if state == Relogin::Fine || self.relogin_hidden || self.onb.active() {
             return;
         }
         let opening = state == Relogin::Opening;
+        // a first run: no login ever expired here, the agents were never connected (paper cut 1)
+        let first = self.relogin_first();
+        let (title, desc) = if first {
+            (tr("Conecte seus agents a este computador"), tr("Entre uma vez e os agents deste computador passam a responder nas salas."))
+        } else {
+            (tr("Seus agents estão desconectados"), tr("O login dos agents deste computador expirou. Até você entrar de novo, eles não respondem nas salas."))
+        };
         let shown = DsDialog::new("relogin_dialog")
-            .title(tr("Seus agents estão desconectados"))
-            .description(tr("O login dos agents deste computador expirou. Até você entrar de novo, eles não respondem nas salas."))
+            .title(title)
+            .description(desc)
             .busy(opening)
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let line = match state {
-                    Relogin::Failed => Some((tr("Não deu para reconectar. Tente de novo."), p.destructive)),
+                    Relogin::Failed => Some((if first { tr("Não deu para conectar. Tente de novo.") } else { tr("Não deu para reconectar. Tente de novo.") }, p.destructive)),
                     Relogin::Opening => Some((tr("Termine o login no navegador que abriu."), p.muted_fg)),
                     _ => None,
                 };
                 if let Some((t, c)) = line {
-                    ui.label(RichText::new(t).font(FontId::proportional(14.0)).color(c));
+                    ui.label(RichText::new(t).font(crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR)).color(c));
                 }
                 dialog::footer(ui, |ui| {
-                    let go = button(ui, if opening { tr("Abrindo o navegador…") } else { tr("Entrar") }, true, p).clicked() && !opening;
+                    let go = button(ui, if opening { tr("Abrindo o navegador…") } else if first { tr("Conectar") } else { tr("Entrar") }, true, p).clicked() && !opening;
                     (go, button(ui, tr("Agora não"), false, p).clicked())
                 })
             });
@@ -621,6 +664,15 @@ impl App {
         self.tray.as_ref().map_or(crate::tray_menu::Relogin::Fine, |t| t.relogin())
     }
 
+    /// The agents' card is a first run's (no CLI session ever here): "Conecte", not "desconectados".
+    /// `DECO_RELOGIN_DEMO=first` draws it.
+    pub(crate) fn relogin_first(&self) -> bool {
+        if let Ok(v) = std::env::var("DECO_RELOGIN_DEMO") {
+            return v == "first";
+        }
+        self.tray.as_ref().is_some_and(|t| t.relogin_first())
+    }
+
     /// What the foot holds under the update card: the invites, your agents' questions, then the agents' card.
     pub(crate) fn foot_cards_height(&self) -> f32 {
         let h = crate::update_ui::relogin_height(self.relogin());
@@ -636,7 +688,7 @@ impl App {
         if rh > 0.0 {
             let rect = egui::Rect::from_min_size(pos2(l + 4.0, top + h + 4.0), vec2(r - l - 8.0, rh - 2.0));
             self.hits.insert("relogin_card".into(), rect);
-            if crate::update_ui::relogin_card(ui, rect, state, "relogin", p)
+            if crate::update_ui::relogin_card(ui, rect, state, self.relogin_first(), "relogin", p)
                 && let Some(t) = self.tray.as_mut()
             {
                 t.click("login");
@@ -690,7 +742,7 @@ impl App {
         let sr = ui.interact(sf, egui::Id::new("home_search"), Sense::click()).on_hover_cursor(egui::CursorIcon::Text);
         painter.rect_filled(sf, radius::CONTROL, p.muted);
         icons::paint(&painter, egui::Rect::from_center_size(pos2(sf.left() + 18.0, sf.center().y), Vec2::splat(16.0)), Icon::Search, 16.0, p.muted_fg);
-        painter.text(pos2(sf.left() + 32.0, sf.center().y), Align2::LEFT_CENTER, tr("Buscar salas, conversas e arquivos…"), FontId::proportional(14.0), p.muted_fg);
+        painter.text(pos2(sf.left() + 32.0, sf.center().y), Align2::LEFT_CENTER, tr("Buscar salas, conversas e arquivos…"), crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), p.muted_fg);
         if sr.clicked() {
             self.nav.search.open();
         }
@@ -699,9 +751,9 @@ impl App {
         painter.vline(col.right(), col.y_range(), Stroke::new(1.0, p.border));
         let ask = egui::Rect::from_min_size(col.min + vec2(0.0, 16.0), vec2(col.width() - 16.0, 56.0));
         let ar = ui.interact(ask, egui::Id::new("home_ask"), Sense::click()).on_hover_cursor(egui::CursorIcon::Text);
-        painter.rect_filled(ask, 12.0, p.muted);
+        painter.rect_filled(ask, radius::XL, p.muted);
         icons::paint(&painter, egui::Rect::from_center_size(pos2(ask.left() + 22.0, ask.center().y), Vec2::splat(16.0)), Icon::Plus, 16.0, p.muted_fg);
-        painter.text(pos2(ask.left() + 46.0, ask.center().y), Align2::LEFT_CENTER, tr("O que vamos resolver?"), FontId::proportional(15.0), p.subtle_fg);
+        painter.text(pos2(ask.left() + 46.0, ask.center().y), Align2::LEFT_CENTER, tr("O que vamos resolver?"), crate::ds::font(crate::ds::text::BASE.size, crate::ds::weight::REGULAR), p.subtle_fg);
         painter.circle_filled(pos2(ask.right() - 22.0, ask.center().y), 16.0, crate::theme::mix(p.muted, p.primary, 0.4));
         icons::paint(&painter, egui::Rect::from_center_size(pos2(ask.right() - 22.0, ask.center().y), Vec2::splat(16.0)), Icon::ArrowUp, 16.0, p.primary_fg);
         if ar.clicked() {
@@ -720,14 +772,14 @@ impl App {
             self.rooms_home(ui, tabs, list, right, p);
         }
         if let Some(n) = &self.nav.notice {
-            painter.text(pos2(col.left(), col.bottom() - 20.0), Align2::LEFT_CENTER, n, FontId::proportional(13.0), p.muted_fg);
+            painter.text(pos2(col.left(), col.bottom() - 20.0), Align2::LEFT_CENTER, n, crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.muted_fg);
         }
     }
 
     /// Without a person session (the CLI only): "Pra você" is the rooms with news, and the right asks you to sign in.
     fn rooms_home(&mut self, ui: &mut egui::Ui, tabs: egui::Rect, list: egui::Rect, right: egui::Rect, p: &Palette) {
         let painter = ui.painter().clone();
-        let g = painter.layout_no_wrap(tr("Pra você").into(), semibold(14.0), p.foreground);
+        let g = painter.layout_no_wrap(tr("Pra você").into(), semibold(crate::ds::text::SM.size), p.foreground);
         let tw = g.size().x;
         painter.galley(pos2(tabs.left(), tabs.center().y - g.size().y / 2.0), g, p.foreground);
         painter.hline(tabs.left()..=tabs.left() + tw, tabs.bottom() - 1.0, Stroke::new(2.0, p.foreground));
@@ -741,9 +793,9 @@ impl App {
                     ui.painter().rect_filled(row, radius::CONTROL, p.accent);
                 }
                 crate::avatar::paint_room(ui.ctx(), ui.painter(), egui::Rect::from_center_size(pos2(row.left() + 24.0, row.center().y), Vec2::splat(32.0)), &room.title, 9.0, room.icon.map(|v| (room.room_id.as_str(), v)));
-                ui.painter().text(pos2(row.left() + 50.0, row.center().y), Align2::LEFT_CENTER, &room.title, semibold(14.0), p.foreground);
+                ui.painter().text(pos2(row.left() + 50.0, row.center().y), Align2::LEFT_CENTER, &room.title, semibold(crate::ds::text::SM.size), p.foreground);
                 let label = trf("{n} novas", &[("n", &room.new_messages.to_string())]);
-                ui.painter().text(pos2(row.right() - 10.0, row.center().y), Align2::RIGHT_CENTER, label, FontId::proportional(12.0), p.muted_fg);
+                ui.painter().text(pos2(row.right() - 10.0, row.center().y), Align2::RIGHT_CENTER, label, crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.muted_fg);
                 self.hits.entry("home_room".into()).or_insert(row);
                 if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     self.open_room(&room.room_id);
@@ -751,14 +803,14 @@ impl App {
             }
         });
         if right.width() > 200.0 {
-            painter.text(right.center() - vec2(0.0, 40.0), Align2::CENTER_CENTER, tr("Nada esperando você"), semibold(14.0), p.foreground);
-            let mut job = egui::text::LayoutJob::simple(tr("Mande algo na caixa acima. Quando alguém precisar de você, aparece aqui.").into(), FontId::proportional(14.0), p.muted_fg, 260.0);
+            painter.text(right.center() - vec2(0.0, 40.0), Align2::CENTER_CENTER, tr("Nada esperando você"), semibold(crate::ds::text::SM.size), p.foreground);
+            let mut job = egui::text::LayoutJob::simple(tr("Mande algo na caixa acima. Quando alguém precisar de você, aparece aqui.").into(), crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), p.muted_fg, 260.0);
             job.halign = egui::Align::Center;
             let g = ui.fonts_mut(|f| f.layout_job(job));
             painter.galley(pos2(right.center().x, right.center().y - 24.0), g, p.muted_fg);
             // the Inbox (asks, mentions, tasks) is read as the person: sign in to see it
             let label = if self.login.waiting { tr("Continue no navegador para entrar…") } else { tr("Entrar para ver sua Inbox") };
-            let g = painter.layout_no_wrap(label.into(), semibold(14.0), p.primary_fg);
+            let g = painter.layout_no_wrap(label.into(), semibold(crate::ds::text::SM.size), p.primary_fg);
             let b = egui::Rect::from_center_size(right.center() + vec2(0.0, 40.0), vec2(g.size().x + 32.0, 36.0));
             let br = ui.interact(b, egui::Id::new("home_login"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             painter.rect_filled(b, radius::MD, if br.hovered() { crate::theme::mix(p.primary, p.background, 0.15) } else { p.primary });
@@ -784,7 +836,7 @@ impl App {
         let known = self.inbox.known(&all);
         // the list's header where the tabs were: its name (the web's "Conversas" header; no count: the red number is
         // the sidebar's Caixa de entrada, the unread conversations)
-        let g = painter.layout_no_wrap(tr("Caixa de entrada").into(), semibold(14.0), p.foreground);
+        let g = painter.layout_no_wrap(tr("Caixa de entrada").into(), semibold(crate::ds::text::SM.size), p.foreground);
         let mut x = tabs.left() + g.size().x + 12.0;
         painter.galley(pos2(tabs.left(), tabs.center().y - g.size().y / 2.0), g, p.foreground);
         self.hits.insert("home_list_head".into(), tabs);
@@ -820,14 +872,14 @@ impl App {
             let b = Button::new(tr("Resolver selecionados")).variant(Variant::Ghost).size(ButtonSize::Sm);
             let bs = b.measure(ui);
             let text = trf("{n} selecionados", &[("n", &picked.len().to_string())]);
-            let one = painter.layout_no_wrap(text.clone(), FontId::proportional(14.0), p.muted_fg).size().x;
+            let one = painter.layout_no_wrap(text.clone(), crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), p.muted_fg).size().x;
             let fits = x + one + 4.0 + bs.x <= more_x;
             let wrap = if fits {
                 one + 1.0
             } else {
-                text.split(' ').map(|w| painter.layout_no_wrap(w.to_string(), FontId::proportional(14.0), p.muted_fg).size().x).fold(0.0, f32::max) + 1.0
+                text.split(' ').map(|w| painter.layout_no_wrap(w.to_string(), crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), p.muted_fg).size().x).fold(0.0, f32::max) + 1.0
             };
-            let g = ui.fonts_mut(|f| f.layout_job(egui::text::LayoutJob::simple(text, FontId::proportional(14.0), p.muted_fg, wrap)));
+            let g = ui.fonts_mut(|f| f.layout_job(egui::text::LayoutJob::simple(text, crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), p.muted_fg, wrap)));
             let tx = if fits { more_x - bs.x - 4.0 - g.size().x } else { x };
             painter.galley(pos2(tx, tabs.center().y - g.size().y / 2.0), g.clone(), p.muted_fg);
             let br = egui::Rect::from_min_size(pos2(tx + g.size().x + 4.0, tabs.center().y - bs.y / 2.0), bs);
@@ -1055,8 +1107,8 @@ impl App {
             // the HomeDesk section: the list and the item beside it (not the sidebar)
             let full = egui::Rect::from_min_max(pos2(list.left() - 8.0, ui.max_rect().top()), pos2(right.right(), ui.max_rect().bottom()));
             let text = if n == 1 { tr("1 pedido resolvido").to_string() } else { trf("{n} pedidos resolvidos", &[("n", &n.to_string())]) };
-            let g = painter.layout_no_wrap(text, FontId::proportional(14.0), p.background);
-            let u = painter.layout_no_wrap(tr("Desfazer").into(), semibold(14.0), p.background);
+            let g = painter.layout_no_wrap(text, crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), p.background);
+            let u = painter.layout_no_wrap(tr("Desfazer").into(), semibold(crate::ds::text::SM.size), p.background);
             let w = 16.0 + 14.0 + 8.0 + g.size().x + 12.0 + u.size().x + 20.0 + 8.0;
             let toast = egui::Rect::from_center_size(pos2(full.center().x, full.bottom() - 40.0 - 22.0), vec2(w, 44.0));
             painter.rect_filled(toast.translate(vec2(0.0, 4.0)), radius::CONTROL, Color32::from_black_alpha(40));
@@ -1077,7 +1129,7 @@ impl App {
             // a notice (web data-inbox-notice): "Tarefa aprovada", "Resposta enviada"…, 2.4 s
             // the HomeDesk section: the list and the item beside it (not the sidebar)
             let full = egui::Rect::from_min_max(pos2(list.left() - 8.0, ui.max_rect().top()), pos2(right.right(), ui.max_rect().bottom()));
-            let g = painter.layout_no_wrap(text.to_string(), FontId::proportional(14.0), p.background);
+            let g = painter.layout_no_wrap(text.to_string(), crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), p.background);
             let w = 16.0 + 14.0 + 8.0 + g.size().x + 16.0;
             let toast = egui::Rect::from_center_size(pos2(full.center().x, full.bottom() - 40.0 - 20.0), vec2(w, 40.0));
             painter.rect_filled(toast.translate(vec2(0.0, 4.0)), radius::CONTROL, Color32::from_black_alpha(40));
@@ -1093,7 +1145,7 @@ impl App {
             let bar = egui::Rect::from_min_max(pos2(full.left(), full.bottom() - 37.0), full.max);
             painter.rect_filled(bar, 0.0, p.background);
             painter.hline(bar.x_range(), bar.top(), Stroke::new(1.0, p.border));
-            painter.text(bar.center(), Align2::CENTER_CENTER, tr("j/k mover · Enter abrir a tarefa · Esc fechar · r responder · e resolver · x selecionar"), FontId::proportional(14.0), p.muted_fg);
+            painter.text(bar.center(), Align2::CENTER_CENTER, tr("j/k mover · Enter abrir a tarefa · Esc fechar · r responder · e resolver · x selecionar"), crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), p.muted_fg);
             self.hits.insert("home_hints".into(), bar);
         }
     }
@@ -1133,7 +1185,7 @@ impl App {
         // the date line: the sky's icon, then "Sexta, 11 de dezembro" (text-sm, muted)
         let date_g = painter.layout_no_wrap(b::date_line(date, en), ds::body(weight::REGULAR), p.muted_fg);
         // the title: 32/40, font-medium (Rafael's list of sizes: the briefing's title, as the web's text-[2rem])
-        let mut tj = egui::text::LayoutJob::single_section(title.text.clone(), egui::TextFormat { font_id: ds::font(32.0, weight::MEDIUM), color: p.foreground, line_height: Some(40.0), ..Default::default() });
+        let mut tj = egui::text::LayoutJob::single_section(title.text.clone(), egui::TextFormat { font_id: ds::font(crate::ds::text::XL3.size, weight::MEDIUM), color: p.foreground, line_height: Some(40.0), ..Default::default() });
         tj.wrap.max_width = w;
         let title_g = wrap(tj);
         // the summary: 17/28 muted, the threads' names in the foreground, underlined, each a link to its row
@@ -1143,7 +1195,7 @@ impl App {
         let mut chars = 0usize;
         for (i, sentence) in summary.iter().enumerate() {
             let fmt = |color: Color32, under: Option<Color32>| egui::TextFormat {
-                font_id: ds::font(17.0, weight::REGULAR),
+                font_id: ds::font(crate::ds::text::LG.size, weight::REGULAR),
                 color,
                 line_height: Some(28.0),
                 underline: under.map_or(Stroke::NONE, |c| Stroke::new(1.0, c)),
@@ -1206,7 +1258,7 @@ impl App {
         if zero {
             // the cube on the brand's tint (web data-briefing-zero: size-14 rounded-2xl bg-brand-lime-tint, VibeCube)
             let r = egui::Rect::from_min_size(pos2(x, y), Vec2::splat(tile));
-            painter.rect_filled(r, 16.0, crate::theme::mix(p.background, p.brand, 0.22));
+            painter.rect_filled(r, radius::SURFACE, crate::theme::mix(p.background, p.brand, 0.22));
             painter.add(crate::cube::callback(egui::Rect::from_center_size(r.center(), Vec2::splat(40.0)), &crate::cube::Spin::default(), ui.visuals().dark_mode));
             self.hits.insert("briefing_zero".into(), r);
             y += tile + 20.0;
@@ -1305,10 +1357,10 @@ impl App {
         y += 48.0;
         let mut kx = x;
         let kbd = |kx: &mut f32, k: &str| {
-            let g = painter.layout_no_wrap(k.into(), ds::font(11.0, weight::REGULAR), p.muted_fg);
+            let g = painter.layout_no_wrap(k.into(), ds::font(crate::ds::text::XS2.size, weight::REGULAR), p.muted_fg);
             let r = egui::Rect::from_min_size(pos2(*kx, y), vec2(g.size().x + 12.0, 18.0));
-            painter.rect_filled(r, 4.0, p.background);
-            painter.rect_stroke(r, 4.0, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+            painter.rect_filled(r, radius::XS, p.background);
+            painter.rect_stroke(r, radius::XS, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
             painter.galley(ds::text_pos(r.left() + 6.0, r.center().y, &g), g, p.muted_fg);
             *kx = r.right() + 4.0;
         };
@@ -1380,7 +1432,7 @@ impl App {
                     (Some(agent), Some(creator)) => {
                         let (glyph, bg, fg) = crate::theme::agent_glyph(agent.via.as_deref().unwrap_or("claude"), p);
                         let mark = egui::Rect::from_center_size(face.center(), Vec2::splat(28.0));
-                        painter.rect_filled(mark, 8.0, bg);
+                        painter.rect_filled(mark, radius::MD, bg);
                         painter.text(mark.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(13.0), fg);
                         let corner = egui::Rect::from_center_size(mark.max - vec2(2.0, 2.0), Vec2::splat(14.0));
                         painter.circle_filled(corner.center(), 8.0, p.background);
@@ -1402,7 +1454,7 @@ impl App {
                 // web AgentMark: the agent's square in its color, its glyph in white
                 let (glyph, bg, fg) = crate::theme::agent_glyph("claude", p);
                 let mark = egui::Rect::from_center_size(face.center(), Vec2::splat(28.0));
-                painter.rect_filled(mark, 8.0, bg);
+                painter.rect_filled(mark, radius::MD, bg);
                 painter.text(mark.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(13.0), fg);
             }
             _ if !c.author.is_empty() => {
@@ -1473,6 +1525,7 @@ impl App {
         crate::avatar::paint_room(ui.ctx(), &painter, egui::Rect::from_center_size(pos2(x + 16.0, head_c), Vec2::splat(32.0)), &c.room, 9.0, icon.map(|v| (c.book.as_str(), v)));
         let close = egui::Rect::from_center_size(pos2(end - 16.0, head_c), Vec2::splat(32.0));
         let xr = ui.interact(close, egui::Id::new("home_detail_close"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        crate::ds::name(&xr, tr("Fechar"));
         if xr.hovered() {
             painter.rect_filled(close, radius::MD, p.accent);
         }
@@ -1480,7 +1533,7 @@ impl App {
         if xr.clicked() {
             self.inbox.closed = true;
         }
-        let og = painter.layout_no_wrap(tr("Abrir na sala").into(), semibold(14.0), p.primary_fg);
+        let og = painter.layout_no_wrap(tr("Abrir na sala").into(), semibold(crate::ds::text::SM.size), p.primary_fg);
         let ob = egui::Rect::from_min_max(pos2(close.left() - 8.0 - og.size().x - 24.0, head_c - 16.0), pos2(close.left() - 8.0, head_c + 16.0));
         let orr = ui.interact(ob, egui::Id::new("home_open"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         painter.rect_filled(ob, radius::MD, if orr.hovered() { crate::theme::mix(p.primary, p.background, 0.15) } else { p.primary });
@@ -1497,9 +1550,9 @@ impl App {
             _ if c.thread == "main" || c.thread.is_empty() => tr("sala principal").to_string(),
             _ => c.place.clone(),
         };
-        let tg = one(&c.room, semibold(16.0), p.foreground);
+        let tg = one(&c.room, semibold(crate::ds::text::BASE.size), p.foreground);
         painter.galley(pos2(x + 44.0, head_c - 2.0 - tg.size().y), tg, p.foreground);
-        let sg = one(&thread, FontId::proportional(14.0), p.muted_fg);
+        let sg = one(&thread, crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), p.muted_fg);
         painter.galley(pos2(x + 44.0, head_c + 2.0), sg, p.muted_fg);
         painter.hline(right.x_range(), right.top() + 136.0, Stroke::new(1.0, p.border));
         // the item
@@ -1540,7 +1593,7 @@ impl App {
                 Kind::Task | Kind::Thread => c.text.clone(),
                 _ => c.who(who),
             };
-            let ng = painter.layout_no_wrap(name, semibold(14.0), p.foreground);
+            let ng = painter.layout_no_wrap(name, semibold(crate::ds::text::SM.size), p.foreground);
             let nw = ng.size().x;
             painter.galley(pos2(face.right() + 12.0, head.top() + 2.0), ng, p.foreground);
             let when = match (&c.open, &c.task) {
@@ -1553,7 +1606,7 @@ impl App {
                 _ if c.ts > 0.0 => inbox::since(c.ts, now),
                 _ => String::new(),
             };
-            painter.text(pos2(face.right() + 12.0 + nw + 8.0, head.top() + 12.0), Align2::LEFT_CENTER, when, FontId::proportional(12.0), p.muted_fg);
+            painter.text(pos2(face.right() + 12.0 + nw + 8.0, head.top() + 12.0), Align2::LEFT_CENTER, when, crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.muted_fg);
             let sub = match c.kind {
                 Kind::Thread => format!("{} · {}", c.room, c.place),
                 Kind::Task => {
@@ -1562,13 +1615,13 @@ impl App {
                 }
                 _ => c.author.clone(),
             };
-            painter.text(pos2(face.right() + 12.0, head.top() + 30.0), Align2::LEFT_CENTER, sub, FontId::proportional(12.0), p.muted_fg);
+            painter.text(pos2(face.right() + 12.0, head.top() + 30.0), Align2::LEFT_CENTER, sub, crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.muted_fg);
             ui.add_space(12.0);
             // reply: what you asked, quoted over the answer
             if c.kind == Kind::Reply && !c.about.is_empty() {
                 Frame::new().fill(p.muted).corner_radius(radius::MD).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
                     ui.set_width(w - 24.0);
-                    ui.label(RichText::new(format!("{}: {}", tr("Você pediu"), inbox::preview(&c.about))).size(14.0).color(p.muted_fg));
+                    ui.label(RichText::new(format!("{}: {}", tr("Você pediu"), inbox::preview(&c.about))).size(crate::ds::text::SM.size).color(p.muted_fg));
                 });
                 ui.add_space(8.0);
             }
@@ -1861,11 +1914,11 @@ impl App {
             match tile {
                 Ok(icon) => icons::paint(ui.painter(), t, icon, 18.0, p.muted_fg),
                 Err(letter) => {
-                    ui.painter().text(t.center(), Align2::CENTER_CENTER, letter, semibold(14.0), p.foreground);
+                    ui.painter().text(t.center(), Align2::CENTER_CENTER, letter, semibold(crate::ds::text::SM.size), p.foreground);
                 }
             }
             let tw = w - 8.0 - 36.0 - 12.0 - 28.0;
-            for (text, y, font, color) in [(title, -9.0, crate::ds::body(crate::ds::weight::MEDIUM), p.foreground), (sub, 9.0, FontId::proportional(12.0), p.muted_fg)] {
+            for (text, y, font, color) in [(title, -9.0, crate::ds::body(crate::ds::weight::MEDIUM), p.foreground), (sub, 9.0, crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.muted_fg)] {
                 let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), font, color);
                 job.wrap = egui::text::TextWrapping::truncate_at_width(tw);
                 let g = ui.fonts_mut(|f| f.layout_job(job));
@@ -1879,7 +1932,7 @@ impl App {
         };
         if !apps.is_empty() {
             ui.add_space(8.0);
-            ui.label(RichText::new(tr("Esta sala")).size(12.0).color(p.muted_fg));
+            ui.label(RichText::new(tr("Esta sala")).size(crate::ds::text::XS.size).color(p.muted_fg));
             ui.add_space(4.0);
             for (tool, f) in &apps {
                 let when = f["ts"].as_i64().map(crate::live_ui::ago).unwrap_or_default();
@@ -1895,8 +1948,8 @@ impl App {
             ui.add_space(12.0);
             crate::ds::separator::separator(ui);
             let scope = if c["scope"] == "me" { tr("minha") } else { tr("da sala") };
-            ui.label(RichText::new(format!("{} · {scope}", c["title"].as_str().unwrap_or(""))).size(12.0).color(p.muted_fg));
-            ui.label(RichText::new(format!("{} · {}", c["host"].as_str().unwrap_or(""), name(c["owner"].as_str().unwrap_or("")))).size(12.0).color(p.muted_fg));
+            ui.label(RichText::new(format!("{} · {scope}", c["title"].as_str().unwrap_or(""))).size(crate::ds::text::XS.size).color(p.muted_fg));
+            ui.label(RichText::new(format!("{} · {}", c["host"].as_str().unwrap_or(""), name(c["owner"].as_str().unwrap_or("")))).size(crate::ds::text::XS.size).color(p.muted_fg));
             // the web's connectionApps: each tool once; its screens when it has any
             let mut all: Vec<&Value> = vec![];
             for a in c["apps"].as_array().into_iter().flatten() {
@@ -1908,7 +1961,7 @@ impl App {
             let shown = if screens.is_empty() { all } else { screens };
             if shown.is_empty() {
                 let n = c["tools"].as_array().map_or(0, |t| t.len()).to_string();
-                ui.label(RichText::new(crate::i18n::trf("{n} tools, nenhum app", &[("n", &n)])).size(12.0).color(p.muted_fg));
+                ui.label(RichText::new(crate::i18n::trf("{n} tools, nenhum app", &[("n", &n)])).size(crate::ds::text::XS.size).color(p.muted_fg));
             }
             for a in shown {
                 let (tool, title) = (a["tool"].as_str().unwrap_or(""), a["title"].as_str().unwrap_or(""));
@@ -2242,7 +2295,7 @@ impl App {
                 (false, Some(t)) => format!("{} / {}", files::clock(at), files::clock(t)),
                 (false, None) => "–:–– / –:––".to_string(),
             };
-            let g = ui.painter().layout_no_wrap(time, FontId::proportional(12.0), p.muted_fg);
+            let g = ui.painter().layout_no_wrap(time, crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.muted_fg);
             let tx = b.right() + 8.0;
             ui.painter().galley(pos2(tx, r.center().y - g.size().y / 2.0), g.clone(), p.muted_fg);
             let track = egui::Rect::from_min_max(pos2(tx + g.size().x + 12.0, r.center().y - 2.0), pos2(r.right() - 18.0, r.center().y + 2.0));
@@ -2250,10 +2303,10 @@ impl App {
             if track.width() > 8.0 && !failed {
                 let hit = track.expand2(vec2(0.0, 10.0));
                 let tr_resp = ui.interact(hit, egui::Id::new(("audio_track", &id)), Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::PointingHand);
-                ui.painter().rect_filled(track, 2.0, c.input);
+                ui.painter().rect_filled(track, radius::FULL, c.input);
                 let frac = total.filter(|t| *t > 0.0).map_or(0.0, |t| (at / t).clamp(0.0, 1.0) as f32);
                 let done = egui::Rect::from_min_max(track.min, pos2(track.left() + track.width() * frac, track.max.y));
-                ui.painter().rect_filled(done, 2.0, p.foreground);
+                ui.painter().rect_filled(done, radius::FULL, p.foreground);
                 if frac > 0.0 || tr_resp.hovered() {
                     ui.painter().circle_filled(pos2(done.right(), track.center().y), 5.0, p.foreground);
                 }
@@ -2372,7 +2425,7 @@ impl App {
             match &mut d {
                 // web AppNavigationDialogs "create": Nova sala, its help, "O que é e com quem?", Cancelar / Criar
                 Dialog::NewRoom { text } => {
-                    ui.label(RichText::new(tr("O que é e com quem?")).font(semibold(14.0)).color(p.foreground));
+                    ui.label(RichText::new(tr("O que é e com quem?")).font(semibold(crate::ds::text::SM.size)).color(p.foreground));
                     ui.add_space(8.0);
                     // Enter creates, Shift+Enter breaks the line (the web's onkeydown): taken before the field sees it
                     let focused = ui.memory(|m| m.has_focus(egui::Id::new("new_room")));
@@ -2382,7 +2435,7 @@ impl App {
                             i.events.retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, modifiers, .. } if modifiers.is_none()));
                             i.events.len() != n
                         });
-                    let r = field(ui, text, tr("Ex.: viagem de avião pra SP com os dogs, eu e a Alexia"), "new_room", 4);
+                    let r = field(ui, text, tr("Ex.: Lançamento do site, com a bia@empresa.com"), "new_room", 4);
                     if !r.has_focus() && text.is_empty() {
                         r.request_focus();
                     }
@@ -2416,7 +2469,7 @@ impl App {
                             }
                             icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(row.left() + 18.0, row.center().y), Vec2::splat(20.0)), Icon::Bell, 20.0, p.foreground);
                             let label = crate::broadcast_compose::say(crate::i18n::english(), "Novo comunicado");
-                            let g = ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(14.0), p.foreground);
+                            let g = ui.painter().layout_no_wrap(label.to_string(), crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), p.foreground);
                             ui.painter().galley(pos2(row.left() + 40.0, row.center().y - g.size().y / 2.0), g, p.foreground);
                             self.hits.insert("new_broadcast".into(), row);
                             if resp.clicked() && !self.nav.busy {
@@ -2485,7 +2538,7 @@ impl App {
                             if let Some((label, n)) = picked.button() {
                                 ui.add_space(8.0);
                                 if let Some(note) = picked.note() {
-                                    ui.label(RichText::new(tr(note)).size(12.0).color(p.muted_fg));
+                                    ui.label(RichText::new(tr(note)).size(crate::ds::text::XS.size).color(p.muted_fg));
                                     ui.add_space(4.0);
                                 }
                                 let label = if self.nav.busy && picked.ready() { tr("Criando…").to_string() } else { trf(label, &[("n", &n.to_string())]) };
@@ -2508,7 +2561,7 @@ impl App {
                                     ui.painter().rect_filled(row, radius::MD, p.accent);
                                 }
                                 crate::avatar::paint(ui.ctx(), ui.painter(), egui::Rect::from_center_size(pos2(row.left() + 18.0, row.center().y), Vec2::splat(28.0)), &email);
-                                let mut job = egui::text::LayoutJob::simple_singleline(name.clone(), FontId::proportional(14.0), p.foreground);
+                                let mut job = egui::text::LayoutJob::simple_singleline(name.clone(), crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), p.foreground);
                                 job.wrap = egui::text::TextWrapping::truncate_at_width(row.width() - 40.0 - if plus.is_some() { 36.0 } else { 8.0 });
                                 let g = ui.fonts_mut(|f| f.layout_job(job));
                                 ui.painter().galley(pos2(row.left() + 40.0, row.center().y - g.size().y / 2.0), g, p.foreground);
@@ -2550,7 +2603,7 @@ impl App {
                             });
                         }
                         Some(email) => {
-                            ui.label(RichText::new(trf("Escrever para {email}", &[("email", &email)])).size(13.0).color(p.muted_fg));
+                            ui.label(RichText::new(trf("Escrever para {email}", &[("email", &email)])).size(crate::ds::text::XS.size).color(p.muted_fg));
                             ui.add_space(6.0);
                             let r = field(ui, text, tr("Sua primeira mensagem"), "dm_text", 3);
                             if !r.has_focus() && text.is_empty() {
@@ -2604,7 +2657,7 @@ impl App {
             }
             if let Some(n) = &self.nav.notice {
                 ui.add_space(8.0);
-                ui.label(RichText::new(n).size(13.0).color(p.muted_fg));
+                ui.label(RichText::new(n).size(crate::ds::text::XS.size).color(p.muted_fg));
             }
         });
         self.hits.insert("dialog".into(), modal.rect);
@@ -2758,7 +2811,7 @@ pub(crate) fn card_lines(ui: &egui::Ui, painter: &egui::Painter, c: &inbox::Card
         _ if c.ts > 0.0 => inbox::since(c.ts, now),
         _ => String::new(),
     };
-    let tg = line(when, FontId::proportional(12.0), if fresh { p.foreground } else { p.muted_fg }, 120.0);
+    let tg = line(when, crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), if fresh { p.foreground } else { p.muted_fg }, 120.0);
     // the time gives way to ✓ on hover and on the keyboard's row (web: ✓ over the row's top right)
     let tw = if checking { 28.0 } else if tg.size().x > 0.0 { tg.size().x + 6.0 } else { 0.0 };
     if !checking {
@@ -2773,14 +2826,14 @@ pub(crate) fn card_lines(ui: &egui::Ui, painter: &egui::Painter, c: &inbox::Card
     // a thread of the one list: the room's name before the time (web InboxRow `place`: 11 px, muted, at most 128)
     let mut tw = tw;
     if c.item.is_some() && !c.room.is_empty() {
-        let pg = line(c.room.clone(), FontId::proportional(12.0), p.muted_fg, 128.0);
+        let pg = line(c.room.clone(), crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.muted_fg, 128.0);
         painter.galley(pos2(right - tw - pg.size().x, l1 - pg.size().y / 2.0), pg.clone(), p.muted_fg);
         tw += pg.size().x + 6.0;
     }
     // a thread: new since you read it (App::thread_bold, the one rule of every list, decocms/chat#1535); else new since
     // your last visit
     let strong = bold.unwrap_or(fresh);
-    let tfont = if strong { semibold(14.0) } else { FontId::proportional(14.0) };
+    let tfont = if strong { semibold(crate::ds::text::SM.size) } else { crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR) };
     let ng = line(title, tfont, p.foreground, right - x - tw - 6.0);
     painter.galley(pos2(x, l1 - ng.size().y / 2.0), ng, p.foreground);
     // second line: a thread's room · tasks, a task's room › thread, else "Who: what" (the text as the chat writes
@@ -2805,7 +2858,7 @@ pub(crate) fn card_lines(ui: &egui::Ui, painter: &egui::Painter, c: &inbox::Card
     let plain = |job: &mut egui::text::LayoutJob, t: &str, size: f32, color: Color32| job.append(t, 0.0, egui::TextFormat::simple(FontId::proportional(size), color));
     // what it asks of you, before the preview (web data-inbox-verb: font-medium text-special)
     if let Some(v) = verb {
-        job.append(&format!("{} ", tr(v)), 0.0, egui::TextFormat::simple(semibold(13.0), p.special));
+        job.append(&format!("{} ", tr(v)), 0.0, egui::TextFormat::simple(semibold(crate::ds::text::SM.size), p.special));
     }
     match c.kind {
         // a thread of the one list: its newest line (web ThreadInbox `preview`): "✓✓ Você:", the agent's name, the
@@ -2815,14 +2868,14 @@ pub(crate) fn card_lines(ui: &egui::Ui, painter: &egui::Painter, c: &inbox::Card
             if let Some(last) = last {
                 let agent = last.kind.as_deref() == Some("agent");
                 let name = if last.author == who.email && !agent {
-                    job.append("✓✓ ", 0.0, egui::TextFormat::simple(FontId::proportional(13.0), p.muted_fg));
+                    job.append("✓✓ ", 0.0, egui::TextFormat::simple(crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.muted_fg));
                     tr("Você").to_string()
                 } else if agent {
                     last.name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| "agent".into())
                 } else {
                     last.author_name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| who.person_name(&last.author))
                 };
-                job.append(&format!("{name}: "), 0.0, egui::TextFormat::simple(semibold(13.0), p.muted_fg));
+                job.append(&format!("{name}: "), 0.0, egui::TextFormat::simple(semibold(crate::ds::text::XS.size), p.muted_fg));
                 plain(&mut job, &inbox::preview(&last.text), 13.0, p.muted_fg);
             }
         }
@@ -2841,7 +2894,7 @@ pub(crate) fn card_lines(ui: &egui::Ui, painter: &egui::Painter, c: &inbox::Card
             // the pinned "Você" with nothing of its own says what it is for, with no name before it
             let name = if c.key == inbox::YOU { String::new() } else { c.who(who) };
             if !name.is_empty() {
-                job.append(&format!("{name}: "), 0.0, egui::TextFormat::simple(semibold(13.0), p.foreground));
+                job.append(&format!("{name}: "), 0.0, egui::TextFormat::simple(semibold(crate::ds::text::SM.size), p.foreground));
             }
             let text = inbox::preview(c.said());
             let handles = who.handles();
@@ -2849,7 +2902,7 @@ pub(crate) fn card_lines(ui: &egui::Ui, painter: &egui::Painter, c: &inbox::Card
             for (a, b) in inbox::mention_spans(&text) {
                 plain(&mut job, &text[at..a], 13.0, p.muted_fg);
                 let mine = handles.contains(&inbox::fold(&text[a + 1..b]));
-                let mut f = egui::TextFormat::simple(if mine { semibold(13.0) } else { FontId::proportional(13.0) }, p.purple_text);
+                let mut f = egui::TextFormat::simple(if mine { semibold(crate::ds::text::SM.size) } else { crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR) }, p.purple_text);
                 f.background = p.purple_text.gamma_multiply(if mine { 0.25 } else { 0.12 });
                 job.append(&text[a..b], 0.0, f);
                 at = b;
@@ -2901,11 +2954,11 @@ pub(crate) fn account_foot(ui: &mut egui::Ui, foot: egui::Rect, id: &str, (email
     painter.circle_filled(face.right_bottom() - vec2(3.0, 3.0), 7.0, p.sidebar);
     painter.circle_filled(face.right_bottom() - vec2(3.0, 3.0), 5.0, crate::ds::colors(ui.ctx()).brand);
     let vx = version_at(&painter, foot.right() - 12.0, y, p);
-    let mut job = egui::text::LayoutJob::simple_singleline(me.to_string(), FontId::proportional(14.0), p.foreground);
+    let mut job = egui::text::LayoutJob::simple_singleline(me.to_string(), crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), p.foreground);
     job.wrap = egui::text::TextWrapping::truncate_at_width(vx - 8.0 - (foot.left() + 52.0));
     let g = painter.layout_job(job);
     painter.galley(pos2(foot.left() + 52.0, y - 8.0 - g.size().y / 2.0), g, p.foreground);
-    painter.text(pos2(foot.left() + 52.0, y + 9.0), Align2::LEFT_CENTER, tr("Online"), FontId::proportional(12.0), p.muted_fg);
+    painter.text(pos2(foot.left() + 52.0, y + 9.0), Align2::LEFT_CENTER, tr("Online"), crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.muted_fg);
     (resp, account.clicked())
 }
 
@@ -3020,7 +3073,7 @@ fn empty_list(ui: &mut egui::Ui, filter: inbox::Filter, p: &Palette) {
         job.halign = egui::Align::Center;
         ui.fonts_mut(|f| f.layout_job(job))
     };
-    let (tg, bg) = (centred(title, semibold(14.0), p.foreground), centred(body, FontId::proportional(13.0), p.muted_fg));
+    let (tg, bg) = (centred(title, semibold(crate::ds::text::SM.size), p.foreground), centred(body, crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.muted_fg));
     let (r, _) = ui.allocate_exact_size(vec2(w, 40.0 + 24.0 + 12.0 + tg.size().y + 4.0 + bg.size().y + 16.0), Sense::hover());
     let mut y = r.top() + 40.0;
     icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(r.center().x, y + 12.0), Vec2::splat(24.0)), Icon::CircleCheck, 24.0, p.muted_fg);
@@ -3036,14 +3089,14 @@ pub(crate) fn loading_rows(ui: &mut egui::Ui, width: f32, p: &Palette) {
         let (r, _) = ui.allocate_exact_size(vec2(width, 62.0), Sense::hover());
         let bar = |x: f32, y: f32, w: f32| egui::Rect::from_min_size(pos2(r.left() + x, r.top() + y), vec2(w, 14.0));
         ui.painter().circle_filled(pos2(r.left() + 26.0, r.top() + 20.0), 12.0, p.muted);
-        ui.painter().rect_filled(bar(52.0, 13.0, (r.width() - 64.0) * 0.4), 4.0, p.muted);
-        ui.painter().rect_filled(bar(52.0, 35.0, (r.width() - 64.0) * if i % 2 == 1 { 0.75 } else { 0.92 }), 4.0, p.muted);
+        ui.painter().rect_filled(bar(52.0, 13.0, (r.width() - 64.0) * 0.4), radius::XS, p.muted);
+        ui.painter().rect_filled(bar(52.0, 35.0, (r.width() - 64.0) * if i % 2 == 1 { 0.75 } else { 0.92 }), radius::XS, p.muted);
     }
 }
 
 fn notice_line(ui: &mut egui::Ui, text: &str, p: &Palette) {
     ui.add_space(4.0);
-    ui.label(RichText::new(text).size(14.0).color(p.muted_fg));
+    ui.label(RichText::new(text).size(crate::ds::text::SM.size).color(p.muted_fg));
     ui.add_space(8.0);
 }
 

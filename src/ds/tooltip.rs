@@ -213,7 +213,21 @@ pub trait DsTooltip: Sized {
 impl DsTooltip for Response {
     fn ds_tip(self, tip: Tip) -> Self {
         show(&self, &tip);
+        name_from_tip(&self, &tip);
         self
+    }
+}
+
+/// A clickable with a tooltip and no name of its own (an icon drawn by hand) is named by its tooltip, as the web names
+/// such a button with the same words (`aria-label` = the tooltip's text): VoiceOver, NVDA and Orca read it.
+fn name_from_tip(resp: &Response, tip: &Tip) {
+    if !resp.sense.senses_click() {
+        return;
+    }
+    let unnamed = resp.ctx.accesskit_node_builder(resp.id, |n| n.label().is_none_or(str::is_empty)).unwrap_or(false);
+    if unnamed {
+        let text = tip.lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join(" ");
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, resp.enabled(), &text));
     }
 }
 
@@ -613,4 +627,40 @@ fn shown_id() -> Id {
 pub fn shown(ctx: &egui::Context) -> Option<Shown> {
     let pass = ctx.cumulative_pass_nr();
     ctx.data(|d| d.get_temp::<Shown>(shown_id())).filter(|s| s.pass + 1 >= pass)
+}
+
+#[cfg(test)]
+mod a11y_tests {
+    use super::DsTooltip;
+    use egui::{Rect, Sense, pos2, vec2};
+
+    /// The accessible labels a pass produced.
+    fn labels(add: impl FnMut(&mut egui::Ui)) -> Vec<String> {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut add = add;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| add(ui));
+        out.textures_delta.clear();
+        let update = out.platform_output.accesskit_update.expect("accesskit on");
+        update.nodes.iter().filter_map(|(_, n)| n.label().map(String::from)).collect()
+    }
+
+    #[test]
+    fn a_hand_drawn_icon_button_is_named_by_its_tooltip() {
+        let got = labels(|ui| {
+            let r = ui.interact(Rect::from_min_size(pos2(10.0, 10.0), vec2(24.0, 24.0)), egui::Id::new("x"), Sense::click());
+            let _ = r.ds_tooltip("Fechar");
+        });
+        assert!(got.iter().any(|l| l == "Fechar"), "{got:?}");
+    }
+
+    #[test]
+    fn a_named_widget_keeps_its_own_name() {
+        let got = labels(|ui| {
+            let r = ui.interact(Rect::from_min_size(pos2(10.0, 10.0), vec2(24.0, 24.0)), egui::Id::new("x"), Sense::click());
+            crate::ds::name(&r, "Remover da sala");
+            let _ = r.ds_tooltip("Outra coisa");
+        });
+        assert!(got.iter().any(|l| l == "Remover da sala") && !got.iter().any(|l| l == "Outra coisa"), "{got:?}");
+    }
 }

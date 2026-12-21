@@ -232,7 +232,7 @@ pub fn card(ui: &mut Ui, id: &str, p: &Palette) -> bool {
     let c = ds::colors(&ctx);
     let w = ui.available_width().min(MAX_W);
     ui.add_space(4.0); // mt-2 (the body's 4 px spacing is in it)
-    egui::Frame::new().fill(c.secondary_hover).corner_radius(16).inner_margin(12).show(ui, |ui| {
+    egui::Frame::new().fill(c.secondary_hover).corner_radius(crate::ds::radius::SURFACE).inner_margin(12).show(ui, |ui| {
         ui.set_width(w - 24.0);
         ui.spacing_mut().item_spacing.y = 8.0;
         let inner = ui.available_width();

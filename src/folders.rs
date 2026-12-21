@@ -469,7 +469,7 @@ impl App {
             (false, true) => p.muted,
             (false, false) => p.sidebar_accent,
         };
-        painter.rect_filled(head, 12.0, fill);
+        painter.rect_filled(head, radius::XL, fill);
         let level = self.notify.folder_level(id);
         if open {
             let color = rail::tint_color(folder.and_then(|f| f.tint.as_deref())).unwrap_or(p.muted_fg);
@@ -686,7 +686,7 @@ impl App {
                 let tile = Rect::from_min_size(pos - d.grab, Vec2::splat(36.0));
                 let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::new("rail_drag")));
                 if d.folder {
-                    painter.rect_filled(tile, 12.0, p.sidebar_accent);
+                    painter.rect_filled(tile, radius::XL, p.sidebar_accent);
                     let rooms = rail::rooms_of(&d.base, &d.id).to_vec();
                     for (k, id) in rooms.iter().take(4).enumerate() {
                         let r = self.rooms.iter().find(|r| r.room_id == *id);
@@ -703,10 +703,10 @@ impl App {
                     folder_name(self.folders.iter().find(|x| x.id == f), first)
                 };
                 if let Some((icon, text)) = drop_hint(d.intent.as_ref(), from.as_deref(), |t| !rail::rooms_of(&d.base, t).is_empty(), names) {
-                    let g = painter.layout_no_wrap(text, crate::ds::font(12.0, crate::ds::weight::MEDIUM), p.background);
+                    let g = painter.layout_no_wrap(text, crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::MEDIUM), p.background);
                     let r = Rect::from_min_size(pos2(pos.x + 16.0, pos.y - (g.size().y + 8.0) / 2.0), vec2(g.size().x + 30.0, g.size().y + 8.0));
                     painter.extend(crate::ds::elevation::outer(r, 6.0, &crate::ds::elevation::SHADOW_LG));
-                    painter.rect_filled(r, 6.0, p.foreground);
+                    painter.rect_filled(r, radius::SM, p.foreground);
                     icons::paint(&painter, Rect::from_center_size(pos2(r.left() + 13.0, r.center().y), Vec2::splat(14.0)), icon, 14.0, p.background);
                     painter.galley(pos2(r.left() + 24.0, r.center().y - g.size().y / 2.0), g, p.background);
                     self.hits.insert("rail_drop_hint".into(), r);
@@ -821,7 +821,7 @@ impl App {
                 if !made {
                     hint = format!("{hint} · {}", trf(if rooms == 1 { "{n} sala" } else { "{n} salas" }, &[("n", &n_rooms)]));
                 }
-                ui.label(egui::RichText::new(hint).font(ds::font(12.0, ds::weight::REGULAR)).color(p.muted_fg));
+                ui.label(egui::RichText::new(hint).font(ds::font(crate::ds::text::XS.size, ds::weight::REGULAR)).color(p.muted_fg));
             });
         });
         self.hits.insert("folder_name_field".into(), area.response.rect);

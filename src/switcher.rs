@@ -7,7 +7,7 @@
 use crate::App;
 use crate::api::RoomRef;
 use crate::theme::Palette;
-use egui::{Color32, Event, FontId, Key, Rect, Sense, Stroke, Vec2, pos2, vec2};
+use egui::{Color32, Event, Key, Rect, Sense, Stroke, Vec2, pos2, vec2};
 use std::time::Instant;
 
 pub const MRU_KEY: &str = "switcher_mru";
@@ -194,7 +194,7 @@ impl App {
                 let in_row = if row + 1 == rows { n - row * cols } else { cols };
                 // under its icon in one row (as macOS); centred when the rooms wrap
                 let x = if rows == 1 { panel.center().x - in_row as f32 * cell / 2.0 + (col as f32 + 0.5) * cell } else { panel.center().x };
-                let mut job = egui::text::LayoutJob::simple_singleline(r.title.clone(), FontId::proportional(13.0), p.foreground);
+                let mut job = egui::text::LayoutJob::simple_singleline(r.title.clone(), crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), p.foreground);
                 job.wrap = egui::text::TextWrapping::truncate_at_width(panel.width() - 2.0 * pad);
                 let g = ui.fonts_mut(|f| f.layout_job(job));
                 let half = g.size().x / 2.0;

@@ -188,7 +188,7 @@ pub fn paint(painter: &Painter, view: Rect, label: &str, alpha: f32, dark: bool,
     }
     let mut painter = painter.clone();
     painter.set_opacity(alpha);
-    let g = painter.layout_no_wrap(label.to_string(), crate::md::semibold(12.0), p.muted_fg);
+    let g = painter.layout_no_wrap(label.to_string(), crate::md::semibold(crate::ds::text::XS.size), p.muted_fg);
     let rect = pill_rect(view, g.size().x);
     ds::elevation::paint_outer(&painter, rect, H / 2.0, &ds::elevation::edge(dark, colors));
     painter.rect_filled(rect, H / 2.0, p.background);

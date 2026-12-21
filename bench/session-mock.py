@@ -95,6 +95,13 @@ mode files  : the person's token is good: room.get answers a room with the newes
               never = no list ever comes), pin.add / pin.del keep their pins, POST /api/books/<room>/files takes an
               upload and tells it on the socket (`fileAdd`), GET serves each file. r-vazia has no file. For
               scripts/screenshots.sh `files*` (Arquivos).
+mode firstrun: the person's token is good: a brand-new account (onboarding paper cuts, scripts/onboarding-shots.sh).
+              /api/me has no room (FR_ROOMS=n: n of them, 4 at most), /api/org/rooms FR_ORG company rooms (0 to 8), POST /api/me and
+              /api/me/handle echo, POST /api/smart-inbox answers SMART_ID, and GET /api/books/<id>/agents one computer
+              ("MacBook da Ana", or FR_MACHINE) with FR_KINDS: none (no agent), claude, both, nomachine (no computer
+              yet), or late (Claude shows FR_LATE s after start). POST /api/books/<id>/room-agents logs and adds the
+              agent as yours; it is online FR_ONLINE_AFTER s later (default 4; never: never online). FR_MINE=claude[,codex]:
+              yours already (online, on, not listening: the foot's "Abrindo o Claude Code…").
 mode broadcast: the person's token is good: Ana got two broadcasts ("Comunicados", decocms/chat#1380/#1381), each a
               thread in her DM with its sender, with one task she owns and no thread owner: Bia's (Feito, due in two
               days) is open, with its `c` wait in /api/me and /api/inbox; Caio's (Ciente, no due day) is done. For
@@ -145,6 +152,11 @@ NEW = "fake-new-access"
 CHAT_CHANNEL_ID = "ch0123456789abcdef0123"
 CHANNEL_HTML = b"<!doctype html><title>Retrospectiva</title><h1>Retrospectiva</h1>"
 CHANNEL_FILE = {"id": "f-channel-app", "name": "apps/retrospectiva.html", "type": "text/html", "author": "ai", "size": len(CHANNEL_HTML)}
+# mode firstrun: the agents added (POST room-agents), this computer's name and when the mock started
+FIRSTRUN = {"mine": [{"id": "a0", "name": k, "kind": k, "machine": "m1", "machine_name": "MacBook da Ana", "on": True, "at": 0}
+                    for k in filter(None, os.environ.get("FR_MINE", "").split(","))]}
+FR_MACHINE = os.environ.get("FR_MACHINE", "MacBook da Ana")
+STARTED = time.time()
 lock = threading.Lock()
 
 
@@ -172,6 +184,65 @@ class H(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
         self.close_connection = True
+
+    def firstrun_post(self, body):
+        """mode firstrun's writes; True when answered."""
+        try:
+            sent = json.loads(body or "{}")
+        except ValueError:
+            sent = {}
+        if self.path == "/api/smart-inbox":
+            log("POST /api/smart-inbox")
+            self.send(200, {"id": SMART_ID})
+        elif self.path.startswith("/api/books/") and self.path.endswith("/room-agents"):
+            log(f"POST {self.path} {json.dumps(sent, sort_keys=True)}")
+            with lock:
+                FIRSTRUN["mine"].append({"id": f"a{len(FIRSTRUN['mine']) + 1}", "name": sent.get("name", "claude"),
+                                         "kind": sent.get("kind", "claude"), "machine": sent.get("machine"),
+                                         "machine_name": FR_MACHINE, "on": True, "at": time.time()})
+            self.send(200, {"ok": True})
+        elif self.path == "/api/me":
+            self.send(200, {"name": sent.get("name", "Ana Teste")})
+        elif self.path == "/api/me/handle":
+            self.send(200, {"handle": sent.get("handle", "ana")})
+        elif self.path == "/api/books/start":
+            log(f"POST /api/books/start {sent.get('text', '')}")
+            self.send(200, {"id": "r-nova"})
+        elif self.path.startswith("/api/books/") and self.path.endswith("/request"):
+            self.send(200, {"ok": True})
+        else:
+            return False
+        return True
+
+    def firstrun_get(self):
+        """mode firstrun's reads; True when answered."""
+        env = __import__("os").environ
+        now = time.time()
+        if self.path.startswith("/api/me") and not self.path.startswith("/api/me/"):
+            titles = ["Sala de teste", "Lançamento do site", "Suporte", "Financeiro"]
+            books = [{"id": "r-teste" if i == 0 else f"r-{i}", "title": t, "updated_at": int(now * 1000) - i} for i, t in enumerate(titles[:int(env.get("FR_ROOMS", "0") or 0)])]
+            self.send(200, {"email": "ana@example.test", "name": "Ana Teste", "books": books, "waits": []})
+        elif self.path.startswith("/api/org/rooms"):
+            n = int(env.get("FR_ORG", "0"))
+            rooms = [("Produto", 12), ("Marketing", 8), ("Vendas", 5), ("Suporte", 9), ("Eng", 20), ("Design", 4), ("Ops", 3), ("Financeiro", 2)][:n]
+            self.send(200, {"rooms": [{"id": f"o{i}", "title": t, "people": p, "opened_by_name": "Bia"} for i, (t, p) in enumerate(rooms)]})
+        elif self.path.startswith("/api/books/") and self.path.endswith("/agents"):
+            k = env.get("FR_KINDS", "claude")
+            if k == "late":
+                k = "claude" if now - STARTED >= float(env.get("FR_LATE", "8")) else "none"
+            kinds = {"none": {}, "claude": {"claude": "2.1.0"}}.get(k, {"claude": "2.1.0", "codex": "0.50.0"})
+            machines = [] if k == "nomachine" else [{"id": "m1", "name": FR_MACHINE, "kind": "herdr-app", "online": True, "kinds": kinds}]
+            after = env.get("FR_ONLINE_AFTER", "4")
+            with lock:
+                mine = [{**a, "online": after != "never" and now - a["at"] >= float(after)} for a in FIRSTRUN["mine"]]
+            callable_ = [{"id": a["id"], "name": a["name"], "email": "ana@example.test", "source": "agent", "kind": a["kind"],
+                          "on": True, "listening": a["online"] and not a["id"].startswith("a0")} for a in mine]
+            self.send(200, {"mine": mine, "callable": callable_, "machines": machines, "roster": [], "claude_on": False})
+        elif self.path.startswith("/auth/profile/"):
+            self.send(200, {"handle": "ana", "name": "Ana Teste", "avatar": None, "public": True, "self": True})
+        else:
+            return False
+        return True
 
     def do_POST(self):
         n = int(self.headers.get("content-length") or 0)
@@ -212,6 +283,8 @@ class H(BaseHTTPRequestHandler):
             if mode == "down":
                 return self.send(503, {"error": "temporarily_unavailable"})
             return self.send(400, {"error": "invalid_grant", "error_description": "Invalid refresh token"})
+        if mode == "firstrun" and self.who() == "new" and self.firstrun_post(body):
+            return
         if mode == "inbox" and self.path in ("/api/waits/resolve", "/api/waits/resolve-many"):
             try:
                 sent = json.loads(body)
@@ -494,6 +567,8 @@ class H(BaseHTTPRequestHandler):
                 except OSError:
                     break
             self.close_connection = True
+            return
+        if mode == "firstrun" and self.firstrun_get():
             return
         if mode in ("app-share", "app-share-public") and self.path == "/api/share?book=r-share&fid=f-report":
             token = "a" * 43

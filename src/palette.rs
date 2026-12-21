@@ -17,7 +17,7 @@ use crate::recent::Place;
 use crate::theme::Palette;
 use crate::App;
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
-use egui::{Align2, FontId, Frame, Key, Sense, Stroke, Vec2, pos2, vec2};
+use egui::{Align2, Frame, Key, Sense, Stroke, Vec2, pos2, vec2};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
@@ -424,8 +424,8 @@ impl App {
                     egui::TextEdit::singleline(&mut self.nav.search.query)
                         .id(egui::Id::new("palette_input"))
                         // 14, the app's text size (the web's field is text-base; Rafael's rule: 14 unless there's a reason)
-                        .hint_text(egui::RichText::new(tr("Buscar salas, conversas e arquivos…")).size(14.0))
-                        .font(FontId::proportional(14.0))
+                        .hint_text(egui::RichText::new(tr("Buscar salas, conversas e arquivos…")).size(crate::ds::text::SM.size))
+                        .font(crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR))
                         .frame(Frame::NONE)
                         .desired_width(field.width()),
                 );
@@ -449,7 +449,7 @@ impl App {
                             }
                             last = Some(r.group);
                             let (h, _) = ui.allocate_exact_size(vec2(w, 26.0), Sense::hover());
-                            ui.painter().text(pos2(h.left() + 18.0, h.center().y + 1.0), Align2::LEFT_CENTER, tr(r.group.label()), crate::ds::font(12.0, crate::ds::weight::MEDIUM), p.muted_fg);
+                            ui.painter().text(pos2(h.left() + 18.0, h.center().y + 1.0), Align2::LEFT_CENTER, tr(r.group.label()), crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::MEDIUM), p.muted_fg);
                         }
                         let two = r.group == Group::Messages;
                         // a room of yours (not a DM or a group): its star over the row's end, room kept for it
@@ -497,13 +497,13 @@ impl App {
                         if !r.detail.is_empty() {
                             // the web's accent-foreground/75 on the selected row's fill
                             let ink = if sel { p.foreground.gamma_multiply(0.75) } else { p.muted_fg };
-                            let mut job = LayoutJob::simple_singleline(r.detail.clone(), FontId::proportional(12.0), ink);
+                            let mut job = LayoutJob::simple_singleline(r.detail.clone(), crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), ink);
                             job.wrap = TextWrapping::truncate_at_width(tx_w);
                             let d = ui.fonts_mut(|fo| fo.layout_job(job));
                             ui.painter().galley(pos2(tx, inner.center().y + body_h / 2.0 - 16.0), d, ink);
                         }
                         if sel {
-                            ui.painter().text(pos2(inner.right() - 10.0 - end, inner.center().y), Align2::RIGHT_CENTER, "↵", FontId::proportional(14.0), p.muted_fg);
+                            ui.painter().text(pos2(inner.right() - 10.0 - end, inner.center().y), Align2::RIGHT_CENTER, "↵", crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), p.muted_fg);
                         }
                         if i == 0 {
                             self.hits.insert("palette_first".into(), row);
@@ -532,13 +532,13 @@ impl App {
                     let typed = s.query.trim().chars().count() >= 2;
                     if rows.is_empty() && s.loading {
                         let (r, _) = ui.allocate_exact_size(vec2(w, 72.0), Sense::hover());
-                        ui.painter().text(r.center(), Align2::CENTER_CENTER, tr("Buscando nas conversas…"), FontId::proportional(14.0), p.muted_fg);
+                        ui.painter().text(r.center(), Align2::CENTER_CENTER, tr("Buscando nas conversas…"), crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), p.muted_fg);
                     } else if rows.is_empty() && s.error.is_none() {
                         // py-10, the search icon over the line
                         let (r, _) = ui.allocate_exact_size(vec2(w, 132.0), Sense::hover());
                         icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(r.center().x, r.top() + 52.0), Vec2::splat(24.0)), Icon::Search, 24.0, p.muted_fg);
                         let m = if typed { tr("Nada nas conversas.") } else { tr("Nada com esse nome.") };
-                        ui.painter().text(pos2(r.center().x, r.top() + 82.0), Align2::CENTER_CENTER, m, FontId::proportional(14.0), p.muted_fg);
+                        ui.painter().text(pos2(r.center().x, r.top() + 82.0), Align2::CENTER_CENTER, m, crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), p.muted_fg);
                     }
                     let partial = s.result.as_ref().is_some_and(|v| v["failed"].as_u64().unwrap_or(0) > 0);
                     let problem = match (&s.error, partial) {
@@ -549,7 +549,7 @@ impl App {
                     if let Some((m, c)) = problem {
                         ui.horizontal(|ui| {
                             ui.add_space(18.0);
-                            ui.add(egui::Label::new(egui::RichText::new(m).size(14.0).color(c)).wrap()).rect.width();
+                            ui.add(egui::Label::new(egui::RichText::new(m).size(crate::ds::text::SM.size).color(c)).wrap()).rect.width();
                             ui.add_space(12.0);
                             retry = ui.add(crate::ds::button::Button::new(tr("Tentar novamente")).variant(crate::ds::button::Variant::Outline).size(crate::ds::button::Size::Sm)).clicked();
                         });
@@ -567,7 +567,7 @@ impl App {
                         kbd(ui, egui::Rect::from_min_size(pos2(x, foot.center().y - 10.0), vec2(kw, 20.0)), k, p);
                         x += kw + 6.0;
                     }
-                    let g = ui.painter().layout_no_wrap(label.into(), FontId::proportional(12.0), p.muted_fg);
+                    let g = ui.painter().layout_no_wrap(label.into(), crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.muted_fg);
                     let gw = g.size().x;
                     ui.painter().galley(pos2(x, foot.center().y - g.size().y / 2.0), g, p.muted_fg);
                     x += gw + 16.0;
@@ -594,7 +594,7 @@ impl App {
     /// A row's title (14/500): the query in bold over the brand at 30 % (`mark`); one line, a message's two.
     fn palette_title(&self, ui: &egui::Ui, text: &str, query: &str, width: f32, two: bool, p: &Palette) -> std::sync::Arc<egui::Galley> {
         let mut job = LayoutJob::default();
-        let font = crate::ds::font(14.0, crate::ds::weight::MEDIUM);
+        let font = crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::MEDIUM);
         for (piece, hit) in parts(&text.replace('\n', " "), query) {
             let mut f = TextFormat::simple(font.clone(), p.foreground);
             if hit {
@@ -610,5 +610,5 @@ impl App {
 /// A key cap (the web's kbd): bordered, 11 px.
 pub fn kbd(ui: &egui::Ui, r: egui::Rect, k: &str, p: &Palette) {
     ui.painter().rect(r, radius::SM, p.background, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
-    ui.painter().text(r.center(), Align2::CENTER_CENTER, k, FontId::proportional(11.0), p.muted_fg);
+    ui.painter().text(r.center(), Align2::CENTER_CENTER, k, crate::ds::font(crate::ds::text::XS2.size, crate::ds::weight::REGULAR), p.muted_fg);
 }

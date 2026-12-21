@@ -254,6 +254,7 @@ pub fn paint_picture(ctx: &Context, painter: &Painter, rect: Rect, path: &str, r
     let (sx, sy) = if w > h { (h / w, 1.0) } else { (1.0, w / h) };
     let uv = Rect::from_center_size(egui::pos2(0.5, 0.5), vec2(sx, sy));
     painter.add(egui::epaint::RectShape::filled(rect, radius, Color32::WHITE).with_texture(tex.id(), uv));
+    crate::ds::avatar::hairline(painter, rect, radius); // a picture, not a drawn mark: its hairline (AvatarTile)
     true
 }
 
@@ -485,6 +486,7 @@ pub fn paint(ctx: &Context, painter: &Painter, rect: Rect, email: &str) -> bool 
     let uv = Rect::from_min_max(Pos2::ZERO, egui::pos2(1.0, 1.0));
     if let Some(tex) = v.and_then(|v| texture(ctx, &format!("/api/avatar/{}", encode(&key)), v)) {
         painter.image(tex.id(), rect, uv, Color32::WHITE);
+        crate::ds::avatar::hairline(painter, rect, rect.width() / 2.0);
         return true;
     }
     let px = (rect.width() * ctx.pixels_per_point()).round().max(4.0) as usize;

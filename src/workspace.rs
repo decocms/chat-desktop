@@ -13,7 +13,7 @@ use crate::inbox;
 use crate::md::{self, semibold};
 use crate::theme::Palette;
 use crate::{App, Cmd, RoomCtx};
-use egui::{Align, Align2, FontId, Frame, Layout, Margin, Rect, Stroke, Vec2, pos2, vec2};
+use egui::{Align, Align2, Frame, Layout, Margin, Rect, Stroke, Vec2, pos2, vec2};
 use std::time::{Duration, Instant};
 
 /// The peek has not answered by then: the conversation could not be opened (web phase "gone").
@@ -91,11 +91,11 @@ impl App {
             None => c.place.clone(),
         };
         let mut job = egui::text::LayoutJob::default();
-        let font = FontId::proportional(14.0);
+        let font = crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR);
         job.append(&c.room, 0.0, egui::TextFormat::simple(font.clone(), p.muted_fg));
         if !thread.is_empty() {
             job.append("›", 6.0, egui::TextFormat::simple(font.clone(), p.subtle_fg));
-            job.append(&thread, 6.0, egui::TextFormat::simple(semibold(14.0), p.foreground));
+            job.append(&thread, 6.0, egui::TextFormat::simple(semibold(crate::ds::text::SM.size), p.foreground));
         }
         job.wrap = egui::text::TextWrapping::truncate_at_width((open.rect.left() - 12.0 - (mark.right() + 10.0)).max(8.0));
         let g = ui.fonts_mut(|f| f.layout_job(job));
@@ -106,7 +106,7 @@ impl App {
         }
         let body = Rect::from_min_max(pos2(right.left(), head.bottom()), right.max);
         if loaded.is_none() && self.work.since.is_some_and(|s| s.elapsed() > GIVE_UP) {
-            painter.text(pos2(body.center().x, body.top() + 32.0 + 10.0), Align2::CENTER_CENTER, tr("Não foi possível abrir esta conversa."), FontId::proportional(14.0), p.muted_fg);
+            painter.text(pos2(body.center().x, body.top() + 32.0 + 10.0), Align2::CENTER_CENTER, tr("Não foi possível abrir esta conversa."), crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), p.muted_fg);
             return;
         }
         if loaded.is_none() {
