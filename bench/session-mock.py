@@ -1260,6 +1260,13 @@ BOARDS_DOC = """# Sala de teste
 - Dados de teste, sala local
 - [Documentação](https://example.com)
 
+```mermaid
+flowchart LR
+  A[Pedido] --> B{Aprovado?}
+  B -->|sim| C[Entrega]
+  B -->|não| D[Volta]
+```
+
 > Uma citação no documento.
 
 | Fase | Dono |

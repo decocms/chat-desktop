@@ -1716,7 +1716,12 @@ fn render_with(ui: &mut Ui, text: &str, p: &Palette, chat: bool, doc: bool) {
             block(ui, &mut gap, &mut started, 12.0);
             codes += 1;
             let plain = !chat;
-            code_block(ui, ui.id().with(("md_code", codes)), &code, &lang, p, plain);
+            if doc && lang == "mermaid" {
+                // a doc's diagram is drawn (web DocumentPreview → Mermaid.svelte); a message's stays its code
+                crate::mermaid::figure(ui, ui.id().with(("md_code", codes)), &code, p);
+            } else {
+                code_block(ui, ui.id().with(("md_code", codes)), &code, &lang, p, plain);
+            }
             prev_item = false;
             continue;
         }
