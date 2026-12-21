@@ -168,6 +168,8 @@ for theme in $THEMES; do
       call-in) shot call-in "$theme" rail DECO_ROOM=room-expiry DECO_CALL_DEMO=in ;;
       call-ring) shot call-ring "$theme" rail DECO_ROOM=room-expiry DECO_CALL_DEMO=ring ;;
       call-screen) shot call-screen "$theme" rail DECO_ROOM=room-expiry DECO_CALL_DEMO=screen ;;
+      call-sharing) shot call-sharing "$theme" rail DECO_ROOM=room-expiry DECO_CALL_DEMO=sharing ;;
+      call-limit) shot call-limit "$theme" rail DECO_ROOM=room-expiry DECO_CALL_DEMO=limit ;;
       agents) shot agents "$theme" agents DECO_ROOM=r-agents ;;
       room-start) shot room-start "$theme" agents DECO_ROOM=r-agents ;;
       welcome) shot welcome "$theme" agents DECO_ROOM=r-agents DECO_WELCOME=1 ;;

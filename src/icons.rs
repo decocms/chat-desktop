@@ -112,7 +112,8 @@ icons! {
     VideoRecorderOff,
     /// The web's app-laptop and untitled-ui cloud-01 (the agent picker's Computador / Nuvem).
     Laptop,
-    /// untitled-ui monitor-01: a shared screen in a call (CallPanel's "Ver a tela").
+    /// untitled-ui monitor-01: a shared screen in a call (CallPanel's "Ver a tela") and sharing mine (CallStage's
+    /// share button uses the same icon).
     Monitor,
     Cloud,
     /// untitled-ui link-external-01 (a doc app's "Abrir no painel Apps").
