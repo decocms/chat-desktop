@@ -4253,7 +4253,7 @@ fn inbox_item_at(ui: &mut egui::Ui, it: &Item, place: &str, face: impl FnOnce(&e
     // the title line: h-5, the time at its end
     let mut tend = x1;
     if let Some(time) = &it.time {
-        let t = ui.painter().layout_no_wrap(time.clone(), ds::meta(), if it.strong { p.foreground } else { p.muted_fg });
+        let t = ds::tabular(ui.painter(), time.clone(), ds::meta(), if it.strong { p.foreground } else { p.muted_fg });
         tend = x1 - t.size().x - 6.0;
         let at = pos2(x1 - t.size().x, top + 10.0 - t.size().y / 2.0);
         parity::mark(ui, "sidebar.row.time", egui::Rect::from_min_size(at, t.size()));

@@ -498,7 +498,7 @@ impl App {
                     let on = m.kind == key;
                     let fg = if on { c.background } else { c.foreground };
                     let a = ui.painter().layout_no_wrap(kind_label(key, label).into(), font.clone(), fg);
-                    let b = ui.painter().layout_no_wrap(n.to_string(), font.clone(), if on { fg.gamma_multiply(0.7) } else { c.muted_foreground });
+                    let b = crate::ds::tabular(ui.painter(), n.to_string(), font.clone(), if on { fg.gamma_multiply(0.7) } else { c.muted_foreground });
                     let (r, resp) = ui.allocate_exact_size(vec2(12.0 + a.size().x + 6.0 + b.size().x + 12.0, 28.0), Sense::click());
                     let fill = if on { c.foreground } else if resp.hovered() { c.accent } else { c.background };
                     ui.painter().rect(r, radius::FULL, fill, Stroke::new(1.0, if on { c.foreground } else { c.border }), egui::StrokeKind::Inside);
@@ -523,7 +523,7 @@ impl App {
             ui.spacing_mut().item_spacing = Vec2::splat(6.0);
             let max = ui.max_rect().width();
             for (name, n) in &m.folders {
-                let count = ui.painter().layout_no_wrap(n.to_string(), ds::meta(), p.muted_fg);
+                let count = crate::ds::tabular(ui.painter(), n.to_string(), ds::meta(), p.muted_fg);
                 let fixed = 12.0 + 16.0 + 8.0 + 8.0 + count.size().x + 12.0;
                 let g = cut(ui, name, ds::body(weight::MEDIUM), p.foreground, max - fixed);
                 let (r, resp) = ui.allocate_exact_size(vec2(fixed + g.size().x, 36.0), Sense::click());

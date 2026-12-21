@@ -40,7 +40,7 @@ pub fn galley_centred(painter: &Painter, c: Pos2, g: Arc<Galley>, color: Color32
 
 /// A badge of `text` centred on `c`, `ring` (a 2 px ring of the surface under it) where it overlaps a tile. Its rect.
 pub fn paint(painter: &Painter, c: Pos2, text: &str, d: f32, ring: Option<Color32>, p: &Palette) -> Rect {
-    let g = painter.layout_no_wrap(text.to_owned(), text_font(d), p.destructive_fg);
+    let g = super::tabular(painter, text, text_font(d), p.destructive_fg);
     let w = measure(painter, text, d);
     let rect = Rect::from_center_size(c, vec2(w, d));
     if let Some(ring) = ring {
@@ -70,7 +70,7 @@ pub fn measure(painter: &Painter, text: &str, d: f32) -> f32 {
     if text.chars().count() <= 2 {
         return d;
     }
-    let g = painter.layout_no_wrap(text.to_owned(), text_font(d), Color32::WHITE);
+    let g = super::tabular(painter, text, text_font(d), Color32::WHITE);
     (ink(&g).width() + 10.0).max(d)
 }
 
