@@ -38,6 +38,41 @@ const PEEK_HOLD: Duration = Duration::from_secs(3);
 /// The home's Inbox (`/api/inbox`, a fan-out over your 30 newest rooms): read again on a `me` change at most this
 /// often while the home is open.
 const INBOX_GAP: Duration = Duration::from_secs(3);
+/// A "me" poke's /api/me read waits this long, so a burst of pokes is one read.
+const ME_POKE_WAIT: Duration = Duration::from_millis(300);
+/// And never starts sooner than this after the previous read started: a busy room pokes several times a second, and
+/// each read after a poke is a new uncached run of the server's `meFor` on D1 (D1 overloaded on 2026-12-21; most of
+/// /api/me came from this app, refetching every 300 ms + its round trip while the pokes went on).
+const ME_GAP: Duration = Duration::from_millis(1500);
+/// After a reconnect, /api/me waits a random 0..this: a deploy closes every socket at once, and the apps must not all
+/// read /api/me in the same second (the web does the same, web/features/application/personal-channel.ts).
+const ME_RECONNECT_SPREAD: Duration = Duration::from_secs(10);
+
+/// When a "me" poke's /api/me read is due: a read already due stays; else ME_POKE_WAIT from now, and not before
+/// ME_GAP after the last read started.
+fn me_poke_due(now: Instant, due: Option<Instant>, last: Option<Instant>) -> Instant {
+    due.unwrap_or_else(|| {
+        let at = now + ME_POKE_WAIT;
+        last.map_or(at, |l| at.max(l + ME_GAP))
+    })
+}
+
+/// When an `alert`'s /api/me read is due (the banner's words): now, but not before ME_GAP after the last read started,
+/// and never later than a read already due.
+fn me_alert_due(now: Instant, due: Option<Instant>, last: Option<Instant>) -> Instant {
+    let at = last.map_or(now, |l| now.max(l + ME_GAP));
+    due.map_or(at, |d| d.min(at))
+}
+
+/// A random duration in [0, max): spreads what every client does at the same moment (a deploy) over `max`.
+fn spread(max: Duration) -> Duration {
+    let mut b = [0u8; 4];
+    if getrandom::fill(&mut b).is_err() {
+        return max / 2;
+    }
+    max.mul_f64(f64::from(u32::from_le_bytes(b)) / (f64::from(u32::MAX) + 1.0))
+}
+
 /// /api/me failing this long (and the socket not down: that is the foot's "Offline") says so under the composer.
 pub const UNREACHABLE_AFTER: Duration = Duration::from_secs(30);
 
@@ -1611,7 +1646,9 @@ impl Link {
     fn down(&mut self) {
         self.sock = None;
         self.fails += 1;
-        self.retry_at = Instant::now() + self.backoff;
+        // jittered (x0.5-1.5), as the web's: a deploy closes every socket at once, and they must not all come back in
+        // the same second
+        self.retry_at = Instant::now() + self.backoff / 2 + spread(self.backoff);
         self.backoff = (self.backoff * 2).min(BACKOFF_MAX);
     }
 
@@ -1801,6 +1838,8 @@ struct Worker<F> {
     /// What waits on you per room (needs_you: /api/me's `counts`, else its `u` waits): the rail tiles' red numbers.
     needs: HashMap<String, u32>,
     me_due: Option<Instant>,
+    /// When the last /api/me read started (ME_GAP).
+    me_at: Option<Instant>,
     me_retry: Retry,
     /// `older` pages asked for and not answered yet (thread, before).
     asked: HashSet<(String, i64)>,
@@ -1840,7 +1879,7 @@ const CALL_EVERY: Duration = Duration::from_secs(30);
 impl<F: Fn(Out)> Worker<F> {
     fn new(person: Person, on: F, jobs: Jobs, answers: Receiver<Answer>, left: Receiver<String>) -> Self {
         let logins = person.logins();
-        Self { person, saved: None, logins, expired: false, renew_at: Instant::now() + RENEW_EVERY, on, rt: Link::new(), seq: None, jobs, answers, left, room: None, books: vec![], seen: HashMap::new(), waits: vec![], needs: HashMap::new(), me_due: Some(Instant::now()), me_retry: Retry::default(), asked: HashSet::new(), peeks: vec![], online: None, me_raw: Value::Null, home: false, inbox_due: None, inbox_more: None, inbox_done: false, pins: None, room_for_you: vec![], inbox_at: None, opened: Instant::now(), work: None, call_room: None, call_due: None, visible: true }
+        Self { person, saved: None, logins, expired: false, renew_at: Instant::now() + RENEW_EVERY, on, rt: Link::new(), seq: None, jobs, answers, left, room: None, books: vec![], seen: HashMap::new(), waits: vec![], needs: HashMap::new(), me_due: Some(Instant::now()), me_at: None, me_retry: Retry::default(), asked: HashSet::new(), peeks: vec![], online: None, me_raw: Value::Null, home: false, inbox_due: None, inbox_more: None, inbox_done: false, pins: None, room_for_you: vec![], inbox_at: None, opened: Instant::now(), work: None, call_room: None, call_due: None, visible: true }
     }
 
     fn job(&self, j: Job) {
@@ -2293,7 +2332,12 @@ impl<F: Fn(Out)> Worker<F> {
         trace(Some(t), || "/realtime: connect".into());
         let mut changed = false;
         if fresh && self.rt.sock.is_some() {
-            self.me_due = Some(Instant::now()); // pokes may have been missed while it was down
+            // pokes may have been missed while it was down; a reconnect (not the first connect) reads after a random
+            // 0..ME_RECONNECT_SPREAD, so the apps that a deploy disconnected do not all read /api/me at once
+            self.me_due = Some(match self.me_at {
+                Some(_) => self.me_due.unwrap_or_else(|| Instant::now() + spread(ME_RECONNECT_SPREAD)),
+                None => Instant::now(),
+            });
             self.call_due = self.call_room.as_ref().map(|_| Instant::now()); // and the call's events
             // live events are not logged: what was read before this socket may have missed some
             for v in self.shown().filter(|v| v.wire.is_some()) {
@@ -2349,15 +2393,16 @@ impl<F: Fn(Out)> Worker<F> {
                     let (people, all) = presence(p);
                     (self.on)(Out::Presence { people, all });
                 }
-                // something in /api/me changed (rooms, unread): refetch at most every 300 ms
-                "me" if self.me_due.is_none() => self.me_due = Some(Instant::now() + Duration::from_millis(300)),
+                // something in /api/me changed (rooms, unread): one read per burst, at most one per ME_GAP
+                "me" => self.me_due = Some(me_poke_due(Instant::now(), self.me_due, self.me_at)),
                 "alert" => {
                     let book = p["book"].as_str().unwrap_or("").to_string();
                     let title = self.books.iter().find(|b| b["id"] == book.as_str()).and_then(|b| b["title"].as_str()).unwrap_or("").to_string();
                     // `unread`: the conversation became unread for you (src/book.ts pingUnread): the push's signal
                     let (thread, unread) = (p["thread"].as_str().unwrap_or("main").to_string(), p["unread"].as_u64() == Some(1) || p["unread"] == true);
                     (self.on)(Out::Alert { book, title, thread, unread });
-                    self.me_due = Some(Instant::now()); // its wait (an ask), if any, is in /api/me now: the banner's words
+                    // its wait (an ask), if any, is in /api/me now: the banner's words (not sooner than ME_GAP)
+                    self.me_due = Some(me_alert_due(Instant::now(), self.me_due, self.me_at));
                 }
                 "ring" => (self.on)(Out::Ring(p.clone())),
                 _ => {}
@@ -2469,6 +2514,7 @@ impl<F: Fn(Out)> Worker<F> {
         if self.online != Some(false) && !self.expired && self.me_due.is_some_and(|t| Instant::now() >= t) {
             self.me_due = None;
             let t = Instant::now();
+            self.me_at = Some(t);
             let got = self.person.get("/api/me");
             trace(Some(t), || "GET /api/me".into());
             match got {
@@ -2629,6 +2675,44 @@ fn read_ids(person: &mut Person, room: &str, ids: &[i64]) -> anyhow::Result<(Vec
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn me_pokes_wait_for_the_gap() {
+        use super::{ME_GAP, ME_POKE_WAIT, me_alert_due, me_poke_due};
+        let t0 = std::time::Instant::now();
+        // the first poke with no read yet: ME_POKE_WAIT
+        assert_eq!(me_poke_due(t0, None, None), t0 + ME_POKE_WAIT);
+        // a read already due stays (a burst is one read)
+        let due = t0 + ME_POKE_WAIT;
+        assert_eq!(me_poke_due(t0 + ME_POKE_WAIT / 2, Some(due), None), due);
+        // right after a read: not before ME_GAP after it started
+        assert_eq!(me_poke_due(t0 + ME_POKE_WAIT, None, Some(t0)), t0 + ME_GAP);
+        // long after a read: ME_POKE_WAIT
+        let late = t0 + ME_GAP * 4;
+        assert_eq!(me_poke_due(late, None, Some(t0)), late + ME_POKE_WAIT);
+        // an alert: now, but not before the gap, and never later than a read already due
+        assert_eq!(me_alert_due(late, None, Some(t0)), late);
+        assert_eq!(me_alert_due(t0, None, Some(t0)), t0 + ME_GAP);
+        assert_eq!(me_alert_due(t0, Some(t0 + ME_POKE_WAIT), Some(t0)), t0 + ME_POKE_WAIT);
+        // a stream of pokes every 100 ms for 6 s, each read taking 100 ms: at most one read per ME_GAP
+        let (mut due, mut last, mut reads) = (None, None, 0);
+        for ms in (0..6000).step_by(100) {
+            let now = t0 + std::time::Duration::from_millis(ms);
+            if due.is_some_and(|d| now >= d) {
+                (due, last, reads) = (None, Some(now), reads + 1);
+            }
+            due = Some(me_poke_due(now, due, last));
+        }
+        assert!(reads <= 4, "{reads} reads in 6 s");
+    }
+
+    #[test]
+    fn spread_stays_under_its_max() {
+        let max = std::time::Duration::from_secs(10);
+        for _ in 0..100 {
+            assert!(super::spread(max) < max);
+        }
+    }
+
 
     /// decocms/chat#1517, the DM rule (Gimenes's A): a DM is bold for its red number or news, never for a wait alone;
     /// "Você" is new only for your agents' news; the rail lists the unread rows, "Você" too, by their time.
