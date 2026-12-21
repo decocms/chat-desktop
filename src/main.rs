@@ -9048,7 +9048,7 @@ impl App {
                                         ui.add_space(if new_day { ds::sp(3.0) } else { 0.0 });
                                         let lit = reader.lit(&room, m);
                                         self.forward_shift(ui, m, row_w, |a, ui, w| {
-                                            a.notice_row(ui, row, notices::kind(m), lit, w, p);
+                                            a.notice_row(ui, &room, row, notices::kind(m), lit, w, p);
                                             a.row_foot(ui, m.id, foot, Under::Text, w, p);
                                         });
                                     } else {
@@ -9416,7 +9416,10 @@ impl App {
     /// A person's reminder or an issue as the web draws them (Message.svelte `compact`, Gui #6969): no avatar or name, its
     /// icon where the avatar goes, one muted 14 px line (its time at 12) cut with an ellipsis; a click opens what it says (`details`). A
     /// folded run says how many.
-    fn notice_row(&mut self, ui: &mut egui::Ui, row: &notices::Row, kind: notices::Kind, lit: rows::Lit, row_w: f32, p: &Palette) {
+    /// A reminder that started a thread (the smart Inbox's "Revisão do dia") has that thread's card under it, as the web's
+    /// ThreadCards, and its line opens the thread when there is nothing else to show (notices::notice_click).
+    #[allow(clippy::too_many_arguments)]
+    fn notice_row(&mut self, ui: &mut egui::Ui, room: &Room, row: &notices::Row, kind: notices::Kind, lit: rows::Lit, row_w: f32, p: &Palette) {
         let m = row.m();
         let n = row.group.len();
         let key = (self.room_id.clone().unwrap_or_default(), row.id());
@@ -9427,6 +9430,8 @@ impl App {
             notices::Kind::Reminder => {
                 let (name, head, _) = notices::reminder_parts(&m.text);
                 let runs = if n > 1 { format!("{} · ", i18n::trf("rodou {n}×", &[("n", &n.to_string())])) } else { String::new() };
+                // a mention link reads as its @name (Gui, Dec 18: "[@x-claude](https://…" was drawn as Markdown)
+                let head = md::plain_mentions(&head);
                 (name.unwrap_or_default(), format!("{}{head} · {runs}", if bold_gap(&m.text) { " " } else { "" }))
             }
             _ => {
@@ -9510,8 +9515,28 @@ impl App {
         if ui.rect_contains_pointer(rect) && lit.is_none_or(|a| a < 0.05) {
             ui.painter().set(hover_bg, egui::epaint::RectShape::filled(rect, radius::CONTROL, theme::mix(p.background, p.accent, 0.55)));
         }
-        if toggle && !self.open_notices.remove(&key) {
-            self.open_notices.insert(key);
+        // the thread a reminder started: its card, under the line and outside its hover (web Message.svelte ThreadCards)
+        if kind == notices::Kind::Reminder && row.group.iter().any(|g| room.epics.iter().any(|e| e.from_message_id == Some(g.id))) {
+            Frame::new().inner_margin(Margin { left: 12 + 40 + 16, right: 12, top: 0, bottom: 2 }).show(ui, |ui| {
+                ui.set_max_width(row_w - 24.0 - 56.0);
+                for g in &row.group {
+                    self.thread_cards(ui, room, g.id, p);
+                }
+            });
+        }
+        if toggle {
+            match notices::notice_click(row, &room.epics) {
+                notices::NoticeClick::Thread(id) => {
+                    // one left open before its thread existed closes as the thread opens
+                    self.open_notices.remove(&key);
+                    self.go(View::Epic(id));
+                }
+                notices::NoticeClick::Toggle => {
+                    if !self.open_notices.remove(&key) {
+                        self.open_notices.insert(key);
+                    }
+                }
+            }
         }
     }
 
