@@ -77,6 +77,7 @@ mod onboarding;
 mod welcome;
 mod history;
 mod links;
+mod list_pills;
 mod live_ui;
 mod md;
 mod mermaid;
@@ -1437,7 +1438,7 @@ impl App {
             smart: smart_inbox::Smart {
                 id: cache.smart_id.clone().filter(|id| smart_inbox::is_id(id)),
                 // the tab last picked, this computer's (web AppShell `smartPick`)
-                dms: smart_inbox::kept_dms(stored(smart_inbox::TAB_KEY).as_deref()),
+                pill: list_pills::inbox_pill(stored(smart_inbox::TAB_KEY).as_deref()),
                 ..Default::default()
             },
             theme,
@@ -3900,15 +3901,6 @@ mod inbox_order_tests {
         assert_eq!(keys, ["new", "agent", "mention", "reply"]);
     }
 
-    /// web "notifiedFirst (kept for the sort button, no list uses it): red rows first, each part newest first".
-    #[test]
-    fn notified_first_for_the_sort_button_red_rows_first() {
-        let mut lines = vec![("new", 90, 0), ("reply", 10, 1), ("agent", 80, 0), ("mention", 30, 1)];
-        lines.sort_by_key(|a| std::cmp::Reverse(a.1));
-        let keys: Vec<_> = crate::inbox::notified_first(lines, |l| l.2).into_iter().map(|l| l.0).collect();
-        assert_eq!(keys, ["mention", "reply", "new", "agent"]);
-    }
-
     /// web "the open row keeps its place while you read it, until another opens" (threadInbox.ts openPlace/keepOpen).
     #[test]
     fn the_open_row_keeps_its_place_until_another_opens() {
@@ -3937,61 +3929,103 @@ mod inbox_order_tests {
 }
 
 impl App {
-    /// The sidebar bar's search field, over the bar (web InboxSearchField + RoomSearchField, decocms/chat#1402, #1414,
-    /// #1415): the DS Input, 🔍 in front and only the close × at its end (no clear ×: Esc or × closes it). The same
-    /// field in a room's sidebar and in the Inbox's (a DM, a group, the Inbox). False once closed.
-    pub(crate) fn sidebar_search_field(&mut self, ui: &mut egui::Ui, field: egui::Rect, p: &Palette) -> bool {
+    /// The search field of a list's top bar (web ListTopBar's RoomSearchField, version B, decocms/chat#1564): always
+    /// open, the DS Input, 🔍 in front, "Buscar" with the "/" key hint at its end while empty, the clear × once it has
+    /// words. `/` anywhere but a field focuses it; Esc or × clears it. The same field in a room's sidebar, the Inbox's
+    /// and a DM's. True while it has words (the results take the list's place).
+    pub(crate) fn sidebar_search_field(&mut self, ui: &mut egui::Ui, field: egui::Rect, label: &str, p: &Palette) -> bool {
         let ptr = egui::CursorIcon::PointingHand;
-        // the DS Input (ds/input.rs): 36 high, radius 10, the input fill with the edge shadow, 14 px text,
-        // the focus ring; 🔍 in front, × at its end
+        let id = egui::Id::from("search");
+        // "/" focuses it (InboxList onwindowkey): not while typing somewhere or with a dialog, menu or overlay up; taken,
+        // so the field does not get the "/"
+        let slash = !self.keys_elsewhere(ui.ctx()) && ui.input_mut(|i| {
+            let at = i.events.iter().position(|e| matches!(e, egui::Event::Text(t) if t == "/"));
+            at.map(|n| i.events.remove(n)).is_some()
+        });
+        if slash {
+            ui.memory_mut(|m| m.request_focus(id));
+        }
+        // the DS Input (ds/input.rs): radius 10, the input fill with the edge shadow, 14 px text, the focus ring
         let (dc, dark) = (ds::colors(ui.ctx()), ds::is_dark(ui.ctx()));
         let hovered = ui.rect_contains_pointer(field);
         ui.painter().extend(ds::elevation::surface(field, radius::CONTROL, ds::input::fill(dc, dark, hovered, false), None, &ds::elevation::edge(dark, dc)));
-        icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(field.left() + 20.0, field.center().y), Vec2::splat(16.0)), Icon::Search, 16.0, p.muted_fg);
-        let close = egui::Rect::from_center_size(pos2(field.right() - 18.0, field.center().y), Vec2::splat(24.0));
-        let text_r = egui::Rect::from_min_max(pos2(field.left() + 36.0, field.top()), pos2(close.left() - 4.0, field.bottom()));
+        icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(field.left() + 16.0, field.center().y), Vec2::splat(16.0)), Icon::Search, 16.0, p.muted_fg);
+        let end = egui::Rect::from_center_size(pos2(field.right() - 14.0, field.center().y), Vec2::splat(20.0));
+        let text_r = egui::Rect::from_min_max(pos2(field.left() + 30.0, field.top()), pos2(end.left() - 4.0, field.bottom()));
         let mut field_ui = ui.new_child(egui::UiBuilder::new().id_salt("inbox_search").max_rect(text_r).layout(Layout::left_to_right(Align::Center)));
         field_ui.visuals_mut().weak_text_color = Some(p.subtle_fg);
         let edit = field_ui.add(
             egui::TextEdit::singleline(&mut self.inbox_query)
-                .id(egui::Id::from("search"))
-                .hint_text(RichText::new(i18n::tr("Buscar threads e mensagens")).font(ds::body(ds::weight::REGULAR)).color(p.subtle_fg))
+                .id(id)
+                .hint_text(RichText::new(i18n::tr("Buscar")).font(ds::body(ds::weight::REGULAR)).color(p.subtle_fg))
                 .font(ds::body(ds::weight::REGULAR))
                 .frame(Frame::NONE)
                 .margin(Margin::ZERO)
                 .desired_width(text_r.width()),
         );
+        ds::name(&edit, label);
         self.hits.insert("room_search".into(), edit.rect);
         if edit.has_focus() {
             ds::elevation::focus_ring(ui.painter(), field, radius::CONTROL, dc.ring);
         }
-        let x = ui.interact(close, egui::Id::new("inbox_search_close"), Sense::click()).on_hover_cursor(ptr).ds_tooltip(i18n::tr("Fechar busca"));
-        if x.hovered() {
-            ui.painter().circle_filled(close.center(), 12.0, p.sidebar_accent);
+        if self.inbox_query.is_empty() {
+            // the "/" key hint (web `hint="/"`): a small key, muted
+            let key = egui::Rect::from_center_size(end.center(), vec2(18.0, 18.0));
+            ui.painter().rect_stroke(key, radius::SM, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+            ui.painter().text(key.center(), egui::Align2::CENTER_CENTER, "/", ds::font(11.0, ds::weight::REGULAR), p.muted_fg);
+        } else {
+            let x = ui.interact(end, egui::Id::new("inbox_search_close"), Sense::click()).on_hover_cursor(ptr).ds_tooltip(i18n::tr("Limpar busca"));
+            if x.hovered() {
+                ui.painter().circle_filled(end.center(), 10.0, p.sidebar_accent);
+            }
+            icons::paint(ui.painter(), egui::Rect::from_center_size(end.center(), Vec2::splat(14.0)), Icon::X, 14.0, p.muted_fg);
+            if x.clicked() {
+                self.inbox_query.clear();
+            }
         }
-        icons::paint(ui.painter(), egui::Rect::from_center_size(close.center(), Vec2::splat(14.0)), Icon::X, 14.0, p.muted_fg);
-        let esc = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape));
-        if x.clicked() || esc {
+        if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.inbox_query.clear();
-            return false;
         }
-        true
+        !self.inbox_query.trim().is_empty()
+    }
+
+    /// A list's top bar (web list-pills/ListTopBar, version B): the search field (`sidebar_search_field`) the bar's
+    /// whole width, then + (32, rounded-lg, muted until hover) when `plus`. `bar`: the bar's row (12 in from the
+    /// sidebar's edges). Answers whether the search has words, and +'s response.
+    pub(crate) fn list_top_bar(&mut self, ui: &mut egui::Ui, bar: egui::Rect, label: &str, plus: Option<(&str, &str)>, p: &Palette) -> (bool, Option<egui::Response>) {
+        let h = 32.0;
+        let plus_r = egui::Rect::from_center_size(pos2(bar.right() - h / 2.0, bar.center().y), Vec2::splat(h));
+        let right = if plus.is_some() { plus_r.left() - 6.0 } else { bar.right() };
+        let field = egui::Rect::from_min_max(pos2(bar.left(), bar.center().y - h / 2.0), pos2(right, bar.center().y + h / 2.0));
+        let searching = self.sidebar_search_field(ui, field, label, p);
+        let resp = plus.map(|(hit, tip)| {
+            let r = ui.interact(plus_r, egui::Id::new(("list_new", hit)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            if r.hovered() {
+                ui.painter().rect_filled(plus_r, radius::LG, p.sidebar_accent);
+            }
+            icons::paint(ui.painter(), egui::Rect::from_center_size(plus_r.center(), Vec2::splat(16.0)), Icon::Plus, 16.0, if r.hovered() { p.foreground } else { p.muted_fg });
+            self.hits.insert(hit.into(), plus_r);
+            r.ds_tooltip(tip)
+        });
+        (searching, resp)
     }
 }
 
-/// Which chip shows a row (web inbox.ts `inboxView`): Todas is every thread, done ones too; Done only the done ones.
-fn inbox_passes(r: &InboxLine, filter: &str) -> bool {
+/// Which pill shows a row (web InboxList, version B): Pra você its rows, Todas every thread, done ones too, Não lidas
+/// the threads with something new for you (list_pills.rs), Fixados none (the pinned items take the list's place).
+fn inbox_passes(r: &InboxLine, room: &Room, filter: &str) -> bool {
     match filter {
         "you" => r.for_you,
-        "done" => r.done,
-        _ => true,
+        "pins" => false,
+        _ => list_pills::shows(list_pills::room_filter(filter), &line_facts(r, room)),
     }
 }
 
-/// The room inbox's chips (web inbox.ts `inboxChips`, Pamela 2026-12-16): "Pra você", "Todas" and "Done", always, in
-/// this order, with no count. An empty chip shows its empty state, so the bar keeps its shape from room to room.
-/// No "Done" (decocms/chat#1402, Gimenes 2026-12-18): a done thread stays in "Todas", muted. Each with its tooltip.
-const INBOX_CHIPS: [(&str, &str, &str); 2] = [("you", "Pra você", "Threads que esperam por você"), ("all", "Todas", "Todas as threads da sala, feitas também")];
+/// A room thread's facts for the pills (web InboxList `facts`): bold or a red number, needs you (not done, not
+/// dismissed), not done.
+fn line_facts(r: &InboxLine, room: &Room) -> list_pills::Facts {
+    list_pills::room_facts(r.at, r.unread, r.needs_you, r.need, r.done, room.dismissed(&r.id))
+}
 
 /// The chip a room opens on (web inbox.ts `inboxLanding`): the one you last picked, but "Todas" when "Pra você" has
 /// nothing.
@@ -4293,14 +4327,13 @@ struct Item<'a> {
 /// A done thread's face in its inbox row (web InboxRow.svelte `opacity-45`).
 const DONE_FACE_OPACITY: f32 = 0.45;
 
-/// One of a sidebar's filter chips (web room-sidebar InboxList's tablist): a pill `h` high from `at`, its label at 13 px
-/// (Rafael's call: a step under the 14 px rows) with 8 either side (#212: three chips fit in 272 pt); the chosen one
-/// inverted (foreground fill), the others muted, accent on hover. The Inbox's "Pra você / DMs" (smart_inbox.rs
-/// `smart_tabs`) draws a room's "Pra você / Todas / Done" chip with it.
-pub(crate) fn filter_chip(ui: &mut egui::Ui, at: egui::Pos2, h: f32, label: &str, on: bool, id: egui::Id, p: &Palette) -> egui::Response {
+/// One of a sidebar's filter pills (web FilterChip, list-pills/ListPills): a pill `h` high from `at`, its label at 13 px
+/// (Rafael's call: a step under the 14 px rows) with 8 either side, and its number after it (Não lidas, Esperando
+/// você; none or 0: no number), muted (80% on the chosen one); the chosen one inverted (foreground fill), the others
+/// muted, accent on hover. The Inbox's pills and a room's (`list_pills`) draw with it.
+pub(crate) fn filter_chip(ui: &mut egui::Ui, at: egui::Pos2, h: f32, label: &str, count: Option<usize>, on: bool, id: egui::Id, p: &Palette) -> egui::Response {
     let font = ds::font(13.0, ds::weight::REGULAR);
-    let w = ui.painter().layout_no_wrap(label.to_string(), font.clone(), p.foreground).size().x;
-    let cell = egui::Rect::from_min_size(at, vec2(w + 16.0, h));
+    let cell = egui::Rect::from_min_size(at, vec2(filter_chip_w(ui, label, count), h));
     let resp = ui.interact(cell, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
     let (fill, ink) = if on {
         (p.foreground, p.background)
@@ -4310,8 +4343,66 @@ pub(crate) fn filter_chip(ui: &mut egui::Ui, at: egui::Pos2, h: f32, label: &str
         (p.muted, p.foreground)
     };
     ui.painter().rect(cell, h / 2.0, fill, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
-    ui.painter().text(cell.center(), egui::Align2::CENTER_CENTER, label, font, ink);
+    let g = ui.painter().layout_no_wrap(label.to_string(), font.clone(), ink);
+    let x = cell.left() + 8.0;
+    let y = cell.center().y - g.size().y / 2.0;
+    let lw = g.size().x;
+    ui.painter().galley(pos2(x, y), g, ink);
+    if let Some(n) = count.filter(|n| *n > 0) {
+        // ml-1 tabular-nums; muted on the others, 80% on the chosen one
+        let ink = if on { ink.gamma_multiply(0.8) } else { p.muted_fg };
+        ui.painter().text(pos2(x + lw + 4.0, cell.center().y), egui::Align2::LEFT_CENTER, n.to_string(), font, ink);
+    }
     resp
+}
+
+/// A filter pill's width: its label, its number (ml-1) and 8 either side.
+fn filter_chip_w(ui: &egui::Ui, label: &str, count: Option<usize>) -> f32 {
+    let font = ds::font(13.0, ds::weight::REGULAR);
+    let w = |t: String| ui.painter().layout_no_wrap(t, font.clone(), Color32::WHITE).size().x;
+    let n = count.filter(|n| *n > 0).map_or(0.0, |n| 4.0 + w(n.to_string()));
+    w(label.to_string()) + n + 16.0
+}
+
+/// One pill of `list_pills`: its key (the probes' `filter_{key}`), label, tooltip and number.
+pub(crate) struct Pill<'a> {
+    pub key: &'a str,
+    pub label: &'a str,
+    pub tip: &'a str,
+    pub count: Option<usize>,
+}
+
+/// The row of pills under a list's top bar (web list-pills/ListPills, version B): `filter_chip`s 4 apart from `row`'s
+/// left, each as wide as its label and its number, never squeezed: the row scrolls sideways when it does not fit, with
+/// no scrollbar. Answers the pill clicked (never the chosen one).
+pub(crate) fn list_pills(ui: &mut egui::Ui, row: egui::Rect, pills: &[Pill<'_>], chosen: &str, salt: &str, hits: &mut HashMap<String, egui::Rect>, p: &Palette) -> Option<usize> {
+    let mut hit = None;
+    let mut pui = ui.new_child(egui::UiBuilder::new().id_salt(("list_pills", salt)).max_rect(row).layout(Layout::left_to_right(Align::Center)));
+    pui.set_clip_rect(row.intersect(ui.clip_rect()));
+    egui::ScrollArea::horizontal()
+        .id_salt(("list_pills_scroll", salt))
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .auto_shrink(false)
+        .show(&mut pui, |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.horizontal(|ui| {
+                for (i, pill) in pills.iter().enumerate() {
+                    let (cell, _) = ui.allocate_exact_size(vec2(filter_chip_w(ui, pill.label, pill.count), row.height()), Sense::hover());
+                    let on = pill.key == chosen;
+                    let resp = filter_chip(ui, cell.min, row.height(), pill.label, pill.count, on, egui::Id::new(("list_pill", salt, pill.key)), p).ds_tooltip(pill.tip);
+                    hits.insert(format!("filter_{}", pill.key), resp.rect.intersect(row)); // probes: filter_you, filter_unread, filter_pins…
+                    if on && ui.ctx().data(|d| d.get_temp::<String>(egui::Id::new(("list_pill_seen", salt)))).as_deref() != Some(pill.key) {
+                        // the chosen pill scrolls into view when it changes (a stored pick past the row's edge)
+                        resp.scroll_to_me(None);
+                        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(("list_pill_seen", salt)), pill.key.to_string()));
+                    }
+                    if resp.clicked() && !on {
+                        hit = Some(i);
+                    }
+                }
+            });
+        });
+    hit
 }
 
 /// InboxRow: `px-3 py-2.5 gap-2.5`, a 32 px face (`face` paints it), the title (14/20, 500; 600 when strong) and its
@@ -4960,7 +5051,7 @@ impl eframe::App for App {
             // the device's, not the account's (a sign-out keeps it, as the theme)
             storage.set_string(folders::WIDE_KEY, if self.rail_ui.wide { "1" } else { "0" }.into());
             storage.set_string(LANG_KEY, i18n::chosen().into());
-            storage.set_string(smart_inbox::TAB_KEY, smart_inbox::tab_value(self.smart.dms).into());
+            storage.set_string(smart_inbox::TAB_KEY, self.smart.pill.value().into());
         }
         // `logout` ran (now, or before this launch): its account's rail, order and rooms go and aren't written back
         if let Some(who) = rooms::signed_out() {
@@ -6444,8 +6535,8 @@ impl App {
                     }
                     return;
                 }
-                // The inbox (web room-sidebar/InboxList + InboxRow): a bar of chips (Pra você / Todas / Done) with 🔍 and
-                // 📌, Fixados sliding open under it, then one two-line row per thread; only the rows scroll.
+                // The inbox (web room-sidebar/InboxList + InboxRow): the top bar and its pills (version B), then one
+                // two-line row per thread, or the pinned items under Fixados; only the rows scroll.
                 let me = self.me.clone();
                 let handles: Vec<String> = [self.my_name.split(' ').next().unwrap_or(""), me.split('@').next().unwrap_or("")]
                     .iter()
@@ -6501,9 +6592,7 @@ impl App {
                     l.for_you = scoped.contains(&l.id);
                 }
                 let n_you = lines.iter().filter(|r| r.for_you).count();
-                // inboxChips: the three, always (INBOX_CHIPS); the room lands on Todas when Pra você is empty
-                // (inbox_landing), once, when its threads are there
-                let chips: Vec<(&'static str, &'static str, &'static str)> = INBOX_CHIPS.iter().map(|(k, l, t)| (*k, i18n::tr(l), i18n::tr(t))).collect();
+                // the room lands on Todas when Pra você is empty (inbox_landing), once, when its threads are there
                 if self.filter == "done" {
                     self.filter = "all"; // no Done chip any more (decocms/chat#1402)
                 }
@@ -6513,20 +6602,20 @@ impl App {
                 let scope_failed = self.room_for_you.failed();
                 self.chip_landing.land(&room.room_id, loading || scope_loading || scope_failed, n_you, &mut self.filter);
                 let landed_on = self.filter;
-                let pins_id = egui::Id::new("inbox_pins_open");
-                let mut searching = self.inbox_search;
-                let mut pins_open = ui.ctx().data(|d| d.get_temp::<bool>(pins_id)).unwrap_or(false);
-                // h-8 px-3 pb-2, 12 in from the sidebar's edges; 30 pt controls for the 14 px text (desktop's call)
-                // the chips sit in the sidebar's top row, centred on the 52 px top bar (web: no room row above them since #1385)
-                let bar_y = full.top() + 11.0;
-                let bar_h = 30.0;
+                // version B (web list-pills, decocms/chat#1564): the top bar (the search, always open, and + Nova thread
+                // in this room when you are in it), then the pills Pra você, Todas, Não lidas N and Fixados (the room's
+                // pinned items in the list's place: no pin button, no ⇅)
+                let was_searching = self.inbox_search;
                 let (bl, br) = (full.left() + 12.0, full.right() - 12.0);
-                let ptr = egui::CursorIcon::PointingHand;
-                if searching {
-                    let field = egui::Rect::from_min_max(pos2(bl, bar_y + bar_h / 2.0 - 18.0), pos2(br, bar_y + bar_h / 2.0 + 18.0));
-                    searching = self.sidebar_search_field(ui, field, p);
+                let bar = egui::Rect::from_min_max(pos2(bl, full.top()), pos2(br, full.top() + 52.0));
+                let member = is_member(&room.members, &me);
+                let (searching, plus) = self.list_top_bar(ui, bar, i18n::tr("Buscar na sala"), member.then_some(("room_new_thread", i18n::tr("Nova thread"))), p);
+                if let Some(plus) = &plus {
+                    self.room_new_thread(ui, plus, &room.room_id, p);
+                }
+                if searching || was_searching {
                     // the words also search the room's messages: the Search pane beside the chat (convo_search.rs),
-                    // with its person filter; closing the field gives the column back
+                    // with its person filter; no words give the column back
                     let words = if searching { self.inbox_query.clone() } else { String::new() };
                     let f = self.csearch.of(&room.room_id);
                     let next = room_search_filter(&f, &words, searching);
@@ -6534,78 +6623,39 @@ impl App {
                         self.convo_search_set(next);
                     }
                     self.convo_search_frame(ui.ctx());
-                } else {
-                    // the filter chips' labels at 13 px (Rafael's call: a step under the 14 px rows), 8 either side: the
-                    // three chips always show now and fit beside 🔍 📌 (12 either side ran Done under the 🔍)
-                    let font = ds::font(13.0, ds::weight::REGULAR);
-                    let mut x = bl;
-                    let mut row = egui::Rect::NOTHING;
-                    for (key, label, tip) in &chips {
-                        let w = ui.painter().layout_no_wrap(label.to_string(), font.clone(), p.foreground).size().x;
-                        let cell = egui::Rect::from_min_size(pos2(x, bar_y), vec2(w + 16.0, bar_h));
-                        x = cell.right() + 4.0;
-                        row = row.union(cell);
-                        let on = self.filter == *key;
-                        let resp = ui.interact(cell, egui::Id::new(("inbox_chip", *key)), Sense::click()).on_hover_cursor(ptr).ds_tooltip(*tip);
-                        self.hits.insert(format!("filter_{key}"), cell); // probes: filter_you, filter_all, filter_done
-                        let (fill, ink) = if on {
-                            (p.foreground, p.background)
-                        } else if resp.hovered() {
-                            (p.accent, p.foreground)
-                        } else {
-                            (p.muted, p.foreground)
-                        };
-                        ui.painter().rect(cell, bar_h / 2.0, fill, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
-                        ui.painter().text(cell.center(), egui::Align2::CENTER_CENTER, *label, font.clone(), ink);
-                        if resp.clicked() {
-                            self.filter = key;
-                        }
-                    }
-                    parity::mark(ui, "sidebar.chips", row); // web [data-sidebar-inbox] [role=tablist]
-                    // 🔍 then 📌: as tall as the chips, rounded-lg, muted until hover (the pin's pressed state is inverted)
-                    // 📌 then 🔍: search is always the bar's last button (decocms/chat#1402)
-                    let search_r = egui::Rect::from_min_size(pos2(br - bar_h, bar_y), Vec2::splat(bar_h));
-                    let pin_r = search_r.translate(vec2(-(bar_h + 2.0), 0.0));
-                    let s = ui.interact(search_r, egui::Id::new("inbox_search_btn"), Sense::click()).on_hover_cursor(ptr).ds_tooltip(i18n::tr("Buscar na sala (/)"));
-                    if s.hovered() {
-                        ui.painter().rect_filled(search_r, radius::LG, p.sidebar_accent);
-                    }
-                    icons::paint(ui.painter(), egui::Rect::from_center_size(search_r.center(), Vec2::splat(16.0)), Icon::Search, 16.0, if s.hovered() { p.foreground } else { p.muted_fg });
-                    self.hits.insert("room_search".into(), search_r);
-                    // "/" opens it too (InboxList onwindowkey): not while typing somewhere or with a dialog, menu or
-                    // overlay up; taken, so no field focused after it gets the "/"
-                    let slash = !self.keys_elsewhere(ui.ctx()) && ui.input_mut(|i| {
-                        let at = i.events.iter().position(|e| matches!(e, egui::Event::Text(t) if t == "/"));
-                        at.map(|n| i.events.remove(n)).is_some()
-                    });
-                    if s.clicked() || slash {
-                        searching = true;
-                        ui.memory_mut(|m| m.request_focus(egui::Id::from("search")));
-                    }
-                    let pb = ui.interact(pin_r, egui::Id::new("inbox_pins_btn"), Sense::click()).on_hover_cursor(ptr).ds_tooltip(i18n::tr("Fixados"));
-                    let (fill, ink) = if pins_open {
-                        (p.foreground, p.background)
-                    } else if pb.hovered() {
-                        (p.sidebar_accent, p.foreground)
-                    } else {
-                        (Color32::TRANSPARENT, p.muted_fg)
-                    };
-                    ui.painter().rect_filled(pin_r, radius::LG, fill);
-                    icons::paint(ui.painter(), egui::Rect::from_center_size(pin_r.center(), Vec2::splat(16.0)), Icon::Pin, 16.0, ink);
-                    self.hits.insert("pins_toggle".into(), pin_r);
-                    if pb.clicked() {
-                        pins_open = !pins_open;
-                    }
                 }
                 self.inbox_search = searching;
-                // a chip clicked above is your pick: the next rooms open on it too (ChipLanding)
+                let pills_row = egui::Rect::from_min_max(pos2(bl, bar.bottom()), pos2(br, bar.bottom() + 28.0));
+                let pill_keys = list_pills::room_pills(true);
+                if !pill_keys.contains(&self.filter) {
+                    self.filter = "all";
+                }
+                if !searching {
+                    // Não lidas' number: every thread of the room with something new for you (web InboxList `counts`)
+                    let unread = lines.iter().filter(|l| list_pills::shows(list_pills::ListFilter::Unread, &line_facts(l, &room))).count();
+                    let pills: Vec<Pill> = pill_keys
+                        .iter()
+                        .map(|key| {
+                            let (label, tip) = match *key {
+                                "you" => ("Pra você", "Threads que esperam por você"),
+                                "all" => ("Todas", "Todas as threads da sala, feitas também"),
+                                "unread" => ("Não lidas", "Só as threads com novidade para você"),
+                                _ => ("Fixados", "Os itens fixados da sala"),
+                            };
+                            Pill { key, label: i18n::tr(label), tip: i18n::tr(tip), count: (*key == "unread").then_some(unread) }
+                        })
+                        .collect();
+                    if let Some(i) = list_pills(ui, pills_row, &pills, self.filter, "room", &mut self.hits, p) {
+                        self.filter = pill_keys[i];
+                    }
+                    parity::mark(ui, "sidebar.chips", pills_row); // web [data-list-pills]
+                }
+                // a pill clicked above is your pick: the next rooms open on it too (ChipLanding)
                 if self.filter != landed_on {
                     let key = self.filter;
                     self.chip_landing.pick(&room.room_id, key, &mut self.filter);
                 }
-                ui.ctx().data_mut(|d| {
-                    d.insert_temp(pins_id, pins_open);
-                });
+                let pins_open = self.filter == "pins";
                 // the foot: your agent and you, in a muted card
                 // the update row (tray.rs) goes on top of it: 48 + 2
                 let update_h = panels::update_space(self.foot_update().as_ref()) + self.foot_cards_height();
@@ -6617,7 +6667,7 @@ impl App {
                     self.call_panel(ui, egui::Rect::from_min_max(pos2(l, foot.top() - call_h), pos2(r, foot.top() - 8.0)), p);
                 }
                 let foot_top = foot.top() - call_h;
-                let mut list_top = bar_y + bar_h + 7.5;
+                let mut list_top = if searching { bar.bottom() + 4.0 } else { pills_row.bottom() + 8.0 };
                 if loading {
                     skeleton::threads(ui.painter(), l, r, list_top, skeleton::ink(ui.ctx(), p));
                     return;
@@ -6625,6 +6675,7 @@ impl App {
                 // Fixados (PinnedItems): a "Fixados" header (h-7 px-3, + "Fixar um link"), the pins, a rule under
                 if pins_open && !searching {
                     let hr = egui::Rect::from_min_max(pos2(full.left(), list_top), pos2(full.right(), list_top + 28.0));
+                    let ptr = egui::CursorIcon::PointingHand;
                     ui.painter().text(pos2(bl, hr.center().y), egui::Align2::LEFT_CENTER, i18n::tr("Fixados"), ds::body(ds::weight::MEDIUM), p.muted_fg);
                     let add = egui::Rect::from_center_size(pos2(br - 13.0, hr.center().y), Vec2::splat(26.0));
                     let a = ui.interact(add, egui::Id::new("pins_add"), Sense::click()).on_hover_cursor(ptr).ds_tooltip(i18n::tr("Fixar um link"));
@@ -6783,7 +6834,7 @@ impl App {
                         if searching && !query.is_empty() {
                             return inbox::fold(&r.title).contains(&query);
                         }
-                        inbox_passes(r, filter) || held == Some(r.id.as_str())
+                        inbox_passes(r, &room, filter) || (held == Some(r.id.as_str()) && filter != "pins")
                     })
                     .collect();
                 // inbox_order (web conversationOrder): the latest interaction first; open and done mixed;
@@ -6820,9 +6871,15 @@ impl App {
                         let (b, _) = ui.allocate_exact_size(vec2(mid.width(), 68.0), Sense::hover());
                         self.hits.insert("for_you_error".into(), b); // probes: the failure line
                         ui.painter().text(b.center(), egui::Align2::CENTER_CENTER, i18n::tr("Não deu para carregar as threads."), ds::font(13.0, ds::weight::REGULAR), p.muted_fg);
-                    } else if rows.is_empty() {
+                    } else if rows.is_empty() && filter != "pins" {
                         let (b, _) = ui.allocate_exact_size(vec2(mid.width(), 68.0), Sense::hover());
-                        let msg = if room.epics.is_empty() { "Nenhuma conversa ainda" } else { "Nenhuma thread aqui." };
+                        let msg = if room.epics.is_empty() {
+                            "Nenhuma conversa ainda"
+                        } else if filter == "unread" {
+                            "Nada novo agora."
+                        } else {
+                            "Nenhuma thread aqui."
+                        };
                         ui.painter().text(b.center(), egui::Align2::CENTER_CENTER, i18n::tr(msg), ds::body(ds::weight::REGULAR), p.muted_fg);
                     }
                     // ⌘1…⌘8: these rows, in this order (digits.rs); the search's results are another list
