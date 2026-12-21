@@ -985,12 +985,19 @@ def rail_me():
         ("r-lab", "Lab", 12, 6, 0, 6, None, False, None, []),
         ("r-mkt", "Marketing", 13, 21, 0, 15, None, False, None, []),
         ("r-agente", "Agente", 14, 11, 20, 3, None, True, None, ["e7"]),
+        ("r-eventos", "Eventos", 15, 4, 0, 4, None, False, None, []),
     ]
+    # the rail's "+N" (decocms/chat /api/me `agent_on`, `posted_at`): RH stays by its agent, Lab and Eventos (your last
+    # line 3 days and 30 h ago) and Globex (in Clientes) have nothing going on: quiet, behind "+2" and the folder's "+1"
+    hour = 3600000
+    extra = {"r-rh": {"agent_on": 1}, "r-lab": {"posted_at": now - 72 * hour}, "r-eventos": {"posted_at": now - 30 * hour},
+             "r-globex": {"posted_at": None}}
     books, waits, counts = [], [], {}
     for rid, title, pos, human, agent, read, folder, busy, call, threads in rooms:
         books.append({"id": rid, "title": title, "position": pos, "created_at": pos, "updated_at": now - pos * 60000,
                       "last_human_id": human, "last_agent_id": agent, "read_id": read, "rail_folder": folder,
-                      "busy_until": now + 3600000 if busy else 0, "in_call": call, "owner": "ana@example.test"})
+                      "busy_until": now + 3600000 if busy else 0, "in_call": call, "owner": "ana@example.test",
+                      **extra.get(rid, {})})
         for t in threads:
             waits.append({"book_id": rid, "thread": t, "ref": f"u{t}", "text": "", "author": "bia@example.test", "ts": now})
             counts.setdefault(rid, {})[t] = 1

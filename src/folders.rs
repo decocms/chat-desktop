@@ -70,7 +70,12 @@ pub struct RailUi {
     /// For the probe: the first room standing alone on the rail and the first folder.
     pub first_loose: Option<String>,
     pub first_folder: Option<String>,
+    /// The "+N" lists open in this run (`LOOSE`, or a folder's id): their quiet rooms shown. Memory only.
+    pub more: HashSet<String>,
 }
+
+/// `RailUi::more`'s key for the rail's loose rooms.
+const LOOSE: &str = "";
 
 impl RailUi {
     pub fn new(open: HashSet<String>, wide: bool) -> Self {
@@ -156,6 +161,12 @@ pub(crate) fn level_note(level: Level) -> String {
         Level::Nothing => tr("Notificações: nada").into(),
     }
 }
+
+/// The "+N" chip (Pamela's design): 36 × 28, in the icon column; in an open folder it takes a slot of its own (the
+/// chip and the 10 pt gap above it).
+const MORE_W: f32 = 36.0;
+const MORE_H: f32 = 28.0;
+const MORE_SLOT: f32 = MORE_H + 10.0;
 
 /// The rail's writes in the order they were asked (tickets): `App::rail_write`.
 struct Order {
@@ -244,6 +255,12 @@ impl App {
                 Item::Folder { rooms, .. } => rooms.iter().any(|r| by_id.contains_key(r.as_str())),
             })
             .collect();
+        // quiet rooms wait behind their list's "+N" (rail.rs `is_active_room`); the shape keeps them all
+        let now = live_ui::now_ms();
+        let open_room = self.room_id.clone();
+        let stars = self.room_menu.stars.clone();
+        let active = |id: &str| by_id.get(id).is_some_and(|r| rail::is_active_room(r, open_room.as_deref(), stars.get(id).copied(), now));
+        let (drawn, loose_quiet) = rail::visible_roots(&drawn, active, self.rail_ui.more.contains(LOOSE));
         let tints: Vec<Option<&str>> = drawn.iter().map(|i| if let Item::Room(id) = i { by_id.get(id.as_str()).and_then(|r| r.tint.as_deref()) } else { None }).collect();
         let runs = rail::runs(&tints);
         let mut hits = vec![];
@@ -284,9 +301,12 @@ impl App {
                     if members.is_empty() {
                         continue;
                     }
+                    // open, its active rooms, then "+N" for the quiet ones; closed, the tile sums them all
+                    let (shown, quiet) = rail::split_quiet(&members, |r| active(&r.room_id), self.rail_ui.more.contains(id));
                     let open = self.rail_ui.open.contains(id);
                     let t = if still { open as u8 as f32 } else { ui.ctx().animate_bool_with_time(Id::new(("rail_folder_open", id)), open, 0.2) };
-                    let h = 36.0 + t * (12.0 + 46.0 * members.len() as f32);
+                    let chip_h = if quiet > 0 { MORE_SLOT } else { 0.0 };
+                    let h = 36.0 + t * (12.0 + 46.0 * shown.len() as f32 + chip_h);
                     let (row, _) = ui.allocate_exact_size(vec2(self.rail_ui.width, h), Sense::hover());
                     if dragging.as_deref() == Some(id) {
                         continue;
@@ -319,7 +339,7 @@ impl App {
                     let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(block));
                     inner.set_clip_rect(folder_clip(block, ui.clip_rect()));
                     inner.set_opacity(t);
-                    for (k, r) in members.iter().enumerate() {
+                    for (k, r) in shown.iter().enumerate() {
                         let tile = Rect::from_center_size(pos2(x, head.bottom() + 28.0 + 46.0 * k as f32), Vec2::splat(36.0));
                         if dragging.as_deref() == Some(r.room_id.as_str()) {
                             continue;
@@ -330,14 +350,60 @@ impl App {
                             hits.push(Hit { id: r.room_id.clone(), folder: false, inside: Some(id.clone()), top: tile.top(), bottom: tile.bottom(), head: None });
                         }
                     }
+                    if quiet > 0 {
+                        let chip = Rect::from_center_size(pos2(x, head.bottom() + 10.0 + 46.0 * shown.len() as f32 + MORE_H / 2.0), vec2(MORE_W, MORE_H));
+                        let name = folder_name(folder.as_ref(), members.first().map(|r| r.title.as_str()));
+                        self.rail_more(&mut inner, id, chip, quiet, &format!("rail_more_{name}"), p);
+                    }
                 }
             }
+        }
+        if loose_quiet > 0 {
+            let (row, _) = ui.allocate_exact_size(vec2(self.rail_ui.width, MORE_H), Sense::hover());
+            let chip = Rect::from_center_size(column(row), vec2(MORE_W, MORE_H));
+            self.rail_more(ui, LOOSE, chip, loose_quiet, "rail_more", p);
         }
         self.rail_ui.hits = hits;
         (self.rail_ui.first_loose, self.rail_ui.first_folder) = (first_loose, first_folder);
         self.rail_drag(ui.ctx(), p);
         self.folder_name_field(ui.ctx(), p);
         moving
+    }
+
+    /// The "+N" chip at the end of a list (`key`: LOOSE or a folder's id): collapsed, a dashed outline with "+N"
+    /// ("N salas sem atividade" on hover); a click shows the quiet rooms in their places, and the chip turns into a
+    /// muted chevron-up that hides them again.
+    fn rail_more(&mut self, ui: &mut egui::Ui, key: &str, chip: Rect, quiet: usize, hit: &str, p: &Palette) {
+        let expanded = self.rail_ui.more.contains(key);
+        let resp = ui.interact(chip, Id::new(("rail_more", key)), Sense::click());
+        let hover = resp.hovered() && self.rail_ui.drag.is_none();
+        let painter = ui.painter();
+        if expanded {
+            painter.rect_filled(chip, radius::CONTROL, if hover { p.muted } else { p.sidebar_accent });
+            icons::paint(painter, chip, Icon::ChevronUp, 16.0, p.muted_fg);
+        } else {
+            if hover {
+                painter.rect_filled(chip, radius::CONTROL, p.sidebar_accent);
+            }
+            crate::agents::dashed_round(painter, chip, radius::CONTROL, Stroke::new(1.0, p.border));
+            let g = painter.layout_no_wrap(format!("+{quiet}"), ds::font(ds::META, ds::weight::MEDIUM), if hover { p.foreground } else { p.muted_fg });
+            painter.galley(chip.center() - g.size() / 2.0, g, p.muted_fg);
+        }
+        self.hits.insert(hit.into(), chip);
+        let n = quiet.to_string();
+        let tip = if expanded {
+            tr("Esconder salas sem atividade").to_string()
+        } else {
+            trf(if quiet == 1 { "{n} sala sem atividade" } else { "{n} salas sem atividade" }, &[("n", &n)])
+        };
+        let resp = if self.rail_ui.drag.is_none() { resp.ds_tooltip_side(&tip, Side::Right, 8.0).on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
+        if resp.clicked() {
+            if expanded {
+                self.rail_ui.more.remove(key);
+            } else {
+                self.rail_ui.more.insert(key.into());
+            }
+        }
     }
 
     /// One room tile (RailRoom): its icon or marble, the edge marks, its tooltip; a click opens it, a right click is

@@ -65,6 +65,40 @@ pub fn shape_of(rooms: &[RoomRef], folders: &[Folder]) -> Shape {
     entries.into_iter().map(|(_, i)| i).collect()
 }
 
+/// How long a message of yours keeps a room in sight on the rail: 24 h.
+pub const POSTED_WINDOW_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// A room the rail shows as it is (Pamela's "+N", Dec 2026): your agent is on there (/api/me `agent_on`), it is starred
+/// (`star`: a click not confirmed yet, else `favorite_at`), it has news or a red number (`unread`, `waits`: the marks
+/// the tile draws, so a room a quiet level silenced does not count), it is the room open (`open`), or you wrote there in
+/// the last 24 h (`posted_at`). Any other room is quiet: it waits behind its list's "+N". Fields an older server lacks
+/// read as no.
+pub fn is_active_room(r: &RoomRef, open: Option<&str>, star: Option<bool>, now_ms: i64) -> bool {
+    r.agent_on
+        || star.unwrap_or(r.favorite_at.is_some())
+        || r.unread.is_some()
+        || r.waits > 0
+        || open == Some(r.room_id.as_str())
+        || r.posted_at.is_some_and(|t| (now_ms as f64 - t) < POSTED_WINDOW_MS as f64)
+}
+
+/// One list of rooms (a folder's, or the rail's loose ones) as drawn: its active rooms in their order, every room when
+/// `expanded`, and how many are quiet (the "+N" chip's number; 0 = no chip). Never reorders.
+pub fn split_quiet<'a, T>(rooms: &'a [T], active: impl Fn(&T) -> bool, expanded: bool) -> (Vec<&'a T>, usize) {
+    let quiet = rooms.iter().filter(|r| !active(r)).count();
+    (rooms.iter().filter(|r| expanded || active(r)).collect(), quiet)
+}
+
+/// The rail's root items as drawn: every folder, and the loose rooms `split_quiet` keeps (their quiet count is the
+/// one chip at the end of the list). The shape itself keeps every room: drags and saves work on it, never on this.
+pub fn visible_roots<'a>(items: &[&'a Item], active: impl Fn(&str) -> bool, expanded: bool) -> (Vec<&'a Item>, usize) {
+    let (shown, quiet) = split_quiet(items, |i| match i {
+        Item::Room(id) => active(id),
+        Item::Folder { .. } => true,
+    }, expanded);
+    (shown.into_iter().copied().collect(), quiet)
+}
+
 /// What POST /api/rail takes: `{"items": [{"room"}|{"folder","rooms"}]}`.
 pub fn body(shape: &Shape) -> Value {
     let items: Vec<Value> = shape
@@ -458,4 +492,120 @@ pub fn clean_name(raw: &str) -> Option<String> {
     let one: String = raw.split_whitespace().collect::<Vec<_>>().join(" ").chars().filter(|c| !matches!(c, '<' | '>' | '"') && !c.is_control()).collect();
     let s: String = one.trim().chars().take(40).collect();
     (!s.is_empty()).then_some(s)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOW: i64 = 1_800_000_000_000;
+    const HOUR: f64 = 3_600_000.0;
+
+    fn room(id: &str) -> RoomRef {
+        RoomRef { room_id: id.into(), title: id.into(), ..Default::default() }
+    }
+
+    fn active(r: &RoomRef) -> bool {
+        is_active_room(r, Some("open"), None, NOW)
+    }
+
+    #[test]
+    fn a_room_with_nothing_going_on_is_quiet() {
+        // what an older server sends: no agent_on, no posted_at
+        let r: RoomRef = serde_json::from_value(json!({"room_id": "r", "title": "R"})).unwrap();
+        assert!(!r.agent_on && r.posted_at.is_none());
+        assert!(!active(&r));
+    }
+
+    #[test]
+    fn your_agent_on_keeps_it() {
+        assert!(active(&RoomRef { agent_on: true, ..room("r") }));
+        // /api/me sends a number: 1 is on, 0 is off
+        let on: RoomRef = serde_json::from_value(json!({"room_id": "r", "title": "R", "agent_on": 1})).unwrap();
+        let off: RoomRef = serde_json::from_value(json!({"room_id": "r", "title": "R", "agent_on": 0})).unwrap();
+        assert!(active(&on) && !active(&off));
+    }
+
+    #[test]
+    fn a_star_keeps_it_and_a_click_wins() {
+        let starred = RoomRef { favorite_at: Some(1.0), ..room("r") };
+        assert!(active(&starred));
+        assert!(!is_active_room(&starred, None, Some(false), NOW), "unstarred a moment ago");
+        assert!(is_active_room(&room("r"), None, Some(true), NOW), "starred a moment ago");
+    }
+
+    #[test]
+    fn news_keeps_it() {
+        assert!(active(&RoomRef { unread: Some("human".into()), ..room("r") }));
+        assert!(active(&RoomRef { unread: Some("agent".into()), ..room("r") }));
+    }
+
+    #[test]
+    fn a_mention_or_a_red_number_keeps_it() {
+        assert!(active(&RoomRef { waits: 1, ..room("r") }));
+    }
+
+    #[test]
+    fn the_open_room_is_always_shown() {
+        assert!(active(&room("open")));
+        assert!(!is_active_room(&room("open"), None, None, NOW));
+    }
+
+    #[test]
+    fn your_message_keeps_it_for_a_day() {
+        assert!(active(&RoomRef { posted_at: Some(NOW as f64 - 2.0 * HOUR), ..room("r") }));
+        assert!(active(&RoomRef { posted_at: Some(NOW as f64 - 23.9 * HOUR), ..room("r") }));
+        assert!(!active(&RoomRef { posted_at: Some(NOW as f64 - 24.0 * HOUR), ..room("r") }));
+        assert!(!active(&RoomRef { posted_at: Some(NOW as f64 - 72.0 * HOUR), ..room("r") }));
+    }
+
+    #[test]
+    fn a_split_keeps_the_order_and_counts_the_quiet() {
+        let rooms = vec![
+            room("a"),
+            RoomRef { waits: 2, ..room("b") },
+            room("c"),
+            room("open"),
+            RoomRef { agent_on: true, ..room("d") },
+            room("e"),
+        ];
+        let ids = |v: Vec<&RoomRef>| v.into_iter().map(|r| r.room_id.clone()).collect::<Vec<_>>();
+        let (shown, quiet) = split_quiet(&rooms, active, false);
+        assert_eq!(ids(shown), ["b", "open", "d"]);
+        assert_eq!(quiet, 3);
+        // expanded: every room in its own place, the chip still counts them (it shows the collapse)
+        let (shown, quiet) = split_quiet(&rooms, active, true);
+        assert_eq!(ids(shown), ["a", "b", "c", "open", "d", "e"]);
+        assert_eq!(quiet, 3);
+        // a room that becomes active comes back in its own place, once
+        let mut rooms = rooms;
+        rooms[2].unread = Some("human".into());
+        let (shown, quiet) = split_quiet(&rooms, active, false);
+        assert_eq!(ids(shown), ["b", "c", "open", "d"]);
+        assert_eq!(quiet, 2);
+        // nothing quiet: no chip
+        assert_eq!(split_quiet(&rooms[1..2], active, false).1, 0);
+    }
+
+    #[test]
+    fn loose_rooms_hide_folders_stay_and_the_shape_keeps_everything() {
+        let shape: Shape = vec![
+            Item::Room("a".into()),
+            Item::Folder { id: "f".into(), rooms: vec!["x".into(), "y".into()] },
+            Item::Room("open".into()),
+            Item::Room("b".into()),
+        ];
+        let items: Vec<&Item> = shape.iter().collect();
+        let quiet_ids = ["a", "b", "x", "y"];
+        let is_active = |id: &str| !quiet_ids.contains(&id);
+        let (shown, quiet) = visible_roots(&items, is_active, false);
+        assert_eq!(shown.iter().map(|i| i.id()).collect::<Vec<_>>(), ["f", "open"]);
+        assert_eq!(quiet, 2);
+        let (shown, _) = visible_roots(&items, is_active, true);
+        assert_eq!(shown.iter().map(|i| i.id()).collect::<Vec<_>>(), ["a", "f", "open", "b"]);
+        // a drop placed among the rooms shown still saves the whole rail: the quiet rooms are not lost
+        let next = place_root(&shape, "open", Some("f"));
+        assert_eq!(flat(&next), ["a", "open", "x", "y", "b"]);
+        assert_eq!(body(&next)["items"].as_array().unwrap().len(), 4);
+    }
 }

@@ -217,6 +217,14 @@ pub struct RoomRef {
     /// `dm` is 0). Listed with the DMs in "Conversas", never with the rooms (groups.rs). Read leniently: 1 or true.
     #[serde(default, deserialize_with = "flag")]
     pub group: bool,
+    /// Live (/api/me `agent_on`, decocms/chat room_agents.on_): one of your agents has a live seat switched on here
+    /// (`1`; absent or 0 from an older server = no). The rail keeps such a room in sight (rail.rs `is_active_room`).
+    #[serde(default, deserialize_with = "flag")]
+    pub agent_on: bool,
+    /// Live (/api/me `posted_at`): when you last wrote a message here (ms since the epoch); None = never recorded (or an
+    /// older server). Written in the last 24 h keeps the room in sight on the rail.
+    #[serde(default)]
+    pub posted_at: Option<f64>,
     /// What the room's notification level hides from its marks (mute.rs), put back when the level changes.
     #[serde(skip)]
     pub hidden: Option<Hidden>,

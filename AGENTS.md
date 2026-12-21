@@ -790,6 +790,18 @@ In this repo:
   `DECO_PROBE=write_rail_folder` (drag the first lone room onto the first folder, checked on the server's /api/me).
   A room with a colour (`tint`) sits on a block of it (22 %, 6 pt around the tile, rounded 18); neighbours of one colour
   share one block (`rail::runs`).
+- Quiet rooms behind "+N" (Pamela's design, Dec 2026): the rail shows the rooms with something going on for you and
+  folds the rest. Active (rail.rs `is_active_room`, unit-tested): your agent is on there (/api/me `agent_on`, 1 = one of
+  your agents has a live seat switched on, decocms/chat room_agents.on_), starred (a click not confirmed yet wins),
+  news or a red number (the marks the tile draws: a room a quiet level silenced does not count), the room open, or you
+  wrote there in the last 24 h (/api/me `posted_at`, ms). A server without the two fields: they read as no. Inside an
+  open folder its active rooms keep their order and a chip "+N" (36 × 28, dashed, the count; tooltip "N salas sem
+  atividade") ends it; a click shows every room in its place and the chip becomes a muted chevron-up that folds them
+  again. The loose rooms have one chip at the end of the list, the same way (`rail::split_quiet`, `visible_roots`). A
+  closed folder's tile still draws its first four rooms and sums the signals of all of them. What is open is per run, in
+  memory (`RailUi::more`). Only the drawing hides: the shape (drags, Reordenar, `POST /api/rail`) keeps every room.
+  Hits `rail_more` and `rail_more_<folder>`; prints: screenshots.sh `rail-more`, `rail-more-open` (session-mock.py
+  `rail`: Lab and Eventos loose, Globex in Clientes).
 - The rail with names (Slack's sidebar, Hugo Dec 2026; the web has it too): the rail's foot button (align-left, not the sidebar's layout-left; under +,
   hit `rail_names`) or ⌘⇧D / Ctrl+Shift+D widens it to 232 pt (`folders::WIDE_W`) with each room's, folder's and new
   DM's name beside its tile (`live_ui::rail_name`: news from people semibold, the open one on the inbox rows' highlight,

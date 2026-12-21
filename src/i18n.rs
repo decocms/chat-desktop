@@ -185,6 +185,10 @@ const TABLE: &[(&str, &str)] = &[
     ("Pasta", "Folder"),
     ("{n} sala", "{n} room"),
     ("{n} salas", "{n} rooms"),
+    // the rail's "+N" (folders.rs `rail_more`): the rooms with nothing going on for you
+    ("{n} sala sem atividade", "{n} quiet room"),
+    ("{n} salas sem atividade", "{n} quiet rooms"),
+    ("Esconder salas sem atividade", "Hide quiet rooms"),
     ("Marcar pasta como lida", "Mark folder as read"),
     ("Renomear pasta", "Rename folder"),
     ("Cor da pasta", "Folder color"),
