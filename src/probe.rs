@@ -246,6 +246,8 @@ impl Probe {
             "last_tab_keys" => Some([wait(90), tap("people_button_close"), wait(20), steps(key(Key::Enter, Modifiers::NONE)), wait(30)].concat()),
             "narrow_panel_keys" => Some([wait(30), steps(key(Key::Enter, Modifiers::NONE)), wait(20), steps(key(Key::Escape, Modifiers::NONE)), wait(20)].concat()),
             "dock_same_width" => Some([wait(30), tap("doc_button"), wait(40), tap("people_button"), wait(40)].concat()),
+            // Equipe's "+ Conectar agent" with the sidebar closed (no foot drawn) opens the dialog
+            "team_connect_sidebar_closed" => Some([wait(90), tap("sidebar_toggle"), wait(30), tap("people_button"), wait(60), tap("team_connect"), wait(10)].concat()),
             "composer_emoji_picker" => Some([tap("emoji_button"), wait(3), tap("emoji_first"), wait(3)].concat()),
             // composer states for DECO_SCREENSHOT side by side with the web (no verdict: the picture is the check)
             "shot_composer_focus" => Some([wait(30), tap("composer"), wait(3)].concat()),

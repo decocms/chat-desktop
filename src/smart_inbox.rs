@@ -9,8 +9,8 @@
 //! - the sidebar is "Pra você | DMs" (web SmartSidebar, web d38765e6), as a room sidebar's chips (`smart_tabs`, no
 //!   number on them: Pamela, Dec 2026): Pra você one flat
 //!   list, newest first, of the threads you follow (`/api/inbox/threads`, the home's read, kept while the list shows;
-//!   no rooms: being in one is not following its threads) and your DMs and groups, the rows with a red number first, then the rest, each part newest first (`notified_first`,
-//!   decocms/chat#1545; bold moves nothing: thread 000df478);
+//!   no rooms: being in one is not following its threads) and your DMs and groups, newest first (a red number or bold moves nothing: thread 000df478, df22340d msg 4594,
+//!   decocms/chat#1556);
 //!   DMs the same rows in one list by time, "Você" among them once written in (`dm_tab`, DmNav without its header), with the + of a
 //!   new DM. A thread's row has the face
 //!   of who opened it with its room's icon in the corner, and its unsent draft ("Rascunho: …") over the last line. A
@@ -865,13 +865,6 @@ impl App {
         let sent = self.sent_now();
         let mut rows = todas(&threads, &self.waits, crate::groups::conversations(&dms, &groups), &sent);
         rows.retain(|c| !self.smart.gone.contains(&c.key()) && !self.smart.dismissals.hides(&c.key()));
-        // the rows with a red number first, each part newest first (web ThreadInbox notifiedFirst, decocms/chat#1545):
-        // a thread's number (`state_badge`), a DM's or group's (its `waits`); bold moves nothing
-        let mut rows = crate::inbox::notified_first(rows, |c| match c {
-            Conv::Thread(t) if self.notify.level(&t.book_id) != crate::mute::Level::Nothing => thread_unread(&self.thread_counts, t),
-            Conv::Thread(_) => 0,
-            Conv::Convo(cv) => cv.room().waits.into(),
-        });
         // no row before the Inbox's first page (web ThreadInbox `loading`, decocms/chat#1516): the DMs alone would draw
         // rows that the page then moves; while a page is on its way, the order drawn last stays (`hold_order`)
         let loading = self.inbox.data.is_none() && self.inbox.error.is_none();
@@ -882,7 +875,7 @@ impl App {
             hold_order(&mut rows, Conv::key, &self.smart.drawn);
         }
         // the row open beside the list keeps the place it was drawn at when it opened, however it opened, until
-        // another opens (web threadInbox.ts openPlace / keepOpen): reading it takes its red number
+        // another opens (web threadInbox.ts openPlace / keepOpen): a new message in it would move it while you read it
         let open_key = match (&current.0, &current.1) {
             (Some(r), View::Epic(t)) => Some(format!("{r}/{t}")),
             (Some(r), _) => Some(format!("dm:{r}")),

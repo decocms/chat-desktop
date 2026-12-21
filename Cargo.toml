@@ -1,6 +1,6 @@
 [package]
 name = "deco-chat-desktop"
-version = "1.11.181"
+version = "1.11.182"
 license = "MIT"
 edition = "2024"
 
@@ -19,9 +19,12 @@ icu_normalizer = { version = "2.4", default-features = false, features = ["compi
 eframe = { version = "0.36.2", default-features = false, features = ["glow", "default_fonts", "persistence", "accesskit"] }
 egui = "0.36.2"
 png = "0.18.1"
-# The icons (src/icons.rs): the official Untitled UI SVGs in assets/icons, rasterized once per size. No text,
-# fonts or raster images in them, so none of resvg's default features.
-resvg = { version = "0.51", default-features = false }
+# The icons (src/icons.rs): the official Untitled UI SVGs in assets/icons, rasterized once per size; `text` for a doc's
+# Mermaid diagram's labels (mermaid.rs), in the app's own Inter (no system fonts).
+resvg = { version = "0.51", default-features = false, features = ["fontdb"] }
+# A doc's ```mermaid block drawn as its diagram (mermaid.rs; the web's Mermaid.svelte): parse and layout to SVG, pure
+# Rust, no browser; its PNG/CLI features off (resvg above rasterizes).
+mermaid-rs-renderer = { version = "0.3.1", default-features = false }
 reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "json", "form", "rustls"] }
 serde = { version = "1.0.229", features = ["derive"] }
 # preserve_order: a message's reactions come as an object whose keys are in the order they were given

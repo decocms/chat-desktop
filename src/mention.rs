@@ -149,7 +149,7 @@ pub const AXES: [Axis; 4] = [Axis::Tokens, Axis::Deploys, Axis::Messages, Axis::
 
 impl Axis {
     /// THRESHOLDS: the minimum value of each tier, tier 0 included.
-    fn thresholds(self) -> [f64; 8] {
+    pub fn thresholds(self) -> [f64; 8] {
         match self {
             Axis::Tokens => [0.0, 1e6, 1e7, 5e7, 2e8, 1e9, 5e9, 2e10],
             Axis::Messages => [0.0, 25.0, 100.0, 500.0, 2_000.0, 8_000.0, 25_000.0, 100_000.0],
@@ -512,6 +512,7 @@ fn fit(ui: &Ui, s: &str, size: f32, w: u16, color: Color32, max: f32) -> std::sy
 
 /// ProfileCard: face, name, title, @handle, the four badges, "Ver perfil →".
 fn person_card(ui: &mut Ui, rect: Rect, email: &str, p: &Profile) -> Option<String> {
+    crate::profile::remember(&p.handle, email);
     shell(ui, rect);
     let painter = ui.painter().clone();
     let inner = rect.shrink(16.0); // p-4

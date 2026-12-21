@@ -12,7 +12,7 @@
 //! Estado (web session.ts `edit` with `epic.status`, `patchOf`/`shows`): the new status is drawn at once in the list
 //! and the pill, the room gets `epic.status {id, status}`; a refusal puts the old one back and the sidebar's
 //! MutationStatus line says why; an answered (or lost) one stays drawn until the room's copy shows it, at most CONFIRM.
-//! The web's thread order (`epic.order`) and suggestions (`suggestion`) have no UI here.
+//! The web's thread order (`epic.order`) has no UI here; suggestions (`suggestion`) are suggestion.rs's.
 
 use crate::api::{Epic, Room, split_from};
 use serde_json::{Value, json};

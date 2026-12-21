@@ -178,6 +178,7 @@ impl App {
         let here = !self.nav.home && self.room_id.as_deref().is_some_and(|id| tiles.iter().any(|r| r.room_id == id));
         let star_tile = Rect::from_center_size(star_c, Vec2::splat(36.0));
         let sr = ui.interact(star_tile, egui::Id::new("convos_star"), Sense::click());
+        crate::ds::name(&sr, crate::i18n::tr(crate::room_menu::star_look(open).1));
         if sr.hovered() {
             ui.painter().rect_filled(star_tile, radius::XL, if open { p.sidebar } else { p.sidebar_accent });
         }

@@ -79,6 +79,12 @@ mod history;
 mod links;
 mod live_ui;
 mod md;
+mod mermaid;
+mod suggestion;
+mod profile;
+mod cloud;
+mod connections;
+mod live_frame;
 mod mention;
 mod mute;
 mod mdkeys;
@@ -1039,6 +1045,10 @@ struct App {
     history: history::Stack<Place>,
     /// A `#f<id>` link's file, opened in the viewer once the room's messages show it (given up after 10 s).
     link_file: Option<(String, Instant)>,
+    /// The web's `pre:<n>` open: a suggested thread's preview in the chat's place (suggestion.rs).
+    suggestion: Option<suggestion::Open>,
+    /// A person's profile page open (profile.rs, the web's /u/<who>).
+    profile_page: Option<profile::Page>,
     /// The one `files.get` a missing file chip or `link_file` sends per partial read of the room (links.rs FileIndex).
     file_index: links::FileIndex,
     /// A message to bring into view and highlight (a clicked banner, a `#m<id>` link, a quote), and the search for it.
@@ -1358,6 +1368,7 @@ impl App {
         set_theme(&cc.egui_ctx, &theme);
         let room_id = std::env::var("DECO_ROOM").ok().or(cache.room_id);
         let mut rooms_cache = rooms::Rooms::new(&cache.me, cache_on());
+        let me_before = cache.me.clone();
         let room = room_id.as_deref().and_then(|id| rooms_cache.take(id));
         // its copy from disk first: the first read resumes from it (only what changed comes)
         if let Some(r) = &room {
@@ -1413,7 +1424,7 @@ impl App {
                 cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, onboarding::KEY)).unwrap_or_default(),
                 cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, welcome::DM_KEY)).unwrap_or_default(),
             ),
-            room_start: room_start::RoomStart { seen: cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, room_start::KEY)).unwrap_or_default(), ..Default::default() },
+            room_start: room_start::RoomStart { seen: room_start::seen_on_start(cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, room_start::KEY)), &me_before), ..Default::default() },
             signed_out,
             rail_ui: folders::RailUi::new(
                 kept().and_then(|s| eframe::get_value(s, folders::OPEN_KEY)).unwrap_or_default(),
@@ -1469,6 +1480,8 @@ impl App {
             doc_bench: (0, Duration::ZERO),
             history: Default::default(),
             link_file: None,
+            suggestion: None,
+            profile_page: None,
             file_index: Default::default(),
             jump: None,
             flash: None,
@@ -1629,6 +1642,19 @@ impl App {
         if std::env::var("DECO_SIDE").as_deref() == Ok("decisions") {
             app.doc.decisions = true; // the doc's ⋯ → Decisões, for screenshots
         }
+        // DECO_PROFILE=<who>: a person's profile page (the web's /u/<who>), for screenshots
+        if let Ok(who) = std::env::var("DECO_PROFILE") {
+            app.open_profile(&who, Some("ana@example.test".into()).filter(|_| who == "ana"));
+        }
+        // DECO_LIVE=<url>: a live pin's window open on that site, for screenshots
+        if let Ok(url) = std::env::var("DECO_LIVE") {
+            app.nav.live_frame = Some(live_frame::LiveFrame::new(url.clone(), live_frame::host_of(&url), "Ana".into()));
+        }
+        // DECO_SUGGESTION=<n>: the open room's suggested thread n (the web's `?t=pre:<n>`), for screenshots: the mock's
+        // room ids are not link-shaped
+        if let (Some(index), Some(room)) = (std::env::var("DECO_SUGGESTION").ok().and_then(|n| n.parse().ok()), app.room_id.clone()) {
+            app.suggestion = Some(suggestion::Open { room, index, shown: None, answered: false });
+        }
         // DECO_LINK=<a deco.chat link>: open at it (a room's message, thread, doc, file or app), as a click would
         if let Some(links::Route::Room(t)) = std::env::var("DECO_LINK").ok().and_then(|l| links::route(&l, &jobs::origin(), None)) {
             app.follow(t);
@@ -1716,6 +1742,7 @@ impl App {
         }
         self.nav.home = false;
         self.settings.open = false; // a room or a DM from the rail: off the settings page, as a web link
+        self.profile_page = None;
         if self.room_id.as_deref() != Some(id) {
             if let Some(old) = self.room_id.take() {
                 let docs = std::mem::take(&mut self.doc_apps).into_iter().map(|(k, d)| (k, d.park())).collect();
@@ -1883,6 +1910,8 @@ impl App {
             Some(links::Route::Home { inbox }) => self.go_home(inbox),
             // the Archive is the app's own page (archived.rs), as the web's /archived
             Some(links::Route::Archived) => self.open_archived(),
+            // a person's profile is the app's own page too (profile.rs, as the web's /u/<who>)
+            Some(links::Route::Profile(who)) => self.open_profile(&who, None),
             Some(links::Route::Web(web)) => {
                 let _ = open_url(&web);
             }
@@ -1899,7 +1928,13 @@ impl App {
     /// Opens a room target (the web's RoomTarget): its room, thread, then the message (a jump: found, centred and
     /// lit, jump.rs), the file in the viewer, the doc or the app.
     pub(crate) fn follow(&mut self, t: links::Target) {
+        self.suggestion = None;
         match &t.thread {
+            // the web's `pre:<n>`: the room's main, its suggestion's preview in the chat's place (suggestion.rs)
+            Some(th) if suggestion::index_of(th).is_some() => {
+                self.open_at(&t.room, "main");
+                self.suggestion = suggestion::index_of(th).map(|index| suggestion::Open { room: t.room.clone(), index, shown: None, answered: false });
+            }
             Some(th) => self.open_at(&t.room, th),
             None => self.open_room(&t.room),
         }
@@ -2010,12 +2045,14 @@ impl App {
         }
         self.nav.home = true;
         self.settings.open = false;
+        self.profile_page = None;
         self.tx.send(Cmd::Home(true)).ok();
     }
 
     /// Off the home, back to the room under it: a step back can undo.
     pub(crate) fn leave_home(&mut self) {
         self.settings.open = false;
+        self.profile_page = None;
         if self.nav.home {
             self.visit(None);
             self.nav.home = false;
@@ -2852,6 +2889,7 @@ impl App {
             let g = ui.painter().layout_no_wrap(text.into(), font.clone(), color);
             let r = egui::Rect::from_min_size(pos2(*x, line.top()), vec2(g.size().x + 8.0, 24.0));
             let resp = ui.interact(r, egui::Id::new((key, &item.client_id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            ds::name(&resp, text);
             let c = if resp.hovered() { p.foreground } else { color };
             ui.painter().galley(pos2(r.left() + 4.0, cy - g.size().y / 2.0), g, c);
             self.hits.insert(key.into(), r);
@@ -3056,6 +3094,7 @@ fn tab_button(ui: &mut egui::Ui, icon: Icon, label: &str, count: Option<String>,
     let n = count.clone().map(|n| ui.painter().layout_no_wrap(n, ds::meta(), p.muted_fg));
     let w = tab_width(ui, label, count);
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 32.0), Sense::click());
+    ds::name(&resp, label);
     let c = ds::colors(ui.ctx());
     let look = ds::button::look(ds::button::Variant::Tab, resp.hovered(), on, c, ds::is_dark(ui.ctx()));
     // the label in the look's ink (web variant tab: muted at rest, foreground on hover or pressed)
@@ -3326,6 +3365,7 @@ fn open_chip(ui: &mut egui::Ui, tab: PanelTab<'_>, p: &Palette) -> (bool, bool, 
     let (rect, body) = ui.allocate_exact_size(vec2(w, CHIP_H), Sense::click());
     let x = chip_x(rect);
     let close = ui.interact(x, ui.id().with(("open_chip_x", tab.id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    ds::name(&close, i18n::tr("Fechar"));
     let hovered = body.hovered() || close.hovered();
     let focused = body.has_focus() || close.has_focus();
     let show_x = tab.on || hovered || focused;
@@ -3497,6 +3537,7 @@ fn back_crumb(ui: &mut egui::Ui, label: &str, p: &Palette) -> egui::Response {
     };
     let w = 8.0 + 16.0 + 6.0 + cut(p.muted_fg).size().x + 8.0;
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 32.0), Sense::click());
+    ds::name(&resp, label);
     let on = resp.hovered() || resp.has_focus();
     if on {
         painter.rect_filled(rect, radius::LG, c.accent);
@@ -3594,12 +3635,13 @@ fn pin_view(pin: &serde_json::Value) -> PinView {
 }
 
 /// What a click on a pin opens (web pins/model.ts `pinTarget`): an app in the pane, a file in the viewer (one of the
-/// room's files), a link or a live site in the browser; nothing for anything else.
+/// room's files), a link in the browser, a live site in its window (live_frame.rs); nothing for anything else.
 #[derive(Debug, PartialEq)]
 enum PinTarget {
     App(Option<String>, String),
     File(serde_json::Value),
     Link(String),
+    Live(String),
     None,
 }
 
@@ -3608,7 +3650,8 @@ fn pin_target(pin: &serde_json::Value, room: &Room) -> PinTarget {
     match pin["kind"].as_str().unwrap_or("") {
         "app" => apps::pin_app(r).map_or(PinTarget::None, |(conn, tool)| PinTarget::App(conn, tool)),
         "file" => panels::room_files(room).into_iter().find(|f| f["id"] == pin["ref"]).map_or(PinTarget::None, PinTarget::File),
-        "link" | "live" if r.starts_with("https://") || r.starts_with("http://") => PinTarget::Link(r.to_string()),
+        "link" if r.starts_with("https://") || r.starts_with("http://") => PinTarget::Link(r.to_string()),
+        "live" if r.starts_with("https://") || r.starts_with("http://") => PinTarget::Live(r.to_string()),
         _ => PinTarget::None,
     }
 }
@@ -3814,10 +3857,19 @@ mod inbox_order_tests {
         assert!(matches!(state_badge(true, 1, Level::Nothing), Signal::None));
     }
 
-    /// web "the rows with a red number first, each part newest first; bold alone moves nothing".
+    /// web "a list is newest first: a red number or bold moves nothing" (decocms/chat#1556, df22340d msg 4594).
     #[test]
-    fn the_rows_with_a_red_number_first_each_part_newest_first() {
+    fn a_list_is_newest_first_a_red_number_moves_nothing() {
         // (key, at, red); bold is not an input
+        let mut lines = vec![("new", 90, 0), ("reply", 10, 1), ("agent", 80, 0), ("mention", 30, 1)];
+        lines.sort_by_key(|a| std::cmp::Reverse(a.1));
+        let keys: Vec<_> = lines.into_iter().map(|l| l.0).collect();
+        assert_eq!(keys, ["new", "agent", "mention", "reply"]);
+    }
+
+    /// web "notifiedFirst (kept for the sort button, no list uses it): red rows first, each part newest first".
+    #[test]
+    fn notified_first_for_the_sort_button_red_rows_first() {
         let mut lines = vec![("new", 90, 0), ("reply", 10, 1), ("agent", 80, 0), ("mention", 30, 1)];
         lines.sort_by_key(|a| std::cmp::Reverse(a.1));
         let keys: Vec<_> = crate::inbox::notified_first(lines, |l| l.2).into_iter().map(|l| l.0).collect();
@@ -3829,25 +3881,24 @@ mod inbox_order_tests {
     fn the_open_row_keeps_its_place_until_another_opens() {
         use crate::smart_inbox::{hold_open, open_place};
         use std::collections::HashMap;
-        let order = |lines: &[(&'static str, i64, u64)], held: Option<&(String, usize)>| -> Vec<&'static str> {
-            let mut sorted = lines.to_vec();
-            sorted.sort_by_key(|a| std::cmp::Reverse(a.1));
-            let mut rows = crate::inbox::notified_first(sorted, |l| l.2);
+        let order = |lines: &[(&'static str, i64)], held: Option<&(String, usize)>| -> Vec<&'static str> {
+            let mut rows = lines.to_vec();
+            rows.sort_by_key(|a| std::cmp::Reverse(a.1));
             hold_open(&mut rows, |l| l.0.to_string(), held);
             rows.into_iter().map(|l| l.0).collect()
         };
         let drawn_at = |keys: &[&str]| -> HashMap<String, usize> { keys.iter().enumerate().map(|(i, k)| (k.to_string(), i)).collect() };
-        let mut lines = vec![("b", 50, 1), ("a", 90, 0), ("c", 40, 0)];
+        let mut lines = vec![("b", 50), ("a", 90), ("c", 40)];
         let first = order(&lines, None);
-        assert_eq!(first, ["b", "a", "c"]);
-        let mut held = open_place(None, Some("b"), &drawn_at(&first));
-        // reading b takes its number: by the rule it would go under a
-        lines[0].2 = 0;
-        assert_eq!(order(&lines, held.as_ref()), ["b", "a", "c"]);
-        assert_eq!(open_place(held.clone(), Some("b"), &HashMap::new()), held);
-        // another opens: b goes to its place
-        held = open_place(held, Some("c"), &drawn_at(&["b", "a", "c"]));
+        assert_eq!(first, ["a", "b", "c"]);
+        let mut held = open_place(None, Some("c"), &drawn_at(&first));
+        // a new message in c while you read it: by time it would go to the top
+        lines[2].1 = 99;
         assert_eq!(order(&lines, held.as_ref()), ["a", "b", "c"]);
+        assert_eq!(open_place(held.clone(), Some("c"), &HashMap::new()), held);
+        // another opens: c goes to its place
+        held = open_place(held, Some("b"), &drawn_at(&["a", "b", "c"]));
+        assert_eq!(order(&lines, held.as_ref()), ["c", "b", "a"]);
         assert_eq!(open_place(held, None, &drawn_at(&["a"])), None);
     }
 }
@@ -4242,6 +4293,7 @@ fn inbox_item_at(ui: &mut egui::Ui, it: &Item, place: &str, face: impl FnOnce(&e
     // 14 px text (Rafael: the web's 13/12 read small here): two 20 pt lines 2 apart, py 10; the bar 6 under
     let h = 62.0;
     let (row, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
+    ds::name(&resp, &it.title);
     // the pointer on the row or on its hover action (drawn over it after, so the row itself is no longer hovered)
     let hovered = resp.hovered() || (it.action && ui.rect_contains_pointer(row));
     if it.selected {
@@ -5412,13 +5464,17 @@ impl App {
         ui.painter().rect_stroke(surface, radius::SURFACE, Stroke::new(1.0, p.edge), egui::StrokeKind::Inside);
         self.confirms(&ctx, &p);
         self.history_dialog(&ctx, &p);
+        self.connection_remove_confirm(&ctx);
         self.home_over(&ctx, surface, &p);
         self.settings_over(&ctx, surface, &p);
+        self.profile_over(&ctx, surface, &p);
+        self.live_frame_over(&ctx, surface, &p);
         self.overlays(&ctx, &p);
         self.ring_card(&ctx, &p);
         // the large file viewer / image stage, then every file webview where this frame drew it
         self.file_dialog(&ctx, &p);
         self.place_file_webs(&ctx, frame);
+        self.place_live_web(&ctx, frame);
         // the onboarding over all of it (its tour reads the areas' rects drawn above)
         self.onboarding_frame(&ctx, &p);
         // a link in a message, the inbox or a doc: `#e<id>` goes to that thread, a URL to the browser
@@ -5846,6 +5902,10 @@ impl App {
                 (p.before > 0.0 && (people - p.before).abs() <= 1.0, format!("dock {} px for the Doc, {people} px for Equipe", p.before))
             }
             // closed: the panel is gone (no `sidebar` hit) and the ◧ that opens it again is still in the bar
+            "team_connect_sidebar_closed" => (
+                !self.sidebar_open && self.hits.contains_key("add_agent"),
+                format!("sidebar open: {}, dialog drawn: {}", self.sidebar_open, self.hits.contains_key("add_agent")),
+            ),
             "sidebar_shortcut" | "sidebar_toggle_button" => (
                 !self.sidebar_open && !self.hits.contains_key("sidebar") && self.hits.contains_key("sidebar_toggle"),
                 format!("sidebar open: {}, drawn: {}", self.sidebar_open, self.hits.contains_key("sidebar")),
@@ -6225,6 +6285,7 @@ impl App {
                         // with names, the whole row is the DM's, its name beside the face (new messages: strong)
                         let row = egui::Rect::from_min_max(pos2(full.left(), tile.top()), pos2(full.right(), tile.bottom()));
                         let resp = ui.interact(if named { row } else { tile }, egui::Id::new(("rail_dm", &r.room_id)), Sense::click());
+                        ds::name(&resp, &r.title);
                         if named {
                             live_ui::rail_name(ui.painter(), row, tile, &r.title, true, false, resp.hovered(), p);
                         }
@@ -6562,11 +6623,11 @@ impl App {
                         // a right click: the web's row menu (open, copy the link, Desafixar)
                         let open_label = match &target {
                             PinTarget::Link(_) => Some(i18n::tr("Abrir no navegador")),
-                            PinTarget::App(..) | PinTarget::File(_) => Some(i18n::tr("Abrir ao lado")),
+                            PinTarget::App(..) | PinTarget::File(_) | PinTarget::Live(_) => Some(i18n::tr("Abrir ao lado")),
                             PinTarget::None => None,
                         };
                         let link = match &target {
-                            PinTarget::Link(_) => Some("Copiar link"),
+                            PinTarget::Link(_) | PinTarget::Live(_) => Some("Copiar link"),
                             PinTarget::App(..) => Some("Copiar link do app"),
                             _ => None,
                         };
@@ -6588,7 +6649,7 @@ impl App {
                             }
                         });
                         match &target {
-                            PinTarget::Link(url) if copy => _ = self.copy_url(url.clone()),
+                            PinTarget::Link(url) | PinTarget::Live(url) if copy => _ = self.copy_url(url.clone()),
                             PinTarget::App(conn, tool) if copy => _ = self.copy_app_link(&room.room_id, conn.as_deref(), tool),
                             _ => {}
                         }
@@ -6598,6 +6659,12 @@ impl App {
                                 PinTarget::File(f) => open_file = Some(f),
                                 PinTarget::Link(url) => {
                                     let _ = open_url(&url);
+                                }
+                                PinTarget::Live(url) => {
+                                    // who pinned it, by their name in the room (web PinnedItems `by`)
+                                    let author = pin["author"].as_str().unwrap_or("");
+                                    let by = panels::names(&room).get(author).cloned().unwrap_or_else(|| author.split('@').next().unwrap_or("").to_string());
+                                    self.nav.live_frame = Some(live_frame::LiveFrame::new(url.clone(), live_frame::host_of(&url), by));
                                 }
                                 PinTarget::None => {}
                             }
@@ -6691,10 +6758,8 @@ impl App {
                 if searching && !query.is_empty() {
                     rows.sort_by(|a, b| b.at.cmp(&a.at));
                 } else {
+                    // newest first, a red number or not (web InboxList conversationOrder, decocms/chat#1556)
                     rows.sort_by(|a, b| inbox_order(a, b));
-                    // the threads with a red number first, each part newest first (web InboxList notifiedFirst,
-                    // decocms/chat#1545); bold moves nothing
-                    rows = inbox::notified_first(rows, |r| if r.done { 0 } else { r.needs_you.into() });
                     smart_inbox::hold_open(&mut rows, |r| key(&r.id), self.thread_hold.as_ref());
                     self.thread_drawn = rows.iter().map(|r| key(&r.id)).collect();
                 }
@@ -6879,6 +6944,7 @@ impl App {
             // Caixa de entrada (navRow sidebar: min-h-9 px-2 gap-2 rounded-lg, inset 8 by the list's px-2)
             if inbox_row {
                 let (cell, ir) = ui.allocate_exact_size(vec2(w, 36.0), Sense::click());
+                ds::name(&ir, i18n::tr("Caixa de entrada"));
                 let row = cell.shrink2(vec2(8.0, 0.0));
                 let selected = current.is_none();
                 if selected || ir.hovered() {
@@ -7333,6 +7399,7 @@ impl App {
         for (i, pane) in items.iter().enumerate() {
             let row = egui::Rect::from_min_size(pos2(inner.left(), inner.top() + HEAD + GAP + (ROW + GAP) * i as f32), vec2(inner.width(), ROW));
             let r = ui.interact(row, ui.id().with(("side_card", pane.hit())), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            ds::name(&r, pane.label());
             if i == 0 && focus_first {
                 r.request_focus();
             }
@@ -7410,6 +7477,7 @@ impl App {
             let (r, c) = (i / cols, i % cols);
             let cell = egui::Rect::from_min_size(pos2(origin.x + c as f32 * (cell_w + GAP), origin.y + HEAD + r as f32 * (ROW + GAP)), vec2(cell_w, ROW));
             let resp = ui.interact(cell, ui.id().with(("column_launcher", pane.hit())), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            ds::name(&resp, pane.label());
             if focus_first && i == 0 {
                 resp.request_focus();
             }
@@ -8404,7 +8472,7 @@ impl App {
                         }
                         Some(AccessAct::Home) => self.go_home(false),
                         Some(AccessAct::Browser) => {
-                            let _ = open_url(&format!("{}/b/{id}", jobs::origin()));
+                            let _ = open_url(&thread_menu::in_browser(&thread_menu::thread_link(&jobs::origin(), id, "")));
                         }
                         None => {}
                     },
@@ -8414,6 +8482,14 @@ impl App {
             });
             return;
         };
+        // a suggested thread's preview (the web's `pre:<n>`) is the main's while it stays open: another room or thread
+        // closes it
+        if self.suggestion.as_ref().is_some_and(|o| o.room != room.room_id || !matches!(self.view, View::Main)) {
+            self.suggestion = None;
+        }
+        if self.suggestion_preview(ui, &room, p) {
+            return;
+        }
         let names = panels::names(&room);
         md::set_mentions(&room.members, &names, &self.me); // who an @tag in the messages below names
         // whom a mention link names, and whether its card's "Mandar mensagem" can open a DM
@@ -10639,6 +10715,7 @@ fn thread_card(ui: &mut egui::Ui, room: &Room, e: &Epic, p: &Palette) -> (egui::
     let text_h = title.size().y + bc_h + small.size().y;
     let done_button = bc.as_ref().filter(|c| c.mine && !c.done);
     let (full, resp) = ui.allocate_exact_size(vec2(w, text_h.max(32.0) + 24.0 + if done_button.is_some() { 36.0 } else { 0.0 }), Sense::click());
+    ds::name(&resp, &e.title);
     // the card's lines, face and arrow sit in its top part; the button takes the 36 added at its foot
     let r = egui::Rect::from_min_size(full.min, vec2(w, text_h.max(32.0) + 24.0));
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);

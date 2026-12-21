@@ -723,7 +723,8 @@ In this repo:
   <computer>", and a switch → `POST /api/books/<id>/delivery
   {on, persona|agent|machine}` as the person (optimistic, then `/agents` read again). "Adicionar agent" (and "Conectar
   outro", the foot's "Conectar" with no agent and no computer, and Equipe's "+ Conectar agent") opens "Conectar agent"
-  as an egui Modal (`add_wizard`; 464 wide, ×; Pamela's v3): three ways, each one short line and its action
+  as an egui Modal (`add_wizard`, drawn from `overlays` so it opens with the sidebar closed too, probe
+  `team_connect_sidebar_closed`; 464 wide, ×; Pamela's v3): three ways, each one short line and its action
   (`connect_way`). No seu computador: a 40 pt row per computer (`cards`, the web's wizardCards: no sandboxes, usable
   first; laptop + online dot, name, its agents "Claude Code · Codex" or offline / nenhum agent instalado, faded and not
   clickable; one agent: a click picks it, more: a click unfolds a row per agent), the setup command

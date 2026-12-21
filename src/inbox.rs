@@ -162,8 +162,10 @@ pub fn thread_bold(red: u64, last_id: i64, read_id: i64, dismissed: bool) -> boo
 
 /// A list of threads with your notifications on top (web shared/state/select.ts `notifiedFirst`, decocms/chat#1545):
 /// the rows with a red number (`red`: a mention, a reply to you, a task in review) first, then the others, each part
-/// in the order it came (newest first). Only the red number moves a row, not bold (thread 000df478); the row you open
-/// keeps its place while it is open (smart_inbox.rs `hold_open`).
+/// in the order it came (newest first). Only the red number moves a row, not bold (thread 000df478).
+/// No list uses it: every list is newest first (Gimenes, deco.chat df22340d msg 4594, decocms/chat#1556). It is kept
+/// for the sort button being designed (thread df22340d), which turns this order on.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn notified_first<T>(rows: Vec<T>, red: impl Fn(&T) -> u64) -> Vec<T> {
     let (mut top, rest): (Vec<T>, Vec<T>) = rows.into_iter().partition(|row| red(row) > 0);
     top.extend(rest);

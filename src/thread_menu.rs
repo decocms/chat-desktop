@@ -42,6 +42,12 @@ pub fn take_done_key(i: &mut egui::InputState, in_thread: bool, in_composer: boo
     in_thread && !in_composer && i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::E)
 }
 
+/// `link` (a room page, thread_link) opened in the browser on purpose: `?web` keeps the web from handing it back to this
+/// app (decocms/chat web/features/download/desktopLink.ts STAY, Settings → This device), and the web drops it.
+pub fn in_browser(link: &str) -> String {
+    format!("{link}{}web", if link.contains('?') { '&' } else { '?' })
+}
+
 /// The web's threadLink: the room with `?t=<thread>`, as every link to a thread in the app (targetHref). The main
 /// conversation has no `?t=`.
 pub fn thread_link(origin: &str, room: &str, thread: &str) -> String {
@@ -250,7 +256,7 @@ impl App {
 
     /// "Webhooks": the thread in the browser, where its menu opens the web's HooksDialog (no such dialog here).
     pub(crate) fn open_thread_hooks(&mut self, room: &str, epic: &str) {
-        let ok = open_url(&thread_link(&jobs::origin(), room, epic)).is_ok();
+        let ok = open_url(&in_browser(&thread_link(&jobs::origin(), room, epic))).is_ok();
         self.say(tr(if ok { "Webhooks abrem no navegador" } else { "Não deu pra abrir o navegador." }));
     }
 }
