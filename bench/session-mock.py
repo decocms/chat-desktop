@@ -247,6 +247,13 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         n = int(self.headers.get("content-length") or 0)
         raw = self.rfile.read(n)
+        # the runner's POST /folder: a path outside the home is refused as the runner does
+        if TEAM and self.path.startswith("/folder?"):
+            log(f"POST {self.path} {raw.decode()}")
+            path = (json.loads(raw or b"{}").get("path") or "")
+            if not path.startswith("~/"):
+                return self.send(400, {"error": "outside"})
+            return self.send(200, {"folder": "/Users/ana" + path[1:], "running": True})
         if mode == "boards" and self.path.startswith("/api/books/") and self.path.endswith("/files"):
             name = unquote(self.headers.get("x-filename") or "")
             log(f"POST {self.path} {self.who()} {name} {self.headers.get('content-type')} {raw.decode()}")
@@ -532,6 +539,10 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         who = self.who()
         log(f"GET {self.path} {who}")
+        # the runner's /where (no session: it is local) (DECO_RUNNER=origin): this computer is m1, the room's folder the empty one it made
+        if TEAM and self.path.startswith("/where?"):
+            return self.send(200, {"folder": "/Users/ana/deco-chat/produto", "home": "/Users/ana", "how": "slug", "machine": "m1",
+                                   "suggestions": ["/Users/ana/Projects/site", "/Users/ana/Projects/app-produto", "/Users/ana/work/api"]})
         # X's pictures come without the session (tweets.rs asks them as the web's <img>)
         if mode == "midia" and self.path.startswith("/tweet-pic/"):
             raw = png(64, 64) if self.path.endswith("avatar") else png(480, 270)

@@ -3,6 +3,7 @@
 mod access;
 mod welcome_prompt;
 mod agent_queue;
+mod runner;
 mod setup;
 mod focus_peek;
 mod tweets;

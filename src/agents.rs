@@ -570,7 +570,7 @@ impl App {
     fn open_edit(&mut self, id: String, name: String) {
         self.picker.open = false;
         self.picker.team = false;
-        self.picker.wizard = Some(Wizard { step: Step::Edit, edit: Some(id), name, focus: true, ..Default::default() });
+        self.picker.wizard = Some(Wizard { step: Step::Edit, edit: Some(id), was: name.clone(), name, focus: true, ..Default::default() });
     }
 
     /// The list's last row: + and its label; a click opens "Conectar agent" (true: the caller stops drawing).
@@ -661,7 +661,48 @@ impl App {
             && w.step == Step::Pick
             && let Some(r) = rows(&v, &me).into_iter().find(|r| r.mine)
         {
-            w = Wizard { step: Step::Edit, edit: Some(r.id), name: r.name, focus: true, ..Default::default() };
+            w = Wizard { step: Step::Edit, edit: Some(r.id), was: r.name.clone(), name: r.name, focus: true, ..Default::default() };
+        }
+        // the repo folder (AgentAddWizard `local`): when the picked computer, or the edited agent's, is this one (its
+        // runner answers /where), the room's folder here, filled once from the runner's answer
+        let editing = w.edit.as_deref().and_then(|id| v["mine"].as_array()?.iter().find(|x| x["id"] == id)).cloned();
+        let machine = match w.step {
+            Step::Name => w.machine.clone(),
+            Step::Edit => editing.as_ref().and_then(|x| x["machine"].as_str()).unwrap_or_default().to_string(),
+            Step::Pick => String::new(),
+        };
+        // an agent opened by hand in a terminal: the runner did not open it, so it does not reopen it
+        let hand = w.step == Step::Edit && editing.as_ref().is_some_and(|x| x["managed"] != true);
+        let wh = (w.step != Step::Pick).then(|| crate::runner::where_for(ctx, &room, &self.room_title())).flatten();
+        let local = wh.as_ref().filter(|x| x.folder.is_some() && crate::runner::on_this_computer(x, &machine, &self.me_email()));
+        if let Some(x) = local
+            && !w.filled
+        {
+            w.folder = if w.step == Step::Edit { crate::runner::path(x, None) } else { crate::runner::prefill(x) };
+            w.filled = true;
+        }
+        // a folder save answered: a refusal shows under the field; saved, the add or the rename goes on
+        if let Some((rx, restart)) = w.saving.take() {
+            match rx.try_recv() {
+                Err(std::sync::mpsc::TryRecvError::Empty) => w.saving = Some((rx, restart)),
+                Err(_) => w.folder_error = Some(crate::runner::error_text("failed")),
+                Ok(crate::runner::Saved::Refused(e)) => w.folder_error = Some(crate::runner::error_text(&e)),
+                Ok(crate::runner::Saved::Ok { folder, running }) => {
+                    crate::runner::forget(&room);
+                    if restart {
+                        self.picker.wizard = None;
+                        return;
+                    }
+                    w.saved = Some(w.folder.trim().to_string());
+                    w.running = running && !hand && w.step == Step::Edit;
+                    if let Some(x) = local {
+                        w.folder = crate::runner::path(x, Some(&folder));
+                        w.saved = Some(w.folder.clone());
+                    }
+                    w.saved_folder = folder;
+                    w.resume = true;
+                }
+            }
         }
         let width = (ctx.content_rect().width() - 32.0 - 48.0).clamp(240.0, 464.0);
         let mut close = false;
@@ -775,9 +816,14 @@ impl App {
                     put(ui, &mut x, picked.map_or("", |c| c.name.as_str()), crate::md::semibold(crate::ds::text::SM.size), p.foreground);
                     ui.add_space(16.0);
                     add |= name_field(ui, &mut w, width, p);
+                    if let Some(x) = local {
+                        ui.add_space(16.0);
+                        self.hits.extend(folder_field(ui, &mut w, x, width, false, p));
+                    }
                     ui.add_space(16.0);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
+                        let busy = busy || w.saving.is_some();
                         let ready = !busy && !w.name.trim().is_empty();
                         let b = ui.add_enabled_ui(ready, |ui| crate::panels::button(ui, if busy { tr("Adicionando…") } else { tr("Adicionar") }, true, p)).inner;
                         self.hits.insert("add_agent_save".into(), b.rect);
@@ -791,9 +837,32 @@ impl App {
                 Step::Edit => {
                     heading(ui, tr("Editar agent"), tr("O nome é o @ dele em todas as salas."));
                     add |= name_field(ui, &mut w, width, p);
+                    if let Some(x) = local {
+                        ui.add_space(16.0);
+                        self.hits.extend(folder_field(ui, &mut w, x, width, hand, p));
+                    }
+                    // the runner's agent runs in another folder: "Religar nessa pasta" (POST /folder with restart)
+                    if w.running {
+                        ui.add_space(12.0);
+                        egui::Frame::new().fill(p.muted).corner_radius(radius::CONTROL).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
+                            ui.set_width(width - 20.0);
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new(tr("O agent está ligado em outra pasta.")).size(crate::ds::text::XS.size).color(p.foreground));
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    let b = crate::ds::button::Button::new(tr("Religar nessa pasta")).variant(crate::ds::button::Variant::Outline).size(crate::ds::button::Size::Xs).show(ui);
+                                    self.hits.insert("folder_restart".into(), b.rect);
+                                    if b.clicked() && w.saving.is_none() {
+                                        w.folder_error = None;
+                                        w.saving = Some((save_in_background(&room, &w.saved_folder, true), true));
+                                    }
+                                });
+                            });
+                        });
+                    }
                     ui.add_space(16.0);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
+                        let busy = busy || w.saving.is_some();
                         let ready = !busy && !w.name.trim().is_empty();
                         let b = ui.add_enabled_ui(ready, |ui| crate::panels::button(ui, tr("Salvar"), true, p)).inner;
                         self.hits.insert("edit_agent_save".into(), b.rect);
@@ -812,9 +881,28 @@ impl App {
         if let Some(key) = way {
             self.connect_way(ctx, key, &room);
         }
+        add |= std::mem::take(&mut w.resume);
+        // a changed folder first (a refusal stops here), so the runner opens the agent in it (AgentAddWizard add/save)
+        let path = w.folder.trim().to_string();
+        if add
+            && let Some(x) = local
+            && !path.is_empty()
+            && path != crate::runner::path(x, None)
+            && w.saved.as_deref() != Some(path.as_str())
+        {
+            if w.saving.is_none() && !busy && !w.name.trim().is_empty() {
+                w.folder_error = None;
+                w.running = false;
+                w.saving = Some((save_in_background(&room, &path, false), false));
+            }
+            add = false;
+        }
         if add && let Some(aid) = w.edit.clone().filter(|_| w.step == Step::Edit) {
             let wanted = w.name.trim().trim_start_matches('@').to_string();
-            if !wanted.is_empty() && !busy {
+            if wanted == w.was.trim_start_matches('@') {
+                // only the folder changed: done, unless the agent runs in another folder
+                close |= !w.running;
+            } else if !wanted.is_empty() && !busy {
                 w.error = None;
                 let rid = room.clone();
                 self.person_write("agent_rename", format!("{room} {aid}"), move |pe| pe.api_patch(&format!("/api/books/{rid}/room-agents/{aid}"), json!({ "name": wanted })));
@@ -886,6 +974,10 @@ impl App {
         }
         match err {
             None => {
+                // the folder saved while the agent runs in another one: the dialog stays, with "Religar nessa pasta"
+                if self.picker.wizard.as_ref().is_some_and(|w| w.running) {
+                    return;
+                }
                 // added: the dialog closes and your list shows it (the web opens its accordion)
                 if self.picker.wizard.take().is_some() {
                     self.picker.open = true;
@@ -923,6 +1015,76 @@ pub(crate) fn login_words(kind: &str) -> (String, String) {
         tr("Rode no terminal e digite /login. Depois, Verificar de novo.").to_string()
     };
     (title, how)
+}
+
+/// POST /folder off the UI thread.
+fn save_in_background(room: &str, path: &str, restart: bool) -> std::sync::mpsc::Receiver<crate::runner::Saved> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (room, path) = (room.to_string(), path.to_string());
+    std::thread::spawn(move || {
+        let _ = tx.send(crate::runner::save_folder(&room, &path, restart));
+    });
+    rx
+}
+
+/// The repo folder (web AgentFolderField under "Pasta do repo"): the empty-folder warning, the path field, the runner's
+/// suggestions as chips (a chip fills the field, it does not save), then the refusal or the hint.
+fn folder_field(ui: &mut egui::Ui, w: &mut Wizard, x: &crate::runner::Where, width: f32, hand: bool, p: &Palette) -> Vec<(String, Rect)> {
+    let mut hits = Vec::new();
+    let xs = crate::ds::text::XS.size;
+    ui.label(egui::RichText::new(tr("Pasta do repo")).size(xs).color(p.muted_fg));
+    ui.add_space(6.0);
+    if w.folder.trim() == crate::runner::path(x, None) && crate::runner::empty(x) {
+        let warn = crate::ds::colors(ui.ctx()).warning;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let (r, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+            icons::paint(ui.painter(), r, Icon::AlertTriangle, 14.0, warn);
+            ui.label(egui::RichText::new(tr("Pasta vazia, sem repo: o agent não vai ver seu código.")).size(xs).color(p.foreground));
+        });
+        ui.add_space(6.0);
+    }
+    let field = egui::TextEdit::singleline(&mut w.folder)
+        .id(egui::Id::new("add_agent_folder"))
+        .hint_text(tr("Cole o caminho do repo"))
+        .desired_width(width)
+        .margin(egui::Margin::symmetric(10, 6))
+        .font(FontId::monospace(xs));
+    let field = ui.add(field);
+    if field.changed() {
+        w.folder_error = None;
+        w.running = false;
+    }
+    let chips = crate::runner::suggestions(x);
+    if !chips.is_empty() {
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.set_max_width(width);
+            let hits = &mut hits;
+            ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+            for (i, s) in chips.iter().enumerate() {
+                let shown = crate::runner::path(x, Some(s));
+                let r = ui.add(crate::ds::chip::Chip::new(shown.clone()).icon(Icon::Folder).sense_click()).on_hover_text(s);
+                hits.push((format!("folder_chip_{i}"), r.rect));
+                if r.clicked() {
+                    w.folder = shown;
+                    w.folder_error = None;
+                    w.running = false;
+                }
+            }
+        });
+    }
+    ui.add_space(6.0);
+    match w.folder_error {
+        Some(e) => ui.label(egui::RichText::new(e).size(xs).color(p.destructive)),
+        None => ui.add(egui::Label::new(egui::RichText::new(tr(if hand {
+            "Você abriu este agent à mão num terminal: ele segue na pasta em que roda. Esta pasta vale para os agents que o deco.chat abrir nesta sala neste computador."
+        } else {
+            "O agent abre nessa pasta neste computador."
+        })).size(xs).color(p.muted_fg)).wrap()),
+    };
+    hits.push(("agent_folder".into(), field.rect));
+    hits
 }
 
 /// The dialog's name field (step 2 and "Editar agent"): "Nome", the field with its @, the rule and the error. True
@@ -993,7 +1155,23 @@ pub struct Wizard {
     focus: bool,
     /// The agent being edited (its id), at `Step::Edit`.
     edit: Option<String>,
+    /// Its name when the dialog opened (an unchanged name is not renamed).
+    was: String,
     pub error: Option<String>,
+    /// The repo folder field (on this computer), filled once from the runner's /where.
+    folder: String,
+    filled: bool,
+    /// The runner's refusal, in the web's words.
+    folder_error: Option<&'static str>,
+    /// POST /folder in flight (true: "Religar nessa pasta").
+    saving: Option<(std::sync::mpsc::Receiver<crate::runner::Saved>, bool)>,
+    /// The field's value the runner last saved, and the folder it answered.
+    saved: Option<String>,
+    saved_folder: String,
+    /// The folder saved: go on with the add or the rename.
+    resume: bool,
+    /// Saved while the runner's agent runs in another folder.
+    running: bool,
 }
 
 impl Wizard {
