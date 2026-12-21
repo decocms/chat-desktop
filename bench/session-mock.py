@@ -596,6 +596,8 @@ class H(BaseHTTPRequestHandler):
         if mode == "midia" and self.path.startswith("/api/books/") and "/files/" in self.path:
             size = {"f-larga": (960, 540), "f-alta": (300, 600), "f-pequena": (120, 80)}.get(self.path.rsplit("/", 1)[-1])
             raw, ctype = (png(*size), "image/png") if size else (b"nota de teste", "text/plain")
+            if self.path.endswith("/f-video"):
+                raw, ctype = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "video.mp4"), "rb").read(), "video/mp4"
             self.send_response(200)
             self.send_header("content-type", ctype)
             self.send_header("content-length", str(len(raw)))
@@ -1039,6 +1041,9 @@ def midia_room(room):
         said = [{**at(1), "author": bia, "text": "Uma larga", "files": [f("f-larga", "larga.png")]},
                 {**at(2), "author": ana, "text": "Uma alta e uma pequena", "files": [f("f-alta", "alta.png"), f("f-pequena", "pequena.png")]},
                 {**at(3), "author": bia, "text": "E um arquivo", "files": [f("f-nota", "relatorio-de-teste.pdf", "application/pdf")]}]
+    elif room == "r-video":
+        said = [{**at(1), "author": bia, "text": "O vídeo da demo", "files": [{"id": "f-video", "name": "demo.mp4", "type": "video/mp4", "size": 18_000}]},
+                {**at(2), "author": ana, "text": "Ficou ótimo!"}]
     else:
         cards = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "cards.stored.json")))
         card = cards["table" if room == "r-tabela" else "area"]
