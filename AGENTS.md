@@ -159,7 +159,7 @@ In this repo:
   build --all-targets` and `cargo test --all-targets` with warnings as errors). It refuses a dirty tree or an unpushed
   HEAD, cancels the `CI` runs for the commit at start, and posts `ci-ok` = success or failure at the end (`gh ci-ok
   rerun` hands a failed commit back to Actions). In `ci.yml`, the `gate` job skips the `build` matrix when `ci-ok` is
-  already success or a local run is alive, and the `ci-ok` job posts success when the jobs passed. A local run builds
+  already success or a local run is alive, and the `ci-ok-post` job posts success when the jobs passed. A local run builds
   only your own system: the other systems' `cfg(target_os)` code is not compiled. After a change to that code, let
   Actions run (do not sign off locally). `ci-ok` is the check that branch protection will require. Trust: anyone with
   write access can post a status; the description says who signed off.

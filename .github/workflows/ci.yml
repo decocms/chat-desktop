@@ -143,7 +143,7 @@ jobs:
           retention-days: 7
 
   # The one status for branch protection to require: posted by `gh ci-ok` (local) or here. Never posts failure.
-  ci-ok:
+  ci-ok-post:
     needs: [gate, build, package]
     if: always()
     runs-on: ubuntu-latest
