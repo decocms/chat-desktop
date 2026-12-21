@@ -83,6 +83,7 @@ mod mermaid;
 mod suggestion;
 mod profile;
 mod cloud;
+mod connections;
 mod mention;
 mod mute;
 mod mdkeys;
@@ -5476,6 +5477,7 @@ impl App {
         ui.painter().rect_stroke(surface, radius::SURFACE, Stroke::new(1.0, p.edge), egui::StrokeKind::Inside);
         self.confirms(&ctx, &p);
         self.history_dialog(&ctx, &p);
+        self.connection_remove_confirm(&ctx);
         self.home_over(&ctx, surface, &p);
         self.settings_over(&ctx, surface, &p);
         self.profile_over(&ctx, surface, &p);

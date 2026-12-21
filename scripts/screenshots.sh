@@ -184,6 +184,9 @@ for theme in $THEMES; do
       panel-narrow-doc) shot panel-narrow-doc "$theme" rail DECO_SIZE=820x860 DECO_ROOM=room-expiry DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:side_panel_close,wait:40,tap:doc_toggle,wait:40,tap:launcher_doc_button,wait:60 ;;
       panel-people-width) shot panel-people-width "$theme" rail DECO_ROOM=room-expiry DECO_SIDE=people ;;
       panel-last-tab) shot panel-last-tab "$theme" rail DECO_ROOM=room-expiry DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:people_button_close,wait:20,tap:doc_button_close,wait:60 ;;
+      apps-list) shot apps-list "$theme" boards DECO_ROOM=r-quadros DECO_SIDE=apps DECO_PROBE=steps DECO_PROBE_STEPS=wait:130 ;;
+      apps-connect) shot apps-connect "$theme" rail DECO_ROOM=room-expiry DECO_SIDE=apps DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:apps_connect,wait:40 ;;
+      apps-remove) shot apps-remove "$theme" boards DECO_ROOM=r-quadros DECO_SIDE=apps DECO_PROBE=steps DECO_PROBE_STEPS=wait:130,tap:apps_remove,wait:40 ;;
       panel-crowded) shot panel-crowded "$theme" rail DECO_ROOM=room-expiry DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:panel_add,wait:20,tap:add_files_button,wait:20,tap:panel_add,wait:20,tap:add_apps_button,wait:20,tap:panel_add,wait:20,tap:add_reminders_button,wait:60 ;;
       dm) shot dm "$theme" groups DECO_ROOM=dm000000000000000000b1 ;;
       broadcast-dm) shot broadcast-dm "$theme" broadcast DECO_ROOM=dm0000000000000000bc01 ;;

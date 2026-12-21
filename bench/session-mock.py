@@ -697,6 +697,13 @@ class H(BaseHTTPRequestHandler):
         if self.path == "/api/archived" and mode == "menus":
             with lock:
                 return self.send(200, menus_archived())
+        if mode == "boards" and self.path.startswith("/api/books/") and self.path.endswith(("/org", "/agents")):
+            return self.send(200, {} if self.path.endswith("/org") else {"agents": []})
+        if self.path.startswith("/api/books/") and self.path.endswith("/connections"):
+            return self.send(200, {"connections": [
+                {"id": "a1b2c3d4e5f6", "title": "Rituals", "host": "rituals.example.com", "scope": "room", "owner": "ana@example.com",
+                 "mine": True, "signed_in": True, "tools": [{"name": "board"}, {"name": "list"}],
+                 "apps": [{"tool": "board", "title": "Quadro", "description": "O quadro de rituais da semana", "screen": True}]}]})
         if self.path.startswith("/api/books/") and self.path.endswith("/sandboxes"):
             return self.send(200, {"connected": True, "claude": False, "sandboxes": [
                 {"id": "sb1", "name": "api", "vm_id": "vm1", "ready": True, "state": "running", "created_at": now - day, "rate": 0.13, "cost": 2.47},
