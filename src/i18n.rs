@@ -229,6 +229,8 @@ const TABLE: &[(&str, &str)] = &[
     ("Sem leitura recente: ligue `deco-chat statusline` no Claude Code.", "No recent reading: turn on `deco-chat statusline` in Claude Code."),
     ("no deco.chat desde {date}", "on deco.chat since {date}"),
     ("Perfil não encontrado", "Profile not found"),
+    ("Agent não encontrado", "Agent not found"),
+    ("Este agent não existe ou o perfil da pessoa dele não é público.", "This agent does not exist or its person's profile is not public."),
     ("Este perfil não existe ou não é público.", "This profile does not exist or is not public."),
     ("{left} pro próximo: {tier}", "{left} to the next: {tier}"),
     ("Topo da trilha", "Top of the track"),

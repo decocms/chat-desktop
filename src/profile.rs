@@ -3,7 +3,8 @@
 //! value, tier and the way to the next, the last 30 days of tokens as bars, the plan's limits now and when they hit
 //! 100%, and the line on where the numbers come from. Read from `GET /auth/profile/<who>` (the server answers only
 //! what you may see: "Perfil não encontrado" otherwise). It opens over the window's surface, as the settings page,
-//! from a card's "Ver perfil →" or a `/u/<who>` link, with "Voltar".
+//! from a card's "Ver perfil →" or a `/u/<who>` link, with "Voltar". An agent's `/a/<id>` page (web AgentPage) opens in
+//! the same place: its own card in large, from `GET /auth/agent/<id>`; its person's face opens their profile.
 
 use crate::App;
 use crate::ds::badge::{Badge, Variant as Tone};
@@ -43,11 +44,48 @@ pub fn parse(v: &Value) -> Option<Data> {
     Some(Data { handle: base.handle, name: base.name, since: v["since"].as_i64().unwrap_or(0), totals: base.totals, days, limits: limits.collect(), hits })
 }
 
-/// The page open: whom (a handle, a uid or an email: what `/u/<who>` says) and, when known, their email (the face).
+/// The page open: whom (a handle, a uid or an email: what `/u/<who>` says) and, when known, their email (the face);
+/// `agent`: `who` is an agent's id, the `/a/<id>` page (web AgentPage.svelte).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Page {
     pub who: String,
     pub email: Option<String>,
+    pub agent: bool,
+}
+
+/// AgentResult (`GET /auth/agent/<id>`): its @name in the room, `@<handle>-<name>`, its kind and its person's email.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Agent {
+    pub name: String,
+    pub full: String,
+    pub kind: Option<String>,
+    pub owner: String,
+}
+
+pub fn parse_agent(v: &Value) -> Option<Agent> {
+    let s = |k: &str| v[k].as_str().map(String::from);
+    let _id = s("id")?;
+    Some(Agent { name: s("name")?, full: s("full")?, kind: s("kind"), owner: s("owner")? })
+}
+
+/// None: on its way; Some(None): missing (or its person's profile is not public); Some(Some): the agent.
+static AGENTS: LazyLock<Mutex<HashMap<String, Option<Option<Agent>>>>> = LazyLock::new(Default::default);
+
+/// The agent `id`, asked once per opening of its page (web `fetchAgent`).
+fn read_agent(ctx: &egui::Context, id: &str) -> Option<Option<Agent>> {
+    let mut g = AGENTS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(s) = g.get(id) {
+        return s.clone();
+    }
+    g.insert(id.to_string(), None);
+    let (id, ctx) = (id.to_string(), ctx.clone());
+    std::thread::spawn(move || {
+        let path = format!("/auth/agent/{}", crate::person::url_encode(&id));
+        let got = crate::person::saved(&crate::jobs::origin(), |p| p.get(&path)).ok().as_ref().and_then(parse_agent);
+        AGENTS.lock().unwrap_or_else(|e| e.into_inner()).insert(id, Some(got));
+        ctx.request_repaint();
+    });
+    None
 }
 
 /// Whose face a handle is (the cards that showed it: mention.rs `person_card`), for a page opened by its link.
@@ -132,14 +170,22 @@ impl App {
     pub(crate) fn open_profile(&mut self, who: &str, email: Option<String>) {
         PAGES.lock().unwrap_or_else(|e| e.into_inner()).remove(who);
         let email = email.or_else(|| FACES.lock().unwrap_or_else(|e| e.into_inner()).get(who).cloned());
-        self.profile_page = Some(Page { who: who.to_string(), email });
+        self.profile_page = Some(Page { who: who.to_string(), email, agent: false });
+    }
+
+    /// A `/a/<id>` link: the agent's page, read again.
+    pub(crate) fn open_agent_page(&mut self, id: &str) {
+        AGENTS.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
+        self.profile_page = Some(Page { who: id.to_string(), email: None, agent: true });
     }
 
     /// The page over the window's surface (the settings page's place).
     pub(crate) fn profile_over(&mut self, ctx: &egui::Context, surface: Rect, p: &Palette) {
         let Some(page) = self.profile_page.clone() else { return };
-        let slot = read(ctx, &page.who);
+        let slot = if page.agent { None } else { read(ctx, &page.who) };
+        let agent = if page.agent { read_agent(ctx, &page.who) } else { None };
         let mut back = false;
+        let mut to_owner = None;
         egui::Area::new(Id::new("profile_area")).order(egui::Order::Middle).fixed_pos(surface.min).sense(Sense::click()).show(ctx, |ui| {
             ui.set_min_size(surface.size());
             ui.painter().rect(surface, radius::SURFACE, p.background, Stroke::new(1.0, p.edge), egui::StrokeKind::Inside);
@@ -158,7 +204,9 @@ impl App {
                         let b = ui.add(Button::new(tr("Voltar")).variant(Variant::Outline));
                         self.hits.insert("profile_back".into(), b.rect);
                         back = b.clicked();
-                        match &slot {
+                        if page.agent {
+                            to_owner = agent_view(ui, &agent, w, p);
+                        } else { match &slot {
                             None => {
                                 label(ui, tr("Carregando…"), ds::text::SM.size, ds::weight::REGULAR, p.muted_fg);
                             }
@@ -167,7 +215,7 @@ impl App {
                                 label(ui, tr("Este perfil não existe ou não é público."), ds::text::SM.size, ds::weight::REGULAR, p.muted_fg);
                             }
                             Some(Some(d)) => view(ui, d, page.email.as_deref(), w, p),
-                        }
+                        } }
                         ui.add_space(32.0);
                     });
                 });
@@ -175,6 +223,34 @@ impl App {
         });
         if back || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.profile_page = None;
+        } else if let Some((handle, email)) = to_owner {
+            // its person's face links to their profile (`href=/u/<handle>`)
+            self.open_profile(&handle, Some(email));
+        }
+    }
+}
+
+/// AgentPage: "Carregando…", "Agent não encontrado", or the agent's own card in large (`w-96`, centred, `pt-12`); a click
+/// on its person at the foot: (their handle, their email).
+fn agent_view(ui: &mut Ui, slot: &Option<Option<Agent>>, w: f32, p: &Palette) -> Option<(String, String)> {
+    match slot {
+        None => {
+            label(ui, tr("Carregando…"), ds::text::SM.size, ds::weight::REGULAR, p.muted_fg);
+            None
+        }
+        Some(None) => {
+            label(ui, tr("Agent não encontrado"), ds::text::XL2.size, ds::weight::SEMIBOLD, p.foreground);
+            label(ui, tr("Este agent não existe ou o perfil da pessoa dele não é público."), ds::text::SM.size, ds::weight::REGULAR, p.muted_fg);
+            None
+        }
+        Some(Some(a)) => {
+            let cw = w.min(384.0);
+            ui.add_space(16.0);
+            let (row, _) = ui.allocate_exact_size(vec2(w, cw * 7.0 / 5.0), Sense::hover());
+            let rect = Rect::from_min_size(pos2(row.center().x - cw / 2.0, row.top()), vec2(cw, cw * 7.0 / 5.0));
+            let (foot, handle) = mention::agent_card_with(ui, rect, &a.owner, &a.name, Some(&a.full), a.kind.as_deref(), true);
+            let r = ui.interact(foot, Id::new(("agent_page_owner", &a.owner)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            r.clicked().then(|| (handle, a.owner.clone()))
         }
     }
 }
@@ -342,5 +418,16 @@ mod tests {
         assert_eq!(next_threshold(Axis::Tokens, 2), 5e7);
         assert_eq!(next_threshold(Axis::Messages, 0), 25.0);
         assert!(parse(&json!({"error": "not found"})).is_none());
+    }
+
+    #[test]
+    fn the_agent_page_reads_what_auth_agent_answers() {
+        let a = parse_agent(&json!({"id": "a_1", "name": "claude", "full": "ana-claude", "kind": null, "owner": "ana@example.test"})).expect("parses");
+        assert_eq!((a.name.as_str(), a.full.as_str(), a.kind, a.owner.as_str()), ("claude", "ana-claude", None, "ana@example.test"));
+        let k = parse_agent(&json!({"id": "a_2", "name": "codex", "full": "ana-codex", "kind": "codex", "owner": "ana@example.test"})).unwrap();
+        assert_eq!(k.kind.as_deref(), Some("codex"));
+        // not found, or no person: no page
+        assert!(parse_agent(&json!({"error": "not found"})).is_none());
+        assert!(parse_agent(&json!({"id": "a_3", "name": "x", "full": "x"})).is_none());
     }
 }

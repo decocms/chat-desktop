@@ -647,24 +647,33 @@ fn system_card(ui: &mut Ui, rect: Rect) {
 
 /// AgentCard: its mark, `@<handle>-<name>`, its kind, and "de @handle" with its person's face at the foot.
 fn agent_card(ui: &mut Ui, rect: Rect, owner: &str, name: &str) {
+    agent_card_with(ui, rect, owner, name, None, None, false);
+}
+
+/// AgentCard with what `/a/<id>` says (`full`, `kind`) and its `large` size (the page's: p-6, a size-20 mark, text-xl);
+/// the foot's rect (its person's face and "de @handle", which the page links to their profile) and their handle.
+pub fn agent_card_with(ui: &mut Ui, rect: Rect, owner: &str, name: &str, full: Option<&str>, kind: Option<&str>, large: bool) -> (Rect, String) {
     shell(ui, rect);
     let painter = ui.painter().clone();
-    let inner = rect.shrink(16.0);
+    let inner = rect.shrink(if large { 24.0 } else { 16.0 });
+    let side = if large { 80.0 } else { 64.0 };
     // the person's handle: their profile's, else the room's, else the email's local part (ownerHandle)
     let handle = match profile(ui.ctx(), owner) {
         Some(Some(p)) => p.handle,
         _ => crate::md::handle_of(owner).unwrap_or_else(|| crate::composer::fold(owner.split('@').next().unwrap_or(owner))),
     };
     // AgentMark xl tinted: size-16 rounded-[1.125rem], its glyph text-3xl
-    let tile = Rect::from_center_size(pos2(inner.center().x, inner.top() + 8.0 + 32.0), Vec2::splat(64.0));
-    let (glyph, bg, fg) = theme::agent_glyph(name, theme::of(ui.ctx()));
+    let via = kind.unwrap_or(name);
+    let tile = Rect::from_center_size(pos2(inner.center().x, inner.top() + 8.0 + side / 2.0), Vec2::splat(side));
+    let (glyph, bg, fg) = theme::agent_glyph(via, theme::of(ui.ctx()));
     painter.rect_filled(tile, crate::ds::avatar::radius(crate::ds::avatar::Shape::Square, crate::ds::avatar::Size::Xl), bg);
-    painter.text(tile.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(30.0), fg);
-    let full = crate::composer::fold(&format!("{handle}-{name}"));
-    let t = fit(ui, &format!("@{full}"), 18.0, weight::SEMIBOLD, holo::FOREGROUND, inner.width());
+    painter.text(tile.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(if large { 36.0 } else { 30.0 }), fg);
+    // `full ?? agentFullName(name, handle)`
+    let full = full.map_or_else(|| crate::composer::fold(&format!("{handle}-{name}")), str::to_string);
+    let t = fit(ui, &format!("@{full}"), if large { 20.0 } else { 18.0 }, weight::SEMIBOLD, holo::FOREGROUND, inner.width());
     let y = tile.bottom() + 4.0 + 8.0;
     painter.galley(pos2(inner.center().x - t.size().x / 2.0, y + (24.0 - t.size().y) / 2.0), t.clone(), holo::FOREGROUND);
-    let k = text(ui, kind_label(name), 11.0, weight::REGULAR, holo::MUTED);
+    let k = text(ui, kind_label(via), 11.0, weight::REGULAR, holo::MUTED);
     painter.galley(pos2(inner.center().x - k.size().x / 2.0, y + 24.0 + 4.0), k.clone(), holo::MUTED);
     // the foot: a 20 px face, gap-1.5, "de @handle" text-xs muted
     let by = text(ui, trf("de @{owner}", &[("owner", &handle)]), 12.0, weight::REGULAR, holo::MUTED);
@@ -673,4 +682,5 @@ fn agent_card(ui: &mut Ui, rect: Rect, owner: &str, name: &str) {
     let cy = inner.bottom() - 10.0;
     crate::avatar::paint(ui.ctx(), &painter, Rect::from_center_size(pos2(left + 10.0, cy), Vec2::splat(20.0)), owner);
     painter.galley(pos2(left + 26.0, cy - by.size().y / 2.0), by.clone(), holo::MUTED);
+    (Rect::from_min_size(pos2(left, cy - 10.0), vec2(total, 20.0)), handle)
 }
