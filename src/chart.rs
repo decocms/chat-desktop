@@ -333,7 +333,7 @@ fn tooltip(ui: &Ui, at: Pos2, head: &str, rows: &[(Color32, String, String)], p:
     }
     o.y = o.y.clamp(screen.min.y + 4.0, (screen.max.y - h - 4.0).max(screen.min.y + 4.0));
     let r = Rect::from_min_size(o, vec2(w, h));
-    painter.add(egui::epaint::Shadow { offset: [0, 4], blur: 12, spread: 0, color: Color32::from_black_alpha(28) }.as_shape(r, 8.0));
+    crate::ds::elevation::paint_outer(&painter, r, radius::MD, &crate::ds::elevation::DROP_SHADOW_MD); // drop-shadow-md
     painter.rect(r, radius::MD, p.card, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
     let mut y = r.min.y + 8.0;
     painter.galley(pos2(r.min.x + 10.0, y), head, p.foreground);

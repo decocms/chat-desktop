@@ -1529,15 +1529,18 @@ impl App {
                 // COMPOSER_BOX: rounded-xl bg-muted; focus-within: inset 0 0 0 1px var(--vb-input) (no ring at rest).
                 // Floating over an expanded pane it is a card that stands out from what is under it: a border at rest
                 // and a soft shadow (web focus: shadow-[0_4px_16px_-6px_rgb(0_0_0/0.14)])
-                let dark = crate::ds::is_dark(&ctx);
-                let shadow = egui::epaint::Shadow { offset: [0, 4], blur: 16, spread: 0, color: Color32::from_black_alpha(if dark { 90 } else { 30 }) };
+                let shadow = [crate::ds::elevation::css(4.0, 16.0, -6.0, 0.14)];
                 let box_fill = if floating { p.card } else { p.muted };
-                let card = Frame::new()
+                let card = crate::ds::elevation::framed(
+                    ui,
+                    Frame::new()
                     .fill(box_fill)
                     .corner_radius(radius::XL)
                     .stroke(Stroke::new(1.0, if focused { p.input } else if floating { p.border } else { Color32::TRANSPARENT }))
-                    .shadow(if floating { shadow } else { egui::epaint::Shadow::NONE })
-                    .show(ui, |ui| {
+                    ,
+                    radius::XL,
+                    if floating { &shadow[..] } else { &[] },
+                    |ui| {
                         ui.set_width(ui.available_width());
                         ui.spacing_mut().item_spacing.y = 0.0;
                         self.reply_bar(ui, p);

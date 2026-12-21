@@ -125,7 +125,8 @@ impl App {
         let resp = ui.interact(pill, egui::Id::new("focus_peek"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         self.hits.insert("focus_peek".into(), pill);
         let painter = ui.painter();
-        painter.add(egui::Shape::Rect(egui::epaint::RectShape::filled(pill.translate(vec2(0.0, 2.0)), crate::ds::radius::FULL, egui::Color32::from_black_alpha(30)).with_blur_width(10.0)));
+        // shadow-[0_2px_10px_-4px_rgb(0_0_0/0.12)]
+        crate::ds::elevation::paint_outer(painter, pill, crate::ds::radius::FULL, &[crate::ds::elevation::css(2.0, 10.0, -4.0, 0.12)]);
         painter.rect(pill, crate::ds::radius::FULL, c.background, egui::Stroke::new(1.0, c.border), egui::StrokeKind::Inside);
         let mut x = pill.left() + 14.0;
         let cy = pill.center().y;

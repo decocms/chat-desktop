@@ -1012,13 +1012,13 @@ impl App {
             .pivot(Align2::RIGHT_TOP)
             .fixed_pos(pos2(row.left() - 8.0, row.top() - 6.0))
             .show(ctx, |ui| {
-                egui::Frame::new()
-                    .fill(p.popover)
-                    .stroke(Stroke::new(1.0, p.border))
-                    .corner_radius(radius::SURFACE)
-                    .inner_margin(6.0)
-                    .shadow(egui::epaint::Shadow { offset: [0, 4], blur: 12, spread: 0, color: Color32::from_black_alpha(20) })
-                    .show(ui, |ui| {
+                // a popover: shadow-md (web PopoverContent)
+                crate::ds::elevation::framed(
+                    ui,
+                    egui::Frame::new().fill(p.popover).stroke(Stroke::new(1.0, p.border)).corner_radius(radius::SURFACE).inner_margin(6.0),
+                    radius::SURFACE,
+                    &crate::ds::elevation::SHADOW_MD,
+                    |ui| {
                         ui.set_width(w - 14.0);
                         ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
                         let (head, _) = ui.allocate_exact_size(vec2(w - 14.0, 44.0), Sense::hover());
@@ -1140,13 +1140,13 @@ impl App {
             .constrain(true)
             .interactable(false)
             .show(ctx, |ui| {
-                egui::Frame::new()
-                    .fill(p.popover)
-                    .stroke(Stroke::new(1.0, p.border))
-                    .corner_radius(radius::SURFACE)
-                    .inner_margin(8.0)
-                    .shadow(egui::epaint::Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(31) })
-                    .show(ui, |ui| {
+                // a popover: shadow-md (web PopoverContent)
+                crate::ds::elevation::framed(
+                    ui,
+                    egui::Frame::new().fill(p.popover).stroke(Stroke::new(1.0, p.border)).corner_radius(radius::SURFACE).inner_margin(8.0),
+                    radius::SURFACE,
+                    &crate::ds::elevation::SHADOW_MD,
+                    |ui| {
                         ui.set_width(inner);
                         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                         // the head: "Agents de " muted, the person in foreground, the count at the right
