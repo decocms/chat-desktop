@@ -303,6 +303,8 @@ enum Ev {
     Ring(serde_json::Value),
     /// /api/me's flags (who may use calls).
     Flags(serde_json::Value),
+    /// An /api/me answer as it came (live.rs `Out::MeCopy`): the account's copy on this device (`Cache`).
+    MeCopy(serde_json::Value),
     /// Someone types in a room's thread, stopped, or wrote there (live.rs `Out::Typing`).
     Typing { book: String, by: String, thread: String, start: bool, message: bool },
     /// The app's call engine, made with the person session (cargo feature `calls`).
@@ -319,14 +321,62 @@ fn stale_after_sign_out(ev: &Ev, signed_out: bool, expired: bool) -> bool {
         && matches!(
             ev,
             Ev::Me(_) | Ev::Name(_) | Ev::Inbox(_) | Ev::Dms(..) | Ev::Presence(..) | Ev::Room(_) | Ev::Work(_) | Ev::Waiting(_) | Ev::Counts(_) | Ev::Invites(_)
-                | Ev::Alert { .. } | Ev::HomeInbox(_) | Ev::HomeInboxMore(_) | Ev::HomeInboxDone(_) | Ev::Pins(_) | Ev::RoomForYou(..) | Ev::Contacts(_) | Ev::Folders(_) | Ev::Agents(_) | Ev::Ring(_)
+                | Ev::Alert { .. } | Ev::HomeInbox(_) | Ev::HomeInboxMore(_) | Ev::HomeInboxDone(_) | Ev::Pins(_) | Ev::RoomForYou(..) | Ev::Contacts(_) | Ev::Folders(_) | Ev::Agents(_) | Ev::Ring(_) | Ev::MeCopy(_)
         )
 }
 
-fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
+/// A live.rs event as the window takes it (the network's, and the account's saved copy drawn at launch: `copy_outs`).
+fn ev_of(o: live::Out) -> Ev {
+    match o {
+        live::Out::Me(e) => Ev::Me(e),
+        live::Out::Name(n) => Ev::Name(n),
+        live::Out::Room(r) => Ev::Room(r),
+        live::Out::Rooms(r) => Ev::Inbox(r),
+        live::Out::MeCopy(v) => Ev::MeCopy(v),
+        live::Out::Dms { own, own_ref, talked, groups, archived } => Ev::Dms(own, own_ref, talked, groups, archived),
+        live::Out::Presence { people, all } => Ev::Presence(people, all),
+        live::Out::Folders(f) => Ev::Folders(f),
+        live::Out::Error(e) => Ev::Error(e),
+        live::Out::NoAccess(r) => Ev::NoAccess(r),
+        live::Out::Done(room, m) => Ev::Done(room, m),
+        live::Out::Failed(room, e) => Ev::Failed(room, e),
+        live::Out::Epic { room, method, id, failed, revision, error } => Ev::Epic { room, method, id, failed, revision, error },
+        live::Out::Left(c) => Ev::Left(c),
+        live::Out::Sent(c, r) => Ev::Sent(c, r),
+        live::Out::Agents(b) => Ev::Agents(b),
+        live::Out::Online(on) => Ev::Online(on),
+        live::Out::Expired(on) => Ev::Expired(on),
+        live::Out::Unreachable(on) => Ev::Unreachable(on),
+        live::Out::Waiting(w) => Ev::Waiting(w),
+        live::Out::Counts(c) => Ev::Counts(c),
+        live::Out::Invites(l) => Ev::Invites(l),
+        live::Out::Alert { book, title, thread, unread } => Ev::Alert { book, title, thread, unread },
+        live::Out::HomeInbox(Ok(r)) => Ev::HomeInbox(r),
+        live::Out::HomeInbox(Err(e)) => Ev::HomeInboxFailed(e),
+        live::Out::HomeInboxLoading => Ev::HomeInboxLoading,
+        live::Out::HomeInboxMore(Ok(page)) => Ev::HomeInboxMore(page),
+        live::Out::HomeInboxDone(r) => Ev::HomeInboxDone(r),
+        live::Out::Pins(r) => Ev::Pins(r),
+        live::Out::RoomForYou(read, r) => Ev::RoomForYou(read, r),
+        // a page that did not come: the foot asks again when it comes into view
+        live::Out::HomeInboxMore(Err(e)) => {
+            eprintln!("{e}");
+            Ev::HomeInboxMore(Default::default())
+        }
+        live::Out::Contacts(c) => Ev::Contacts(c),
+        live::Out::Work(r) => Ev::Work(r),
+        live::Out::Call { book, call } => Ev::Call { book, call },
+        live::Out::Ring(v) => Ev::Ring(v),
+        live::Out::Flags(f) => Ev::Flags(f),
+        live::Out::Typing { book, by, thread, start, message } => Ev::Typing { book, by, thread, start, message },
+    }
+}
+
+fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Sender<Ev>, Receiver<Ev>) {
     let (cmd_tx, cmd_rx) = channel::<Cmd>();
     let (ev_tx, ev_rx) = channel::<Ev>();
     let poll_tx = cmd_tx.clone();
+    let copy_tx = ev_tx.clone();
     std::thread::spawn(move || {
         let send = |e: Ev| {
             let _ = ev_tx.send(e);
@@ -390,48 +440,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
             }
             let (tx, ctx) = (ev_tx.clone(), ctx.clone());
             live::spawn(p, move |o| {
-                let _ = tx.send(match o {
-                    live::Out::Me(e) => Ev::Me(e),
-                    live::Out::Name(n) => Ev::Name(n),
-                    live::Out::Room(r) => Ev::Room(r),
-                    live::Out::Rooms(r) => Ev::Inbox(r),
-                    live::Out::Dms { own, own_ref, talked, groups, archived } => Ev::Dms(own, own_ref, talked, groups, archived),
-                    live::Out::Presence { people, all } => Ev::Presence(people, all),
-                    live::Out::Folders(f) => Ev::Folders(f),
-                    live::Out::Error(e) => Ev::Error(e),
-                    live::Out::NoAccess(r) => Ev::NoAccess(r),
-                    live::Out::Done(room, m) => Ev::Done(room, m),
-                    live::Out::Failed(room, e) => Ev::Failed(room, e),
-                    live::Out::Epic { room, method, id, failed, revision, error } => Ev::Epic { room, method, id, failed, revision, error },
-                    live::Out::Left(c) => Ev::Left(c),
-                    live::Out::Sent(c, r) => Ev::Sent(c, r),
-                    live::Out::Agents(b) => Ev::Agents(b),
-                    live::Out::Online(on) => Ev::Online(on),
-                    live::Out::Expired(on) => Ev::Expired(on),
-                    live::Out::Unreachable(on) => Ev::Unreachable(on),
-                    live::Out::Waiting(w) => Ev::Waiting(w),
-                    live::Out::Counts(c) => Ev::Counts(c),
-                    live::Out::Invites(l) => Ev::Invites(l),
-                    live::Out::Alert { book, title, thread, unread } => Ev::Alert { book, title, thread, unread },
-                    live::Out::HomeInbox(Ok(r)) => Ev::HomeInbox(r),
-                    live::Out::HomeInbox(Err(e)) => Ev::HomeInboxFailed(e),
-                    live::Out::HomeInboxLoading => Ev::HomeInboxLoading,
-                    live::Out::HomeInboxMore(Ok(page)) => Ev::HomeInboxMore(page),
-                    live::Out::HomeInboxDone(r) => Ev::HomeInboxDone(r),
-                    live::Out::Pins(r) => Ev::Pins(r),
-                    live::Out::RoomForYou(read, r) => Ev::RoomForYou(read, r),
-                    // a page that did not come: the foot asks again when it comes into view
-                    live::Out::HomeInboxMore(Err(e)) => {
-                        eprintln!("{e}");
-                        Ev::HomeInboxMore(Default::default())
-                    }
-                    live::Out::Contacts(c) => Ev::Contacts(c),
-                    live::Out::Work(r) => Ev::Work(r),
-                    live::Out::Call { book, call } => Ev::Call { book, call },
-                    live::Out::Ring(v) => Ev::Ring(v),
-                    live::Out::Flags(f) => Ev::Flags(f),
-                    live::Out::Typing { book, by, thread, start, message } => Ev::Typing { book, by, thread, start, message },
-                });
+                let _ = tx.send(ev_of(o));
                 ctx.request_repaint();
             })
         };
@@ -648,7 +657,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Receiver<Ev>) {
             mac::release_free_memory();
         }
     });
-    (cmd_tx, ev_rx)
+    (cmd_tx, copy_tx, ev_rx)
 }
 
 /// A room file for a native app; `DECO_LOCAL_FILES=<dir>` reads `<dir>/<file>` instead (spec work before upload).
@@ -706,6 +715,35 @@ struct Cache {
     folders: Vec<rail::Folder>,
     /// Your Inbox room (smart_inbox.rs), once the server named it: the cube opens it at once.
     smart_id: Option<String>,
+    /// The account's copy (web state/accountCache.ts, decocms/chat#1538): this shape's version (`ACCOUNT_COPY_VERSION`),
+    /// when /api/me last answered (ms), /api/me as it came (JSON) and the Inbox's threads in its pages' order (None:
+    /// not read yet). Server copies only, never what this app did a moment ago. `usable` drops another version, a copy
+    /// older than 7 days or another account's; a sign-out and a refused session delete it (`save`).
+    v: u32,
+    saved_at: i64,
+    me_copy: String,
+    threads: Option<Vec<inbox::InboxThread>>,
+}
+
+/// The account copy's shape (web ACCOUNT_COPY_VERSION): a copy of another one is not read.
+const ACCOUNT_COPY_VERSION: u32 = 1;
+/// The newest threads the copy keeps (web ACCOUNT_COPY_THREADS).
+const ACCOUNT_COPY_THREADS: usize = 200;
+/// A copy older than this is not read (the replica's 7 days, rooms.rs `EXPIRY`).
+const ACCOUNT_COPY_MAX_AGE_MS: i64 = 7 * 24 * 3600 * 1000;
+
+impl Cache {
+    /// The copy as a launch may draw it: this version and younger than 7 days, else nothing (the next save replaces it).
+    fn usable(self, now_ms: i64) -> Self {
+        let fresh = self.v == ACCOUNT_COPY_VERSION && self.saved_at <= now_ms && now_ms - self.saved_at < ACCOUNT_COPY_MAX_AGE_MS;
+        if fresh { self } else { Self::default() }
+    }
+
+    /// The saved /api/me, when it is this account's (`me`): another account's is never drawn.
+    fn me_copy(&self) -> Option<serde_json::Value> {
+        let me: serde_json::Value = serde_json::from_str(&self.me_copy).ok()?;
+        (!self.me.is_empty() && me["email"].as_str() == Some(self.me.as_str())).then_some(me)
+    }
 }
 
 const THEME_KEY: &str = "theme";
@@ -823,6 +861,9 @@ struct App {
     tx: Sender<Cmd>,
     rx: Receiver<Ev>,
     me: String,
+    /// The last /api/me answer as it came and when (ms): the account's copy `save` writes (`Cache`).
+    me_copy: serde_json::Value,
+    copy_at: i64,
     /// Your full name (/api/me); the email until it is known.
     my_name: String,
     /// Reading live as the person. A normal launch without it shows only the login screen (login.rs).
@@ -1246,13 +1287,22 @@ impl App {
         emoji::install(&cc.egui_ctx);
         #[cfg(windows)]
         win::on_wake(cc.egui_ctx.clone());
-        let (tx, rx) = spawn_worker(cc.egui_ctx.clone());
+        let (tx, copy_tx, rx) = spawn_worker(cc.egui_ctx.clone());
         tx.send(Cmd::Inbox).ok();
         // The last rail and room, drawn on the first frame while the network refreshes them (herdr's snapshot).
         // `logout` ran: the signed-out account's rail, room and order are not read (the first save removes them)
         let signed_out = rooms::signed_out().is_some();
         let kept = || cc.storage.filter(|_| cache_on() && !signed_out);
-        let cache: Cache = kept().and_then(|s| eframe::get_value(s, CACHE_KEY)).unwrap_or_default();
+        let mut cache: Cache = kept().and_then(|s| eframe::get_value::<Cache>(s, CACHE_KEY)).unwrap_or_default().usable(live_ui::now_ms());
+        // no read point from the copy (web `openedReadPoint`): the unread line waits for a real /api/me
+        cache.rooms.iter_mut().for_each(|r| r.read_id = None);
+        let me_copy = cache.me_copy();
+        // the account's copy, drawn on the first frame (as an /api/me and the Inbox's first page), until the network's
+        if let Some(me) = &me_copy {
+            for o in live::copy_outs(me, cache.threads.as_deref()) {
+                copy_tx.send(ev_of(o)).ok();
+            }
+        }
         let saved = cc.storage.filter(|_| cache_on()).and_then(|s| s.get_string(THEME_KEY)).unwrap_or_else(|| "auto".into());
         // Configurações → Idioma, this device's like the theme (none: the system's)
         i18n::choose(cc.storage.filter(|_| cache_on()).and_then(|s| s.get_string(LANG_KEY)).as_deref());
@@ -1294,6 +1344,8 @@ impl App {
             rx,
             places: kept().and_then(|s| eframe::get_value::<recent::Places>(s, recent::KEY)).unwrap_or_default().kept(&cache.me),
             me: cache.me,
+            me_copy: me_copy.unwrap_or_default(),
+            copy_at: cache.saved_at,
             my_name: cache.name,
             live: false,
             login: login::State::default(),
@@ -2293,6 +2345,7 @@ impl App {
                     self.inbox.error = Some(outbox::readable(e));
                 }
                 Ev::Name(n) => self.my_name = n,
+                Ev::MeCopy(me) => (self.me_copy, self.copy_at) = (me, live_ui::now_ms()),
                 Ev::Contacts(c) => self.contacts = c,
                 Ev::Dms(own, own_ref, talked, mut groups, archived) => {
                     // a group just made stays listed until /api/me has it (its row is made from the chips)
@@ -3601,6 +3654,83 @@ fn hold_place(hold: &mut Option<(String, usize)>, open: Option<String>, drawn: &
 }
 
 #[cfg(test)]
+mod account_copy_tests {
+    use super::*;
+
+    fn saved(me: &str, email: &str, v: u32, saved_at: i64) -> Cache {
+        let thread = inbox::InboxThread { book_id: "aaaaaaaaaaaa".into(), thread: "t1".into(), ts: 1.0, read_id: Some(9), ..Default::default() };
+        let me_copy = json!({"email": email, "books": [{"id": "aaaaaaaaaaaa", "title": "Produto", "read_id": 7}], "waits": []}).to_string();
+        Cache { me: me.into(), v, saved_at, me_copy, threads: Some(vec![thread]), ..Default::default() }
+    }
+
+    /// decocms/chat#1538 (scripts/account-cache.test.ts): the copy is drawn only by its account, at its version, under
+    /// 7 days old; anything else is dropped.
+    #[test]
+    fn the_same_account_and_version_draw_anything_else_is_dropped() {
+        let now = 10 * ACCOUNT_COPY_MAX_AGE_MS;
+        let ok = saved("ana@x.test", "ana@x.test", ACCOUNT_COPY_VERSION, now - 1000).usable(now);
+        assert_eq!(ok.me_copy().and_then(|m| m["email"].as_str().map(str::to_string)).as_deref(), Some("ana@x.test"));
+        assert_eq!(ok.threads.as_ref().map(Vec::len), Some(1));
+        // another account's /api/me under this account's key
+        assert!(saved("ana@x.test", "bruno@x.test", ACCOUNT_COPY_VERSION, now).usable(now).me_copy().is_none());
+        // another version, too old, from the future, a copy from before versions
+        for c in [
+            saved("ana@x.test", "ana@x.test", ACCOUNT_COPY_VERSION + 1, now),
+            saved("ana@x.test", "ana@x.test", ACCOUNT_COPY_VERSION, now - ACCOUNT_COPY_MAX_AGE_MS),
+            saved("ana@x.test", "ana@x.test", ACCOUNT_COPY_VERSION, now + 1),
+            saved("ana@x.test", "ana@x.test", 0, now),
+        ] {
+            let c = c.usable(now);
+            assert!(c.me.is_empty() && c.me_copy().is_none() && c.threads.is_none());
+        }
+    }
+
+    /// The copy goes through eframe's storage (RON) as it was saved, and a sign-out's ACCOUNT_KEYS remove it.
+    #[test]
+    fn the_copy_round_trips_and_a_sign_out_removes_it() {
+        #[derive(Default)]
+        struct Mem(HashMap<String, String>);
+        impl eframe::Storage for Mem {
+            fn get_string(&self, key: &str) -> Option<String> {
+                self.0.get(key).cloned()
+            }
+            fn set_string(&mut self, key: &str, value: String) {
+                self.0.insert(key.into(), value);
+            }
+            fn remove_string(&mut self, key: &str) {
+                self.0.remove(key);
+            }
+            fn flush(&mut self) {}
+        }
+        let mut storage = Mem::default();
+        let c = saved("ana@x.test", "ana@x.test", ACCOUNT_COPY_VERSION, 5);
+        eframe::set_value(&mut storage, CACHE_KEY, &c);
+        let back: Cache = eframe::get_value(&storage, CACHE_KEY).unwrap();
+        assert_eq!((back.v, back.saved_at, back.me_copy.as_str()), (c.v, c.saved_at, c.me_copy.as_str()));
+        assert_eq!(back.threads, c.threads);
+        for k in ACCOUNT_KEYS {
+            eframe::Storage::remove_string(&mut storage, k);
+        }
+        assert!(eframe::get_value::<Cache>(&storage, CACHE_KEY).is_none());
+    }
+
+    /// The copy draws the rail, the DMs and the Inbox's threads held in their order, and no read point (web
+    /// `openedReadPoint`): a saved /api/me has older read points than the room.
+    #[test]
+    fn the_copy_draws_the_lists_held_and_no_read_point() {
+        let c = saved("ana@x.test", "ana@x.test", ACCOUNT_COPY_VERSION, 1);
+        let outs = live::copy_outs(&c.me_copy().unwrap(), c.threads.as_deref());
+        let rooms = outs.iter().find_map(|o| if let live::Out::Rooms(r) = o { Some(r) } else { None }).unwrap();
+        assert_eq!(rooms.len(), 1);
+        assert_eq!(rooms[0].read_id, None);
+        assert!(matches!(outs.iter().rev().nth(1), Some(live::Out::HomeInbox(Ok(r))) if r.for_you.as_ref().map(Vec::len) == Some(1)));
+        assert!(matches!(outs.last(), Some(live::Out::HomeInboxLoading)));
+        // an Inbox not read yet stays unknown: no empty list drawn as loaded
+        assert!(!live::copy_outs(&c.me_copy().unwrap(), None).iter().any(|o| matches!(o, live::Out::HomeInbox(_))));
+    }
+}
+
+#[cfg(test)]
 mod inbox_order_tests {
     use super::hold_place;
 
@@ -4676,9 +4806,14 @@ impl eframe::App for App {
             self.notify.save(storage);
             return;
         }
-        if cache_on() && !self.me.is_empty() {
+        if cache_on() && person::expired() {
+            // a refused session: the account's copy leaves this device (web `denySession`)
+            storage.remove_string(CACHE_KEY);
+        } else if cache_on() && !self.me.is_empty() {
             let room_id = self.room_id.clone();
-            eframe::set_value(storage, CACHE_KEY, &Cache { me: self.me.clone(), rooms: self.rooms.clone(), room_id, name: self.my_name.clone(), folders: self.folders.clone(), smart_id: self.smart.id.clone() });
+            let me_copy = if self.me_copy["email"].as_str() == Some(self.me.as_str()) { self.me_copy.to_string() } else { String::new() };
+            let threads = self.inbox.data.as_ref().filter(|_| !self.inbox.demo).and_then(|d| d.for_you.as_ref()).map(|t| t.iter().take(ACCOUNT_COPY_THREADS).cloned().collect());
+            eframe::set_value(storage, CACHE_KEY, &Cache { me: self.me.clone(), rooms: self.rooms.clone(), room_id, name: self.my_name.clone(), folders: self.folders.clone(), smart_id: self.smart.id.clone(), v: ACCOUNT_COPY_VERSION, saved_at: self.copy_at, me_copy, threads });
             eframe::set_value(storage, folders::OPEN_KEY, &self.rail_ui.open);
         }
         if cache_on() && std::env::var_os("DECO_THEME").is_none() {
@@ -4839,6 +4974,8 @@ impl App {
     /// What the last account showed: its rail, DMs, rooms (open, cached in memory, their cards and apps), waits and home
     /// Inbox, as when another account signs in (Ev::Me). The next account's /api/me fills them again.
     fn forget_account(&mut self) {
+        // its copy is never saved as the next account's (web `resetIdentity`)
+        (self.me_copy, self.copy_at) = Default::default();
         self.smart = Default::default();
         self.rooms.clear();
         (self.own_dm, self.own_dm_ref, self.dms, self.groups, self.archived_dms) = Default::default();
