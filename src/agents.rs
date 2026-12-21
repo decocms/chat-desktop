@@ -1139,7 +1139,10 @@ fn way_card<R>(ui: &mut egui::Ui, p: &Palette, add: impl FnOnce(&mut egui::Ui) -
 
 /// A way's head: its icon tile (32, bg-muted), its title over its one line, and its button on the right (the response).
 fn way_head(ui: &mut egui::Ui, w: f32, icon: Icon, title: &str, line: &str, button: Option<&str>, p: &Palette) -> Option<egui::Response> {
-    let bw = button.map_or(0.0, |b| ui.painter().layout_no_wrap(b.into(), crate::md::semibold(crate::ds::text::SM.size), p.foreground).size().x + 24.0);
+    use crate::ds::button::{Button, Size, Variant};
+    // its button: Button secondary sm (web AgentAddWizard)
+    let make = |b: &str| Button::new(b).variant(Variant::Secondary).size(Size::Sm).id(egui::Id::new(("way", title)));
+    let bw = button.map_or(0.0, |b| make(b).measure(ui).x);
     let (r, _) = ui.allocate_exact_size(vec2(w, 36.0), Sense::hover());
     let tile = Rect::from_min_size(pos2(r.left(), r.center().y - 16.0), Vec2::splat(32.0));
     ui.painter().rect_filled(tile, radius::MD, p.muted);
@@ -1152,23 +1155,19 @@ fn way_head(ui: &mut egui::Ui, w: f32, icon: Icon, title: &str, line: &str, butt
         ui.painter().galley(pos2(tile.right() + 12.0, y - g.size().y / 2.0), g, c);
     }
     let label = button?;
-    let b = Rect::from_min_max(pos2(r.right() - bw, r.center().y - 15.0), pos2(r.right(), r.center().y + 15.0));
-    let resp = ui.interact(b, egui::Id::new(("way", title)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-    ui.painter().rect_filled(b, radius::FULL, if resp.hovered() { p.accent } else { p.secondary });
-    ui.painter().text(b.center(), Align2::CENTER_CENTER, label, crate::md::semibold(crate::ds::text::SM.size), p.foreground);
-    Some(resp)
+    let b = Rect::from_center_size(pos2(r.right() - bw / 2.0, r.center().y), vec2(bw, Size::Sm.height()));
+    Some(ui.put(b, make(label)))
 }
 
 /// A command in a muted box (monospace, cut with …) with its copy button on the right; true on the button's click.
 fn command_box(ui: &mut egui::Ui, w: f32, cmd: &str, label: &str, hit: &str, p: &Palette) -> bool {
     let (r, _) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
     ui.painter().rect_filled(r, radius::CONTROL, p.muted);
-    let g = ui.painter().layout_no_wrap(label.into(), crate::md::semibold(crate::ds::text::SM.size), p.foreground);
-    let b = Rect::from_min_max(pos2(r.right() - 5.0 - g.size().x - 36.0, r.top() + 6.0), pos2(r.right() - 5.0, r.bottom() - 6.0));
-    let resp = ui.interact(b, egui::Id::new(("command_copy", hit)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-    ui.painter().rect(b, radius::FULL, if resp.hovered() { p.accent } else { p.card }, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
-    icons::paint(ui.painter(), Rect::from_center_size(pos2(b.left() + 17.0, b.center().y), Vec2::splat(14.0)), Icon::Copy, 14.0, p.foreground);
-    ui.painter().galley(pos2(b.left() + 29.0, b.center().y - g.size().y / 2.0), g, p.foreground);
+    // its copy: Button secondary sm with copy-01 (web AgentAddWizard `cmd`), 6 px from the box's right (pr-1.5)
+    let button = crate::ds::button::Button::new(label).variant(crate::ds::button::Variant::Secondary).size(crate::ds::button::Size::Sm).leading(Icon::Copy).id(egui::Id::new(("command_copy", hit)));
+    let bs = button.measure(ui);
+    let b = Rect::from_center_size(pos2(r.right() - 6.0 - bs.x / 2.0, r.center().y), bs);
+    let resp = ui.put(b, button);
     let mut job = egui::text::LayoutJob::simple_singleline(cmd.into(), FontId::monospace(12.0), p.foreground);
     job.wrap = egui::text::TextWrapping::truncate_at_width((b.left() - r.left() - 20.0).max(20.0));
     let gc = ui.fonts_mut(|f| f.layout_job(job));
@@ -1176,15 +1175,9 @@ fn command_box(ui: &mut egui::Ui, w: f32, cmd: &str, label: &str, hit: &str, p: 
     resp.clicked()
 }
 
-/// A ghost button (text only, accent on hover).
-fn ghost(ui: &mut egui::Ui, label: &str, p: &Palette) -> egui::Response {
-    let g = ui.painter().layout_no_wrap(label.into(), crate::md::semibold(crate::ds::text::SM.size), p.foreground);
-    let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 24.0, 32.0), Sense::click());
-    if resp.hovered() {
-        ui.painter().rect_filled(r, radius::MD, p.accent);
-    }
-    ui.painter().galley(r.center() - g.size() / 2.0, g, p.foreground);
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+/// A ghost button (web `<Button variant="ghost">`).
+fn ghost(ui: &mut egui::Ui, label: &str, _p: &Palette) -> egui::Response {
+    ui.add(crate::ds::button::Button::new(label).variant(crate::ds::button::Variant::Ghost))
 }
 
 /// A rounded rectangle's outline, dashed (the web's `border-dashed`): Equipe's "Conectar agent" box.

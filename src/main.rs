@@ -7126,11 +7126,11 @@ impl App {
             };
             ui.painter().text(pos2(tx, agent.center().y + 9.0), egui::Align2::LEFT_CENTER, &status, ds::meta(), sub_c);
             if dot.is_none() {
-                // the web's "Conectar": opens the picker on its three ways in
-                let g = ui.painter().layout_no_wrap(i18n::tr("Conectar").into(), ds::body(ds::weight::MEDIUM), p.primary_fg);
-                let pill = egui::Rect::from_min_max(pos2(agent.right() - 8.0 - g.size().x - 24.0, agent.center().y - 13.0), pos2(agent.right() - 8.0, agent.center().y + 13.0));
-                ui.painter().rect_filled(pill, radius::FULL, p.primary);
-                ui.painter().galley(pill.center() - g.size() / 2.0, g, p.primary_fg);
+                // the web's "Conectar" (AgentFoot: Button size xs): opens the picker on its three ways in; the row takes
+                // the click, the button is its look
+                let b = ds::button::Button::new(i18n::tr("Conectar")).size(ds::button::Size::Xs).passive(true);
+                let bs = b.measure(ui);
+                ui.put(egui::Rect::from_center_size(pos2(agent.right() - 8.0 - bs.x / 2.0, agent.center().y), bs), b);
             } else {
                 icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(agent.right() - 18.0, agent.center().y), Vec2::splat(16.0)), Icon::ChevronsUpDown, 16.0, p.muted_fg);
             }
