@@ -183,7 +183,7 @@ pub fn show(ui: &mut Ui, id: i64, chips: &[Chip], me: &str, add: Option<Add>, st
             let (open, scale, opacity) = moving.map_or((1.0, 1.0, 1.0), |(m, at)| frame(m, now - at));
             let yours = who.iter().any(|w| w == me);
             let color = if yours { p.purple_text } else { p.muted_fg };
-            let font = ds::font(12.0, if yours { weight::SEMIBOLD } else { weight::MEDIUM });
+            let font = ds::font(crate::ds::text::XS.size, if yours { weight::SEMIBOLD } else { weight::MEDIUM });
             // `tabular-nums`: each digit as wide as a 0, so a count that changes keeps the chip's width
             let digits = who.len().to_string();
             let count_w = ui.painter().layout_no_wrap("0".repeat(digits.len()), font.clone(), color).size().x;

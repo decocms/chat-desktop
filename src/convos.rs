@@ -173,13 +173,13 @@ impl App {
         // the block: an open folder's (48 wide, rounded 16, sidebar-accent), around the star and the tiles; closed: none
         let block = Rect::from_min_max(pos2(cube.x - 24.0, star_c.y - 24.0), pos2(cube.x + 24.0, if open { center(n - 1).y + 24.0 } else { star_c.y + 24.0 }));
         if open {
-            ui.painter().rect_filled(block, 16.0, p.sidebar_accent);
+            ui.painter().rect_filled(block, radius::SURFACE, p.sidebar_accent);
         }
         let here = !self.nav.home && self.room_id.as_deref().is_some_and(|id| tiles.iter().any(|r| r.room_id == id));
         let star_tile = Rect::from_center_size(star_c, Vec2::splat(36.0));
         let sr = ui.interact(star_tile, egui::Id::new("convos_star"), Sense::click());
         if sr.hovered() {
-            ui.painter().rect_filled(star_tile, 12.0, if open { p.sidebar } else { p.sidebar_accent });
+            ui.painter().rect_filled(star_tile, radius::XL, if open { p.sidebar } else { p.sidebar_accent });
         }
         let (icon, _) = crate::room_menu::star_look(open);
         crate::icons::paint(ui.painter(), Rect::from_center_size(star_c, Vec2::splat(20.0)), icon, 20.0, p.foreground);
@@ -311,7 +311,7 @@ impl App {
                     ui.set_width(w);
                     ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
                     let (h, _) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
-                    let head = ui.painter().layout(title.clone(), ds::font(12.0, ds::weight::REGULAR), p.muted_fg, w - 16.0);
+                    let head = ui.painter().layout(title.clone(), ds::font(crate::ds::text::XS.size, ds::weight::REGULAR), p.muted_fg, w - 16.0);
                     ui.painter().galley(pos2(h.left() + 8.0, h.center().y - head.size().y / 2.0), head, p.muted_fg);
                     egui::ScrollArea::vertical().id_salt("convos_scroll").min_scrolled_height(tall).max_height(tall).show(ui, |ui| {
                         ui.spacing_mut().item_spacing = vec2(0.0, GAP);

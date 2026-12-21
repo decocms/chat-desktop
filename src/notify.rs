@@ -521,7 +521,7 @@ impl Notifier {
     /// web's Settings → Dispositivo has Notificações and Som). True when Silenciar tudo changed (the rail's marks follow).
     pub fn prefs_ui(&mut self, ui: &mut egui::Ui, p: &Palette, hits: &mut Hits) -> bool {
         ui.add_space(6.0);
-        ui.label(RichText::new(tr("Notificações")).size(12.0).color(p.muted_fg));
+        ui.label(RichText::new(tr("Notificações")).size(crate::ds::text::XS.size).color(p.muted_fg));
         let quiet_was = self.prefs.levels.quiet_all;
         let rows: [(&str, &str, &mut bool); 4] = [
             ("banners", "Banners", &mut self.prefs.banners),
@@ -534,7 +534,7 @@ impl Notifier {
             if resp.hovered() {
                 ui.painter().rect_filled(r, radius::SM, p.sidebar_accent);
             }
-            ui.painter().text(pos2(r.left() + 4.0, r.center().y), egui::Align2::LEFT_CENTER, tr(label), egui::FontId::proportional(14.0), p.foreground);
+            ui.painter().text(pos2(r.left() + 4.0, r.center().y), egui::Align2::LEFT_CENTER, tr(label), crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), p.foreground);
             let sw = egui::Rect::from_min_size(pos2(r.right() - 36.0, r.center().y - 9.0), vec2(32.0, 18.0));
             crate::people::switch(ui.painter(), sw, *on, true, p);
             hits.insert(format!("notify_{key}"), r);
@@ -545,8 +545,8 @@ impl Notifier {
         // macOS refused the banners (web NotifyOffer / pwa copy `denied` + `howAllow`): say so and where to allow them
         if self.prefs.banners && refused() {
             ui.add_space(4.0);
-            ui.label(RichText::new(tr("Bloqueadas no macOS. Permita as notificações do deco.chat nos Ajustes do Sistema.")).size(12.0).color(p.destructive));
-            let how = ui.add(egui::Button::new(RichText::new(tr("Como permitir")).size(12.0).color(p.foreground)).small());
+            ui.label(RichText::new(tr("Bloqueadas no macOS. Permita as notificações do deco.chat nos Ajustes do Sistema.")).size(crate::ds::text::XS.size).color(p.destructive));
+            let how = ui.add(egui::Button::new(RichText::new(tr("Como permitir")).size(crate::ds::text::XS.size).color(p.foreground)).small());
             hits.insert("notify_how_allow".into(), how.rect);
             if how.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 #[cfg(target_os = "macos")]
@@ -554,7 +554,7 @@ impl Notifier {
             }
             ui.add_space(2.0);
         }
-        ui.label(RichText::new(tr("Silenciar tudo: só @menções em toda sala. Pra uma sala ou pasta, clique nela com o botão direito no trilho.")).size(11.0).color(p.muted_fg));
+        ui.label(RichText::new(tr("Silenciar tudo: só @menções em toda sala. Pra uma sala ou pasta, clique nela com o botão direito no trilho.")).size(crate::ds::text::XS2.size).color(p.muted_fg));
         self.prefs.levels.quiet_all != quiet_was
     }
 

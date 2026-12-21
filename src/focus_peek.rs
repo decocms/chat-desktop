@@ -125,8 +125,8 @@ impl App {
         let resp = ui.interact(pill, egui::Id::new("focus_peek"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         self.hits.insert("focus_peek".into(), pill);
         let painter = ui.painter();
-        painter.add(egui::Shape::Rect(egui::epaint::RectShape::filled(pill.translate(vec2(0.0, 2.0)), 16.0, egui::Color32::from_black_alpha(30)).with_blur_width(10.0)));
-        painter.rect(pill, 16.0, c.background, egui::Stroke::new(1.0, c.border), egui::StrokeKind::Inside);
+        painter.add(egui::Shape::Rect(egui::epaint::RectShape::filled(pill.translate(vec2(0.0, 2.0)), crate::ds::radius::FULL, egui::Color32::from_black_alpha(30)).with_blur_width(10.0)));
+        painter.rect(pill, crate::ds::radius::FULL, c.background, egui::Stroke::new(1.0, c.border), egui::StrokeKind::Inside);
         let mut x = pill.left() + 14.0;
         let cy = pill.center().y;
         if line.failed {
@@ -150,7 +150,7 @@ impl App {
         painter.galley_with_override_text_color(pos2(x, cy - text_g.size().y / 2.0), text_g.clone(), text_c);
         x += text_g.size().x + 8.0;
         if line.sent {
-            painter.text(pos2(x, cy), egui::Align2::LEFT_CENTER, "✓", ds::font(12.0, ds::weight::REGULAR), text_c);
+            painter.text(pos2(x, cy), egui::Align2::LEFT_CENTER, "✓", ds::font(crate::ds::text::XS.size, ds::weight::REGULAR), text_c);
         }
         if resp.clicked() {
             // the chat back: the pane leaves full screen

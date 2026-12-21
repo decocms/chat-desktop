@@ -511,7 +511,7 @@ pub struct Smart {
 /// same pace each day would be by now.
 fn meter(painter: &egui::Painter, r: Rect, value: f64, expected: Option<f64>, p: &Palette) {
     let track = Rect::from_center_size(r.center(), vec2(r.width(), 6.0));
-    painter.rect_filled(track, 3.0, theme::mix(p.card, p.foreground, 0.1));
+    painter.rect_filled(track, radius::FULL, theme::mix(p.card, p.foreground, 0.1));
     let w = (value.clamp(0.0, 100.0) / 100.0) as f32 * track.width();
     if w > 0.0 {
         painter.rect_filled(Rect::from_min_size(track.min, vec2(w.max(6.0), track.height())), 3.0, p.primary);
@@ -963,7 +963,7 @@ impl App {
                                 }
                                 // the room's icon in the face's corner (the web's composite avatar)
                                 let small = Rect::from_center_size(rect.right_bottom() - vec2(3.0, 3.0), Vec2::splat(16.0));
-                                painter.rect_filled(small.expand(2.0), 6.0, p.sidebar);
+                                painter.rect_filled(small.expand(2.0), radius::SM, p.sidebar);
                                 crate::avatar::paint_room(painter.ctx(), painter, small, &room_title, 4.0, icon.map(|v| (book.as_str(), v)));
                             },
                             p,

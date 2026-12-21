@@ -301,7 +301,7 @@ fn legend(ui: &mut Ui, c: &Chart, p: &Palette) {
                 } else {
                     ui.painter().rect_filled(Rect::from_center_size(r.center(), vec2(12.0, 3.0)), 1.5, col);
                 }
-                ui.label(egui::RichText::new(&s.label).size(12.0).color(p.muted_fg));
+                ui.label(egui::RichText::new(&s.label).size(crate::ds::text::XS.size).color(p.muted_fg));
             });
         }
         if let Some(b) = &c.baseline {
@@ -310,7 +310,7 @@ fn legend(ui: &mut Ui, c: &Chart, p: &Palette) {
                 let (r, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
                 let y = r.center().y;
                 ui.painter().add(Shape::dashed_line(&[pos2(r.min.x, y), pos2(r.max.x, y)], Stroke::new(2.0, p.muted_fg), 3.0, 2.0));
-                ui.label(egui::RichText::new(&b.label).size(12.0).color(p.muted_fg));
+                ui.label(egui::RichText::new(&b.label).size(crate::ds::text::XS.size).color(p.muted_fg));
             });
         }
     });
@@ -320,8 +320,8 @@ fn legend(ui: &mut Ui, c: &Chart, p: &Palette) {
 fn tooltip(ui: &Ui, at: Pos2, head: &str, rows: &[(Color32, String, String)], p: &Palette) {
     let painter = ui.ctx().layer_painter(LayerId::new(Order::Tooltip, Id::new("chart_tip")));
     let g = |s: &str, f: FontId, c: Color32| ui.fonts_mut(|fo| fo.layout_no_wrap(s.to_string(), f, c));
-    let head = g(head, semibold(12.0), p.foreground);
-    let rows: Vec<_> = rows.iter().map(|(c, l, v)| (*c, g(l, font(12.0), p.muted_fg), g(v, semibold(12.0), p.foreground))).collect();
+    let head = g(head, semibold(crate::ds::text::XS.size), p.foreground);
+    let rows: Vec<_> = rows.iter().map(|(c, l, v)| (*c, g(l, font(12.0), p.muted_fg), g(v, semibold(crate::ds::text::XS.size), p.foreground))).collect();
     let lw = rows.iter().map(|r| r.1.size().x).fold(0.0, f32::max);
     let vw = rows.iter().map(|r| r.2.size().x).fold(0.0, f32::max);
     let w = (16.0 + lw + 16.0 + vw).max(head.size().x) + 20.0;
@@ -351,13 +351,13 @@ pub fn draw(ui: &mut Ui, c: &Chart, p: &Palette) {
         ui.spacing_mut().item_spacing.y = 8.0;
         ui.add_space(8.0);
         if !c.title.is_empty() {
-            ui.label(egui::RichText::new(&c.title).font(semibold(13.0)).color(p.foreground));
+            ui.label(egui::RichText::new(&c.title).font(semibold(crate::ds::text::SM.size)).color(p.foreground));
         }
         if c.legend {
             legend(ui, c, p);
         }
         if c.xs.is_empty() || c.series.iter().all(|s| s.values.iter().all(Option::is_none)) {
-            ui.label(egui::RichText::new("Sem dados").size(12.0).color(p.muted_fg));
+            ui.label(egui::RichText::new("Sem dados").size(crate::ds::text::XS.size).color(p.muted_fg));
             return;
         }
         if c.horizontal { hbars(ui, c, p) } else { plot(ui, c, p) }
@@ -443,7 +443,7 @@ fn plot(ui: &mut Ui, c: &Chart, p: &Palette) {
     if c.kind == Kind::Bar {
         if let Some(i) = hover {
             let r = Rect::from_x_y_ranges(x_of(i) - band / 2.0..=x_of(i) + band / 2.0, plot_r.y_range());
-            painter.rect_filled(r, 4.0, p.muted.gamma_multiply(0.8));
+            painter.rect_filled(r, radius::XS, p.muted.gamma_multiply(0.8));
         }
         let groups = if c.stack { 1 } else { c.series.len() };
         let thick = ((band * 0.72 - 2.0 * (groups - 1) as f32) / groups as f32).clamp(2.0, 24.0);
@@ -571,7 +571,7 @@ fn hbars(ui: &mut Ui, c: &Chart, p: &Palette) {
     for i in 0..n {
         let row = Rect::from_min_size(pos2(rect.min.x, rect.min.y + row_h * i as f32), vec2(w, row_h));
         if hover == Some(i) {
-            painter.rect_filled(row, 4.0, p.muted.gamma_multiply(0.8));
+            painter.rect_filled(row, radius::XS, p.muted.gamma_multiply(0.8));
         }
         let label = clip(ui, &c.xs[i], label_w - 12.0);
         painter.text(pos2(row.min.x + 2.0, row.center().y), Align2::LEFT_CENTER, label, font(12.0), p.foreground);
@@ -678,19 +678,19 @@ pub fn stat(ui: &mut Ui, s: &Stat, p: &Palette) {
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 2.0;
-            ui.add(egui::Label::new(egui::RichText::new(&s.label).size(12.0).color(p.muted_fg)).truncate());
+            ui.add(egui::Label::new(egui::RichText::new(&s.label).size(crate::ds::text::XS.size).color(p.muted_fg)).truncate());
             let v = s.progress.map_or(s.value, |(v, _)| v);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 // `text-[1.375rem] leading-7 font-semibold`
                 let g = ui.painter().layout_job(LayoutJob::single_section(
                     v.map_or("—".into(), |v| fmt(v, s.fmt)),
-                    TextFormat { font_id: semibold(22.0), color: p.foreground, line_height: Some(28.0), ..Default::default() },
+                    TextFormat { font_id: semibold(crate::ds::text::XL2.size), color: p.foreground, line_height: Some(28.0), ..Default::default() },
                 ));
                 let (r, _) = ui.allocate_exact_size(vec2(g.size().x, 28.0), Sense::hover());
                 ui.painter().galley(text_pos(r.left(), r.center().y, &g), g, p.foreground);
                 if let Some((_, max)) = s.progress {
-                    ui.add(egui::Label::new(egui::RichText::new(format!("/ {}", fmt(max, Fmt::Number))).size(12.0).color(p.muted_fg)).truncate());
+                    ui.add(egui::Label::new(egui::RichText::new(format!("/ {}", fmt(max, Fmt::Number))).size(crate::ds::text::XS.size).color(p.muted_fg)).truncate());
                 }
             });
             if let Some(d) = s.delta {
@@ -703,20 +703,20 @@ pub fn stat(ui: &mut Ui, s: &Stat, p: &Palette) {
                         let icon = if up { Icon::ArrowUp } else { Icon::ArrowDown };
                         icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(12.0, 12.0)), icon, 12.0, col);
                     }
-                    ui.label(egui::RichText::new(fmt_delta(d)).font(semibold(12.0)).color(col));
+                    ui.label(egui::RichText::new(fmt_delta(d)).font(semibold(crate::ds::text::XS.size)).color(col));
                 });
             }
             if !s.delta_label.is_empty() {
-                ui.add(egui::Label::new(egui::RichText::new(&s.delta_label).size(11.5).color(p.muted_fg)).truncate());
+                ui.add(egui::Label::new(egui::RichText::new(&s.delta_label).size(crate::ds::text::XS2.size).color(p.muted_fg)).truncate());
             }
             if !s.note.is_empty() {
-                ui.add(egui::Label::new(egui::RichText::new(&s.note).size(11.5).color(p.muted_fg)).truncate());
+                ui.add(egui::Label::new(egui::RichText::new(&s.note).size(crate::ds::text::XS2.size).color(p.muted_fg)).truncate());
             }
             if let Some((v, max)) = s.progress {
                 // the meter: the track is a light step of the fill's hue
                 ui.add_space(4.0);
                 let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 4.0), Sense::hover());
-                ui.painter().rect_filled(r, 2.0, p.series[0].gamma_multiply(0.18));
+                ui.painter().rect_filled(r, radius::FULL, p.series[0].gamma_multiply(0.18));
                 let f = (v.unwrap_or(0.0) / max).clamp(0.0, 1.0) as f32;
                 if f > 0.0 {
                     let w = (r.width() * f).max(4.0);

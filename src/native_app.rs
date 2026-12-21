@@ -439,7 +439,7 @@ impl NativeApp {
                 FileStatus::Ready(None) => f.clone(),
             };
             ui.add_space(4.0);
-            ui.add(egui::Label::new(RichText::new(line).size(11.0).color(p.subtle_fg)).truncate());
+            ui.add(egui::Label::new(RichText::new(line).size(crate::ds::text::XS2.size).color(p.subtle_fg)).truncate());
         }
         let changed = !out.writes.is_empty() || !out.clicks.is_empty();
         for (k, v) in out.writes {
@@ -465,7 +465,7 @@ fn children(ui: &mut Ui, els: &Value, el: &Value, sc: Scope, p: &Palette, depth:
 
 fn label(ui: &mut Ui, t: &str, p: &Palette) {
     if !t.is_empty() {
-        ui.label(RichText::new(t).size(12.0).color(p.muted_fg));
+        ui.label(RichText::new(t).size(crate::ds::text::XS.size).color(p.muted_fg));
     }
 }
 
@@ -500,7 +500,7 @@ fn draw(ui: &mut Ui, els: &Value, id: &str, sc: Scope, p: &Palette, depth: u8, o
                         let head = |ui: &mut Ui| {
                             ui.spacing_mut().item_spacing.y = 2.0;
                             if !s("title").is_empty() {
-                                ui.add(egui::Label::new(RichText::new(s("title")).font(semibold(15.0))).wrap());
+                                ui.add(egui::Label::new(RichText::new(s("title")).font(semibold(crate::ds::text::BASE.size))).wrap());
                             }
                             label(ui, &s("subtitle"), p);
                         };
@@ -548,7 +548,7 @@ fn draw(ui: &mut Ui, els: &Value, id: &str, sc: Scope, p: &Palette, depth: u8, o
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
                 if !s("title").is_empty() {
-                    ui.add(egui::Label::new(RichText::new(s("title")).font(semibold(14.0))).wrap());
+                    ui.add(egui::Label::new(RichText::new(s("title")).font(semibold(crate::ds::text::SM.size))).wrap());
                 }
                 children(ui, els, el, sc, p, depth, out);
             });
@@ -557,10 +557,10 @@ fn draw(ui: &mut Ui, els: &Value, id: &str, sc: Scope, p: &Palette, depth: u8, o
             let t = props.get("content").or(props.get("text")).map(text).unwrap_or_default();
             let rt = RichText::new(t);
             ui.add(egui::Label::new(match props["style"].as_str() {
-                Some("bold") => rt.font(semibold(14.0)),
+                Some("bold") => rt.font(semibold(crate::ds::text::SM.size)),
                 Some("muted") => rt.color(p.muted_fg),
-                Some("warn") => rt.size(12.0).color(p.bad),
-                Some("code") => rt.monospace().size(12.0),
+                Some("warn") => rt.size(crate::ds::text::XS.size).color(p.bad),
+                Some("code") => rt.monospace().size(crate::ds::text::XS.size),
                 _ => rt,
             }).wrap());
         }
@@ -607,14 +607,14 @@ fn draw(ui: &mut Ui, els: &Value, id: &str, sc: Scope, p: &Palette, depth: u8, o
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing = vec2(6.0, 2.0);
                 if !s("label").is_empty() {
-                    ui.add(egui::Label::new(RichText::new(s("label")).font(semibold(12.0)).color(p.muted_fg)).wrap());
+                    ui.add(egui::Label::new(RichText::new(s("label")).font(semibold(crate::ds::text::XS.size)).color(p.muted_fg)).wrap());
                 }
                 let delta = s("delta");
                 if delta.is_empty() {
-                    ui.add(egui::Label::new(RichText::new(s("value")).size(14.0).line_height(Some(20.0))).wrap());
+                    ui.add(egui::Label::new(RichText::new(s("value")).size(crate::ds::text::SM.size).line_height(Some(20.0))).wrap());
                 } else {
                     ui.horizontal_wrapped(|ui| {
-                        ui.add(egui::Label::new(RichText::new(s("value")).size(14.0).line_height(Some(20.0))).wrap());
+                        ui.add(egui::Label::new(RichText::new(s("value")).size(crate::ds::text::SM.size).line_height(Some(20.0))).wrap());
                         let d = delta.trim_start();
                         let col = if d.is_empty() || d.starts_with(['0', '±', '=']) {
                             p.muted_fg
@@ -624,12 +624,12 @@ fn draw(ui: &mut Ui, els: &Value, id: &str, sc: Scope, p: &Palette, depth: u8, o
                             p.bad
                         };
                         Frame::new().fill(col.gamma_multiply(0.12)).corner_radius(radius::SM).inner_margin(Margin::symmetric(6, 1)).show(ui, |ui| {
-                            ui.label(RichText::new(&delta).font(semibold(12.0)).color(col));
+                            ui.label(RichText::new(&delta).font(semibold(crate::ds::text::XS.size)).color(col));
                         });
                     });
                 }
                 if !s("trend").is_empty() {
-                    ui.add(egui::Label::new(RichText::new(s("trend")).size(12.0).color(p.muted_fg)).wrap());
+                    ui.add(egui::Label::new(RichText::new(s("trend")).size(crate::ds::text::XS.size).color(p.muted_fg)).wrap());
                 }
             });
         }
@@ -723,7 +723,7 @@ fn draw(ui: &mut Ui, els: &Value, id: &str, sc: Scope, p: &Palette, depth: u8, o
                 for o in opts {
                     let on = o["value"] == cur;
                     let (fill, fg, line) = if on { (p.foreground, p.card, p.foreground) } else { (Color32::TRANSPARENT, p.foreground, p.border) };
-                    let b = egui::Button::new(RichText::new(text(&o["label"])).size(12.5).color(fg)).fill(fill).stroke(Stroke::new(1.0, line)).corner_radius(radius::BUTTON);
+                    let b = egui::Button::new(RichText::new(text(&o["label"])).size(crate::ds::text::XS.size).color(fg)).fill(fill).stroke(Stroke::new(1.0, line)).corner_radius(radius::BUTTON);
                     if ui.add(b).clicked() && !on {
                         out.writes.push((bind.clone(), o["value"].clone()));
                     }
@@ -882,7 +882,7 @@ fn bordered_table(ui: &mut Ui, t: &CardTable, p: &Palette) {
     let (pad_x, pad_y, lh): (f32, f32, f32) = (12.5, 8.5, 20.0);
     let avail = ui.available_width() - 1.0;
     let job = |text: &str, head: bool, color: Option<Color32>, wrap: f32| {
-        let font_id = if head { semibold(14.0) } else { egui::FontId::proportional(14.0) };
+        let font_id = if head { semibold(crate::ds::text::SM.size) } else { crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR) };
         let mut j = egui::text::LayoutJob::single_section(text.to_owned(), egui::TextFormat { font_id, color: color.unwrap_or(p.foreground), line_height: Some(lh), ..Default::default() });
         j.wrap.max_width = wrap;
         j
@@ -984,7 +984,7 @@ fn table(ui: &mut Ui, props: &Value, sc: Scope, p: &Palette, out: &mut Out) {
                 let c = cells.get(i);
                 let t = c.map(|c| c.text.clone()).unwrap_or_default();
                 let mut rt = RichText::new(t);
-                rt = if head { rt.size(12.0).color(p.muted_fg) } else if bold { rt.font(semibold(13.0)) } else { rt.size(13.0) };
+                rt = if head { rt.size(crate::ds::text::XS.size).color(p.muted_fg) } else if bold { rt.font(semibold(crate::ds::text::XS.size)) } else { rt.size(crate::ds::text::XS.size) };
                 if let Some(col) = c.and_then(|c| c.color) {
                     rt = rt.color(col);
                 }
@@ -1000,7 +1000,7 @@ fn table(ui: &mut Ui, props: &Value, sc: Scope, p: &Palette, out: &mut Out) {
                     ui.add_space(4.0);
                     ui.add(egui::Label::new(rt).truncate());
                     if let Some(sub) = c.map(|c| &c.sub).filter(|s| !s.is_empty()) {
-                        ui.add(egui::Label::new(RichText::new(sub).size(11.0).color(p.muted_fg)).truncate());
+                        ui.add(egui::Label::new(RichText::new(sub).size(crate::ds::text::XS2.size).color(p.muted_fg)).truncate());
                     }
                 });
             }
