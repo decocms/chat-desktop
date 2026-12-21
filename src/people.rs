@@ -874,7 +874,7 @@ impl App {
                 let mut on_mark = false;
                 if let Some((lead, st)) = row_model.marks.first() {
                     let more = row_model.marks.len() - 1;
-                    let plus = (more > 0).then(|| ui.painter().layout_no_wrap(format!("+{more}"), crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.muted_fg));
+                    let plus = (more > 0).then(|| crate::ds::tabular(ui.painter(), format!("+{more}"), crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.muted_fg));
                     let cw = 4.0 + 20.0 + plus.as_ref().map_or(4.0, |g| 4.0 + g.size().x + 6.0);
                     let chip = Rect::from_min_size(pos2(x - cw, row.center().y - 14.0), vec2(cw, 28.0));
                     let over = ui.rect_contains_pointer(chip);

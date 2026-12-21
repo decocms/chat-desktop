@@ -102,7 +102,7 @@ pub fn show(ui: &mut Ui, id: &str, poll: &Poll, can_vote: bool, can_close: bool,
         let inner = w - 2.0 * PAD;
         ui.set_width(inner);
         // the question wraps beside the count, both on one baseline
-        let count = ui.painter().layout_no_wrap(votes_text(poll.votes()), ds::meta(), p.muted_fg);
+        let count = ds::tabular(ui.painter(), votes_text(poll.votes()), ds::meta(), p.muted_fg);
         let title = ds::font(ds::BODY, weight::MEDIUM);
         let mut job = egui::text::LayoutJob::simple(poll.question.clone(), title, p.foreground, (inner - count.size().x - GAP).max(40.0));
         job.sections.iter_mut().for_each(|s| s.format.line_height = Some(20.0));
@@ -147,7 +147,7 @@ fn option(ui: &mut Ui, id: &str, i: usize, row: &Row, can_vote: bool, w: f32, na
     // ✓ and the trophy fade in and move the label over
     let mark = motion::tween(&ctx, key.with("check"), if marked { 1.0 } else { 0.0 }, 0.15, motion::EASE);
     let pct_color = if row.mine { p.purple_text } else { p.muted_fg };
-    let pct = ui.painter().layout_no_wrap(format!("{}%", row.percent), ds::font(crate::ds::text::XS.size, if row.mine { weight::SEMIBOLD } else { weight::REGULAR }), pct_color);
+    let pct = ds::tabular(ui.painter(), format!("{}%", row.percent), ds::font(crate::ds::text::XS.size, if row.mine { weight::SEMIBOLD } else { weight::REGULAR }), pct_color);
     let shown = row.voters.len().min(FACES) + usize::from(row.voters.len() > FACES);
     let faces_w = if shown == 0 { 0.0 } else { FACE + FACE_STEP * (shown - 1) as f32 };
     let right = pct.size().x + 8.0 + if shown > 0 { faces_w + 8.0 } else { 0.0 };

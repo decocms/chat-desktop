@@ -55,6 +55,32 @@ pub fn meta() -> FontId {
     font(META, weight::REGULAR)
 }
 
+/// `tabular-nums`: `text` laid out with every digit as wide as the widest one, so a count or a time that changes does
+/// not shift what is beside it. egui reads no OpenType features (Inter's `tnum`), so each digit sits centred in the
+/// widest digit's advance: half the difference before it, half after.
+pub fn tabular(painter: &egui::Painter, text: impl Into<String>, font: FontId, color: egui::Color32) -> std::sync::Arc<Galley> {
+    let text: String = text.into();
+    let widths: Vec<f32> = painter.ctx().fonts_mut(|f| ('0'..='9').map(|d| f.glyph_width(&font, d)).collect());
+    let widest = widths.iter().copied().fold(0.0, f32::max);
+    let format = egui::text::TextFormat::simple(font, color);
+    let mut job = egui::text::LayoutJob::default();
+    let (mut run, mut pending) = (String::new(), 0.0);
+    for ch in text.chars() {
+        let Some(d) = ch.to_digit(10) else {
+            run.push(ch);
+            continue;
+        };
+        if !run.is_empty() {
+            job.append(&std::mem::take(&mut run), std::mem::take(&mut pending), format.clone());
+        }
+        let half = (widest - widths[d as usize]) / 2.0;
+        job.append(&ch.to_string(), std::mem::take(&mut pending) + half, format.clone());
+        pending = half;
+    }
+    job.append(&run, pending, format);
+    painter.layout_job(job)
+}
+
 /// `size` px at weight `w`.
 pub fn font(size: f32, w: u16) -> FontId {
     FontId::new(size, family(w))
@@ -98,3 +124,24 @@ pub const fn sp(n: f32) -> f32 {
 pub const MEDIUM_FAMILY: &str = "medium";
 pub const SEMIBOLD_FAMILY: &str = "semibold";
 pub const ITALIC_FAMILY: &str = "italic";
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn tabular_digits_share_one_width() {
+        let ctx = egui::Context::default();
+        crate::install_fonts(&ctx);
+        let mut widths = Vec::new();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let font = super::meta();
+            for t in ["11 min", "88 min", "10 min"] {
+                widths.push(super::tabular(ui.painter(), t, font.clone(), egui::Color32::WHITE).size().x);
+            }
+            let plain = ui.painter().layout_no_wrap("11 min".into(), font.clone(), egui::Color32::WHITE).size().x;
+            let wide = ui.painter().layout_no_wrap("88 min".into(), font, egui::Color32::WHITE).size().x;
+            assert!(plain < wide, "Inter's digits are proportional: {plain} vs {wide}");
+        });
+        out.textures_delta.clear();
+        assert!((widths[0] - widths[1]).abs() < 0.01 && (widths[1] - widths[2]).abs() < 0.01, "{widths:?}");
+    }
+}

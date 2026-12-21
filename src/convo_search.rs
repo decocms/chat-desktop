@@ -853,7 +853,7 @@ impl App {
                             ui.painter().rect_filled(bg, radius::LG, p.sidebar_accent.gamma_multiply(0.7));
                         }
                         let time = if t.ts > 0.0 { crate::live_ui::ago(t.ts as i64) } else { String::new() };
-                        let tg = ui.painter().layout_no_wrap(time, ds::font(crate::ds::text::XS2.size, ds::weight::REGULAR), p.muted_fg);
+                        let tg = ds::tabular(ui.painter(), time, ds::font(crate::ds::text::XS2.size, ds::weight::REGULAR), p.muted_fg);
                         let mut job = egui::text::LayoutJob::default();
                         for (piece, on) in marks(&t.title, &text) {
                             let mut fmt = egui::TextFormat::simple(ds::font(crate::ds::text::SM.size, ds::weight::MEDIUM), p.foreground);
@@ -1034,7 +1034,7 @@ impl App {
         };
         let time = crate::live_ui::ago(h.ts);
         let thread = (h.thread != "main").then(|| titles.iter().find(|t| t.0 == h.thread).map(|t| format!("› {}", t.1))).flatten();
-        let tg = ui.painter().layout_no_wrap(time, ds::meta(), p.muted_fg);
+        let tg = ds::tabular(ui.painter(), time, ds::meta(), p.muted_fg);
         let ink = if h.by_agent && h.author != "ai" { theme::agent_name(h.agent.as_deref().unwrap_or(""), p) } else { p.foreground };
         let mut nj = egui::text::LayoutJob::simple_singleline(name, ds::body(ds::weight::SEMIBOLD), ink);
         nj.wrap = egui::text::TextWrapping::truncate_at_width((rect.right() - 10.0 - x0 - tg.size().x - 8.0).max(40.0));
