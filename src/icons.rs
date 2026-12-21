@@ -91,6 +91,8 @@ icons! {
     MoreH,
     Flag,
     Bell,
+    /// untitled-ui layers-two-01: "Nova thread" (web NewMessage's row, new_thread.rs).
+    LayersTwo,
     /// untitled-ui bell-off-01: a room whose notifications are quiet (mute.rs).
     BellOff,
     /// The web's chevron-selector-vertical (a picker's ⌃⌄).
@@ -281,6 +283,7 @@ impl Icon {
             Icon::MoreH => svg!("dots-horizontal"),
             Icon::Flag => svg!("flag-01"),
             Icon::Bell => svg!("bell-01"),
+            Icon::LayersTwo => svg!("layers-two-01"),
             Icon::BellOff => svg!("bell-off-01"),
             Icon::ChevronsUpDown => svg!("chevron-selector-vertical"),
             Icon::Contrast => svg!("contrast-01"),

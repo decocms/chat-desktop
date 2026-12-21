@@ -318,6 +318,8 @@ impl App {
         self.company_frame(ctx);
         for (job, r) in self.nav.jobs.drain() {
             match job {
+                // Nova thread's composer (new_thread.rs): its own files
+                Job::Upload(id) if id >= crate::composer::LAUNCHER_UPLOADS => self.new_thread_uploaded(id, r),
                 Job::Upload(id) => {
                     self.comp.uploaded(id, r);
                     if self.comp.auto_send() {
@@ -341,6 +343,7 @@ impl App {
                     });
                 }
                 Job::Write("reminder") => self.reminder_saved(r),
+                Job::Write("new_thread") => self.new_thread_answered(r),
                 Job::Write(kind @ ("decision_del" | "reminder_cmd")) => self.board_answered(kind, r),
                 Job::Write("file_pin") => self.file_pin_answered(r),
                 Job::Write("guide") => self.guide_opened(r),
@@ -517,6 +520,8 @@ impl App {
                 }
             }
         }
+        // ⌥⌘N (Ctrl+Alt+N): "Nova thread" from anywhere, with the room picker (web AppShell `newThreadKey`)
+        self.new_thread_key(ctx);
         // ⌘⇧K in the composer is its link shortcut (mdkeys.rs), not the search
         let in_composer = ctx.memory(|m| m.has_focus(egui::Id::from("composer")));
         let k = ctx.input_mut(|i| !(i.modifiers.shift && in_composer) && i.consume_key(egui::Modifiers::COMMAND, egui::Key::K));
@@ -540,6 +545,8 @@ impl App {
         self.forward_picker(ctx, p);
         self.dialogs(ctx, p);
         self.broadcast_compose_ui(ctx, p);
+        // "Nova thread" (the Inbox's + menu, a room's +, ⌥⌘N): one dialog over any page (new_thread.rs)
+        self.new_thread_ui(ctx, p);
         crate::native_app::full_table(ctx, p);
         self.invite_dialog(ctx, p);
         self.relogin_dialog(ctx, p);
@@ -2525,6 +2532,7 @@ impl App {
             Dialog::Pin { .. } => (tr("Fixar um link"), ""),
         };
         let mut new_broadcast = false;
+        let mut new_thread = false;
         let modal = DsDialog::new("nav_dialog").title(title).description(about).show(ctx, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             match &mut d {
@@ -2565,6 +2573,23 @@ impl App {
                 Dialog::NewDm { query, to, text, picked } => {
                     match to.clone() {
                         None => {
+                            // web NewMessage's "Nova thread" row first (layers-two-01, decocms/chat#1572), its keys
+                            // (⌥⌘N) on the right: the launcher with the room picker (new_thread.rs)
+                            let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
+                            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                            if resp.hovered() {
+                                ui.painter().rect_filled(row, radius::MD, p.accent);
+                            }
+                            icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(row.left() + 18.0, row.center().y), Vec2::splat(20.0)), Icon::LayersTwo, 20.0, p.foreground);
+                            let g = ui.painter().layout_no_wrap(tr("Nova thread").to_string(), crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), p.foreground);
+                            ui.painter().galley(pos2(row.left() + 40.0, row.center().y - g.size().y / 2.0), g, p.foreground);
+                            let kg = ui.painter().layout_no_wrap(crate::new_thread::SHORTCUT.into(), crate::ds::font(crate::ds::text::XS2.size, crate::ds::weight::REGULAR), p.muted_fg);
+                            let kr = egui::Rect::from_min_max(pos2(row.right() - 10.0 - kg.size().x - 12.0, row.center().y - 10.0), pos2(row.right() - 10.0, row.center().y + 10.0));
+                            crate::palette::kbd(ui, kr, crate::new_thread::SHORTCUT, p);
+                            self.hits.insert("new_thread_row".into(), row);
+                            if resp.clicked() && !self.nav.busy {
+                                new_thread = true;
+                            }
                             // web NewMessage's "Novo comunicado" row on top (bell-01): one message to many people,
                             // each in their DM with you (broadcast_compose.rs)
                             let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
@@ -2769,6 +2794,10 @@ impl App {
         if new_broadcast {
             close = true;
             self.open_broadcast(None);
+        }
+        if new_thread {
+            close = true;
+            self.open_new_thread(crate::new_thread::Target::Inbox);
         }
         if modal.close {
             close = true;
