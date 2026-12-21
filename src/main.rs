@@ -79,6 +79,7 @@ mod history;
 mod links;
 mod live_ui;
 mod md;
+mod mermaid;
 mod mention;
 mod mute;
 mod mdkeys;
