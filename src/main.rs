@@ -1020,6 +1020,9 @@ struct App {
     bench: (u32, Duration),
     /// The doc's inline apps (`[[app:room/<name>]]` with an `apps/<name>.json`), by name, for the open room.
     doc_apps: HashMap<String, DocApp>,
+    /// The message embeds laid out this frame (key `embed:<file id>` in `doc_apps`, opening, frame, visible part):
+    /// their webviews go there after the frame (panels.rs `embed_inline`, `place_embeds`).
+    embed_webs: Vec<(String, u64, egui::Rect, egui::Rect)>,
     /// (room, app name) → the id of the room's newest `apps/<name>.json|html` when that app was loaded (pane or doc):
     /// a live state with another id (a re-upload) loads it again (`reload_changed_apps`).
     app_files: HashMap<(String, String), Option<String>>,
@@ -1471,6 +1474,7 @@ impl App {
             native: None,
             bench: (0, Duration::ZERO),
             doc_apps: HashMap::new(),
+            embed_webs: Vec::new(),
             app_files: HashMap::new(),
             cards: HashMap::new(),
             stash: HashMap::new(),
@@ -5041,6 +5045,7 @@ impl eframe::App for App {
         self.frame(ui, frame);
         ds::motion::paint_exits(ui.ctx()); // menus, popovers and dialogs closed this pass leave in their own time
         ds::elevation::paint_focus_fallback(ui.ctx()); // the ring on a hand-drawn control reached with the keyboard
+        self.place_embeds(ui.ctx(), frame);
         self.sweep_doc_apps(ui.ctx().cumulative_frame_nr());
         self.time_frames(ui.ctx(), t0.elapsed());
     }
@@ -8473,6 +8478,14 @@ impl App {
                 eprintln!("doc app {name}: {e}");
                 self.doc_apps.insert(name.into(), DocApp::Missing);
             }
+        }
+    }
+
+    /// Each message embed drawn this frame: its bridge, then its webview over its frame, cut to the list's view.
+    fn place_embeds(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        for (key, g, rect, clip) in std::mem::take(&mut self.embed_webs) {
+            self.app_bridge(ctx, g, rect);
+            self.place_doc_web(ctx, frame, &key, rect, clip);
         }
     }
 

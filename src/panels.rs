@@ -2106,6 +2106,7 @@ impl App {
             files::Kind::Audio if audio::SUPPORTED && !self.nav.unplayable.contains(&id) => self.audio_player(ui, f, p),
             files::Kind::Image if self.image_preview(ui, f, p) => {}
             files::Kind::Video => self.video_inline(ui, f, p),
+            files::Kind::Embed if !cfg!(target_os = "linux") => self.embed_inline(ui, f, p),
             files::Kind::Audio => {
                 // a format the system can't play: its card, which opens it in the system's app
                 let (body, act) = self.file_card(ui, ("file_card", &id), file_icon, &name, &files::meta(f), (&[download], None), p);
@@ -2296,6 +2297,80 @@ impl App {
 
     /// The audio's player (web: the browser's `<audio controls>`, 300 wide; iOS AudioChip): play/pause, the time and
     /// the track (a click seeks), on the card's grey; under it "name · 22 KB" in 12, underlined, which downloads it.
+    /// An agent's HTML embed in the message (web Embed.svelte): its name with "Abrir" (beside the chat; "aberto ao
+    /// lado" then, and the frame steps aside), the page in its isolated webview with the room app's bridge (the doc
+    /// apps' own: `doc_apps` under `embed:<file id>`, main.rs `place_embeds`), as tall as it asks up to 420 px or 55 %
+    /// of the window (320 until it says), the question "Este app quer {what}, como você:" with Permitir / Cancelar
+    /// under it, and "Abrir em tela cheia ↗". Linux (no webview): the plain card.
+    pub(crate) fn embed_inline(&mut self, ui: &mut egui::Ui, f: &Value, p: &Palette) {
+        let id = f["id"].as_str().unwrap_or("").to_string();
+        let name = files::file_name(f);
+        let key = format!("embed:{id}");
+        let compact = matches!(&self.nav.side, Some(Side::File(o)) if o["id"] == f["id"]) && self.show_doc;
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 8.0; // space-y-2
+            ui.set_width(ui.available_width());
+            // the header: the name (14/600, truncated) and "Abrir" (ghost), or "aberto ao lado"
+            ui.horizontal(|ui| {
+                let w = ui.available_width();
+                ui.allocate_ui_with_layout(vec2((w - 96.0).max(40.0), 24.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add(egui::Label::new(RichText::new(&name).font(crate::md::semibold(crate::ds::text::SM.size)).color(p.foreground)).truncate());
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if compact {
+                        ui.label(RichText::new(tr("aberto ao lado")).size(crate::ds::text::XS.size).color(p.primary));
+                    } else if ui.add(Button::new(tr("Abrir")).variant(crate::ds::button::Variant::Ghost).size(crate::ds::button::Size::Sm)).clicked() {
+                        self.view_file(f, false);
+                    }
+                });
+            });
+            if !compact {
+                // the page: built once its HTML is here (the person's file read, as any message file)
+                if !self.doc_apps.contains_key(&key) {
+                    self.want_file(f);
+                    match self.nav.files.get(&id) {
+                        Some(FileData::Raw(bytes)) => {
+                            let html = String::from_utf8_lossy(bytes).into_owned();
+                            let tool = serde_json::json!({"name": name, "title": name, "inputSchema": {"type": "object"}});
+                            let app = crate::OpenApp::new(None, &name).inline(html.clone(), tool);
+                            self.doc_apps.insert(key.clone(), crate::DocApp::Web(Box::new(app), html));
+                        }
+                        Some(FileData::Failed(_)) => {
+                            self.doc_apps.insert(key.clone(), crate::DocApp::Missing);
+                        }
+                        _ => {}
+                    }
+                }
+                let cap = 420f32.min((ui.ctx().content_rect().height() * 0.55).round());
+                match self.doc_apps.get(&key) {
+                    Some(crate::DocApp::Web(a, _)) => {
+                        let g = a.generation;
+                        let next = a.bridge.height.map_or(320.0, |h| (h.ceil() + 2.0).max(40.0));
+                        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), next.min(cap)), Sense::hover());
+                        ui.painter().rect_stroke(r, radius::CONTROL, Stroke::new(1.0, p.border), egui::StrokeKind::Outside);
+                        self.hits.entry("message_embed".into()).or_insert(r);
+                        self.embed_webs.push((key.clone(), g, r, ui.clip_rect()));
+                        self.app_question(ui, g, p);
+                    }
+                    Some(crate::DocApp::Missing) => {
+                        ui.label(RichText::new(tr("Não foi possível iniciar o app. Abra o arquivo para tentar de novo.")).size(crate::ds::text::SM.size).color(p.muted_fg));
+                    }
+                    _ => {
+                        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 320f32.min(cap)), Sense::hover());
+                        ui.painter().rect(r, radius::CONTROL, p.muted, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+                        ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, tr("Carregando…"), crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.muted_fg);
+                    }
+                }
+            }
+            // "Abrir em tela cheia ↗": the large viewer (web actions.openFile)
+            let l = ui.add(egui::Label::new(RichText::new(format!("{} ↗", tr("Abrir em tela cheia"))).size(crate::ds::text::XS.size).color(p.foreground).underline()).sense(Sense::click()));
+            self.hits.entry("embed_full".into()).or_insert(l.rect);
+            if l.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                self.open_viewer(f);
+            }
+        });
+    }
+
     /// A video in the message (web Attachments `data-message-video`: `max-w-[min(420px,100%)]`, `max-h-[320px]`,
     /// rounded-control with its border, then "name · KB" to download it). Its frame with ▶ until a click; then it
     /// plays there, in the sandboxed file webview (viewer.rs `INLINE`, apps.rs `open_file`: the player with its

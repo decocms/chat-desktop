@@ -1,0 +1,37 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>embed-test</title>
+<style>
+  body { font: 14px/1.5 system-ui, sans-serif; margin: 16px; background: #fff; color: #111; }
+  body[data-theme="dark"] { background: #111; color: #eee; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  .bar { height: 14px; border-radius: 4px; background: #6d5dfc; margin: 6px 0; }
+</style>
+</head>
+<body>
+<!-- The bench's message embed (chat.embeds): an MCP Apps client that asks for its height and then to open a link, so
+     the host shows "Este app quer abrir um link, como você:" under it (chat.embed-permission). -->
+<h1>Vendas da semana</h1>
+<div class="bar" style="width:80%"></div>
+<div class="bar" style="width:55%"></div>
+<div class="bar" style="width:30%"></div>
+<script>
+let n = 0;
+const rq = (method, params) => parent.postMessage({ jsonrpc: "2.0", id: ++n, method, params }, "*");
+const note = (method, params) => parent.postMessage({ jsonrpc: "2.0", method, params }, "*");
+addEventListener("message", (e) => {
+  const m = e.data;
+  if (m && m.method === "ui/notifications/host-context-changed" && m.params.theme) document.body.dataset.theme = m.params.theme;
+  if (m && m.id === 1) {
+    if (m.result && m.result.hostContext && m.result.hostContext.theme) document.body.dataset.theme = m.result.hostContext.theme;
+    note("ui/notifications/initialized", {});
+    note("ui/notifications/size-changed", { height: document.body.offsetHeight + 32 });
+    rq("ui/open-link", { url: "https://example.com/relatorio" });
+  }
+});
+rq("ui/initialize", { protocolVersion: "2026-01-26", appInfo: { name: "embed-test", version: "1" }, appCapabilities: {} });
+</script>
+</body>
+</html>
