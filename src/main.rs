@@ -7348,6 +7348,17 @@ impl App {
                 }
             }
         }
+        // ↻ "Recarregar" (web AppsPanel `owner.reload()`): the app on screen starts again, its page and its bridge new;
+        // full screen stays as it was
+        if !launcher && app_open && let Some((conn, name)) = self.app.as_ref().map(|a| (a.bridge.conn.clone(), a.name.clone())) {
+            let r = header_icon_button(&mut right, Icon::Refresh, p, i18n::tr("Recarregar"));
+            self.hits.insert("app_reload".into(), r.rect);
+            if r.clicked() {
+                let full = self.nav.full;
+                self.open_app_in(conn, &name);
+                self.nav.full = full;
+            }
+        }
         let used = inner.right() - right.min_rect().left();
         let chips_rect = egui::Rect::from_min_max(inner.min, pos2(inner.right() - used - 4.0, inner.bottom()));
         let mut ui = ui.new_child(egui::UiBuilder::new().id_salt("column_chips").max_rect(chips_rect).layout(Layout::left_to_right(Align::Center)));
