@@ -333,7 +333,8 @@ const TABLE: &[(&str, &str)] = &[
     ("offline", "offline"),
     ("online", "online"),
     ("pausado", "paused"),
-    ("Abrindo o Claude Code…", "Opening Claude Code…"),
+    ("Abrindo o {client}…", "Opening {client}…"),
+    ("Abrindo seu agent…", "Opening your agent…"),
     // why an agent's switch went off (decocms/chat shared/agentStageText.ts, agents.rs `stage_text`), and its fix
     ("desligou", "turned off"),
     ("{agent} não está instalado", "{agent} is not installed"),

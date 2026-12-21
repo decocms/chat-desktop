@@ -758,7 +758,7 @@ In this repo:
   is the one way in. Computers are never listed in the
   popover (AgentFoot since chat #587; they are the wizard's step 1 cards): only your agents and the room's sandboxes, with
   their switches; no agent and no sandbox = the foot's "Conectar", which opens the wizard. The foot's line is AgentFoot's (ouvindo · N%, trabalhando only while one of your messages is `doing`,
-  Abrindo o Claude Code…, computador offline, desligado nesta sala), plus "Claude Code não está instalado" (red dot) when an
+  Abrindo o {client}… (Abrindo seu agent… when the kinds are mixed or unknown, web `openingClient`), computador offline, desligado nesta sala), plus "Claude Code não está instalado" (red dot) when an
   agent of yours is on and its computer's `kinds` lack its kind, or all are off and one went off with `off_reason`
   `missing` (decocms/chat CLI 1.10.180): never "Abrindo…" for an agent its computer cannot open. A row whose switch
   went off with a reason (`off_reason`, `off_detail`) shows the web's message in red on its second line ("desligou"

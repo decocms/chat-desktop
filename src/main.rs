@@ -7403,7 +7403,7 @@ impl App {
             let busy = agents::busy(room, &me, live_ui::now_ms());
             let (status, dot) = agents::foot(data.as_ref(), &me, busy, p);
             // the agents' login refused (tray.rs): no Claude opens until a new login, whatever the room's list wants
-            let out = self.relogin() != crate::tray_menu::Relogin::Fine && status == i18n::tr("Abrindo o Claude Code…");
+            let out = self.relogin() != crate::tray_menu::Relogin::Fine && status == agents::opening_text(&[Some("claude")]);
             let status = if out { i18n::tr("desconectado · entre de novo").to_string() } else { status };
             if resp.hovered() {
                 ui.painter().rect_filled(agent, radius::MD, p.sidebar_accent);
