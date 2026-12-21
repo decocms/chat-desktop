@@ -143,6 +143,35 @@ pub fn paint_outer(painter: &Painter, rect: Rect, r: f32, shadows: &[Css]) {
 /// following its corners.
 pub fn focus_ring(painter: &Painter, rect: Rect, r: f32, color: Color32) {
     painter.rect_stroke(rect.expand(2.0), r + 2.0, Stroke::new(2.0, color), StrokeKind::Outside);
+    painter.ctx().data_mut(|d| d.get_temp_mut_or_default::<Vec<Rect>>(ringed_id()).push(rect));
+}
+
+fn ringed_id() -> egui::Id {
+    egui::Id::new("ds_focus_ringed")
+}
+
+/// Whether a ring drawn this pass already marks `rect` (a DS widget drew its own, with its own radius).
+fn ringed(rings: &[Rect], rect: Rect) -> bool {
+    rings.iter().any(|r| r.expand(1.0).contains_rect(rect) || rect.expand(1.0).contains_rect(*r))
+}
+
+/// The web's `focus-visible:outline-2 outline-ring outline-offset-2` on every other control: a row, a link, a tile or a
+/// hand-drawn button reached with the keyboard gets the same ring as a DS button, around the box it takes. Called once
+/// per pass after everything is drawn; text fields (their own focus look) and pointer focus get none.
+pub fn paint_focus_fallback(ctx: &egui::Context) {
+    let rings = ctx.data_mut(|d| std::mem::take(d.get_temp_mut_or_default::<Vec<Rect>>(ringed_id())));
+    if !keyboard_focus(ctx) {
+        return;
+    }
+    let Some(resp) = ctx.memory(|m| m.focused()).and_then(|id| ctx.read_response(id)) else { return };
+    // a text field senses drags (selection): it has its own focus look
+    if !resp.sense.senses_click() || resp.sense.senses_drag() || ringed(&rings, resp.rect) || !resp.interact_rect.is_positive() {
+        return;
+    }
+    let ring = super::colors(ctx).ring;
+    let painter = ctx.layer_painter(egui::LayerId::new(resp.layer_id.order, egui::Id::new("ds_focus_fallback"))).with_clip_rect(resp.interact_rect.expand(4.0));
+    let r = super::radius::MD.min(resp.rect.height() / 2.0);
+    painter.rect_stroke(resp.rect.expand(2.0), r + 2.0, Stroke::new(2.0, ring), StrokeKind::Outside);
 }
 
 fn keyboard_focus_id() -> egui::Id {
@@ -173,4 +202,18 @@ pub fn track_keyboard_focus(ctx: &egui::Context) {
         on = false;
     }
     ctx.data_mut(|d| d.insert_temp(id, on));
+}
+
+#[cfg(test)]
+mod focus_tests {
+    use egui::{Rect, pos2};
+
+    #[test]
+    fn a_widget_ringed_by_the_ds_gets_no_second_ring() {
+        let button = Rect::from_min_max(pos2(10.0, 10.0), pos2(42.0, 42.0));
+        assert!(super::ringed(&[button], button));
+        assert!(super::ringed(&[button.shrink(0.5)], button)); // the DS rings its painted box, the widget may be a hair larger
+        assert!(!super::ringed(&[button], button.translate(egui::vec2(40.0, 0.0))));
+        assert!(!super::ringed(&[], button));
+    }
 }
