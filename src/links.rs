@@ -10,7 +10,9 @@ use reqwest::Url;
 pub enum Route {
     /// `/` (`/?inbox`: the home's Inbox).
     Home { inbox: bool },
-    /// `/archived` and `/settings`: pages the desktop doesn't draw (they open in the browser).
+    /// `/archived`: the Archive (archived.rs, web ArchivedPanel).
+    Archived,
+    /// `/settings`: a page the desktop doesn't draw (it opens in the browser).
     Web(String),
     Room(Target),
 }
@@ -94,7 +96,8 @@ pub fn route(href: &str, origin: &str, here: Option<&str>) -> Option<Route> {
     let hash = url.fragment().map(|f| format!("#{f}")).unwrap_or_default();
     match path {
         "/" => Some(Route::Home { inbox: url.query_pairs().any(|(k, _)| k == "inbox") }),
-        "/archived" | "/settings" => Some(Route::Web(url.to_string())),
+        "/archived" => Some(Route::Archived),
+        "/settings" => Some(Route::Web(url.to_string())),
         _ => {
             let room = room_of(path)?;
             let mut t = target(room, param("t"), &hash);
@@ -323,6 +326,13 @@ mod tests {
         // the person's own server is the app's too, also over http (local development)
         assert_eq!(pasted("https://chat.example.com/b/e557920a4fe6", SERVER), Some(room("e557920a4fe6", "main")));
         assert_eq!(pasted("localhost:8787/b/e557920a4fe6#m7", "http://localhost:8787"), Some(Target { message: Some(7), ..room("e557920a4fe6", "main") }));
+    }
+
+    #[test]
+    fn archived_opens_in_the_app() {
+        assert_eq!(route("/archived", SERVER, None), Some(Route::Archived));
+        assert_eq!(route("https://chat.example.com/archived", SERVER, None), Some(Route::Archived));
+        assert_eq!(route("/settings", SERVER, None), Some(Route::Web("https://chat.example.com/settings".into())));
     }
 
     #[test]

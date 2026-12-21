@@ -1828,6 +1828,8 @@ impl App {
                 self.follow(t);
             }
             Some(links::Route::Home { inbox }) => self.go_home(inbox),
+            // the Archive is the app's own page (archived.rs), as the web's /archived
+            Some(links::Route::Archived) => self.open_archived(),
             Some(links::Route::Web(web)) => {
                 let _ = open_url(&web);
             }
