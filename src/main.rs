@@ -4519,8 +4519,14 @@ pub(crate) struct Pill<'a> {
 /// no scrollbar (a trackpad's swipe, or a mouse's wheel: the row has one direction). Where pills go on past an edge,
 /// that edge fades into the sidebar over `PILL_FADE`, so no pill ends in a hard cut (Pamela, deco.chat df22340d
 /// m5114). Answers the pill clicked (never the chosen one).
+/// The pills are `PILL_H` high at `row`'s top; the scroll and its clip reach `PILL_ROW_AIR` past it above and below, so
+/// a pill's border and its anti-aliased edge are never cut. They were (Pamela, deco.chat df22340d m5120): the pills went
+/// in a `ui.horizontal`, an `interact_size.y` (18) high frame centred in the 26 px row, 4 below its top, and egui moves
+/// a taller item down to that frame's top (layout.rs `next_frame_ignore_wrap`): each pill sat 4 px low and the row's
+/// clip, exactly `PILL_H`, cut its bottom.
 pub(crate) fn list_pills(ui: &mut egui::Ui, row: egui::Rect, pills: &[Pill<'_>], chosen: &str, salt: &str, hits: &mut HashMap<String, egui::Rect>, p: &Palette) -> Option<usize> {
     let mut hit = None;
+    let row = egui::Rect::from_min_size(row.min, vec2(row.width(), PILL_H)).expand2(vec2(0.0, PILL_ROW_AIR));
     let mut pui = ui.new_child(egui::UiBuilder::new().id_salt(("list_pills", salt)).max_rect(row).layout(Layout::left_to_right(Align::Center)));
     pui.set_clip_rect(row.intersect(ui.clip_rect()));
     // a mouse's vertical wheel scrolls the row too (it only scrolls sideways), as long as it has somewhere to go
@@ -4531,11 +4537,12 @@ pub(crate) fn list_pills(ui: &mut egui::Ui, row: egui::Rect, pills: &[Pill<'_>],
         .auto_shrink(false)
         .show(&mut pui, |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            ui.horizontal(|ui| {
+            // the row's own height, not `ui.horizontal`'s 18: the pills sit centred in it, `PILL_ROW_AIR` from each edge
+            ui.allocate_ui_with_layout(vec2(ui.available_width(), row.height()), Layout::left_to_right(Align::Center), |ui| {
                 for (i, pill) in pills.iter().enumerate() {
-                    let (cell, _) = ui.allocate_exact_size(vec2(filter_chip_w(ui, pill.label, pill.count), row.height()), Sense::hover());
+                    let (cell, _) = ui.allocate_exact_size(vec2(filter_chip_w(ui, pill.label, pill.count), PILL_H), Sense::hover());
                     let on = pill.key == chosen;
-                    let resp = filter_chip(ui, cell.min, row.height(), pill.label, pill.count, on, egui::Id::new(("list_pill", salt, pill.key)), p).ds_tooltip(pill.tip);
+                    let resp = filter_chip(ui, cell.min, PILL_H, pill.label, pill.count, on, egui::Id::new(("list_pill", salt, pill.key)), p).ds_tooltip(pill.tip);
                     hits.insert(format!("filter_{}", pill.key), resp.rect.intersect(row)); // probes: filter_you, filter_unread, filter_pins…
                     if on && ui.ctx().data(|d| d.get_temp::<String>(egui::Id::new(("list_pill_seen", salt)))).as_deref() != Some(pill.key) {
                         // the chosen pill scrolls into view when it changes (a stored pick past the row's edge)
@@ -4564,6 +4571,8 @@ pub(crate) fn list_pills(ui: &mut egui::Ui, row: egui::Rect, pills: &[Pill<'_>],
 
 /// How wide the pill row's fade is at an edge with more pills past it.
 const PILL_FADE: f32 = 24.0;
+/// The room the pill row's scroll and clip keep above and below its pills (within the 8 px gap either side of it).
+const PILL_ROW_AIR: f32 = 3.0;
 
 /// `fade_right` the other way: from `ink` at the left to clear.
 fn fade_left(painter: &egui::Painter, rect: egui::Rect, ink: Color32) {
