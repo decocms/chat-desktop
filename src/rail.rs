@@ -69,15 +69,16 @@ pub fn shape_of(rooms: &[RoomRef], folders: &[Folder]) -> Shape {
 pub const POSTED_WINDOW_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// A room the rail shows as it is (Pamela's "+N", Dec 2026): your agent is on there (/api/me `agent_on`), it is starred
-/// (`star`: a click not confirmed yet, else `favorite_at`), it has news or a red number (`unread`, `waits`: the marks
-/// the tile draws, so a room a quiet level silenced does not count), it is the room open (`open`), or you wrote there in
-/// the last 24 h (`posted_at`). Any other room is quiet: it waits behind its list's "+N". Fields an older server lacks
+/// (`star`: a click not confirmed yet, else `favorite_at`), it has news or a red number (`unread`, `waits`, and what a
+/// quiet level hid from them, `hidden`: Pamela, Dec 2026, a muted room does not notify but its news keeps it in sight,
+/// as on the web), it is the room open (`open`), or you wrote there in the last 24 h (`posted_at`). Any other room is quiet: it waits behind its list's "+N". Fields an older server lacks
 /// read as no.
 pub fn is_active_room(r: &RoomRef, open: Option<&str>, star: Option<bool>, now_ms: i64) -> bool {
     r.agent_on
         || star.unwrap_or(r.favorite_at.is_some())
         || r.unread.is_some()
         || r.waits > 0
+        || r.hidden.as_ref().is_some_and(|h| h.any())
         || open == Some(r.room_id.as_str())
         || r.posted_at.is_some_and(|t| (now_ms as f64 - t) < POSTED_WINDOW_MS as f64)
 }
@@ -543,6 +544,27 @@ mod tests {
     #[test]
     fn a_mention_or_a_red_number_keeps_it() {
         assert!(active(&RoomRef { waits: 1, ..room("r") }));
+    }
+
+    #[test]
+    fn a_muted_room_with_news_keeps_it() {
+        // "Nada" hides its marks (mute.rs), not its news: the rail keeps it in sight, as the web does
+        let with = |unread: Option<&str>, waits: u32| {
+            let mut r = RoomRef { unread: unread.map(Into::into), waits, ..room("r") };
+            crate::mute::apply(&mut r, crate::mute::Level::Nothing, false);
+            assert!(r.unread.is_none() && r.waits == 0, "the marks are hidden");
+            r
+        };
+        assert!(active(&with(Some("human"), 0)));
+        assert!(active(&with(Some("agent"), 0)));
+        assert!(active(&with(None, 2)));
+        assert!(!active(&with(None, 0)), "muted with nothing new: quiet");
+        let mentions = {
+            let mut r = RoomRef { unread: Some("human".into()), ..room("r") };
+            crate::mute::apply(&mut r, crate::mute::Level::Mentions, false);
+            r
+        };
+        assert!(active(&mentions));
     }
 
     #[test]

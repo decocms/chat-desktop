@@ -413,6 +413,16 @@ impl App {
         let selected = !self.nav.home && self.room_id.as_deref() == Some(&r.room_id);
         let resp = ui.interact(row, Id::new(("rail_room", &r.room_id)), Sense::click_and_drag());
         self.hits.insert(format!("rail_room_{}", r.title), tile);
+        // a muted room's news (its level hid the mark): the tile still shows it has news, the edge pill and the bold name
+        // as the web's (it keeps the room among the active ones, rail.rs `is_active_room`); its red number stays hidden
+        let unmuted;
+        let r = match r.hidden.as_ref().and_then(|h| h.news()) {
+            Some(news) if r.unread.is_none() => {
+                unmuted = RoomRef { unread: Some(news.to_string()), ..r.clone() };
+                &unmuted
+            }
+            _ => r,
+        };
         let named = self.rail_ui.named();
         let painter = ui.painter();
         if named {

@@ -793,7 +793,8 @@ In this repo:
 - Quiet rooms behind "+N" (Pamela's design, Dec 2026): the rail shows the rooms with something going on for you and
   folds the rest. Active (rail.rs `is_active_room`, unit-tested): your agent is on there (/api/me `agent_on`, 1 = one of
   your agents has a live seat switched on, decocms/chat room_agents.on_), starred (a click not confirmed yet wins),
-  news or a red number (the marks the tile draws: a room a quiet level silenced does not count), the room open, or you
+  news or a red number (also in a muted room: its level stops the alerts, not the news, Pamela Dec 2026 as the web; the
+  tile then shows the edge pill and the bold name, its red number stays hidden; mute.rs `Hidden::news`), the room open, or you
   wrote there in the last 24 h (/api/me `posted_at`, ms). A server without the two fields: they read as no. Inside an
   open folder its active rooms keep their order and a chip "+N" (36 × 28, dashed, the count; tooltip "N salas sem
   atividade") ends it; a click shows every room in its place and the chip becomes a muted chevron-up that folds them
