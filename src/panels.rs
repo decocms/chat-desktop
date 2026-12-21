@@ -2050,7 +2050,7 @@ impl App {
                 // a page or a PDF goes to its webview as it is
                 return land(Landed::Raw(std::sync::Arc::new(bytes)));
             }
-            if ::image::guess_format(&bytes).is_ok() {
+            if ::image::guess_format(&bytes).is_ok() || image {
                 // ponytail: one texture for the thumbnail and the viewer, capped at 1600 px
                 return match emoji::decode_max(&bytes, 1600) {
                     Some(i) => land(Landed::Image(i)),
