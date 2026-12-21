@@ -8127,7 +8127,7 @@ impl App {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| close = ui.add(ds::button::Button::new(i18n::tr("Fechar")).variant(ds::button::Variant::Ghost).size(ds::button::Size::Sm)).clicked());
                     });
                 });
-                ui.separator();
+                ds::separator::separator(ui);
                 egui::ScrollArea::vertical().id_salt("native").auto_shrink(false).show(ui, |ui| {
                     Frame::new().inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
                         ui.set_max_width(ui.clip_rect().width() - 32.0);
@@ -8195,7 +8195,7 @@ impl App {
                         });
                     });
                 });
-                ui.separator();
+                ds::separator::separator(ui);
                 // Esc leaves full screen: App::esc_expanded, at the frame's top
                 if close {
                     self.app = None; // dropping the WebView removes it from the window
@@ -9828,12 +9828,10 @@ fn tasks_block(ui: &mut egui::Ui, e: &Epic, new_task: &mut String, acts: &mut ac
             let check = egui::Rect::from_min_size(top + vec2(0.0, 2.0), Vec2::splat(16.0));
             let r = ui.interact(check.expand(4.0), egui::Id::new(("task", &t.id)), Sense::click());
             hits.entry("task_check".into()).or_insert(check);
-            if t.done {
-                ui.painter().rect_filled(check, 4.0, p.primary);
-                icons::paint(ui.painter(), check, Icon::Check, 12.0, p.primary_fg);
-            } else {
-                ui.painter().rect_stroke(check, 4.0, Stroke::new(1.0, if r.hovered() { p.subtle_fg } else { p.input }), egui::StrokeKind::Inside);
-            }
+            // the DS Checkbox (ds/checkbox.rs): its tick draws in as it turns on
+            let k = ds::checkbox::amount(ui.ctx(), r.id, t.done);
+            ds::checkbox::paint(ui.painter(), check, k, r.hovered(), false, false, true, ui.ctx());
+            r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, t.done, &t.title));
             if r.on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(i18n::tr("Feita")).clicked() {
                 act = Some(TaskAct::Toggle(t.id.clone(), !t.done));
             }

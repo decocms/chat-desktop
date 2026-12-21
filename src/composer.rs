@@ -2262,13 +2262,18 @@ impl App {
                 ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
                 let max = ui.available_width();
                 for (i, q) in self.comp.quotes.iter().enumerate() {
-                    let mut job = egui::text::LayoutJob::simple_singleline(q.label.clone(), FontId::proportional(13.0), p.foreground);
+                    // the DS Chip `sm` (ds/chip.rs, web ChipMeta): card with the edge, 24 tall, 12 px muted, 12 px icon
+                    let (h, pad, gap, size, icon) = crate::ds::chip::metrics(crate::ds::chip::Size::Sm);
+                    let mut job = egui::text::LayoutJob::simple_singleline(q.label.clone(), crate::ds::font(size, crate::ds::weight::REGULAR), p.muted_fg);
                     job.wrap = egui::text::TextWrapping::truncate_at_width((max - 58.0).max(40.0));
                     let label = ui.painter().layout_job(job);
-                    let (r, chip) = ui.allocate_exact_size(vec2(8.0 + 12.0 + 6.0 + label.size().x + 4.0 + 20.0 + 3.0, 26.0), Sense::hover());
-                    ui.painter().rect(r, radius::FULL, p.background, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
-                    icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(r.left() + 14.0, r.center().y), Vec2::splat(12.0)), Icon::TextQuote, 12.0, p.muted_fg);
-                    ui.painter().galley(pos2(r.left() + 26.0, r.center().y - label.size().y / 2.0), label, p.foreground);
+                    let (r, chip) = ui.allocate_exact_size(vec2(pad + icon + gap + label.size().x + 4.0 + 20.0 + 2.0, h), Sense::hover());
+                    let dark = crate::ds::is_dark(ui.ctx());
+                    for s in crate::ds::elevation::surface(r, h / 2.0, p.card, None, &crate::ds::elevation::edge(dark, crate::ds::colors(ui.ctx()))) {
+                        ui.painter().add(s);
+                    }
+                    icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(r.left() + pad + icon / 2.0, r.center().y), Vec2::splat(icon)), Icon::TextQuote, icon, p.muted_fg);
+                    ui.painter().galley(pos2(r.left() + pad + icon + gap, r.center().y - label.size().y / 2.0), label, p.muted_fg);
                     let x = egui::Rect::from_center_size(pos2(r.right() - 13.0, r.center().y), Vec2::splat(20.0));
                     let xr = ui.interact(x, egui::Id::new(("unquote", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(tr("Remover trecho"));
                     if xr.hovered() {

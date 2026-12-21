@@ -1893,7 +1893,7 @@ impl App {
         }
         for c in &conns {
             ui.add_space(12.0);
-            ui.separator();
+            crate::ds::separator::separator(ui);
             let scope = if c["scope"] == "me" { tr("minha") } else { tr("da sala") };
             ui.label(RichText::new(format!("{} · {scope}", c["title"].as_str().unwrap_or(""))).size(12.0).color(p.muted_fg));
             ui.label(RichText::new(format!("{} · {}", c["host"].as_str().unwrap_or(""), name(c["owner"].as_str().unwrap_or("")))).size(12.0).color(p.muted_fg));

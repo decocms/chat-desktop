@@ -369,6 +369,26 @@ fn components(ui: &mut Ui, p: &Palette, dark: bool) {
         Input::new(&mut s).size(input::Size::Sm).width(200.0).hint("sm 32").id(egui::Id::new("gallery_sm")).show(ui);
     });
 
+    // checkbox · chip · separator · spinner (under the textarea)
+    let cy = iy + 100.0 + input::AREA_MIN_H + 24.0;
+    heading(&painter, p, left, cy, "Checkbox · Chip · Separator · Spinner", "16 r 4 tick 300 ms · chip sm 24 / lg 36 card edge · 1 px border · 1 turn/s");
+    let r = Rect::from_min_size(pos2(left, cy + 32.0), vec2(640.0, 40.0));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(r).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
+        ui.spacing_mut().item_spacing.x = 12.0;
+        let mut on = true;
+        super::checkbox::checkbox(ui, &mut on, "on");
+        let mut off = false;
+        super::checkbox::checkbox(ui, &mut off, "off");
+        ui.add(super::chip::Chip::new("Trecho citado").icon(Icon::TextQuote));
+        ui.add(super::chip::Chip::new("Abrir app").icon(Icon::Laptop).size(super::chip::Size::Lg).sense_click());
+        ui.add(super::spinner::Spinner::new().size(16.0));
+        ui.add(super::spinner::Spinner::new().size(super::checkbox::SIZE * 1.75));
+    });
+    let r = Rect::from_min_size(pos2(left, cy + 80.0), vec2(640.0, 1.0));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| {
+        super::separator::separator(ui);
+    });
+
     // dialog over a scrim box (bottom right)
     let dbox = Rect::from_min_max(pos2(mx - 20.0, py + 250.0), pos2(right, full.bottom() - sp(4.0)));
     painter.text(pos2(dbox.left(), dbox.top() - 20.0), Align2::LEFT_TOP, "Dialog · glass · r 18 · p 24 · title 22/500", font(text::XS.size, weight::MEDIUM), p.muted_fg);
