@@ -9573,6 +9573,9 @@ impl App {
             if card.clicked() && mark_done.is_none() {
                 self.go(View::Epic(e.id.clone()));
             }
+            // a right click (Shift+F10) on the card: the thread's menu without its status or Webhooks (web ThreadCards
+            // → ThreadMenu: Copiar link, Não tenho interesse, Matar thread)
+            ds::menu::ContextMenu::new(&card).kind(ds::menu::Kind::Dropdown).width(thread_menu::WIDTH).show(|m| self.thread_menu_items(m, &room.room_id, &e.id, None, thread_actions::Via::Card));
             any = true;
         }
         if let Some(thread) = mark_done {
