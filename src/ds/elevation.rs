@@ -38,6 +38,23 @@ pub const SHADOW_MD: [Css; 2] = [drop(4.0, 12.0, alpha(0.06)), drop(2.0, 4.0, al
 /// `shadow-lg`: `0 8px 32px /.08, 0 4px 12px /.06` (a submenu).
 pub const SHADOW_LG: [Css; 2] = [drop(8.0, 32.0, alpha(0.08)), drop(4.0, 12.0, alpha(0.06))];
 
+/// Tailwind's `drop-shadow-md` (a chart's hover card): `0 3px 3px rgb(0 0 0/.12)`.
+pub const DROP_SHADOW_MD: [Css; 1] = [drop(3.0, 3.0, alpha(0.12))];
+
+/// One arbitrary `box-shadow` layer, as a web class writes it (`shadow-[0_2px_10px_-4px_rgb(0_0_0/0.12)]`).
+pub const fn css(y: f32, blur: f32, spread: f32, a: f32) -> Css {
+    Css { x: 0.0, y, blur, spread, color: Color32::from_black_alpha(alpha(a)), inset: false }
+}
+
+/// `frame` drawn with `shadows` under it (egui's Frame holds one blurred layer; the web's shadows have several):
+/// the shadow's slot is taken before the frame paints, and filled once its rect is known. `r`: the frame's radius.
+pub fn framed<R>(ui: &mut egui::Ui, frame: egui::Frame, r: f32, shadows: &[Css], add: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
+    let slot = ui.painter().add(Shape::Noop);
+    let out = frame.show(ui, add);
+    ui.painter().set(slot, Shape::Vec(outer(out.response.rect, r, shadows)));
+    out
+}
+
 /// `shadow-edge`: light `0 0 0 1px #0000001c, 0 1px 2px #0000000d` (tailwind.css:149-151); dark
 /// `0 0 0 1px var(--vb-border), 0 2px 2px #0000001a, 0 4px 4px #0000001a, 0 8px 8px #0000001a` (:336-339).
 pub fn edge(dark: bool, c: &Colors) -> Vec<Css> {

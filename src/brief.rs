@@ -1545,10 +1545,11 @@ impl App {
         let foot_h = 40.0;
         let (card, _) = ui.allocate_exact_size(vec2(w, head_h + body_h + foot_h), Sense::hover());
         self.hits.insert("brief_card".into(), card);
-        let dark = crate::ds::is_dark(ui.ctx());
-        let shadow = egui::epaint::Shadow { offset: [0, 2], blur: 8, spread: 0, color: Color32::from_black_alpha(if dark { 70 } else { 18 }) };
-        ui.painter().add(shadow.as_shape(card, radius::SURFACE));
-        ui.painter().rect_filled(card, radius::SURFACE, p.card);
+        // a card: rounded-surface, shadow-edge (web SmartBrief)
+        let edge = crate::ds::elevation::edge(crate::ds::is_dark(ui.ctx()), crate::ds::colors(ui.ctx()));
+        for s in crate::ds::elevation::surface(card, radius::SURFACE, p.card, None, &edge) {
+            ui.painter().add(s);
+        }
         let hy = card.top() + 12.0 + 8.0;
         let icon = self.rooms.iter().find(|x| x.room_id == row.book()).and_then(|x| x.icon);
         let tile = Rect::from_center_size(pos2(card.left() + 16.0 + 8.0, hy), Vec2::splat(16.0));

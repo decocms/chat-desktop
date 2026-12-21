@@ -603,8 +603,12 @@ impl App {
         egui::Area::new(egui::Id::new(("toolbar", m.id))).order(egui::Order::Middle).fixed_pos(rect.min).show(ui.ctx(), |ui| {
             ui.set_min_size(rect.size()); // the layer takes the pointer only over what it holds
             let painter = ui.painter();
-            painter.add(egui::epaint::RectShape::filled(rect.translate(vec2(0.0, 2.0)), 99.0, Color32::from_black_alpha(14)).with_blur_width(8.0));
-            painter.rect(rect, radius::BUTTON, p.card, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+            // web MessageActions: bg-card, shadow-[var(--vb-shadow-edge),0_2px_8px_rgb(0_0_0/0.06)]
+            let mut shadows = crate::ds::elevation::edge(crate::ds::is_dark(ui.ctx()), crate::ds::colors(ui.ctx()));
+            shadows.push(crate::ds::elevation::css(2.0, 8.0, 0.0, 0.06));
+            for s in crate::ds::elevation::surface(rect, radius::BUTTON, p.card, None, &shadows) {
+                painter.add(s);
+            }
             let mut x = rect.left() + 4.0;
             for (i, (item, tip)) in items.iter().enumerate() {
                 if i == split && split > 0 {

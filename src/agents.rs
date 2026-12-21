@@ -396,13 +396,13 @@ impl App {
             .pivot(Align2::LEFT_BOTTOM)
             .fixed_pos(pos2(anchor.left(), anchor.top() - 8.0))
             .show(ctx, |ui| {
-                egui::Frame::new()
-                    .fill(p.popover)
-                    .stroke(Stroke::new(1.0, p.border))
-                    .corner_radius(radius::SURFACE)
-                    .inner_margin(6.0)
-                    .shadow(egui::epaint::Shadow { offset: [0, 4], blur: 12, spread: 0, color: Color32::from_black_alpha(20) })
-                    .show(ui, |ui| {
+                // a popover: shadow-md (web PopoverContent)
+                crate::ds::elevation::framed(
+                    ui,
+                    egui::Frame::new().fill(p.popover).stroke(Stroke::new(1.0, p.border)).corner_radius(radius::SURFACE).inner_margin(6.0),
+                    radius::SURFACE,
+                    &crate::ds::elevation::SHADOW_MD,
+                    |ui| {
                         // As wide as the foot's row that opens it, both edges aligned: never over the sidebar's edge (the web's
                         // w-72 fits its wider sidebar; the app's is narrower). 14 = inner margin and stroke, both sides.
                         ui.set_width(anchor.width().max(MIN_W) - 14.0);
@@ -698,7 +698,7 @@ impl App {
                 Step::Pick => {
                     heading(ui, tr("Conectar agent"), tr("Ele ouve esta sala e responde quando alguém chama."));
                     // 1. No seu computador: its computers (a click picks the agent → the name), the setup command, the .msi
-                    way_frame(p).show(ui, |ui| {
+                    way_card(ui, p, |ui| {
                         let iw = width - 28.0;
                         ui.set_width(iw);
                         ui.spacing_mut().item_spacing = vec2(0.0, 8.0);
@@ -733,7 +733,7 @@ impl App {
                         ("sandbox", Icon::Cloud, tr("Na nuvem"), tr("Uma máquina por sala, ~US$0,13/h."), tr("Configurar").to_string()),
                         ("once", Icon::Copy, tr("Numa sessão aberta"), tr("Cole num Claude Code já aberto."), prompt),
                     ] {
-                        way_frame(p).show(ui, |ui| {
+                        way_card(ui, p, |ui| {
                             let iw = width - 28.0;
                             ui.set_width(iw);
                             if let Some(b) = way_head(ui, iw, icon, title, line, Some(&button), p) {
@@ -1097,14 +1097,10 @@ fn computer_row(ui: &mut egui::Ui, c: &Card, w: f32, open: bool, p: &Palette) ->
     out
 }
 
-/// A way's card (the mock's `.way`: bg-card, rounded 16, p-3.5).
-fn way_frame(p: &Palette) -> egui::Frame {
-    egui::Frame::new()
-        .fill(p.card)
-        .stroke(Stroke::new(1.0, theme::mix(p.popover, p.foreground, 0.14)))
-        .corner_radius(radius::SURFACE)
-        .inner_margin(14.0)
-        .shadow(egui::epaint::Shadow { offset: [0, 1], blur: 3, spread: 0, color: Color32::from_black_alpha(14) })
+/// A way's card (web AgentAddWizard: bg-card, rounded-surface, p-3.5, shadow-edge, its ring the edge's).
+fn way_card<R>(ui: &mut egui::Ui, p: &Palette, add: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
+    let edge = crate::ds::elevation::edge(crate::ds::is_dark(ui.ctx()), crate::ds::colors(ui.ctx()));
+    crate::ds::elevation::framed(ui, egui::Frame::new().fill(p.card).corner_radius(radius::SURFACE).inner_margin(14.0), radius::SURFACE, &edge, add)
 }
 
 /// A way's head: its icon tile (32, bg-muted), its title over its one line, and its button on the right (the response).
