@@ -776,6 +776,8 @@ const TABLE: &[(&str, &str)] = &[
     ("{n} precisa de você", "{n} needs you"),
     ("{n} precisam de você", "{n} need you"),
     ("Abrir Inbox", "Open Inbox"),
+    ("1–9 escolhe · Enter confirma · Esc escreve", "1–9 picks · Enter confirms · Esc types"),
+    ("1–9 escolhe · Esc escreve", "1–9 picks · Esc types"),
     ("j/k mover · Enter abrir a tarefa · Esc fechar · r responder · e resolver · x selecionar", "j/k move · Enter open the task · Esc close · r reply · e resolve · x select"),
     ("Apagar mensagem", "Delete message"),
     ("{names} e mais {n}", "{names} and {n} more"),
