@@ -589,7 +589,7 @@ In this repo:
   Online ("você" after your name); under your row only "+ Conectar agent" (a dashed box; opens the dialog,
   agents.rs `open_wizard`). No switch in the list. Your row is a button (mock v4): its hover shows a small muted "Seus
   agents ›" left of the marks, and a click opens "Seus agents" in a popover beside the row (`team_agents`, 300 wide,
-  hits `team_you` / `team_agents`): the compact title, "#sala · só muda aqui", then the sidebar foot's own list
+  hits `team_you` / `team_agents`): the compact title, "#sala · " the summary of your agents (agents.rs `head_summary`), then the sidebar foot's own list
   (agents.rs `picker_body`, one code path: mark, @name, status, client · machine and the switch for this room; with
   `team` each row also carries its usage as #227 made it: the context bar and, on hover, `agent_card` with Contexto /
   Sessão de 5h / Semana) and
@@ -717,9 +717,8 @@ In this repo:
   never "desconectados… expirou"; the CLI's login follows the window's at once. A core that ends within 20 s of its start
   keeps the window with why and "Tentar de novo" (tray.rs `core_end`); later it still quits the app, as before.
 - `src/agents.rs`: the sidebar foot's agent picker, as the web's AgentFoot/AgentPersonas: ⌃⌄ on "Seu agent" opens a
-  popover above the row (288 wide, rounded 16, shadow). "Seus agents nesta sala": each agent (persona) and hand-opened
-  session with its logo + status dot, @name and its status (ouvindo · N%, desligado, `row_status`), "Claude Code ·
-  <computer>", and a switch → `POST /api/books/<id>/delivery
+  popover above the row (288 wide, rounded 16, shadow). "Seus agents" over "#sala · " the summary: each agent (persona) and hand-opened
+  session with its logo + status dot, @name and its one status line (below), and a switch → `POST /api/books/<id>/delivery
   {on, persona|agent|machine}` as the person (optimistic, then `/agents` read again). "Adicionar agent" (and "Conectar
   outro", the foot's "Conectar" with no agent and no computer, and Equipe's "+ Conectar agent") opens "Conectar agent"
   as an egui Modal (`add_wizard`; 464 wide, ×; Pamela's v3): three ways, each one short line and its action
@@ -736,13 +735,23 @@ In this repo:
   is the one way in. Computers are never listed in the
   popover (AgentFoot since chat #587; they are the wizard's step 1 cards): only your agents and the room's sandboxes, with
   their switches; no agent and no sandbox = the foot's "Conectar", which opens the wizard. The foot's line is AgentFoot's (ouvindo · N%, trabalhando only while one of your messages is `doing`,
-  Abrindo o Claude Code…, computador offline, desligado nesta sala), plus "Claude Code não está instalado" (red dot) when an
+  Abrindo o Claude Code…, computador offline, desligado nesta sala), plus "o Claude Code não está instalado" (red dot) when an
   agent of yours is on and its computer's `kinds` lack its kind, or all are off and one went off with `off_reason`
-  `missing` (decocms/chat CLI 1.10.180): never "Abrindo…" for an agent its computer cannot open. A row whose switch
-  went off with a reason (`off_reason`, `off_detail`) shows the web's message in red on its second line ("desligou"
-  after the @name) and the fix in a muted box under it (`stage_text`, ported from decocms/chat
-  shared/agentStageText.ts; `missing` adds the install command for `off_detail`'s platform). A row whose computer's
-  `kinds` lack its kind warns the same way before its switch is turned on. Mock: `session-mock.py missing`, print
+  `missing` (decocms/chat CLI 1.10.180): never "Abrindo…" for an agent its computer cannot open; with the server's
+  `status`, none listening, the first of yours that needs you says its line (red dot), else "reconectando sozinho…".
+  Agent status (decocms/chat shared/agentStatus.ts, thread 7320b629, mock `seus-agents` "Web e desktop"): the switch is
+  the person's intent only (the server no longer turns it off on failures). Each row has one short line under the
+  @name from the server's `status` {kind, tone, action, needs_you} in each `mine` row (`Status::parse`,
+  `status_line`: ouvindo · Claude Code, abrindo o Claude Code… and reconectando sozinho… with a spinner, computador
+  dormindo · volta sozinho, o Claude Code pede login, … desligado); an older server sends none and `status_of` works it
+  out from on / listening / online / its computer's `kinds` / `off_reason` `missing`. The line is muted unless it needs
+  you (then foreground, medium); the dot is the tone (green, amber, grey, red). At most one button under the line
+  (`status_action`): Fazer login / Abrir o {agent} → `POST /api/books/<id>/focus`, Tentar de novo → `POST
+  /api/books/<id>/room-agents/<agent>/retry`, Atualizar → the app's own update when it offers one (else copies `npm i
+  -g @decocms/chat@latest`), Instalar → copies the client's install command (`install_command`). The computer is named
+  only when you have more than one. No "desligou: …" line and no fix box any more. The head is "Seus agents" over
+  "#sala · " `head_summary` (1 ouvindo · 1 conectando · 1 precisa de você; desligados nesta sala; ligados · esperando
+  o computador), here and in Equipe's popover. Tests: agents.rs `tests`. Mock: `session-mock.py missing`, print
   `agents-missing`. `DECO_AGENTS_OPEN=1` holds it open.
 - `src/convos.rs`: the rooms you starred, pinned on the rail (Gui, 2026-12-15, in place of "Conversas ativas", its 3
   recent rooms). A star right under the home cube (Gui, 2026-12-16) opens and closes their folder; it stays as you

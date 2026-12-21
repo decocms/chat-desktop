@@ -424,7 +424,7 @@ impl App {
                         Err(e) => self.nav.org_err = Some(e),
                     }
                 }
-                Job::Write(kind @ ("delivery" | "persona" | "claude" | "agent_remove" | "agent_rename")) => {
+                Job::Write(kind @ ("delivery" | "persona" | "claude" | "agent_remove" | "agent_rename" | "agent_retry" | "agent_focus")) => {
                     self.nav.busy = false;
                     self.nav.wrote = Some((kind, r.as_ref().err().cloned()));
                     // A failed remove says why (the row comes back with the re-read).

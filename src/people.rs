@@ -381,9 +381,10 @@ fn usage_bar(painter: &egui::Painter, bar: Rect, m: &UsageMeter, track: Color32,
     }
 }
 
-/// "Seus agents"' head (mock v4): the compact title and "#sala · só muda aqui" (the switches act on this room only).
-pub fn team_agents_head(room_title: &str) -> (&'static str, String) {
-    (tr("Seus agents"), trf("#{room} · só muda aqui", &[("room", room_title)]))
+/// "Seus agents"' head (seus-agents mock, Dec 2026): the compact title and "#sala · " the summary of your agents here
+/// (agents.rs `head_summary`: "1 ouvindo · 1 precisa de você").
+pub fn team_agents_head(room_title: &str, summary: &str) -> (&'static str, String) {
+    (tr("Seus agents"), format!("#{room_title} · {summary}"))
 }
 
 /// A person's agents for their chip and card (web teamMarks.ts byActivity): the most active first (working, then
@@ -1006,7 +1007,7 @@ impl App {
     }
 
     /// "Seus agents" (mock v4): a popover beside your row (on its left, the pane being at the window's right edge) with
-    /// a compact title, "#sala · só muda aqui", then the sidebar foot's own list (agents.rs `picker_body`: each agent
+    /// a compact title, "#sala · " the summary of your agents, then the sidebar foot's own list (agents.rs `picker_body`: each agent
     /// with its mark, @name, status, client · machine and its switch for this room) and "+ Conectar agent". Esc or a
     /// click outside closes it.
     #[allow(clippy::too_many_arguments)]
@@ -1027,7 +1028,7 @@ impl App {
                         ui.set_width(w - 14.0);
                         ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
                         let (head, _) = ui.allocate_exact_size(vec2(w - 14.0, 44.0), Sense::hover());
-                        let (title, sub) = team_agents_head(&room.title);
+                        let (title, sub) = team_agents_head(&room.title, &crate::agents::head_summary(v, me));
                         ui.painter().text(pos2(head.left() + 10.0, head.top() + 14.0), Align2::LEFT_CENTER, title, ds::font(crate::ds::text::SM.size, ds::weight::SEMIBOLD), p.foreground);
                         ui.painter().text(pos2(head.left() + 10.0, head.top() + 32.0), Align2::LEFT_CENTER, sub, crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.muted_fg);
                         self.picker_body(ui, v, id, me, true, p);
