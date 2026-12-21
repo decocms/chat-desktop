@@ -582,6 +582,14 @@ impl App {
         if !self.live && self.smart.id.is_none() {
             return if self.nav.home { self.leave_home() } else { self.go_home(false) };
         }
+        // out of your DMs: the DM or group you had open last, at its thread (Viktor, 2026-12-21; resume.rs)
+        if let Some((room, thread)) = self.resume_convo() {
+            self.smart.want = false;
+            self.open_at(&room, &thread);
+            // a thread gone or done there gives way to the DM's main (main.rs resume_frame)
+            self.resumed = (thread != "main").then_some((room, thread));
+            return;
+        }
         match self.smart.id.clone() {
             Some(id) => {
                 self.open_smart(&id);

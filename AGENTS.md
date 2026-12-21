@@ -492,7 +492,12 @@ In this repo:
   (no `brand-lime-tint` token here) and the morning sun takes the warning colour. Probes (`DECO_INBOX_DEMO=1`):
   `home_inbox_briefing` (a button lights its row), `home_inbox_back` (⌘[), `home_inbox_esc` (Esc).
 - The new Inbox (`src/smart_inbox.rs`; Pamela, Dec 2026; the web's smart Inbox, decocms/chat#1238/#1254/#1267/#1270,
-  with no client flag: the server decides). The rail's cube sends `POST /api/smart-inbox` as the person (saved session
+  with no client flag: the server decides). Out of your DMs, the rail's cube first reopens the DM or group you had open
+  last, at its thread (`src/resume.rs`, eframe `last_convo`; Viktor, 2026-12-21, decocms/chat#1573); in a DM, a group, the
+  Inbox or beside its list, or when the Inbox or @chat was the last one, it opens the Inbox. A room opened by itself
+  (the rail, the lists, the switcher, search) reopens the thread you left there (`room_views`; a link, a DM, a group
+  and the room on screen open on main; a thread gone or done gives way to main once the room answers). This overrides
+  web #1514/#1522 (this app's #328) on the computer only. The rail's cube sends `POST /api/smart-inbox` as the person (saved session
   only) on every click, as the web's open does: it answers your Inbox room's id (`si` + 20 hex) and asks your agents for
   the day's review there (server side, at most once a day). With the id known (kept in the account's `cache`) the room
   opens at once and the POST still goes; a 403/404 forgets it and the cube is the old home again (also with no person
