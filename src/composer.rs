@@ -1371,6 +1371,10 @@ impl App {
                 });
             return;
         }
+        // archived for everyone: read-only, "Restaurar para escrever" in the composer's place (room_archived.rs)
+        if self.archived_composer(ui, p) {
+            return;
+        }
         let key = self.thread_key();
         self.comp.switch(&key, &mut self.draft, &mut self.acts.reply);
         let ctx = ui.ctx().clone();
