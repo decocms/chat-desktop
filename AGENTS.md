@@ -154,6 +154,15 @@ In this repo:
   server's `flags` from `/api/me` (decocms/chat `src/flags.ts`; adding a flag there is a core change).
   No local flags: the pinned rooms (`src/convos.rs`) are on for everyone; `DECO_ACTIVE_CONVOS=0` turns them off for a
   scripted run (the parity benches set it), `=hover` holds the first tile's panel open.
+- Local signoff (`gh ci-ok`, [decocms/gh-ci-ok](https://github.com/decocms/gh-ci-ok)): the `ci-ok` commit status is
+  green when either Actions or your machine ran the checks. Push, then `gh ci-ok` runs `.github/ci-ok.yml` (`cargo
+  build --all-targets` and `cargo test --all-targets` with warnings as errors). It refuses a dirty tree or an unpushed
+  HEAD, cancels the `CI` runs for the commit at start, and posts `ci-ok` = success or failure at the end (`gh ci-ok
+  rerun` hands a failed commit back to Actions). In `ci.yml`, the `gate` job skips the `build` matrix when `ci-ok` is
+  already success or a local run is alive, and the `ci-ok` job posts success when the jobs passed. A local run builds
+  only your own system: the other systems' `cfg(target_os)` code is not compiled. After a change to that code, let
+  Actions run (do not sign off locally). `ci-ok` is the check that branch protection will require. Trust: anyone with
+  write access can post a status; the description says who signed off.
 - Gaps: the parity bench, the probes and the memory bench are not in CI (they need a decocms/chat checkout). `main` has
   no branch protection, so nothing stops a red merge. cubic does not review a push that rewrites the branch: after a
   rebase or force push, start a manual review from cubic's link on the PR.

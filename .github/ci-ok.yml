@@ -1,0 +1,4 @@
+# `gh ci-ok` (https://github.com/decocms/gh-ci-ok): the local equivalent of the PR's `build` job in
+# .github/workflows/ci.yml, on this machine's system only. CI builds on macOS, Windows and Linux; a local run does not
+# compile the other systems' cfg(target_os) code.
+run: RUSTFLAGS="-D warnings" cargo build --all-targets && RUSTFLAGS="-D warnings" cargo test --all-targets
