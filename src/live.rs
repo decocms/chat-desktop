@@ -1007,6 +1007,52 @@ pub fn unread_dms(talked: &[(RoomRef, String)], own: Option<&RoomRef>, me: &str,
 /// "Precisa de você" per room (web shared/needsYou.ts, waits/model.ts countsOf): the room's threads summed
 /// (`thread_counts`), every thread. The app takes out the done and dismissed ones (`room_badge`, App::recount).
 /// Asks (m), tasks (t), your Claude (a, b) and threads (e) are "Pra fazer" in the Inbox, not this number.
+/// What an /api/me answer draws (the rail, the DMs and groups, the waits, the red numbers, the folders…): the network's
+/// answer and the account's saved copy (`copy_outs`) draw through this one path.
+fn me_outs(me: &Value, seen: &HashMap<String, i64>) -> Vec<Out> {
+    let books = me["books"].as_array().cloned().unwrap_or_default();
+    let waits = me["waits"].as_array().cloned().unwrap_or_default();
+    let needs = needs_you(&me["counts"], &waits);
+    let (own, own_ref, talked) = dms(me, seen, &needs);
+    vec![
+        Out::Waiting(waits.iter().filter_map(|w| serde_json::from_value(w.clone()).ok()).collect()),
+        Out::Counts(thread_counts(&me["counts"], &waits)),
+        Out::Invites(crate::invites::parse(me)),
+        Out::Folders(me["folders"].as_array().map(|l| l.iter().filter_map(|f| serde_json::from_value(f.clone()).ok()).collect()).unwrap_or_default()),
+        Out::Rooms(rooms(&books, seen, &needs)),
+        Out::Contacts(contacts(me)),
+        Out::Flags(me["flags"].clone()),
+        Out::Dms { own, own_ref, talked, groups: groups(me, seen, &needs), archived: me["archived_dms"].as_u64().unwrap_or(0) as u32 },
+    ]
+}
+
+/// The account's copy saved on this device (main.rs `Cache`, web state/accountCache.ts, decocms/chat#1538), drawn
+/// before the first /api/me answer: what that /api/me drew, and its Inbox threads as the list's first page, held in
+/// that order until the network's page comes (`HomeInboxLoading`, decocms/chat#1516). No read point comes from it:
+/// a saved /api/me has older read points than the room (web `openedReadPoint`), so its rooms have none
+/// (`room_read_point` waits for the real answer).
+pub fn copy_outs(me: &Value, threads: Option<&[crate::inbox::InboxThread]>) -> Vec<Out> {
+    let unread = |r: &mut RoomRef| r.read_id = None;
+    let mut outs = me_outs(me, &HashMap::new());
+    for o in &mut outs {
+        match o {
+            Out::Rooms(rooms) => rooms.iter_mut().for_each(unread),
+            Out::Dms { own_ref, talked, groups, .. } => {
+                own_ref.iter_mut().for_each(unread);
+                talked.iter_mut().for_each(|(r, _)| unread(r));
+                groups.iter_mut().for_each(|g| unread(&mut g.room));
+            }
+            _ => {}
+        }
+    }
+    // an Inbox not read yet (None) stays unknown: its first page draws when it comes
+    if let Some(Ok(r)) = threads.map(|t| crate::inbox::parse_threads(json!({ "threads": t }), me)) {
+        outs.push(Out::HomeInbox(Ok(r)));
+        outs.push(Out::HomeInboxLoading);
+    }
+    outs
+}
+
 pub fn needs_you(counts: &Value, waits: &[Value]) -> HashMap<String, u32> {
     thread_counts(counts, waits).into_iter().map(|(room, threads)| (room, threads.values().sum::<u32>())).filter(|(_, n)| *n > 0).collect()
 }
@@ -1130,6 +1176,8 @@ fn room_ref(b: &Value, seen: &HashMap<String, i64>, needs: &HashMap<String, u32>
 pub enum Out {
     Room(Room),
     Rooms(Vec<RoomRef>),
+    /// An /api/me answer as it came, for the account's copy on this device (main.rs `Cache`).
+    MeCopy(Value),
     /// /api/me's DMs, for the home sidebar (`dms`): your own DM's id, and the ones you have talked in.
     /// Also your group conversations (`groups`, listed with them) and how many of both you archived (`archived_dms`).
     Dms { own: String, own_ref: Option<RoomRef>, talked: Vec<(RoomRef, String)>, groups: Vec<crate::groups::Group>, archived: u32 },
@@ -2443,17 +2491,11 @@ impl<F: Fn(Out)> Worker<F> {
                     self.books = me["books"].as_array().cloned().unwrap_or_default();
                     self.waits = me["waits"].as_array().cloned().unwrap_or_default();
                     self.needs = needs_you(&me["counts"], &self.waits);
-                    (self.on)(Out::Waiting(self.waits.iter().filter_map(|w| serde_json::from_value(w.clone()).ok()).collect()));
-                    (self.on)(Out::Counts(thread_counts(&me["counts"], &self.waits)));
-                    (self.on)(Out::Invites(crate::invites::parse(&me)));
-                    (self.on)(Out::Folders(me["folders"].as_array().map(|l| l.iter().filter_map(|f| serde_json::from_value(f.clone()).ok()).collect()).unwrap_or_default()));
-                    (self.on)(Out::Rooms(rooms(&self.books, &self.seen, &self.needs)));
-                    (self.on)(Out::Contacts(contacts(&me)));
-                    (self.on)(Out::Flags(me["flags"].clone()));
-                    let (own, own_ref, talked) = dms(&me, &self.seen, &self.needs);
-                    let groups = groups(&me, &self.seen, &self.needs);
-                    let archived = me["archived_dms"].as_u64().unwrap_or(0) as u32;
-                    (self.on)(Out::Dms { own, own_ref, talked, groups, archived });
+                    for o in me_outs(&me, &self.seen) {
+                        (self.on)(o);
+                    }
+                    // the account's copy on this device (main.rs `Cache`): /api/me as it came
+                    (self.on)(Out::MeCopy(me.clone()));
                     self.me_raw = me;
                     // what you see changed: the open home's Inbox too (the same trigger), not more often than INBOX_GAP
                     if self.home && self.inbox_due.is_none() {

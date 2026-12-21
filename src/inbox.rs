@@ -87,14 +87,14 @@ pub struct InboxResult {
 }
 
 /// Who opened a thread when an agent did: its kind or model (its mark).
-#[derive(Deserialize, Clone, Debug, Default, PartialEq)]
+#[derive(Deserialize, serde::Serialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
 pub struct CreatorAgent {
     pub via: Option<String>,
 }
 
 /// A thread's newest public line (flattened, at most 280 chars). `kind` "agent": an agent wrote it.
-#[derive(Deserialize, Clone, Debug, Default, PartialEq)]
+#[derive(Deserialize, serde::Serialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
 pub struct ThreadLast {
     pub id: i64,
@@ -107,7 +107,7 @@ pub struct ThreadLast {
 }
 
 /// Tasks done / total.
-#[derive(Deserialize, Clone, Debug, Default, PartialEq)]
+#[derive(Deserialize, serde::Serialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
 pub struct ThreadTasks {
     pub done: u64,
@@ -116,7 +116,7 @@ pub struct ThreadTasks {
 
 /// One thread that is for you (shared/schemas.ts InboxThread). A `why` or a `status` this app does not know is kept
 /// and ignored (the server only adds values).
-#[derive(Deserialize, Clone, Debug, Default, PartialEq)]
+#[derive(Deserialize, serde::Serialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
 pub struct InboxThread {
     pub book_id: String,
