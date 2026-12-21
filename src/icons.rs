@@ -115,6 +115,8 @@ icons! {
     LinkExternal,
     /// untitled-ui refresh-cw-01 (the foot's "Nova versão").
     Refresh,
+    /// untitled-ui calendar (a task's Prazo, web TaskList `data-due`).
+    Calendar,
     /// untitled-ui message-circle-01 (an open thread in the home's Inbox).
     MessageCircle,
     /// paperclip (the composer's "Anexar arquivo").
@@ -284,6 +286,7 @@ impl Icon {
             Icon::Cloud => svg!("cloud-01"),
             Icon::LinkExternal => svg!("link-external-01"),
             Icon::Refresh => svg!("refresh-cw-01"),
+            Icon::Calendar => svg!("calendar"),
             Icon::MessageCircle => svg!("message-circle-01"),
             Icon::Paperclip => svg!("paperclip"),
             Icon::AtSign => svg!("at-sign"),

@@ -2918,6 +2918,10 @@ enum TaskAct {
     Rename(String, String),
     /// (task, owner email; "" = nobody)
     Assign(String, String),
+    /// (task, due as typed; "" = none): web TaskList's Prazo dialog, `task.assign {due}`.
+    Due(String, String),
+    /// "Apagar task" (`task.del`).
+    Del(String),
 }
 
 pub(crate) fn install_fonts(ctx: &egui::Context) {
@@ -9890,8 +9894,70 @@ fn tasks_block(ui: &mut egui::Ui, e: &Epic, new_task: &mut String, acts: &mut ac
                     }
                 }
             });
+            // Prazo (web TaskList `data-due`): the calendar and the due after the owner; with no due, only on the row's
+            // hover. A click opens its dialog.
+            let row = egui::Rect::from_min_size(top - vec2(4.0, 4.0), vec2(w + 8.0, th + 32.0));
+            let hot = ui.rect_contains_pointer(row);
+            if t.due.is_some() || hot {
+                let due = t.due.clone().unwrap_or_default();
+                let dg = ui.painter().layout_no_wrap(due.clone(), FontId::proportional(12.0), p.muted_fg);
+                let dx = owner_rect.right() + 6.0;
+                let due_rect = egui::Rect::from_min_max(pos2(dx, oy - 12.0), pos2(dx + 12.0 + 12.0 + if due.is_empty() { 0.0 } else { dg.size().x + 4.0 }, oy + 12.0));
+                let dr = ui.interact(due_rect, egui::Id::new(("task_due", &t.id)), Sense::click());
+                let c = if dr.hovered() { p.foreground } else { p.muted_fg };
+                if dr.hovered() {
+                    ui.painter().rect_filled(due_rect, radius::MD, p.accent);
+                }
+                icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(dx + 12.0, oy), Vec2::splat(12.0)), Icon::Calendar, 12.0, c);
+                ui.painter().galley(pos2(dx + 22.0, oy - dg.size().y / 2.0), dg, c);
+                hits.entry("task_due".into()).or_insert(due_rect);
+                let tip = if due.is_empty() { i18n::tr("Prazo").to_string() } else { format!("{}: {due}", i18n::tr("Prazo")) };
+                if dr.on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(tip).clicked() {
+                    acts.due = Some((t.id.clone(), due));
+                }
+            }
+            // "Apagar task" (web TaskList `data-tdel`): the ✕ at the row's top right, on hover
+            if hot {
+                let x = egui::Rect::from_center_size(pos2(top.x + w - 10.0, top.y + 10.0), Vec2::splat(20.0));
+                let xr = ui.interact(x, egui::Id::new(("task_del", &t.id)), Sense::click());
+                if xr.hovered() {
+                    ui.painter().rect_filled(x, radius::MD, p.accent);
+                }
+                icons::paint(ui.painter(), x, Icon::X, 14.0, if xr.hovered() { p.foreground } else { p.muted_fg });
+                hits.entry("task_del".into()).or_insert(x);
+                if xr.on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(i18n::tr("Apagar task")).clicked() {
+                    act = Some(TaskAct::Del(t.id.clone()));
+                }
+            }
             ui.allocate_exact_size(vec2(w, th + 28.0), Sense::hover());
             ui.add_space(16.0);
+        }
+        // the Prazo dialog (web TaskList: "Prazo (ex.: sex, qua 23h, 06/11). Vazio tira o prazo:", Cancelar / Salvar)
+        if let Some((id, mut draft)) = acts.due.take().filter(|(id, _)| e.tasks.iter().any(|t| &t.id == id)) {
+            let mut save = false;
+            let mut cancel = false;
+            let shown = ds::dialog::Dialog::new("task_due").width(400.0).show(ui.ctx(), |ui| {
+                ui.label(RichText::new(i18n::tr("Prazo")).size(18.0).color(p.foreground));
+                ui.add_space(6.0);
+                ui.label(RichText::new(i18n::tr("Prazo (ex.: sex, qua 23h, 06/11). Vazio tira o prazo:")).size(13.0).color(p.muted_fg));
+                ui.add_space(12.0);
+                let f = ui.add(egui::TextEdit::singleline(&mut draft).id(egui::Id::new("task_due_field")).desired_width(f32::INFINITY).font(FontId::proportional(14.0)));
+                if !f.has_focus() && !f.lost_focus() {
+                    f.request_focus();
+                }
+                save |= f.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                ui.add_space(16.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    save |= ui.add(ds::button::Button::new(i18n::tr("Salvar"))).clicked();
+                    cancel |= ui.add(ds::button::Button::new(i18n::tr("Cancelar")).variant(ds::button::Variant::Outline)).clicked();
+                });
+            });
+            if save {
+                act = Some(TaskAct::Due(id, draft.trim().to_string()));
+            } else if !(cancel || shown.close) {
+                acts.due = Some((id, draft));
+            }
         }
         ui.add_space(3.0);
         ui.horizontal(|ui| {
