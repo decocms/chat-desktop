@@ -9,8 +9,8 @@
 //! - the sidebar is "Pra você | DMs" (web SmartSidebar, web d38765e6), as a room sidebar's chips (`smart_tabs`, no
 //!   number on them: Pamela, Dec 2026): Pra você one flat
 //!   list, newest first, of the threads you follow (`/api/inbox/threads`, the home's read, kept while the list shows;
-//!   no rooms: being in one is not following its threads) and your DMs and groups, the rows with a red number first, then the rest, each part newest first (`notified_first`,
-//!   decocms/chat#1545; bold moves nothing: thread 000df478);
+//!   no rooms: being in one is not following its threads) and your DMs and groups, newest first (a red number or bold moves nothing: thread 000df478, df22340d msg 4594,
+//!   decocms/chat#1556);
 //!   DMs the same rows in one list by time, "Você" among them once written in (`dm_tab`, DmNav without its header), with the + of a
 //!   new DM. A thread's row has the face
 //!   of who opened it with its room's icon in the corner, and its unsent draft ("Rascunho: …") over the last line. A
@@ -917,7 +917,7 @@ impl App {
             hold_order(&mut rows, Conv::key, &self.smart.drawn);
         }
         // the row open beside the list keeps the place it was drawn at when it opened, however it opened, until
-        // another opens (web threadInbox.ts openPlace / keepOpen): reading it takes its red number
+        // another opens (web threadInbox.ts openPlace / keepOpen): a new message in it would move it while you read it
         self.smart.hold = open_place(self.smart.hold.take(), open_key.as_deref(), &self.smart.drawn);
         hold_open(&mut rows, Conv::key, self.smart.hold.as_ref());
         self.smart.drawn = rows.iter().enumerate().map(|(i, c)| (c.key(), i)).collect();

@@ -1344,6 +1344,7 @@ impl App {
         set_theme(&cc.egui_ctx, &theme);
         let room_id = std::env::var("DECO_ROOM").ok().or(cache.room_id);
         let mut rooms_cache = rooms::Rooms::new(&cache.me, cache_on());
+        let me_before = cache.me.clone();
         let room = room_id.as_deref().and_then(|id| rooms_cache.take(id));
         // its copy from disk first: the first read resumes from it (only what changed comes)
         if let Some(r) = &room {
@@ -1399,7 +1400,7 @@ impl App {
                 cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, onboarding::KEY)).unwrap_or_default(),
                 cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, welcome::DM_KEY)).unwrap_or_default(),
             ),
-            room_start: room_start::RoomStart { seen: cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, room_start::KEY)).unwrap_or_default(), ..Default::default() },
+            room_start: room_start::RoomStart { seen: room_start::seen_on_start(cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, room_start::KEY)), &me_before), ..Default::default() },
             signed_out,
             rail_ui: folders::RailUi::new(
                 kept().and_then(|s| eframe::get_value(s, folders::OPEN_KEY)).unwrap_or_default(),
@@ -3900,10 +3901,19 @@ mod inbox_order_tests {
         assert!(matches!(state_badge(true, 1, Level::Nothing), Signal::None));
     }
 
-    /// web "the rows with a red number first, each part newest first; bold alone moves nothing".
+    /// web "a list is newest first: a red number or bold moves nothing" (decocms/chat#1556, df22340d msg 4594).
     #[test]
-    fn the_rows_with_a_red_number_first_each_part_newest_first() {
+    fn a_list_is_newest_first_a_red_number_moves_nothing() {
         // (key, at, red); bold is not an input
+        let mut lines = vec![("new", 90, 0), ("reply", 10, 1), ("agent", 80, 0), ("mention", 30, 1)];
+        lines.sort_by_key(|a| std::cmp::Reverse(a.1));
+        let keys: Vec<_> = lines.into_iter().map(|l| l.0).collect();
+        assert_eq!(keys, ["new", "agent", "mention", "reply"]);
+    }
+
+    /// web "notifiedFirst (kept for the sort button, no list uses it): red rows first, each part newest first".
+    #[test]
+    fn notified_first_for_the_sort_button_red_rows_first() {
         let mut lines = vec![("new", 90, 0), ("reply", 10, 1), ("agent", 80, 0), ("mention", 30, 1)];
         lines.sort_by_key(|a| std::cmp::Reverse(a.1));
         let keys: Vec<_> = crate::inbox::notified_first(lines, |l| l.2).into_iter().map(|l| l.0).collect();
@@ -3915,25 +3925,24 @@ mod inbox_order_tests {
     fn the_open_row_keeps_its_place_until_another_opens() {
         use crate::smart_inbox::{hold_open, open_place};
         use std::collections::HashMap;
-        let order = |lines: &[(&'static str, i64, u64)], held: Option<&(String, usize)>| -> Vec<&'static str> {
-            let mut sorted = lines.to_vec();
-            sorted.sort_by_key(|a| std::cmp::Reverse(a.1));
-            let mut rows = crate::inbox::notified_first(sorted, |l| l.2);
+        let order = |lines: &[(&'static str, i64)], held: Option<&(String, usize)>| -> Vec<&'static str> {
+            let mut rows = lines.to_vec();
+            rows.sort_by_key(|a| std::cmp::Reverse(a.1));
             hold_open(&mut rows, |l| l.0.to_string(), held);
             rows.into_iter().map(|l| l.0).collect()
         };
         let drawn_at = |keys: &[&str]| -> HashMap<String, usize> { keys.iter().enumerate().map(|(i, k)| (k.to_string(), i)).collect() };
-        let mut lines = vec![("b", 50, 1), ("a", 90, 0), ("c", 40, 0)];
+        let mut lines = vec![("b", 50), ("a", 90), ("c", 40)];
         let first = order(&lines, None);
-        assert_eq!(first, ["b", "a", "c"]);
-        let mut held = open_place(None, Some("b"), &drawn_at(&first));
-        // reading b takes its number: by the rule it would go under a
-        lines[0].2 = 0;
-        assert_eq!(order(&lines, held.as_ref()), ["b", "a", "c"]);
-        assert_eq!(open_place(held.clone(), Some("b"), &HashMap::new()), held);
-        // another opens: b goes to its place
-        held = open_place(held, Some("c"), &drawn_at(&["b", "a", "c"]));
+        assert_eq!(first, ["a", "b", "c"]);
+        let mut held = open_place(None, Some("c"), &drawn_at(&first));
+        // a new message in c while you read it: by time it would go to the top
+        lines[2].1 = 99;
         assert_eq!(order(&lines, held.as_ref()), ["a", "b", "c"]);
+        assert_eq!(open_place(held.clone(), Some("c"), &HashMap::new()), held);
+        // another opens: c goes to its place
+        held = open_place(held, Some("b"), &drawn_at(&["a", "b", "c"]));
+        assert_eq!(order(&lines, held.as_ref()), ["c", "b", "a"]);
         assert_eq!(open_place(held, None, &drawn_at(&["a"])), None);
     }
 }
@@ -6790,6 +6799,7 @@ impl App {
                 if searching && !query.is_empty() {
                     rows.sort_by(|a, b| b.at.cmp(&a.at));
                 } else {
+                    // newest first, a red number or not (web InboxList conversationOrder, decocms/chat#1556)
                     rows.sort_by(|a, b| inbox_order(a, b));
                     // then ⇅ (list_sort.rs): Mostrar's filter (never the open row) and Ordenar (Recentes is this order;
                     // Notificações primeiro the red rows first, web notifiedFirst, decocms/chat#1545; Abertas primeiro
