@@ -1,6 +1,7 @@
 // Windows release builds open no console window (the Tauri tray did the same); debug builds keep it for the logs.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod access;
+mod tweets;
 mod fold;
 mod room_start;
 mod actions;
@@ -9389,6 +9390,14 @@ impl App {
                                 under = Under::Media;
                                 ui.add_space(ds::sp(2.0) - 4.0); // mt-2 (the body's 4 px spacing is in it)
                                 rows::files(ui, &m.files, |ui, f| self.message_file(ui, room, f, p));
+                            }
+                            // the posts on X it links to (tweets.rs, web TweetCard under Attachments)
+                            if !m.text.is_empty() && !self.editing(m.id) {
+                                for id in tweets::ids(&m.text) {
+                                    if tweets::card(ui, &id, p) {
+                                        under = Under::Media;
+                                    }
+                                }
                             }
                         });
                         if !origin && self.thread_cards(ui, room, m.id, p) {
