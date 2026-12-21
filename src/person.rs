@@ -231,6 +231,35 @@ impl std::fmt::Display for Unauthorized {
 
 impl std::error::Error for Unauthorized {}
 
+/// A connection's server wants this person to sign in there first: a 401 whose body says `sign_in: true` (shared
+/// ConnectionError, web apps/api.ts `AppsFailure.signIn`). Not the session's 401: nothing is refreshed or checked, and
+/// the app shows "Entre pra abrir este app" (main.rs app_pane), never "Sua sessão expirou".
+#[derive(Debug)]
+pub struct SignIn(pub String);
+
+impl std::fmt::Display for SignIn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for SignIn {}
+
+/// The app's server asks this person to sign in (`SignIn`), wherever in the error's chain.
+pub fn is_sign_in(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| c.is::<SignIn>())
+}
+
+/// A 401's body read: the app's server asking for its own sign-in (`sign_in: true`), else the session's token refused
+/// (`Unauthorized`: renewed and retried by `Store::call`). web `AppsFailure.sessionDenied` vs `signIn`.
+fn refused_401(body: &Value) -> anyhow::Error {
+    if body["sign_in"] == true {
+        SignIn(body["error"].as_str().unwrap_or("sign in").to_string()).into()
+    } else {
+        Unauthorized.into()
+    }
+}
+
 /// The session is gone for good (`Expired`), wherever in the error's chain.
 pub fn is_expired(e: &anyhow::Error) -> bool {
     e.chain().any(|c| c.is::<Expired>())
@@ -597,7 +626,7 @@ pub fn get_bytes(origin: &str, path: &str) -> Result<Vec<u8>> {
 /// The response, or a 401 as `Unauthorized` (renewed and retried by `Store::call`), or its status as the error.
 fn checked(res: reqwest::blocking::Response) -> Result<reqwest::blocking::Response> {
     if res.status() == reqwest::StatusCode::UNAUTHORIZED {
-        return Err(Unauthorized.into());
+        return Err(refused_401(&res.json().unwrap_or_default()));
     }
     Ok(res.error_for_status()?)
 }
@@ -834,10 +863,10 @@ impl Person {
 /// The API's JSON answer, or its `{error}` as the error (a 401 as `Unauthorized`).
 fn api_answer(res: reqwest::blocking::Response) -> Result<Value> {
     let status = res.status();
-    if status == reqwest::StatusCode::UNAUTHORIZED {
-        return Err(Unauthorized.into());
-    }
     let v: Value = res.json().unwrap_or_default();
+    if status == reqwest::StatusCode::UNAUTHORIZED {
+        return Err(refused_401(&v));
+    }
     if !status.is_success() {
         bail!("{}", v["error"].as_str().map_or_else(|| status.to_string(), String::from));
     }
@@ -1068,6 +1097,31 @@ mod tests {
         let (st, _, _) = store("offline", |_| Refresh::Failed(anyhow!("offline")), Me::Ended);
         assert!(!is_expired(&st.call(O, refused).unwrap_err()));
         assert!(!st.expired.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn an_apps_401_with_sign_in_is_not_the_sessions() {
+        // the app's server wants its own sign-in: no refresh, no /api/me, the session stays, the error says SignIn
+        let e = refused_401(&json!({"error": "entre no servidor", "sign_in": true}));
+        assert!(is_sign_in(&e) && !is_unauthorized(&e));
+        let (st, refreshes, checks) = store("signin", renewed, Me::Ended);
+        let e = st.call(O, |_| -> Result<()> { Err(refused_401(&json!({"error": "entre", "sign_in": true}))) }).unwrap_err();
+        assert!(is_sign_in(&e) && !is_expired(&e));
+        assert!(!st.expired.load(Ordering::SeqCst));
+        assert_eq!((refreshes.load(Ordering::SeqCst), checks.load(Ordering::SeqCst)), (0, 0));
+    }
+
+    #[test]
+    fn a_plain_401_is_still_the_sessions() {
+        // no sign_in (or not `true`): the session's 401, the gate runs (a refresh; then /api/me decides)
+        for body in [json!({"error": "unauthenticated"}), json!({"error": "x", "sign_in": false}), Value::Null] {
+            let e = refused_401(&body);
+            assert!(is_unauthorized(&e) && !is_sign_in(&e));
+        }
+        let (st, refreshes, _) = store("plain401", renewed, Me::Ended);
+        let e = st.call(O, |_| -> Result<()> { Err(refused_401(&json!({"error": "unauthenticated"}))) }).unwrap_err();
+        assert!(is_expired(&e) && !is_sign_in(&e));
+        assert_eq!(refreshes.load(Ordering::SeqCst), 1);
     }
 
     #[test]

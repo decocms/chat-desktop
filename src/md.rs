@@ -60,6 +60,9 @@ thread_local! {
     static CLICKED: std::cell::RefCell<Option<String>> = Default::default();
     /// A file chip laid out this frame names a file the room's list does not have (`take_missing_file`).
     static MISSING_FILE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The doc preview's text labels this frame, while `record_doc` is on (doc_edit.rs: a click on one opens the editor
+    /// with the caret there).
+    static DOC_LABELS: std::cell::RefCell<Option<Vec<DocLabel>>> = Default::default();
 }
 
 /// An app link's chip in a job: its byte range, its mark's slot, the mark, and whether it is "Sala privada".
@@ -90,6 +93,9 @@ pub const BRAND_PURPLE: Color32 = crate::ds::tokens::LIGHT.brand_purple;
 /// A mention card's "Mandar mensagem": the href main.rs reads as "your DM with <email>".
 pub const DM_HREF: &str = "\u{1}dm:";
 
+/// A channel bot's card's "Gerenciar" (web agentLive.ts `manageBot`): the room's People pane.
+pub const MANAGE_BOT_HREF: &str = "\u{1}manage-bot";
+
 /// The open room (`room`) and its threads, for `#e<id>` links.
 pub fn set_epics(room: &str, epics: impl Iterator<Item = (String, String)>) {
     EPICS_ROOM.with(|r| *r.borrow_mut() = room.to_string());
@@ -116,6 +122,42 @@ pub fn open_room() -> String {
 /// list (web rich-text/RichNodes.svelte `missingFile` → `ensureFileIndex`).
 pub fn take_missing_file() -> bool {
     MISSING_FILE.with(|m| m.replace(false))
+}
+
+/// A text label the doc preview drew: where it is, what it says (its job, laid out again only for a click on it), and
+/// the source line it came from with the byte its text starts at in that line, and how many characters the label
+/// shows before that text (a task's box).
+#[derive(Clone)]
+pub struct DocLabel {
+    pub rect: egui::Rect,
+    pub job: LayoutJob,
+    pub line: String,
+    pub body: usize,
+    pub skip: usize,
+}
+
+/// Start (true) or stop recording the doc preview's labels; stopping returns what was drawn since the start.
+pub fn record_doc(on: bool) -> Vec<DocLabel> {
+    DOC_LABELS.with(|d| std::mem::replace(&mut *d.borrow_mut(), on.then(Vec::new)).unwrap_or_default())
+}
+
+fn recording() -> bool {
+    DOC_LABELS.with(|d| d.borrow().is_some())
+}
+
+/// `line`'s label `job` drew at `r` (its text from `body`, a slice of `line`), when the doc preview is recorded.
+fn record_label(r: &egui::Response, job: &LayoutJob, line: &str, body: &str, skip: usize) {
+    DOC_LABELS.with(|d| {
+        if let Some(v) = d.borrow_mut().as_mut() {
+            let at = (body.as_ptr() as usize).saturating_sub(line.as_ptr() as usize).min(line.len());
+            v.push(DocLabel { rect: r.rect, job: job.clone(), line: line.to_string(), body: at, skip });
+        }
+    });
+}
+
+/// A link clicked this frame and not taken yet (the doc preview: a click on a link is not a click to edit).
+pub fn link_clicked() -> bool {
+    CLICKED.with(|c| c.borrow().is_some())
 }
 
 /// A link clicked elsewhere (a card's button): taken like a message's (`take_click`).
@@ -1854,6 +1896,7 @@ fn render_with(ui: &mut Ui, text: &str, p: &Palette, chat: bool, doc: bool) {
                 job.append(&task.to_string(), 0.0, mono);
                 job.append(" ", 0.0, f.clone());
             }
+            let skip = job.text.chars().count();
             inline(&mut job, body, size, bold, lh, p);
             let marker = if number.is_some() { format!("{prefix} ") } else { "•".to_string() };
             let row = lh.unwrap_or(20.0);
@@ -1864,7 +1907,11 @@ fn render_with(ui: &mut Ui, text: &str, p: &Palette, chat: bool, doc: bool) {
                 let g = ui.fonts_mut(|fo| fo.layout_job(LayoutJob::single_section(marker, f.clone())));
                 let x = if number.is_some() { gutter.right() - g.size().x } else { gutter.left() + 3.0 };
                 ui.painter().galley(egui::pos2(x, gutter.top()), g, p.foreground);
-                label(ui, job);
+                let rec = recording().then(|| job.clone());
+                let r = label(ui, job);
+                if let Some(rec) = rec {
+                    record_label(&r, &rec, line, body, skip);
+                }
             });
             continue;
         }
@@ -1877,10 +1924,15 @@ fn render_with(ui: &mut Ui, text: &str, p: &Palette, chat: bool, doc: bool) {
             job.append(prefix, 0.0, TextFormat { color: p.muted_fg, ..f });
         }
         // headings are the web's font-semibold (Inter 500), a doc's too
+        let skip = job.text.chars().count();
         inline(&mut job, body, size, bold, lh, p);
         ui.horizontal(|ui| {
             ui.add_space(indent);
-            label(ui, job);
+            let rec = recording().then(|| job.clone());
+            let r = label(ui, job);
+            if let Some(rec) = rec {
+                record_label(&r, &rec, line, body, skip);
+            }
         });
     }
 }

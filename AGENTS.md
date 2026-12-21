@@ -154,6 +154,15 @@ In this repo:
   server's `flags` from `/api/me` (decocms/chat `src/flags.ts`; adding a flag there is a core change).
   No local flags: the pinned rooms (`src/convos.rs`) are on for everyone; `DECO_ACTIVE_CONVOS=0` turns them off for a
   scripted run (the parity benches set it), `=hover` holds the first tile's panel open.
+- Local signoff (`gh ci-ok`, [decocms/gh-ci-ok](https://github.com/decocms/gh-ci-ok)): the `ci-ok` commit status is
+  green when either Actions or your machine ran the checks. Push, then `gh ci-ok` runs `.github/ci-ok.yml` (`cargo
+  build --all-targets` and `cargo test --all-targets` with warnings as errors). It refuses a dirty tree or an unpushed
+  HEAD, cancels the `CI` runs for the commit at start, and posts `ci-ok` = success or failure at the end (`gh ci-ok
+  rerun` hands a failed commit back to Actions). In `ci.yml`, the `gate` job skips the `build` matrix when `ci-ok` is
+  already success or a local run is alive, and the `ci-ok-post` job posts success when the jobs passed. A local run builds
+  only your own system: the other systems' `cfg(target_os)` code is not compiled. After a change to that code, let
+  Actions run (do not sign off locally). `ci-ok` is the check that branch protection will require. Trust: anyone with
+  write access can post a status; the description says who signed off.
 - Gaps: the parity bench, the probes and the memory bench are not in CI (they need a decocms/chat checkout). `main` has
   no branch protection, so nothing stops a red merge. cubic does not review a push that rewrites the branch: after a
   rebase or force push, start a manual review from cubic's link on the PR.
@@ -654,7 +663,14 @@ In this repo:
 - `src/doc_edit.rs`: the doc pane's bar as the web's (title, "Ao vivo ⌄" / "v3 ⌄" versions, whose menu says each one whole, ✎ edit (⤢ is the side panel column header's), ⋯ room/thread
   doc and Decisões). Editing is plain Markdown text; it saves as the person by `room.command` (`doc {text, epic}` 400 ms after the
   last key, then `doc.get`), the web's plain-text path. A change from elsewhere over unsent edits is a conflict banner
-  (Usar o atual / Manter o meu). Versions: `doc.versions` / `doc.version`; an old one opens read-only with Ver na conversa
+  (Usar o atual / Manter o meu). A click on the preview's text opens the editor with the caret on the clicked
+  character, its line kept under the pointer (the web's; Pamela's mock "doc-copiar", Dec 2026): md.rs records the
+  preview's labels while the pane draws (`record_doc`), doc_edit.rs `click_offset` maps the label's character back to
+  the Markdown line (`shown_chars`, `source_at`, `line_in`; unit-tested). Links, tasks, cards, apps and the Inbox's
+  "Hoje" keep their own click; no edit for a non-member, an old version or Decisões (`doc_editable`). The hover shows
+  a text cursor and a light outline. ⌘A in the editor is egui's TextEdit select all (the doc only). The bar's copy
+  button (left of ✎, shown while the pointer is over the pane; hit `doc_copy`) copies the whole doc as Markdown, ✓
+  "Copiado" for 1.5 s; not in ⋯. The desktop has no "agent is writing the doc" state, so that guard is the web's only. Versions: `doc.versions` / `doc.version`; an old one opens read-only with Ver na conversa
   (its moment in the doc's own conversation: `version_message`), Restaurar (after a confirm) and Voltar ao atual.
   `src/doc_text.rs`: the editor's Markdown as the web's CodeMirror draws it (marks dimmed, headings bold and
   underlined, links…), laid out from `md::field_marks` line by line; CommitMono has no bold, so bold is drawn twice.

@@ -2051,7 +2051,7 @@ impl App {
                 // a page or a PDF goes to its webview as it is
                 return land(Landed::Raw(std::sync::Arc::new(bytes)));
             }
-            if ::image::guess_format(&bytes).is_ok() {
+            if ::image::guess_format(&bytes).is_ok() || image {
                 // ponytail: one texture for the thumbnail and the viewer, capped at 1600 px
                 return match emoji::decode_max(&bytes, 1600) {
                     Some(i) => land(Landed::Image(i)),
@@ -2106,6 +2106,7 @@ impl App {
             }
             files::Kind::Audio if audio::SUPPORTED && !self.nav.unplayable.contains(&id) => self.audio_player(ui, f, p),
             files::Kind::Image if self.image_preview(ui, f, p) => {}
+            files::Kind::Video => self.video_inline(ui, f, p),
             files::Kind::Audio => {
                 // a format the system can't play: its card, which opens it in the system's app
                 let (body, act) = self.file_card(ui, ("file_card", &id), file_icon, &name, &files::meta(f), (&[download], None), p);
@@ -2296,6 +2297,65 @@ impl App {
 
     /// The audio's player (web: the browser's `<audio controls>`, 300 wide; iOS AudioChip): play/pause, the time and
     /// the track (a click seeks), on the card's grey; under it "name · 22 KB" in 12, underlined, which downloads it.
+    /// A video in the message (web Attachments `data-message-video`: `max-w-[min(420px,100%)]`, `max-h-[320px]`,
+    /// rounded-control with its border, then "name · KB" to download it). Its frame with ▶ until a click; then it
+    /// plays there, in the sandboxed file webview (viewer.rs `INLINE`, apps.rs `open_file`: the player with its
+    /// controls). One plays at a time; a message no longer drawn takes its video away. Linux (no webview): the
+    /// system's player.
+    pub(crate) fn video_inline(&mut self, ui: &mut egui::Ui, f: &Value, p: &Palette) {
+        let id = f["id"].as_str().unwrap_or("").to_string();
+        let name = files::file_name(f);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 4.0; // space-y-1
+            let w = ui.available_width().min(420.0);
+            let (r, resp) = ui.allocate_exact_size(vec2(w, (w * 9.0 / 16.0).min(320.0)), Sense::click());
+            self.hits.entry("message_video".into()).or_insert(r);
+            let playing = self.nav.viewer.playing.as_deref() == Some(id.as_str());
+            let stage = crate::ds::tokens::LIGHT.call_stage;
+            ui.painter().rect_filled(r, radius::CONTROL, stage);
+            ui.painter().rect_stroke(r, radius::CONTROL, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+            if playing {
+                self.want_file(f);
+                match self.nav.files.get(&id) {
+                    Some(FileData::Raw(_)) => {
+                        let hidden = !ui.clip_rect().contains_rect(r);
+                        let mime = f["type"].as_str().unwrap_or("video/mp4").to_string();
+                        self.nav.viewer.wants[crate::viewer::INLINE] = Some(crate::viewer::WebWant { id: id.clone(), mime, rect: r.shrink(1.0), own: vec![ui.layer_id()], hidden });
+                    }
+                    Some(FileData::Failed(_)) => {
+                        let fg = crate::ds::tokens::LIGHT.call_muted_foreground;
+                        ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, tr("Não deu para carregar"), crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), fg);
+                    }
+                    _ => {
+                        let turn = crate::ds::spinner::angle(ui.input(|i| i.time), false);
+                        crate::ds::spinner::paint(ui.painter(), r.center(), 20.0, crate::ds::tokens::LIGHT.call_foreground, turn);
+                        ui.ctx().request_repaint();
+                    }
+                }
+            } else {
+                // ▶ in a 48 px round button on the stage
+                let b = egui::Rect::from_center_size(r.center(), Vec2::splat(48.0));
+                let fill = if resp.hovered() { crate::ds::tokens::LIGHT.call_button_hover } else { crate::ds::tokens::LIGHT.call_button };
+                ui.painter().circle_filled(b.center(), 24.0, fill);
+                icons::paint(ui.painter(), b, Icon::Play, 22.0, crate::ds::tokens::LIGHT.call_foreground);
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(tr("Tocar")).clicked() {
+                    if cfg!(target_os = "linux") {
+                        self.open_file(f);
+                    } else {
+                        self.nav.viewer.playing = Some(id.clone());
+                        self.want_file(f);
+                    }
+                }
+            }
+            // "name · KB": a link that downloads it
+            let label = format!("{name} · {}", files::kb(f["size"].as_f64().unwrap_or(0.0)));
+            let l = ui.add(egui::Label::new(RichText::new(label).size(crate::ds::text::XS.size).color(p.foreground).underline()).sense(Sense::click()));
+            if l.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                self.save_file(f);
+            }
+        });
+    }
+
     pub(crate) fn audio_player(&mut self, ui: &mut egui::Ui, f: &Value, p: &Palette) {
         let c = crate::ds::colors(ui.ctx());
         let id = f["id"].as_str().unwrap_or("").to_string();
@@ -2797,7 +2857,7 @@ impl App {
             "notices_open" => out(!self.open_notices.is_empty(), format!("notices open: {}", self.open_notices.len())),
             "system_open" => out(self.hits.contains_key("system_popover"), format!("system row's popover: {:?}", self.hits.get("system_popover"))),
             "pins_open" => out(self.hits.contains_key("pins_add"), format!("Fixados open: {}", self.hits.contains_key("pins_add"))),
-            "inbox_search_open" => out(self.inbox_search, format!("search open: {}", self.inbox_search)),
+            "inbox_search_open" => out(self.hits.contains_key("room_search"), format!("search field: {}", self.hits.contains_key("room_search"))),
             "new_room_open" => out(matches!(self.nav.dialog, Some(Dialog::NewRoom { .. })), format!("dialog: {}", self.nav.dialog.is_some())),
             "status_menu" => out(self.hits.contains_key("status_done"), format!("menu open: {}", self.hits.contains_key("status_done"))),
             "pins_panel" => out(self.nav.swallowed.as_deref().is_some_and(|s| s.starts_with("pin ")), format!("write: {:?}", self.nav.swallowed)),

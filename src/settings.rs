@@ -13,7 +13,7 @@
 //!   conta" and "Sair de todos os aparelhos" (`POST /auth/logout-all`, then this app's own sign-out).
 //!
 //! The web's "Exigir Face ID ao abrir" (a browser WebAuthn lock) has no counterpart here and is left out.
-//! `DECO_SETTINGS=1` opens the page at start (screenshots), `account` at its end, `cloud` at Agents na nuvem, `archived` the Archive (archived.rs).
+//! `DECO_SETTINGS=1` opens the page at start (screenshots), `account` at its end, `cloud` at Agents na nuvem, `device` at Este aparelho, `archived` the Archive (archived.rs).
 
 use crate::App;
 use crate::ds::button::{Button, Size as BtnSize, Variant};
@@ -235,6 +235,8 @@ enum Act {
     Copied,
     Theme(&'static str),
     Lang(&'static str),
+    /// "Exigir Touch ID ao abrir" (device_lock.rs).
+    Lock(bool),
     Levels,
     Archived,
     SignOut,
@@ -255,6 +257,7 @@ impl App {
         match std::env::var("DECO_SETTINGS").as_deref() {
             Ok("account") => self.settings.scroll_to = Some(Section::Account),
             Ok("cloud") => self.settings.scroll_to = Some(Section::Cloud),
+            Ok("device") => self.settings.scroll_to = Some(Section::Device),
             Ok("archived") => self.open_archived(),
             _ => {}
         }
@@ -418,6 +421,10 @@ impl App {
         self.settings_confirm(ctx, p);
         self.cloud_confirm(ctx);
         for a in acts {
+            if let Act::Lock(on) = a {
+                self.device_lock.configure(on, ctx);
+                continue;
+            }
             self.settings_act(a);
         }
     }
@@ -483,6 +490,7 @@ impl App {
             Act::Copied => self.settings.copied = true,
             Act::Theme(t) => self.theme = t.to_string(),
             Act::Lang(l) => i18n::choose(Some(l)),
+            Act::Lock(_) => {} // with the context, above
             Act::Levels => self.apply_levels(),
             Act::Archived => self.open_archived(),
             Act::SignOut => self.settings_sign_out(),
@@ -910,6 +918,23 @@ impl App {
             }, |ui| {
                 if let Some(l) = segmented(ui, p, &mut self.hits, "lang", &langs, if en { "en" } else { "pt" }) {
                     acts.push(Act::Lang(l));
+                }
+            });
+            // Exigir Touch ID ao abrir (web AccountPanel's settings-lock row): its line when unavailable or failed
+            let lock = &self.device_lock;
+            let supported = crate::device_lock::supported();
+            row(ui, p, true, 40.0, |ui| {
+                ui.label(RichText::new(tr("Exigir Touch ID ao abrir")).size(crate::ds::text::SM.size).color(p.foreground));
+                if !supported {
+                    ui.label(RichText::new(tr("Não disponível neste Mac.")).size(crate::ds::text::XS.size).color(p.muted_fg));
+                }
+                if lock.error {
+                    ui.add(egui::Label::new(RichText::new(tr("A autenticação do aparelho foi cancelada ou falhou. Tente de novo.")).size(crate::ds::text::XS.size).color(p.destructive)).wrap());
+                }
+            }, |ui| {
+                self.hits.insert("device_lock".into(), ui.max_rect());
+                if switch(ui, p, lock.enabled, supported && !lock.busy) {
+                    acts.push(Act::Lock(!lock.enabled));
                 }
             });
         });

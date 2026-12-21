@@ -40,6 +40,8 @@ const DIALOG_ID: &str = "file_viewer";
 /// Where the panel's (0) and the dialog's (1) webview go.
 pub const SIDE: usize = 0;
 pub const BIG: usize = 1;
+/// The one video playing in a message (panels.rs `video_inline`).
+pub const INLINE: usize = 2;
 
 /// A file page or PDF on screen: its webview, where it is, the snapshot for DECO_SCREENSHOT, and Esc from inside it.
 pub struct FileWeb {
@@ -59,6 +61,8 @@ pub struct WebWant {
     pub mime: String,
     pub rect: Rect,
     pub own: Vec<LayerId>,
+    /// Out of its list's view (a video in a message scrolled partly off): kept, but not shown over the rest.
+    pub hidden: bool,
 }
 
 /// The viewer's state (panels.rs Nav holds it).
@@ -72,8 +76,10 @@ pub struct Viewer {
     pub csv_page: Option<(String, usize)>,
     /// The image stage's zoom, for that file id.
     zoom: Option<(String, Zoom)>,
-    pub wants: [Option<WebWant>; 2],
-    pub webs: [Option<FileWeb>; 2],
+    pub wants: [Option<WebWant>; 3],
+    pub webs: [Option<FileWeb>; 3],
+    /// The message video playing (its file id): one at a time, as the audios.
+    pub playing: Option<String>,
 }
 
 impl Viewer {
@@ -277,7 +283,7 @@ impl App {
             Some(d) => d,
         };
         match (kind, data) {
-            (ViewerKind::Html | ViewerKind::Pdf, FileData::Raw(_)) => {
+            (ViewerKind::Html | ViewerKind::Pdf | ViewerKind::Video, FileData::Raw(_)) => {
                 if cfg!(target_os = "linux") {
                     ui.label(RichText::new(tr("Esta prévia não está disponível.")).size(crate::ds::text::SM.size).color(p.muted_fg));
                     if ui.add(Button::new(tr("Abrir em outra aba"))).clicked() {
@@ -291,8 +297,12 @@ impl App {
                 ui.painter().rect_filled(rect, 0.0, ds::colors(ui.ctx()).background);
                 ui.allocate_rect(rect, Sense::hover());
                 self.hits.insert(format!("file_web_{slot}"), rect);
-                let mime = if kind == ViewerKind::Pdf { "application/pdf" } else { "text/html; charset=utf-8" };
-                self.nav.viewer.wants[slot] = Some(WebWant { id, mime: mime.into(), rect, own });
+                let mime = match kind {
+                    ViewerKind::Pdf => "application/pdf",
+                    ViewerKind::Video => f["type"].as_str().unwrap_or("video/mp4"),
+                    _ => "text/html; charset=utf-8",
+                };
+                self.nav.viewer.wants[slot] = Some(WebWant { id, mime: mime.into(), rect, own, hidden: false });
             }
             (ViewerKind::Image, FileData::Image(t)) => {
                 let s = t.size_vec2();
@@ -698,7 +708,7 @@ impl App {
     /// dialog over it; what wasn't asked for this frame goes. Esc from inside one closes what it is in.
     pub(crate) fn place_file_webs(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
         let zoom = ctx.zoom_factor();
-        for slot in [SIDE, BIG] {
+        for slot in [SIDE, BIG, INLINE] {
             let want = self.nav.viewer.wants[slot].take();
             let Some(w) = want else {
                 self.nav.viewer.webs[slot] = None; // dropping the WebView takes it off the window
@@ -707,7 +717,7 @@ impl App {
             if self.nav.viewer.webs[slot].as_ref().is_some_and(|x| x.id != w.id) {
                 self.nav.viewer.webs[slot] = None;
             }
-            let covered = apps::covered_by_other(ctx, w.rect, &w.own);
+            let covered = w.hidden || apps::covered_by_other(ctx, w.rect, &w.own);
             if self.nav.viewer.webs[slot].is_none() {
                 let Some(FileData::Raw(bytes)) = self.nav.files.get(&w.id) else { continue };
                 let (tx, esc) = sync_channel(1);
@@ -739,6 +749,8 @@ impl App {
             if esc {
                 if slot == BIG {
                     self.nav.viewer.big = None;
+                } else if slot == INLINE {
+                    self.nav.viewer.playing = None;
                 } else {
                     self.nav.full = false;
                 }

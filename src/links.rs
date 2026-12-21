@@ -16,6 +16,8 @@ pub enum Route {
     Web(String),
     /// `/u/<who>`: a person's profile (profile.rs, web ProfilePage).
     Profile(String),
+    /// `/a/<id>`: an agent's page (profile.rs, web AgentPage).
+    Agent(String),
     Room(Target),
 }
 
@@ -105,6 +107,10 @@ pub fn route(href: &str, origin: &str, here: Option<&str>) -> Option<Route> {
         "/" => Some(Route::Home { inbox: url.query_pairs().any(|(k, _)| k == "inbox") }),
         "/archived" => Some(Route::Archived),
         "/settings" => Some(Route::Web(url.to_string())),
+        _ if path.starts_with("/a/") => match crate::mention::entity_of(url.as_str(), origin) {
+            Some(crate::mention::Entity::Agent(id)) => Some(Route::Agent(id)),
+            _ => None,
+        },
         _ if path.starts_with("/u/") => Some(path[3..].trim_end_matches('/')).filter(|w| !w.is_empty() && !w.contains('/')).map(|w| Route::Profile(w.to_string())),
         _ => {
             let room = room_of(path)?;
@@ -341,6 +347,10 @@ mod tests {
         assert_eq!(route("/archived", SERVER, None), Some(Route::Archived));
         assert_eq!(route("/u/ana", SERVER, None), Some(Route::Profile("ana".into())));
         assert_eq!(route("/u/", SERVER, None), None);
+        assert_eq!(route("/a/a_01abc", SERVER, None), Some(Route::Agent("a_01abc".into())));
+        assert_eq!(route("https://chat.example.com/a/a_01abc/", SERVER, None), Some(Route::Agent("a_01abc".into())));
+        assert_eq!(route("/a/", SERVER, None), None);
+        assert_eq!(route("/a/x/y", SERVER, None), None);
         assert_eq!(route("https://chat.example.com/archived", SERVER, None), Some(Route::Archived));
         assert_eq!(route("/settings", SERVER, None), Some(Route::Web("https://chat.example.com/settings".into())));
     }

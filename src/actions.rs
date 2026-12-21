@@ -853,6 +853,59 @@ impl App {
         self.go(View::Epic(id));
     }
 
+    /// The + of a room's top bar (web room-sidebar/RoomNewThread, version B; Gimenes, deco.chat df22340d msg 4765): Nova
+    /// thread in this room, a popover with the focus in its first message. Enter makes it, Shift+Enter adds a line,
+    /// Esc closes. It sends the room's own commands, as "Criar thread" on a message: `epic` (its title is the start of
+    /// the text, `thread_title`), then `msg` in that thread, and opens the thread.
+    pub(crate) fn room_new_thread(&mut self, ui: &mut egui::Ui, trigger: &egui::Response, room: &str, p: &Palette) {
+        let key = trigger.id.with("room_new_thread");
+        let (mut open, mut draft) = ui.ctx().data(|d| d.get_temp::<(bool, String)>(key)).unwrap_or_default();
+        let opened = trigger.clicked() && !open;
+        if trigger.clicked() {
+            open = !open;
+        }
+        if !open {
+            ui.ctx().data_mut(|d| d.insert_temp(key, (false, draft)));
+            return;
+        }
+        let mut make = false;
+        let shown = crate::ds::popover::Popover::new(key.with("pop"), trigger.rect).align(Align::End).width(Some(320.0)).pad(Vec2::splat(8.0)).show(ui.ctx(), |ui| {
+            ui.spacing_mut().item_spacing.y = 8.0;
+            ui.label(RichText::new(tr("Nova thread")).font(crate::ds::body(crate::ds::weight::MEDIUM)).color(p.foreground));
+            let field_id = key.with("field");
+            // Enter makes it (Shift+Enter is a new line), taken before the field sees it
+            let enter = ui.ctx().memory(|m| m.has_focus(field_id)) && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+            let edit = ui.add(
+                egui::TextEdit::multiline(&mut draft)
+                    .id(field_id)
+                    .hint_text(tr("Escreva a primeira mensagem…"))
+                    .desired_rows(3)
+                    .desired_width(f32::INFINITY),
+            );
+            crate::ds::name(&edit, tr("Primeira mensagem da thread"));
+            self.hits.insert("room_new_thread_field".into(), edit.rect);
+            if opened {
+                edit.request_focus();
+            }
+            let ready = !draft.trim().is_empty();
+            let b = ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| ui.add_enabled(ready, Button::new(tr("Criar thread")).size(crate::ds::button::Size::Sm))).inner;
+            make = ready && (enter || b.clicked());
+        });
+        if make {
+            let text = draft.trim().to_string();
+            let id = hex_id(8);
+            let title = Some(thread_title(&text)).filter(|t| !t.is_empty()).unwrap_or_else(|| tr("Thread").into());
+            if self.room_id.as_deref() == Some(room) && self.act("epic", json!({"title": title, "id": id}), None) {
+                self.act("msg", json!({"thread": id, "text": text, "files": [], "client_id": client_id(), "sent_via": SENT_VIA}), None);
+                self.go(View::Epic(id));
+            }
+            (open, draft) = (false, String::new());
+        } else if shown.dismissed {
+            open = false;
+        }
+        ui.ctx().data_mut(|d| d.insert_temp(key, (open, draft)));
+    }
+
     // ---- reactions under a message (chat/MessageReactions.svelte) ----
 
     /// The chips and the 🙂 beside them (reaction_chips.rs): a click toggles yours, hovering says who reacted. `hovered`:

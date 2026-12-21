@@ -130,3 +130,46 @@ pub fn raster(text: &str, px: usize) -> Option<ColorImage> {
     }
     Some(ColorImage::from_rgba_premultiplied([px, px], &out))
 }
+
+/// A picture the `image` crate doesn't read (AVIF, HEIC: what WebKit shows on the web), decoded by the system
+/// (NSImage, macOS 13+ for AVIF), at most `max` px on its longer side, as RGBA.
+pub fn decode_picture(bytes: &[u8], max: u32) -> Option<ColorImage> {
+    use objc2::AllocAnyThread;
+    use objc2_app_kit::NSImage;
+    use objc2_core_foundation::CGRect;
+    use objc2_core_graphics::CGImage;
+    let data = objc2_foundation::NSData::with_bytes(bytes);
+    let img = NSImage::initWithData(NSImage::alloc(), &data)?;
+    // SAFETY: a null proposed rect, no context, no hints: the image's own best representation.
+    let cg = unsafe { img.CGImageForProposedRect_context_hints(std::ptr::null_mut(), None, None) }?;
+    let (w0, h0) = (CGImage::width(Some(&cg)), CGImage::height(Some(&cg)));
+    if w0 == 0 || h0 == 0 {
+        return None;
+    }
+    let k = (max as f64 / w0.max(h0) as f64).min(1.0);
+    let (w, h) = (((w0 as f64 * k).round() as usize).max(1), ((h0 as f64 * k).round() as usize).max(1));
+    let mut px = vec![0u8; w * h * 4];
+    // SAFETY: `px` outlives the context (dropped at the end of this block) and is w*h*4 bytes, rows of w*4.
+    unsafe {
+        let space = CGColorSpace::with_name(Some(kCGColorSpaceSRGB))?;
+        let info = CGImageByteOrderInfo::Order32Big.0 | CGImageAlphaInfo::PremultipliedLast.0;
+        let ctx: CFRetained<CGContext> = CGBitmapContextCreate(px.as_mut_ptr().cast(), w, h, 8, w * 4, Some(&space), info)?;
+        CGContext::draw_image(Some(&ctx), CGRect::new(objc2_core_foundation::CGPoint::new(0.0, 0.0), objc2_core_foundation::CGSize::new(w as f64, h as f64)), Some(&cg));
+        CGContext::flush(Some(&ctx));
+    }
+    Some(ColorImage::from_rgba_premultiplied([w, h], &px))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn an_avif_is_read_by_the_system() {
+        // bench/picture.avif: 320x180 testsrc (ffmpeg libsvtav1)
+        let img = super::decode_picture(include_bytes!("../bench/picture.avif"), 1600).expect("NSImage reads AVIF");
+        assert_eq!(img.size[0], 320);
+        assert!((180..=184).contains(&img.size[1]));
+        // scaled to fit `max`
+        assert_eq!(super::decode_picture(include_bytes!("../bench/picture.avif"), 160).unwrap().size[0], 160);
+        assert!(super::decode_picture(b"not a picture", 100).is_none());
+    }
+}

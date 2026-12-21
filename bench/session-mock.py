@@ -247,6 +247,13 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         n = int(self.headers.get("content-length") or 0)
         raw = self.rfile.read(n)
+        # the runner's POST /folder: a path outside the home is refused as the runner does
+        if TEAM and self.path.startswith("/folder?"):
+            log(f"POST {self.path} {raw.decode()}")
+            path = (json.loads(raw or b"{}").get("path") or "")
+            if not path.startswith("~/"):
+                return self.send(400, {"error": "outside"})
+            return self.send(200, {"folder": "/Users/ana" + path[1:], "running": True})
         if mode == "boards" and self.path.startswith("/api/books/") and self.path.endswith("/files"):
             name = unquote(self.headers.get("x-filename") or "")
             log(f"POST {self.path} {self.who()} {name} {self.headers.get('content-type')} {raw.decode()}")
@@ -532,6 +539,10 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         who = self.who()
         log(f"GET {self.path} {who}")
+        # the runner's /where (no session: it is local) (DECO_RUNNER=origin): this computer is m1, the room's folder the empty one it made
+        if TEAM and self.path.startswith("/where?"):
+            return self.send(200, {"folder": "/Users/ana/deco-chat/produto", "home": "/Users/ana", "how": "slug", "machine": "m1",
+                                   "suggestions": ["/Users/ana/Projects/site", "/Users/ana/Projects/app-produto", "/Users/ana/work/api"]})
         # X's pictures come without the session (tweets.rs asks them as the web's <img>)
         if mode == "midia" and self.path.startswith("/tweet-pic/"):
             raw = png(64, 64) if self.path.endswith("avatar") else png(480, 270)
@@ -593,9 +604,15 @@ class H(BaseHTTPRequestHandler):
                                    "author": {"name": "deco.cx", "handle": "deco_cx", "avatar": f"{base}/tweet-pic/avatar"},
                                    "media": [{"kind": "photo", "url": f"{base}/tweet-pic/a", "width": 960, "height": 540},
                                              {"kind": "photo", "url": f"{base}/tweet-pic/b", "width": 960, "height": 540}]})
+        if mode == "midia" and self.path.startswith("/api/books/") and self.path.endswith("/bots"):
+            return self.send(200, {"bots": [{"id": "0123456789abcdef", "name": "deploys", "created_by_name": "Ana Teste", "created_at": int(time.time() * 1000) - 30 * 86_400_000}]})
         if mode == "midia" and self.path.startswith("/api/books/") and "/files/" in self.path:
             size = {"f-larga": (960, 540), "f-alta": (300, 600), "f-pequena": (120, 80)}.get(self.path.rsplit("/", 1)[-1])
             raw, ctype = (png(*size), "image/png") if size else (b"nota de teste", "text/plain")
+            if self.path.endswith("/f-avif"):
+                raw, ctype = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "picture.avif"), "rb").read(), "image/avif"
+            if self.path.endswith("/f-video"):
+                raw, ctype = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "video.mp4"), "rb").read(), "video/mp4"
             self.send_response(200)
             self.send_header("content-type", ctype)
             self.send_header("content-length", str(len(raw)))
@@ -699,6 +716,9 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, menus_archived())
         if mode == "boards" and self.path.startswith("/api/books/") and self.path.endswith(("/org", "/agents")):
             return self.send(200, {} if self.path.endswith("/org") else {"agents": []})
+        if self.path.startswith("/api/books/") and "/connections/" in self.path and "/ui?" in self.path:
+            # apps.signin: the app's server wants you signed in there (ConnectionError `sign_in`), not the session's 401
+            return self.send(401, {"error": "entre no rituals.example.com", "sign_in": True})
         if self.path.startswith("/api/books/") and self.path.endswith("/connections"):
             return self.send(200, {"connections": [
                 {"id": "a1b2c3d4e5f6", "title": "Rituals", "host": "rituals.example.com", "scope": "room", "owner": "ana@example.com",
@@ -709,6 +729,11 @@ class H(BaseHTTPRequestHandler):
                 {"id": "sb1", "name": "api", "vm_id": "vm1", "ready": True, "state": "running", "created_at": now - day, "rate": 0.13, "cost": 2.47},
                 {"id": "sb2", "name": None, "vm_id": "vm2", "ready": False, "state": "paused", "created_at": now - 2 * day, "rate": 0.0, "cost": 0.0,
                  "cost_unknown": True, "error": "setup: npm install falhou", "log": "$ npm install\nnpm ERR! network"}]})
+        if self.path.startswith("/auth/agent/"):
+            # AgentResult (the /a/<id> page); `a_none`: not found
+            if self.path.endswith("/a_none"):
+                return self.send(404, {"error": "not found"})
+            return self.send(200, {"id": self.path.rsplit("/", 1)[-1], "name": "claude", "full": "ana-claude", "kind": "claude", "owner": "ana@example.test"})
         if self.path.startswith("/auth/profile/"):
             return self.send(200, {"handle": "ana", "name": "Ana Teste", "avatar": None, "public": True, "self": True,
                                    "since": now - 90 * day,
@@ -1031,6 +1056,13 @@ def midia_room(room):
         said = [{**at(1), "author": bia, "text": "Uma larga", "files": [f("f-larga", "larga.png")]},
                 {**at(2), "author": ana, "text": "Uma alta e uma pequena", "files": [f("f-alta", "alta.png"), f("f-pequena", "pequena.png")]},
                 {**at(3), "author": bia, "text": "E um arquivo", "files": [f("f-nota", "relatorio-de-teste.pdf", "application/pdf")]}]
+    elif room == "r-bot":
+        # a channel bot's line (profile.bot-card: its picture and name open its card, "Gerenciar")
+        said = [{**at(1), "author": "bot-0123456789abcdef@channel.invalid", "kind": "agent", "agent_name": "deploys", "agent_kind": "channel",
+                 "text": "Deploy de produção concluído."}, {**at(2), "author": bia, "text": "Valeu, bot!"}]
+    elif room == "r-video":
+        said = [{**at(1), "author": bia, "text": "O vídeo da demo", "files": [{"id": "f-video", "name": "demo.mp4", "type": "video/mp4", "size": 18_000}]},
+                {**at(2), "author": ana, "text": "Ficou ótimo! E a capa em AVIF:", "files": [{"id": "f-avif", "name": "capa.avif", "type": "image/avif", "size": 2_000}]}]
     else:
         cards = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "cards.stored.json")))
         card = cards["table" if room == "r-tabela" else "area"]

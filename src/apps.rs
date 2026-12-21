@@ -150,6 +150,12 @@ pub fn pin_app(r: &str) -> Option<(Option<String>, String)> {
     (tool_ok && (conn == "room" || hex12)).then(|| ((conn != "room").then(|| conn.to_string()), format!("{tool}{query}")))
 }
 
+/// Where "Entrar" goes for a connection that wants you signed in on its server (web apps/model.ts `signinUrl`): the
+/// browser, signed in on this server, goes to its consent page and comes back to the room's app.
+pub fn signin_url(origin: &str, room: &str, cid: &str) -> String {
+    format!("{}/api/books/{}/connections/{}/signin", origin.trim_end_matches('/'), crate::person::url_encode(room), crate::person::url_encode(cid))
+}
+
 /// An app's HTML and its tool (the host context's `toolInfo.tool`): a room's `apps/<name>.html` (conn None), else
 /// the MCP app `name` of connection `conn`, as the person (`GET /api/books/<id>/connections/<cid>/ui?tool=`).
 pub fn fetch_app(c: &Client, origin: &str, room: &str, conn: Option<&str>, name: &str) -> Result<(String, serde_json::Value)> {
@@ -411,6 +417,30 @@ pub fn open_site(parent: &impl HasWindowHandle, url: &str, r: Rect) -> wry::Resu
         .build_as_child(parent)
 }
 
+/// A video file's page in its webview: the player on black, filling it (web `<video controls preload=metadata>`).
+#[cfg(not(target_os = "linux"))]
+const VIDEO_PAGE: &str = "<!doctype html><meta name=color-scheme content=dark><style>html,body{margin:0;height:100%;background:#000}video{display:block;width:100%;height:100%;object-fit:contain}</style><video controls autoplay playsinline preload=metadata src=media></video>";
+
+/// One `Range: bytes=a-b` request on `bytes` (RFC 9110 §14): (status, Content-Range, body). No range or one that
+/// can't be read: the whole (200); past the end: 416 with `bytes */len`.
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+pub fn ranged(bytes: &[u8], range: Option<&str>) -> (u16, Option<String>, Vec<u8>) {
+    let len = bytes.len();
+    let Some(spec) = range.and_then(|r| r.trim().strip_prefix("bytes=")).filter(|s| !s.contains(',')) else { return (200, None, bytes.to_vec()) };
+    let Some((a, b)) = spec.split_once('-') else { return (200, None, bytes.to_vec()) };
+    let (start, end) = match (a.trim().parse::<usize>().ok(), b.trim().parse::<usize>().ok()) {
+        (Some(s), Some(e)) => (s, e.min(len.saturating_sub(1))),
+        (Some(s), None) if b.trim().is_empty() => (s, len.saturating_sub(1)),
+        // the last n bytes
+        (None, Some(n)) if a.trim().is_empty() => (len.saturating_sub(n), len.saturating_sub(1)),
+        _ => return (200, None, bytes.to_vec()),
+    };
+    if start >= len || start > end {
+        return (416, Some(format!("bytes */{len}")), vec![]);
+    }
+    (206, Some(format!("bytes {start}-{end}/{len}")), bytes[start..=end].to_vec())
+}
+
 /// The scheme a message file is served from in its webview (`open_file`): its own origin, never deco.chat's.
 #[cfg(not(target_os = "linux"))]
 const FILE_SCHEME: &str = "decofile";
@@ -431,7 +461,26 @@ pub fn open_file(parent: &impl HasWindowHandle, bytes: Arc<Vec<u8>>, mime: &str,
     let mime = mime.to_string();
     let mut web = web_context();
     WebViewBuilder::new_with_web_context(&mut web)
-        .with_custom_protocol(FILE_SCHEME.into(), move |_, _| {
+        .with_custom_protocol(FILE_SCHEME.into(), move |_, req| {
+            // a video: a page with its player (web `<video controls>`), the bytes at /media with byte ranges (what
+            // WebKit's player asks for)
+            if mime.starts_with("video/") {
+                return if req.uri().path() == "/media" {
+                    let range = req.headers().get("range").and_then(|h| h.to_str().ok());
+                    let (status, span, body) = ranged(&bytes, range);
+                    let mut res = wry::http::Response::builder().status(status).header("Content-Type", mime.as_str()).header("Accept-Ranges", "bytes");
+                    if let Some(span) = span {
+                        res = res.header("Content-Range", span);
+                    }
+                    res.body(std::borrow::Cow::Owned(body)).unwrap_or_default()
+                } else {
+                    wry::http::Response::builder()
+                        .header("Content-Type", "text/html; charset=utf-8")
+                        .header("Content-Security-Policy", "default-src 'none'; media-src 'self'; style-src 'unsafe-inline'")
+                        .body(std::borrow::Cow::Owned(VIDEO_PAGE.as_bytes().to_vec()))
+                        .unwrap_or_default()
+                };
+            }
             let res = wry::http::Response::builder().header("Content-Type", mime.as_str());
             // the page reaches no network (no beacon of who opened it, no request into the LAN): only itself and
             // inline/data/blob resources. A PDF goes without: WebKit's PDF view is a plugin document a CSP blanks, and
@@ -570,6 +619,19 @@ pub fn snapshot(view: &WebView) -> Arc<Mutex<Option<Vec<u8>>>> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_video_is_served_by_byte_ranges() {
+        let b: Vec<u8> = (0..10).collect();
+        assert_eq!(ranged(&b, None), (200, None, b.clone()));
+        assert_eq!(ranged(&b, Some("bytes=0-1")), (206, Some("bytes 0-1/10".into()), vec![0, 1]));
+        assert_eq!(ranged(&b, Some("bytes=8-")), (206, Some("bytes 8-9/10".into()), vec![8, 9]));
+        assert_eq!(ranged(&b, Some("bytes=-3")), (206, Some("bytes 7-9/10".into()), vec![7, 8, 9]));
+        assert_eq!(ranged(&b, Some("bytes=5-99")).1, Some("bytes 5-9/10".into()));
+        assert_eq!(ranged(&b, Some("bytes=10-")), (416, Some("bytes */10".into()), vec![]));
+        assert_eq!(ranged(&b, Some("bytes=0-1,4-5")).0, 200);
+        assert_eq!(ranged(&b, Some("items=0-1")).0, 200);
+    }
 
     #[test]
     fn default_arguments_read_as_the_web_reads_them() {

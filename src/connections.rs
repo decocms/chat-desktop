@@ -115,6 +115,25 @@ impl App {
         }
     }
 
+    /// "Entre pra abrir este app" (web AppFrame's `signin` EmptyState): the connection's title and host from the room's
+    /// list (its id while that list is not read), the lock, "Entrar". True: "Entrar" was clicked.
+    pub(crate) fn app_signin(&mut self, ui: &mut Ui, cid: &str, _p: &Palette) -> bool {
+        let c = self.nav.connections.as_ref().and_then(|(_, v)| v["connections"].as_array()?.iter().find(|c| c["id"] == cid).cloned());
+        let field = |k: &str| c.as_ref().and_then(|c| c[k].as_str()).filter(|s| !s.is_empty()).unwrap_or(cid).to_string();
+        let (conn, host) = (field("title"), field("host"));
+        let about = trf("{conn} pede que você entre com a sua conta do {host}. Depois o app abre aqui.", &[("conn", &conn), ("host", &host)]);
+        let mut go = false;
+        ui.vertical_centered(|ui| {
+            ui.add_space((ui.available_height() / 2.0 - 120.0).max(0.0)); // items-center justify-center
+            let state = crate::ds::empty_state::EmptyState::new(tr("Entre pra abrir este app")).icon(crate::icons::Icon::Lock).description(&about).action(None, tr("Entrar"));
+            if let Some(r) = state.show(ui, |_| {}) {
+                self.hits.insert("app_signin".into(), r.rect);
+                go = r.clicked();
+            }
+        });
+        go
+    }
+
     /// A connection's header actions and its signed-in line (web AppsPanel `data-connection-card` header).
     pub(crate) fn connection_actions(&mut self, ui: &mut Ui, room: &str, c: &Value, p: &Palette) {
         let (id, title, host) = (c["id"].as_str().unwrap_or("").to_string(), c["title"].as_str().unwrap_or("").to_string(), c["host"].as_str().unwrap_or("").to_string());

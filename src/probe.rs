@@ -351,7 +351,7 @@ impl Probe {
             "older_keeps_place" => messages.map(|m| [steps(wheel(m, vec2(0.0, 30000.0))), wait(30)].concat()),
             // the room inbox's states, for screenshots (DECO_PROBE + DECO_SCREENSHOT): Fixados open, the search open,
             // a thread's status menu (with DECO_EPIC)
-            "pins_open" => Some([tap("pins_toggle"), wait(2)].concat()),
+            "pins_open" => Some([tap("filter_pins"), wait(2)].concat()),
             // the chat's small lines (notices.rs, system_line.rs): the issues open by a click, the system row's popover
             "notices_open" => Some([tap("notice_issue"), wait(3)].concat()),
             "system_open" => Some([tap("system_line"), wait(30)].concat()),
@@ -360,8 +360,8 @@ impl Probe {
             // the DS dialog with its description (ds/dialog.rs), left open for the picture
             "new_room_open" => Some([tap("rail_new"), wait(3)].concat()),
             // the sidebar's Fixados: a right click on the first pin, then Desafixar in its menu
-            "pins_unpin" => Some([tap("pins_toggle"), wait(2), vec![Step::Hover("pin_row"), Step::Secondary], wait(3), tap("pin_unpin"), wait(3)].concat()),
-            "pins_panel" => Some([tap("pins_toggle"), wait(1), tap("pins_add"), wait(3), tap("pin_url"), text("https://example.com"), wait(2), tap("pin_submit"), wait(3)].concat()),
+            "pins_unpin" => Some([tap("filter_pins"), wait(2), vec![Step::Hover("pin_row"), Step::Secondary], wait(3), tap("pin_unpin"), wait(3)].concat()),
+            "pins_panel" => Some([tap("filter_pins"), wait(1), tap("pins_add"), wait(3), tap("pin_url"), text("https://example.com"), wait(2), tap("pin_submit"), wait(3)].concat()),
             // Ctrl held: Tab, Tab, Shift+Tab, release → the room after the current one (switcher.rs)
             "room_switcher" => {
                 let ctrl = Modifiers::CTRL;
@@ -373,7 +373,7 @@ impl Probe {
             // question; a pinned app's row in the sidebar opens it
             "write_app_post" => hits.contains_key("app_ready").then(|| [tap("app_allow"), wait(30)].concat()),
             // Fixados sits behind the sidebar's pin button
-            "app_pin_opens" => Some([tap("pins_toggle"), wait(3), tap("pin_app"), wait(30)].concat()),
+            "app_pin_opens" => Some([tap("filter_pins"), wait(3), tap("pin_app"), wait(30)].concat()),
             // Apps: the top bar's button, then the room app's row once the list has it
             "apps_panel" => Some([tap("apps_button"), wait(3), tap("room_app"), wait(30)].concat()),
             "write_rail_folder" => script.clone().map(|s| [steps(s), wait(10)].concat()),
