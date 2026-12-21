@@ -16,7 +16,9 @@ pub struct LiveFrame {
     view: Option<wry::WebView>,
     /// Where the site is (this frame's), its last bounds and whether it is shown (not under a menu).
     rect: egui::Rect,
+    #[cfg(not(target_os = "linux"))]
     placed: egui::Rect,
+    #[cfg(not(target_os = "linux"))]
     shown: bool,
     layer: Option<egui::LayerId>,
     failed: Option<String>,
@@ -31,7 +33,9 @@ impl LiveFrame {
             #[cfg(not(target_os = "linux"))]
             view: None,
             rect: egui::Rect::NOTHING,
+            #[cfg(not(target_os = "linux"))]
             placed: egui::Rect::NOTHING,
+            #[cfg(not(target_os = "linux"))]
             shown: true,
             layer: None,
             failed: None,
