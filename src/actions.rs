@@ -1416,9 +1416,6 @@ impl App {
                 let mcp = ("set_task_status", json!({"task_id": id, "status": if done { "done" } else { "todo" }}));
                 self.act("task.toggle", json!({"id": id}), Some(mcp));
             }
-            Add(title) => {
-                self.act("task.add", json!({"epic": epic, "title": title}), Some(("add_task", json!({"epic_id": epic, "title": title}))));
-            }
             Status(status) => self.thread_status(epic, status, None),
             Rename(id, title) => {
                 self.act("task.rename", json!({"id": id, "title": title}), None);
