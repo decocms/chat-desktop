@@ -131,6 +131,9 @@ pub struct Bridge {
     pub inflight: usize,
     /// The host context the app has (sent at initialize and on each change).
     sent: Value,
+    /// The height the page asked for (`ui/notifications/size-changed`, an old embed's `{vbEmbed, height}`): a message
+    /// embed's frame follows it (web Embed.svelte `resize`).
+    pub height: Option<f32>,
 }
 
 pub fn rpc_ok(id: Value, result: Value) -> Value {
@@ -242,7 +245,7 @@ impl Bridge {
         let (tx, rx) = channel();
         let (bare, args) = crate::apps::split_ref(&tool);
         let (tool, args) = (bare.to_string(), Value::Object(args.unwrap_or_default()));
-        (Self { conn, tool, args, rx, legacy: 0, initialized: false, asks: VecDeque::new(), inflight: 0, sent: Value::Null }, tx)
+        (Self { conn, tool, args, rx, legacy: 0, initialized: false, asks: VecDeque::new(), inflight: 0, sent: Value::Null, height: None }, tx)
     }
 
     /// The page's messages since the last frame, answered.
@@ -266,6 +269,9 @@ impl Bridge {
         let Ok(v) = serde_json::from_str::<Value>(raw) else { return vec![] };
         let channel = crate::chat_channel::is_id(&h.room.room_id);
         if v["vbEmbed"] == 1 {
+            if let Some(h) = v["height"].as_f64().filter(|h| h.is_finite()) {
+                self.height = Some(h as f32);
+            }
             if channel {
                 return vec![];
             }
@@ -340,7 +346,13 @@ impl Bridge {
                 }
             }
             ("ui/request-display-mode", Some(_)) => reply(json!({"mode": "fullscreen"})),
-            (_, None) => vec![], // size-changed, logging, …: nothing to do in a pane
+            ("ui/notifications/size-changed", None) => {
+                if let Some(h) = p["height"].as_f64().filter(|h| h.is_finite()) {
+                    self.height = Some(h as f32);
+                }
+                vec![]
+            }
+            (_, None) => vec![], // logging, …: nothing to do in a pane
             (m, Some(id)) => vec![Do::Reply(json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": format!("Method not found: {m}")}}))],
         }
     }
@@ -653,5 +665,27 @@ impl crate::App {
             }
             (false, _) => self.app_send(g, &q.cancel),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_embed_tells_its_height() {
+        let room = crate::api::Room { room_id: "r1".into(), ..Default::default() };
+        let h = Host { room: &room, me: "ana@example.test", my_name: "Ana", thread: "main", context: json!({}) };
+        let (mut b, _) = Bridge::new(None, "vendas.html".into());
+        assert_eq!(b.height, None);
+        // the MCP Apps notification (web Embed.svelte resize)
+        assert!(b.handle(r#"{"jsonrpc":"2.0","method":"ui/notifications/size-changed","params":{"height":180}}"#, &h).is_empty());
+        assert_eq!(b.height, Some(180.0));
+        // an old embed's {vbEmbed, height}
+        b.handle(r#"{"vbEmbed":1,"height":96}"#, &h);
+        assert_eq!(b.height, Some(96.0));
+        // nonsense keeps the last one
+        b.handle(r#"{"jsonrpc":"2.0","method":"ui/notifications/size-changed","params":{"height":"x"}}"#, &h);
+        assert_eq!(b.height, Some(96.0));
     }
 }

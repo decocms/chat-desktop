@@ -232,6 +232,8 @@ const TABLE: &[(&str, &str)] = &[
     ("Agent não encontrado", "Agent not found"),
     // an app whose server wants you signed in (main.rs app_pane; web AppFrame)
     ("Entre pra abrir este app", "Sign in to open this app"),
+    // a message's embed (panels.rs embed_inline; web Embed.svelte)
+    ("Não foi possível iniciar o app. Abra o arquivo para tentar de novo.", "The app could not start. Open the file to try again."),
     ("{conn} pede que você entre com a sua conta do {host}. Depois o app abre aqui.", "{conn} asks you to sign in with your {host} account. Then the app opens here."),
     ("Este agent não existe ou o perfil da pessoa dele não é público.", "This agent does not exist or its person's profile is not public."),
     ("Este perfil não existe ou não é público.", "This profile does not exist or is not public."),
