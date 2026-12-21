@@ -47,7 +47,12 @@ fn app_of(hash: &str) -> Option<(String, Option<String>)> {
         None => (rest, None),
     };
     let name = |s: &str| !s.is_empty() && s.len() <= 120 && s.chars().all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c)) && s != "." && s != "..";
-    (name(conn) && tool.is_none_or(name)).then(|| (conn.to_string(), tool.map(String::from)))
+    // the tool may carry its default arguments, `#app:<connection>/<tool>?a=b` (kept on it: bridge.rs splits them)
+    let tool_ok = |t: &str| {
+        let (bare, args) = crate::apps::split_ref(t);
+        name(bare) && args.is_some()
+    };
+    (name(conn) && tool.is_none_or(tool_ok)).then(|| (conn.to_string(), tool.map(String::from)))
 }
 
 /// The link to an app of `room` (`conn` None: the room's own `apps/<tool>.html`), as the web's appRouteHash writes it
