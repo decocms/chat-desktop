@@ -903,6 +903,9 @@ struct App {
     cube: u32,
     /// /api/me `counts` per room and thread: the red number on a thread's row in the room (inbox.wait-badges).
     thread_counts: live::ThreadCounts,
+    /// The threads read here ("room/thread" → the newest message id read, `read_open`): plain at once in every list,
+    /// over the Inbox page's `read_id` until it catches up (`App::thread_bold`, web intents.ts `read`, decocms/chat#1535).
+    thread_reads: HashMap<String, i64>,
     /// The window's title as last set (notify::window_title: "deco.chat (3) · Produto").
     window_title: String,
     /// Those waits (/api/me): the menu bar panel's "Esperando você".
@@ -1333,6 +1336,7 @@ impl App {
             cube: 0,
             window_title: String::new(),
             thread_counts: Default::default(),
+            thread_reads: Default::default(),
             waits: vec![],
             contacts: vec![],
             spin: Default::default(),
@@ -1653,6 +1657,11 @@ impl App {
             View::Epic(e) => e.as_str(),
         };
         live::read_now(&mut self.thread_counts, &mut self.waits, &room, thread);
+        // decocms/chat#1535: up to the thread's newest line, so it is plain in every list at once
+        let newest = self.room.as_ref().filter(|r| r.room_id == room).into_iter().flat_map(|r| &r.messages);
+        let newest = newest.filter(|m| m.epic_id.as_deref().unwrap_or("main") == thread).map(|m| m.id).max().unwrap_or(0);
+        let read = self.thread_reads.entry(format!("{room}/{thread}")).or_default();
+        *read = (*read).max(newest);
         self.recount();
     }
 
@@ -3538,6 +3547,15 @@ struct InboxLine {
     needs_you: u32,
 }
 
+impl InboxLine {
+    /// The row's bold: `inbox::thread_bold`, as every list of threads (web room-scope `boldIn`, decocms/chat#1535). The
+    /// room knows whether you saw the thread's newest line (`unread`, already plain when dismissed), so its read point
+    /// is just before or at that line (web shared/state/facts.ts).
+    fn bold(&self) -> bool {
+        inbox::thread_bold(self.needs_you.into(), 1, i64::from(!self.unread), false)
+    }
+}
+
 enum LastWho {
     You,
     Name(String),
@@ -4280,7 +4298,7 @@ fn news_signal(r: &RoomRef) -> (Signal, bool) {
 /// rows, which show on its face while the pointer is on it: digits.rs) waits 400 ms. On hover its task count (or, without one,
 /// that spot) gives way to ✓ (mark done) or, in Done, to reopen; a click there does not open the thread.
 fn inbox_row(ui: &mut egui::Ui, e: &InboxLine, selected: bool, digit: Option<usize>, level: mute::Level, hits: &mut HashMap<String, egui::Rect>, p: &Palette) -> (RowHit, egui::Response) {
-    let strong = e.unread && !selected;
+    let strong = e.bold() && !selected;
     let count = row_count(e);
     let signal = row_signal(e, level);
     // none of its lines loaded: how many it has, as the web says it (inbox.ts `unloaded`)

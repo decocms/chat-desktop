@@ -134,6 +134,30 @@ pub struct InboxThread {
     /// The last reentry after a dismissal, once the room's revision reached the Inbox (web `follow_revision`): a
     /// dismissal confirmed at a lower revision lets the row back (smart_inbox.rs `Dismissals::following`).
     pub follow_revision: Option<i64>,
+    /// Your read point in the thread (decocms/chat#1535, src/forYou.ts): new since you read it when `last.id` is past
+    /// it (`thread_bold`). None: not known yet (a row from before it), drawn as read.
+    pub read_id: Option<i64>,
+}
+
+impl InboxThread {
+    /// Your read point as `thread_bold` reads it (web shared/state/facts.ts `readId`): a row without one and your own
+    /// last line (not your agent's) count as read.
+    pub fn read_point(&self, me: &str) -> i64 {
+        let last = self.last.as_ref();
+        let last_id = last.map_or(0, |l| l.id);
+        match self.read_id {
+            Some(read) if !last.is_some_and(|l| l.author == me && l.kind.is_none()) => read,
+            _ => last_id,
+        }
+    }
+}
+
+/// A thread row is bold when the thread has anything new since you read it, in every list (web shared/state/select.ts
+/// `threadBold`, Gimenes' decision B, decocms/chat#1535): its newest message is past your read point, for you or not,
+/// or it has a red number. A thread you dismissed is plain. The one rule of Conversas / the Inbox, the home's cards,
+/// a pinned room's panel and the room's threads list (`App::thread_bold`, `InboxLine::bold`). DMs keep their own rule.
+pub fn thread_bold(red: u64, last_id: i64, read_id: i64, dismissed: bool) -> bool {
+    !dismissed && (red > 0 || last_id > read_id)
 }
 
 /// `GET /api/inbox/threads`: a page of threads and the next one's cursor (null at the end).
@@ -425,6 +449,37 @@ pub fn since(ts: f64, now: f64) -> String {
         1..60 => format!("{minutes} min"),
         60..1440 => format!("{} h", (minutes as f64 / 60.0).round()),
         _ => format!("{} d", (minutes as f64 / 1440.0).round()),
+    }
+}
+
+#[cfg(test)]
+mod thread_bold_tests {
+    use super::{InboxThread, ThreadLast, thread_bold};
+
+    /// web shared/state/select.ts `threadBold` (decocms/chat#1535, scripts/state-facts.test.ts "thread bold").
+    #[test]
+    fn new_since_your_read_point_or_a_red_number_and_dismissed_is_plain() {
+        assert!(thread_bold(0, 9, 5, false));
+        assert!(!thread_bold(0, 9, 9, false));
+        assert!(thread_bold(1, 9, 9, false));
+        assert!(!thread_bold(1, 9, 5, true));
+    }
+
+    #[test]
+    fn the_read_point_of_a_page_row() {
+        let row = |author: &str, kind: Option<&str>, read_id: Option<i64>| InboxThread {
+            last: Some(ThreadLast { id: 9, author: author.into(), kind: kind.map(Into::into), ..Default::default() }),
+            read_id,
+            ..Default::default()
+        };
+        assert_eq!(row("bruno@x.com", None, Some(5)).read_point("me@x.com"), 5);
+        // a row from before read_id, and your own last line, are read; your agent's line is news
+        assert_eq!(row("bruno@x.com", None, None).read_point("me@x.com"), 9);
+        assert_eq!(row("me@x.com", None, Some(2)).read_point("me@x.com"), 9);
+        assert_eq!(row("me@x.com", Some("agent"), Some(2)).read_point("me@x.com"), 2);
+        // decoded from the server's row
+        let t: InboxThread = serde_json::from_str(r#"{"book_id":"r","thread":"t1","last":{"id":9,"author":"b","text":""},"read_id":5}"#).unwrap();
+        assert!(thread_bold(0, 9, t.read_point("me@x.com"), false));
     }
 }
 
@@ -2010,6 +2065,7 @@ pub fn demo(now: f64) -> InboxResult {
         status: status.into(),
         tasks: ThreadTasks { done: tasks.0, total: tasks.1 },
         follow_revision: None,
+        read_id: None,
     };
     let for_you = vec![
         t("r1", "Lançamento", "be7c4b3e", "Paridade do desktop", &["agent", "need"], me, "Ana", "Rodando os testes do inbox…", 12.0, "doing", (1, 3)),

@@ -100,6 +100,8 @@ struct Row {
     working: bool,
     /// Who opened the thread (an email).
     face: Option<String>,
+    /// New since you read it (App::thread_bold, the one rule of every list, decocms/chat#1535).
+    bold: bool,
 }
 
 /// Who wrote a thread's newest line, as a row says it: "Você", an agent's name, or the person's name.
@@ -131,6 +133,7 @@ impl App {
                 last: t.last.as_ref().map(|l| (who(t, &self.me), crate::inbox::preview(&crate::display_text(&l.text)), t.ts as i64)),
                 working: busy && t.status == "doing",
                 face: t.creator.clone().filter(|c| !c.is_empty()),
+                bold: self.thread_bold(t),
             })
             .collect()
     }
@@ -358,7 +361,8 @@ impl App {
                             let wg = ui.painter().layout_no_wrap(when, ds::meta(), p.muted_fg);
                             let wx = cell.right() - 8.0 - wg.size().x;
                             let mut job = egui::text::LayoutJob::default();
-                            job.append(&r.title, 0.0, egui::TextFormat::simple(ds::body(ds::weight::SEMIBOLD), p.foreground));
+                            let weight = if r.bold { ds::weight::SEMIBOLD } else { ds::weight::REGULAR };
+                            job.append(&r.title, 0.0, egui::TextFormat::simple(ds::body(weight), p.foreground));
                             job.wrap = egui::text::TextWrapping::truncate_at_width(wx - 8.0 - x);
                             let g = ui.painter().layout_job(job);
                             ui.painter().galley(pos2(x, cell.top() + 8.0), g, p.foreground);
