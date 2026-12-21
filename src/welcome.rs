@@ -3,8 +3,8 @@
 //! and its name) talks to you line by line, with a reading pause between its lines and no typing dots. One speaker's
 //! blocks are 12 px apart, a new speaker 24.
 //!
-//! 1. Who it is and what deco.chat is, then "Conecte o seu agent": Claude Code (its orange) or Codex (neutral), and a
-//!    small grey "Pular por agora" on the right.
+//! 1. Who it is and what deco.chat is, then "Qual IA você usa?" (decocms/chat#1541): Claude (its orange, "Claude Code
+//!    ou app do Claude") or ChatGPT (neutral, "Codex ou app do ChatGPT"), and a small grey "Nenhuma / pular por agora".
 //! 2. The waiting card: your agent's tile with a presence dot and one status line, "Esperando…" → "Conectando…" →
 //!    "Online ✓", that moves on its own: the app connects this computer's agent itself (the bundled deco-chat and hc,
 //!    onboarding.rs `agent_tick`), with no prompt to copy. Not installed, not logged in or this computer not connected
@@ -90,11 +90,11 @@ impl Say {
         match self {
             Say::Hi => "Oi, {name}! Eu sou o @chat e estou em toda sala do deco.chat.",
             Say::What => "Aqui você conversa com o seu time e com o agent de cada pessoa. O seu agent trabalha com você nas salas: lê, responde e entrega tarefas.",
-            Say::Ask => "Vamos conectar o seu? Qual você usa?",
+            Say::Ask => "Vamos conectar o seu? Qual IA você usa?",
             Say::Picked => "Boa. Eu conecto o {client} deste computador pra você:",
             Say::AgentIn => "O seu @{agent} chegou: está online e já ouve você.",
             Say::ShowChat => "Pronto! Agora deixa eu te mostrar o chat.",
-            Say::Skipped => "Sem problema. Você conecta depois, em Seu agent, no canto da barra lateral.",
+            Say::Skipped => "Sem problema: o deco.chat funciona só com o seu time. Quando quiser, conecte o Claude ou o ChatGPT em Seu agent, no canto da barra lateral.",
             Say::RoomsIn => "Você já está nestas salas:",
             Say::RoomsOpen => "E estas estão abertas pra sua empresa. Entre com um toque:",
             Say::How => "Como funciona:",
@@ -111,6 +111,16 @@ impl Say {
     }
 }
 
+/// What the guide asks is the AI you use (decocms/chat#1541 model.ts AI_NAME, Pamela, Dec 2026: "Qual IA você usa?"),
+/// not the tool: Claude opens Claude Code, ChatGPT opens Codex. Its button and your answer say this name; the waiting
+/// card and "Eu conecto o {client}" keep the tool's (kind_name).
+pub fn ai_name(kind: &str) -> &'static str {
+    if kind == "codex" { "ChatGPT" } else { "Claude" }
+}
+
+/// "Nenhuma / pular por agora" (web copy.ts `skip`).
+pub const SKIP: &str = "Nenhuma / pular por agora";
+
 /// "Como funciona", its three points.
 pub const HOW: [(Icon, &str); 3] = [
     (Icon::MessageCircle, "Cada assunto vira uma thread, com dono e tarefas."),
@@ -123,7 +133,7 @@ pub const HOW: [(Icon, &str); 3] = [
 pub enum Line {
     Guide(Say),
     You(String),
-    /// Claude Code or Codex, and "Pular por agora".
+    /// Claude or ChatGPT, and "Nenhuma / pular por agora".
     Connect,
     /// Your agent's tile and its status.
     Waiting,
@@ -169,7 +179,7 @@ pub struct Facts {
 pub fn script(pr: &Progress, online: bool, facts: Facts, skip_label: &str) -> Vec<Line> {
     let mut lines = vec![Line::Guide(Say::Hi), Line::Guide(Say::What), Line::Guide(Say::Ask), Line::Connect];
     if let Some(kind) = pr.pick {
-        lines.push(Line::You(crate::agents::kind_name(kind).to_string()));
+        lines.push(Line::You(ai_name(kind).to_string()));
         lines.extend([Line::Guide(Say::Picked), Line::Waiting]);
         if online {
             lines.extend([Line::Guide(Say::AgentIn), Line::Guide(Say::ShowChat)]);
@@ -546,7 +556,7 @@ impl App {
         let chat = self.onb.chat.as_ref();
         let mut progress = chat.map(|c| c.progress.clone()).unwrap_or_default();
         progress.pick = self.onb.agent.pick;
-        (script(&progress, online, facts, tr("Pular por agora")), facts, online)
+        (script(&progress, online, facts, tr(SKIP)), facts, online)
     }
 
     fn welcome_line_text(&self, line: &Line) -> String {
@@ -789,7 +799,7 @@ impl App {
         }
     }
 
-    /// "Conecte o seu agent": the two agents in their colours, "Pular por agora" small and grey on the right.
+    /// "Qual IA você usa?": the two AIs in their colours, "Nenhuma / pular por agora" small and grey on the right.
     fn welcome_connect(&mut self, ui: &mut egui::Ui, w: f32, p: &Palette) -> Option<Act> {
         let pick = self.onb.agent.pick;
         let skipped = self.onb.chat.as_ref().is_some_and(|c| c.progress.skipped);
@@ -798,7 +808,7 @@ impl App {
         let cw = w.min(560.0);
         let mut act = None;
         card(ui, cw, p, |ui, iw| {
-            ui.label(egui::RichText::new(tr("Conecte o seu agent")).font(ds::font(14.0, weight::MEDIUM)).color(p.foreground));
+            ui.label(egui::RichText::new(tr("Qual IA você usa?")).font(ds::font(14.0, weight::MEDIUM)).color(p.foreground));
             ui.add_space(10.0);
             let (band, _) = ui.allocate_exact_size(vec2(iw, 48.0), Sense::hover());
             let tw = (iw - 10.0) / 2.0;
@@ -815,7 +825,12 @@ impl App {
                 let mark = Rect::from_center_size(pos2(r.left() + 12.0 + 14.0, r.center().y), Vec2::splat(28.0));
                 ui.painter().circle_stroke(mark.center(), 14.0, Stroke::new(1.5, fg.gamma_multiply(0.35)));
                 ui.painter().text(mark.center(), Align2::CENTER_CENTER, crate::theme::agent_glyph(kind, p).0, ds::font(14.0, weight::REGULAR), fg);
-                ui.painter().text(pos2(mark.right() + 10.0, r.center().y), Align2::LEFT_CENTER, crate::agents::kind_name(kind), ds::font(14.0, weight::SEMIBOLD), fg);
+                // the AI you use (Claude, ChatGPT), the tool it opens under it (web ConnectCard, decocms/chat#1541)
+                ui.painter().text(pos2(mark.right() + 10.0, r.center().y - 8.0), Align2::LEFT_CENTER, ai_name(kind), ds::font(14.0, weight::SEMIBOLD), fg);
+                let via = tr(if kind == "claude" { "Claude Code ou app do Claude" } else { "Codex ou app do ChatGPT" });
+                let max = (r.right() - 12.0 - 16.0 - 8.0) - (mark.right() + 10.0);
+                let g = ui.painter().layout(via.into(), ds::font(12.0, weight::REGULAR), fg.gamma_multiply(0.8), max.max(10.0));
+                ui.painter().galley(pos2(mark.right() + 10.0, r.center().y + 1.0), g, fg.gamma_multiply(0.8));
                 let icon = if picked { Icon::CircleCheck } else { Icon::ArrowRight };
                 icons::paint(ui.painter(), Rect::from_center_size(pos2(r.right() - 12.0 - 8.0, r.center().y), Vec2::splat(16.0)), icon, 16.0, fg.gamma_multiply(0.85));
                 if resp.on_hover_cursor(if open { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Default }).clicked() && open {
@@ -824,10 +839,10 @@ impl App {
             }
         });
         if open {
-            // "Pular por agora": small, grey, on the right, under the card
+            // "Nenhuma / pular por agora": small, grey, on the right, under the card
             ui.add_space(2.0);
             let (line, _) = ui.allocate_exact_size(vec2(cw, 24.0), Sense::hover());
-            let g = ui.painter().layout_no_wrap(tr("Pular por agora").into(), ds::meta(), p.muted_fg);
+            let g = ui.painter().layout_no_wrap(tr(SKIP).into(), ds::meta(), p.muted_fg);
             let r = Rect::from_min_max(pos2(line.right() - g.size().x - 8.0, line.top()), line.max);
             let resp = ui.interact(r, Id::new("welcome_skip"), Sense::click());
             let c = if resp.hovered() { p.foreground } else { p.muted_fg };
@@ -1075,8 +1090,10 @@ impl App {
             }
             Act::Fix(kind) => self.local.fix(ctx, kind),
             Act::Prompt => {
-                let room = self.smart.id.clone().or_else(|| self.onb.agent.room.clone()).unwrap_or_default();
-                ctx.copy_text(crate::agents::connect_prompt(&crate::jobs::origin(), &room));
+                // the web's per-AI prompt (decocms/chat#1541 prompt.ts): it does everything, in your language
+                let kind = self.onb.agent.pick.unwrap_or("claude");
+                let email = self.me.clone();
+                ctx.copy_text(crate::welcome_prompt::welcome_prompt(kind, crate::i18n::english(), &crate::jobs::origin(), &self.my_name, &email));
                 self.onb.agent.copied = Some(Instant::now());
             }
             Act::Create => {

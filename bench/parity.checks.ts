@@ -92,4 +92,7 @@ export const CHECKS: ParityCheck[] = [
     mask: { web: ["time", "[data-avatar]", "[data-rich-content]"], desk: ["message.time", "message.avatar", "message.text"] },
     known: "the row is 15 pt narrower (the chat column, as the composer) and 4 pt taller, its top 4 pt higher",
   },
+  // the side panel's card beside the chat, the panel closed (web SidePanelCard; desktop `side_card`, a probe hit): its
+  // width, padding, radius, border, 40 pt rows and their 28 pt tinted tiles with 16 pt icons (Valls, msg 3124)
+  { name: "side.card", web: "[data-side-panel-card]", desk: "side_card", shift: 1 },
 ];

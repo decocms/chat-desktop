@@ -14,13 +14,12 @@ use crate::ds::{self, elevation, radius, weight};
 use crate::i18n::{english, tr, trf};
 use crate::icons::{self, Icon};
 use crate::jobs::{self, Job};
-use crate::md::semibold;
 use crate::panels::{field, pane_header};
 use crate::person;
 use crate::theme::Palette;
 use chrono::{DateTime, Datelike, Local, NaiveDate};
 use egui::text::{LayoutJob, TextFormat};
-use egui::{Align2, Color32, FontId, Frame, Galley, Key, Margin, Rect, RichText, Sense, Shape, Vec2, pos2, vec2};
+use egui::{Align2, Color32, FontId, Frame, Galley, Key, Margin, Rect, Sense, Shape, Vec2, pos2, vec2};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -248,20 +247,6 @@ pub fn file_name(name: &str) -> String {
     let n = name.trim();
     let n = n.strip_suffix(".md").or(n.strip_suffix(".MD")).unwrap_or(n);
     n.replace(['/', '\\'], "-")
-}
-
-pub(crate) fn empty(ui: &mut egui::Ui, title: &str, text: &str, p: &Palette) {
-    ui.add_space(24.0);
-    ui.vertical_centered(|ui| {
-        ui.label(
-            RichText::new(title)
-                .font(semibold(15.0))
-                .color(p.foreground),
-        );
-        ui.add_space(4.0);
-        ui.label(RichText::new(text).size(13.0).color(p.muted_fg));
-    });
-    ui.add_space(12.0);
 }
 
 fn name_of(app: &App, email: &str) -> String {
@@ -814,7 +799,7 @@ impl App {
                 save |= s.clicked();
                 cancel = ui.add(Button::new(tr("Cancelar")).variant(Variant::Outline)).clicked();
                 if saving {
-                    ui.add(egui::Spinner::new().size(14.0).color(p.muted_fg));
+                    ui.add(crate::ds::spinner::Spinner::new().size(14.0).color(p.muted_fg));
                 }
             });
         });

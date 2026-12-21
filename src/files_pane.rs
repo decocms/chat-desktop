@@ -215,7 +215,7 @@ impl FilesPane {
         let Some(w) = &mut self.pin else { return };
         match r {
             Ok(_) => w.ack = Some(now),
-            Err(e) => (self.pin, self.error) = (None, Some(e)),
+            Err(e) => (self.pin, self.error) = (None, Some(crate::unconfirmed::pin_text(&e))),
         }
     }
 }
@@ -349,7 +349,7 @@ impl App {
         }
         self.nav.files_pane.error = None;
         self.nav.files_pane.pin = Some(PinWait { file: str_of(f, "id").into(), unpin, ack: None });
-        self.nav.jobs.write(Job::Write("file_pin"), jobs::origin(), move |pe| pe.command(&room, cmd).map(|_| Value::Null));
+        self.nav.jobs.write(Job::Write("file_pin"), jobs::origin(), move |pe| pe.command(&room, cmd).map(|_| Value::Null).map_err(crate::unconfirmed::pin_error));
     }
 
     pub(crate) fn file_pin_answered(&mut self, r: Result<Value, String>) {
@@ -450,7 +450,7 @@ impl App {
         if loading {
             ui.add_space(12.0);
             ui.horizontal(|ui| {
-                ui.add(egui::Spinner::new().size(14.0).color(p.muted_fg));
+                ui.add(crate::ds::spinner::Spinner::new().size(14.0).color(p.muted_fg));
                 ui.add_space(8.0);
                 ui.label(RichText::new(tr("Carregando…")).font(ds::body(weight::REGULAR)).color(p.muted_fg));
             });
@@ -614,7 +614,7 @@ impl App {
         let r = Rect::from_min_size(pos2(tile.right() - 30.0, tile.top() + 6.0), Vec2::splat(24.0));
         ui.painter().circle_filled(r.center(), 12.0, p.background.gamma_multiply(0.9));
         if waiting == Some(true) {
-            over(ui, r.shrink(6.0), egui::Spinner::new().size(12.0).color(p.muted_fg));
+            over(ui, r.shrink(6.0), crate::ds::spinner::Spinner::new().size(12.0).color(p.muted_fg));
             return false;
         }
         let tip = if pinned { tr("Desafixar") } else { tr("Fixar na lateral") };

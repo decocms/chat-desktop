@@ -71,6 +71,8 @@ pub enum Who {
     Person(String),
     /// An agent: its person's email and its @name in the room (claude, claude-2).
     Agent { owner: String, name: String },
+    /// The deco.chat's own author, chat (`ai`): its official profile (AgentCard `systemCard`).
+    System,
 }
 
 impl Who {
@@ -79,6 +81,7 @@ impl Who {
         match self {
             Who::Person(email) => email,
             Who::Agent { owner, .. } => owner,
+            Who::System => "ai",
         }
     }
 }
@@ -447,6 +450,7 @@ fn card(ui: &mut Ui, who: &Who, dm: bool) -> Option<String> {
         },
         Who::Agent { owner, name } if bot_owner(owner) => bot_card(ui, rect, owner, name),
         Who::Agent { owner, name } => agent_card(ui, rect, owner, name),
+        Who::System => system_card(ui, rect),
     }
     if let (Who::Person(email), true) = (who, dm) {
         ui.add_space(8.0);
@@ -610,6 +614,34 @@ fn bot_card(ui: &mut Ui, rect: Rect, owner: &str, name: &str) {
     }
     let on = text(ui, trf("Criado em {date}", &[("date", &created_on(info.at, english()))]), 11.0, weight::REGULAR, holo::MUTED);
     painter.galley(pos2(inner.left() + 2.0, y), on, holo::MUTED);
+}
+
+/// AgentCard's `systemCard` (data-chat-profile): chat's face (2xl, ring-2 holo-muted), "chat" xl semibold, "Perfil
+/// oficial do deco.chat", and under a hairline what shows up from it.
+fn system_card(ui: &mut Ui, rect: Rect) {
+    shell(ui, rect);
+    let painter = ui.painter().clone();
+    let inner = rect.shrink(16.0);
+    let w = inner.width() - 16.0;
+    let name = text(ui, crate::api::CHAT_NAME, 20.0, weight::SEMIBOLD, holo::FOREGROUND);
+    let role = fit(ui, tr("Perfil oficial do deco.chat"), 14.0, weight::REGULAR, holo::MUTED, w);
+    let mut job = egui::text::LayoutJob::simple(tr("Atualizações da sala, pedidos de acesso e lembretes aparecem aqui.").to_string(), FontId::proportional(14.0), holo::FOREGROUND, w);
+    job.halign = egui::Align::Center; // text-center: each line centered on the card
+    let about = ui.painter().layout_job(job);
+    // the column, centered (`flex-1 justify-center gap-3`): face 64, gap 12, name 28 + role 20, mt-3 + pt-4 over the text
+    let total = 64.0 + 12.0 + 28.0 + 20.0 + 12.0 + 12.0 + 16.0 + about.size().y;
+    let mut y = inner.center().y - total / 2.0;
+    let face = Rect::from_center_size(pos2(inner.center().x, y + 32.0), Vec2::splat(64.0));
+    crate::avatar::paint(ui.ctx(), &painter, face, "ai");
+    painter.rect_stroke(face, 16.0, Stroke::new(2.0, holo::MUTED), StrokeKind::Outside); // ring-2, on its rounded tile
+    y = face.bottom() + 12.0;
+    painter.galley(pos2(inner.center().x - name.size().x / 2.0, y + (28.0 - name.size().y) / 2.0), name, holo::FOREGROUND);
+    y += 28.0;
+    painter.galley(pos2(inner.center().x - role.size().x / 2.0, y + (20.0 - role.size().y) / 2.0), role, holo::MUTED);
+    y += 20.0 + 12.0 + 12.0;
+    painter.hline(inner.left() + 8.0..=inner.right() - 8.0, y, Stroke::new(1.0, holo::LINE));
+    y += 16.0;
+    painter.galley(pos2(inner.center().x, y), about, holo::FOREGROUND);
 }
 
 /// AgentCard: its mark, `@<handle>-<name>`, its kind, and "de @handle" with its person's face at the foot.

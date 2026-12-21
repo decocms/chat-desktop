@@ -243,6 +243,11 @@ pub fn last_line(r: &RoomRef) -> String {
 
 /// A wait as (title, body): the banner's words (notify.rs), or your open thread.
 fn wait_words(w: &Wait) -> (String, String) {
+    // a broadcast (c): who sent it and its due day, then its thread; its text (mode|due) is never shown. Not a banner
+    // (notify.rs): its DM line already alerted.
+    if let Some(label) = crate::broadcast::wait_label(w, crate::i18n::english()) {
+        return (label, w.topic.clone().unwrap_or_default());
+    }
     match crate::notify::wait_line(w, crate::live::is_dm_id(&w.book_id)) {
         Some(l) => (l.title, l.body),
         None => (format!("{} · {}", tr("Sua thread aberta"), w.room), w.topic.clone().unwrap_or_default()),

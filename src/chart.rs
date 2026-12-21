@@ -3,10 +3,12 @@
 //! Look: dataviz rules — 2 px lines, 10% area wash, ≤24 px bars with a 4 px round end and 2 px gaps,
 //! hairline grid, round ticks, a crosshair tooltip with every series at x, direct end labels when they fit.
 
-use crate::ds::radius;
+use crate::ds::{radius, text_pos};
+use crate::icons::{self, Icon};
 use crate::md::semibold;
 use crate::theme::Palette;
 use egui::epaint::{Mesh, PathShape, PathStroke};
+use egui::text::{LayoutJob, TextFormat};
 use egui::{Align2, Color32, CornerRadius, FontId, Id, LayerId, Order, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
 use serde_json::Value;
 
@@ -261,6 +263,13 @@ fn text_w(ui: &Ui, s: &str, f: FontId) -> f32 {
     ui.fonts_mut(|fo| fo.layout_no_wrap(s.to_string(), f, Color32::WHITE).size().x)
 }
 
+/// One x label every how many points, `step` px apart (chartProjection.ts: a label's width estimated at 0.58 em a
+/// character, 15 % more, and 16 px of air), so both apps name the same days.
+fn label_step(labels: &[String], step: f32) -> usize {
+    let longest = labels.iter().map(|l| l.chars().count()).max().unwrap_or(0) as f32;
+    (((longest * TICK * 0.58 * 1.15 + 16.0) / step).ceil() as usize).max(1)
+}
+
 /// A rounded bar: 4 px at the data end, square at the baseline.
 fn bar(painter: &egui::Painter, r: Rect, color: Color32, end: Side) {
     let k = 4u8.min((r.width().min(r.height()) / 2.0) as u8);
@@ -419,8 +428,7 @@ fn plot(ui: &mut Ui, c: &Chart, p: &Palette) {
         _ => plot_r.min.x + plot_r.width() * i as f32 / (n - 1) as f32,
     };
     // x labels: as many as fit, always the last one
-    let lw = c.xs.iter().map(|s| text_w(ui, s, font(TICK))).fold(0.0, f32::max) + 12.0;
-    let every = ((lw / if c.kind == Kind::Bar { band } else { plot_r.width() / n.max(2).saturating_sub(1) as f32 }).ceil() as usize).max(1);
+    let every = label_step(&c.xs, if c.kind == Kind::Bar { band } else { plot_r.width() / n.max(2).saturating_sub(1) as f32 });
     for i in (0..n).rev().step_by(every) {
         let x = x_of(i);
         let a = if c.kind != Kind::Bar && i == 0 { Align2::LEFT_TOP } else if c.kind != Kind::Bar && i == n - 1 { Align2::RIGHT_TOP } else { Align2::CENTER_TOP };
@@ -665,17 +673,22 @@ pub fn stat(ui: &mut Ui, s: &Stat, p: &Palette) {
     egui::Frame::new()
         .fill(p.card)
         .stroke(Stroke::new(1.0, p.border))
-        .corner_radius(12.0)
-        .inner_margin(egui::Margin { left: 12, right: 12, top: 10, bottom: 10 })
+        .corner_radius(radius::XL)
+        .inner_margin(egui::Margin { left: 12, right: 12, top: 10, bottom: 8 })
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 2.0;
-            let top = ui.cursor().min.y;
             ui.add(egui::Label::new(egui::RichText::new(&s.label).size(12.0).color(p.muted_fg)).truncate());
             let v = s.progress.map_or(s.value, |(v, _)| v);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                ui.label(egui::RichText::new(v.map_or("—".into(), |v| fmt(v, s.fmt))).font(semibold(18.0)).color(p.foreground));
+                // `text-[1.375rem] leading-7 font-semibold`
+                let g = ui.painter().layout_job(LayoutJob::single_section(
+                    v.map_or("—".into(), |v| fmt(v, s.fmt)),
+                    TextFormat { font_id: semibold(22.0), color: p.foreground, line_height: Some(28.0), ..Default::default() },
+                ));
+                let (r, _) = ui.allocate_exact_size(vec2(g.size().x, 28.0), Sense::hover());
+                ui.painter().galley(text_pos(r.left(), r.center().y, &g), g, p.foreground);
                 if let Some((_, max)) = s.progress {
                     ui.add(egui::Label::new(egui::RichText::new(format!("/ {}", fmt(max, Fmt::Number))).size(12.0).color(p.muted_fg)).truncate());
                 }
@@ -685,11 +698,10 @@ pub fn stat(ui: &mut Ui, s: &Stat, p: &Palette) {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     let up = d > 0.0;
                     let col = if d == 0.0 { p.muted_fg } else if up != s.good_down { p.good } else { p.bad };
-                    let (r, _) = ui.allocate_exact_size(vec2(8.0, 14.0), Sense::hover());
                     if d != 0.0 {
-                        let c = r.center();
-                        let (a, b, t) = if up { (c + vec2(-4.0, 2.5), c + vec2(4.0, 2.5), c + vec2(0.0, -3.5)) } else { (c + vec2(-4.0, -2.5), c + vec2(4.0, -2.5), c + vec2(0.0, 3.5)) };
-                        ui.painter().add(Shape::convex_polygon(vec![a, b, t], col, Stroke::NONE));
+                        let (r, _) = ui.allocate_exact_size(vec2(12.0, 16.0), Sense::hover());
+                        let icon = if up { Icon::ArrowUp } else { Icon::ArrowDown };
+                        icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(12.0, 12.0)), icon, 12.0, col);
                     }
                     ui.label(egui::RichText::new(fmt_delta(d)).font(semibold(12.0)).color(col));
                 });
@@ -712,13 +724,12 @@ pub fn stat(ui: &mut Ui, s: &Stat, p: &Palette) {
                 }
             }
             if s.trend.len() > 1 {
-                ui.add_space(2.0);
+                ui.add_space(4.0); // pt-1
                 sparkline(ui, &s.trend, 26.0, p);
             }
-            let used = ui.cursor().min.y - top;
+            let (top, used) = (ui.min_rect().top(), ui.min_rect().height());
             ui.data_mut(|d| d.insert_temp(STAT_H.into(), used));
-            if used < min_h {
-                ui.add_space(min_h - used);
-            }
+            // not `set_min_height`: that one counts from the cursor
+            ui.expand_to_include_y(top + min_h);
         });
 }

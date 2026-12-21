@@ -375,6 +375,17 @@ pub struct Thread {
     pub hidden: HashMap<i64, Option<i64>>,
     /// The answered or closed ones, by message id.
     pub done: HashMap<i64, Done>,
+    /// Those of `done` that keep a row of their own (web askLines "alone"): one that started a thread, or has a reply in
+    /// this thread other than its answer. The others fold with the system lines around them.
+    pub alone: std::collections::HashSet<i64>,
+}
+
+impl Thread {
+    /// How an answered question is drawn among the system lines (web askLines), None for any other message.
+    pub fn line(&self, m: &Message) -> Option<crate::notices::AskLine> {
+        use crate::notices::AskLine;
+        self.done.contains_key(&m.id).then(|| if self.alone.contains(&m.id) { AskLine::Alone } else { AskLine::Group })
+    }
 }
 
 /// A question of your Claude, from its message: whether it is still open does not matter here (web ownAsk).
@@ -457,11 +468,16 @@ pub fn thread(room: &Room, thread: &str, now: i64) -> Thread {
             continue;
         }
         match done_of(m, &c, answer, now) {
-            // one that started a thread keeps its message: the thread's card hangs under it
-            Some(d) if !room.epics.iter().any(|e| e.from_message_id == Some(m.id)) => {
+            Some(d) => {
+                // one that started a thread, or has a reply here other than its own answer, keeps its own row (the
+                // thread's card hangs under it); only a reply in the same thread counts
+                let started = room.epics.iter().any(|e| e.from_message_id == Some(m.id));
+                let replied = room.messages.iter().any(|r| r.reply_to == Some(m.id) && Some(r.id) != answer.map(|a| a.id) && here(r));
+                if started || replied {
+                    out.alone.insert(m.id);
+                }
                 out.done.insert(m.id, d);
             }
-            Some(_) => {}
             None if member => {
                 let view = view(&m.text);
                 let rule = rule_of(&view, &c);
@@ -507,4 +523,118 @@ pub fn approvals_text(run: &[&Done]) -> (String, String) {
 pub fn waiting(waits: &[crate::api::Wait]) -> usize {
     let refs: HashSet<_> = waits.iter().filter(|w| w.r#ref.strip_prefix('a').is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))).map(|w| (&w.book_id, &w.r#ref)).collect();
     refs.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const ME: &str = "ana@x.com";
+    /// 2026-12-19T14:00:00Z, the asks' time below.
+    const AT: i64 = 1_797_688_800_000;
+
+    fn msg(id: i64, from: &str, text: &str) -> Message {
+        Message { id, at: "2026-12-19T14:00:00Z".into(), from: from.into(), text: text.into(), ..Default::default() }
+    }
+
+    fn ask(id: i64, text: &str, choices: Value) -> Message {
+        Message { by_agent: true, choices: Some(choices), ..msg(id, "Ana <ana@x.com>", text) }
+    }
+
+    fn permission(id: i64) -> Message {
+        ask(id, "⏸ Seu Claude pede permissão: **Bash** · Publica o tema\n`shopify theme push`", json!({"options": ["Aprovar", "Negar"]}))
+    }
+
+    fn room(messages: Vec<Message>, member: bool) -> Room {
+        let live = crate::live::Extra { me: ME.into(), members: if member { vec![ME.into()] } else { vec![] }, ..Default::default() };
+        Room { room_id: "r1".into(), messages, live: Some(live), ..Default::default() }
+    }
+
+    fn open(r: &Room, now: i64) -> Vec<i64> {
+        thread(r, "main", now).open.iter().map(|a| a.id).collect()
+    }
+
+    #[test]
+    fn the_composer_holds_only_your_own_claudes_open_asks_oldest_first() {
+        let mut other = permission(5);
+        other.from = "Bia <bia@x.com>".into(); // someone else's Claude
+        let mut human = permission(6);
+        human.by_agent = false; // not an agent's
+        let plain = ask(7, "Seu Claude pede permissão sem o ⏸", json!({"options": ["Aprovar", "Negar"]}));
+        let mut elsewhere = permission(8);
+        elsewhere.epic_id = Some("t9".into());
+        let mut closed = permission(9);
+        closed.choices = Some(json!({"options": ["Aprovar", "Negar"], "closed": true}));
+        let mut deleted = permission(10);
+        deleted.deleted = true;
+        let question = ask(2, "❓ Seu Claude pergunta · **Deploy**\nQual ambiente?", json!({"options": ["prod", "staging"]}));
+        let r = room(vec![permission(3), other, human, plain, elsewhere, closed, deleted, question], true);
+        let t = thread(&r, "main", AT + 1000);
+        assert_eq!(t.open.iter().map(|a| a.id).collect::<Vec<_>>(), vec![2, 3]);
+        // while it waits the thread body leaves it out (web heldByComposer)
+        assert_eq!(t.hidden.get(&3), Some(&None));
+        assert!(!t.hidden.contains_key(&5));
+        assert_eq!(open(&r, AT), vec![2, 3]);
+    }
+
+    #[test]
+    fn not_a_member_nothing_waits() {
+        assert!(open(&room(vec![permission(3)], false), AT).is_empty());
+    }
+
+    #[test]
+    fn an_ask_older_than_fifteen_minutes_leaves_the_composer_for_the_terminal() {
+        let r = room(vec![permission(3)], true);
+        assert_eq!(open(&r, AT + LIFE_MS), vec![3]);
+        let t = thread(&r, "main", AT + LIFE_MS + 1);
+        assert!(t.open.is_empty());
+        assert!(!t.hidden.contains_key(&3), "an expired ask is a line in the thread again");
+        assert_eq!(t.done[&3].state, State::Terminal);
+    }
+
+    #[test]
+    fn a_dismissed_ask_is_closed_without_an_answer() {
+        let mut m = permission(3);
+        m.choices = Some(json!({"options": ["Aprovar", "Negar"], "closed": "dismissed"}));
+        let t = thread(&room(vec![m], true), "main", AT);
+        assert!(t.open.is_empty());
+        assert_eq!(t.done[&3].state, State::Dismissed);
+    }
+
+    #[test]
+    fn your_answer_closes_it_and_its_line_says_it() {
+        let mut answer = msg(4, "Ana <ana@x.com>", "Negar: use o staging");
+        answer.reply_to = Some(3);
+        let t = thread(&room(vec![permission(3), answer], true), "main", AT);
+        assert!(t.open.is_empty());
+        assert_eq!(t.hidden.get(&4), Some(&Some(3)));
+        let d = &t.done[&3];
+        assert_eq!((d.state, d.label.as_str()), (State::Denied, "use o staging"));
+    }
+
+    #[test]
+    fn a_permission_shows_its_tool_as_the_header() {
+        let v = view(&permission(1).text);
+        assert_eq!((v.kind, v.header.as_str()), (Kind::Permission, "Bash"));
+        assert_eq!(v.body, "Publica o tema\n\n`shopify theme push`");
+        assert_eq!(view("⏸ Seu Claude quer seguir com este plano:\n\n1. a").kind, Kind::Plan);
+        let q = view("❓ Seu Claude pergunta · **Deploy**\nQual ambiente?");
+        assert_eq!((q.kind, q.header.as_str(), q.body.as_str()), (Kind::Question, "Deploy", "Qual ambiente?"));
+    }
+
+    #[test]
+    fn a_typed_answer_to_a_permission_or_plan_is_sent_as_negar() {
+        let p = permission(3);
+        assert_eq!(reply_text(Some(&p), ME, "ok, mas espera"), "Negar: ok, mas espera");
+        assert_eq!(reply_text(Some(&p), ME, "  use o staging "), "Negar: use o staging");
+        assert_eq!(reply_text(Some(&p), ME, "Aprovar"), "Aprovar"); // exactly an option
+        assert_eq!(reply_text(Some(&p), ME, "negar, não"), "negar, não");
+        let plan = ask(4, "⏸ Seu Claude quer seguir com este plano", json!({"options": ["Aprovar", "Negar"]}));
+        assert_eq!(reply_text(Some(&plan), ME, "mude o passo 2"), "Negar: mude o passo 2");
+        let q = ask(5, "❓ Seu Claude pergunta\nQual?", json!({"options": ["a", "b"]}));
+        assert_eq!(reply_text(Some(&q), ME, "outra"), "outra");
+        assert_eq!(reply_text(Some(&p), "bia@x.com", "oi"), "oi"); // not your Claude's
+        assert_eq!(reply_text(None, ME, "oi"), "oi");
+    }
 }

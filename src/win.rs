@@ -1,13 +1,20 @@
 //! The bits of Win32 egui doesn't reach (mac.rs's counterpart): the open dialog (the composer's "Anexar arquivo"), a
 //! Ctrl+V watch, because egui-winit drops Ctrl+V when the clipboard holds an image and no text (no event reaches egui
 //! at all), and one app per person: a second launch shows the first one's window and quits (a Dock click on macOS).
+//! Also the taskbar button's number (ITaskbarList3::SetOverlayIcon, mac.rs `dock_badge`'s counterpart).
 
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use windows_sys::core::BOOL;
-use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HANDLE, WAIT_OBJECT_0};
+use windows_sys::core::{GUID, HRESULT};
+use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, WAIT_OBJECT_0};
+use windows_sys::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS, DeleteObject,
+};
+use windows_sys::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx};
 use windows_sys::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows_sys::Win32::System::Threading::{CreateEventW, GetCurrentProcessId, INFINITE, SetEvent, WaitForSingleObject};
 use windows_sys::Win32::UI::Controls::Dialogs::{
@@ -15,7 +22,8 @@ use windows_sys::Win32::UI::Controls::Dialogs::{
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetActiveWindow, GetKeyState, VK_CONTROL};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetWindowThreadProcessId, MB_ICONASTERISK, SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW,
+    CreateIconIndirect, DestroyIcon, GetForegroundWindow, GetSystemMetrics, GetWindowThreadProcessId, HICON, ICONINFO,
+    MB_ICONASTERISK, SM_CXSMICON, SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW,
 };
 
 /// The open dialog, many files. Modal on the main thread (egui's frame is there).
@@ -139,4 +147,124 @@ pub fn reduce_motion() -> bool {
     // SAFETY: SPI_GETCLIENTAREAANIMATION writes one BOOL to the pointer given; `on` lives across the call.
     let ok = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&mut on as *mut BOOL).cast(), 0) };
     ok != 0 && on == 0
+}
+
+/// ITaskbarList3's vtable up to SetOverlayIcon (windows-sys has the CLSID but no COM interfaces): IUnknown, then
+/// ITaskbarList (HrInit, AddTab, DeleteTab, ActivateTab, SetActiveAlt), ITaskbarList2 (MarkFullscreenWindow) and
+/// ITaskbarList3's first nine (SetProgressValue … ThumbBarSetImageList); SetOverlayIcon is slot 18.
+#[repr(C)]
+struct TaskbarVtbl {
+    _unknown: [usize; 3],
+    hr_init: unsafe extern "system" fn(*mut Taskbar) -> HRESULT,
+    _before_overlay: [usize; 14],
+    set_overlay_icon: unsafe extern "system" fn(*mut Taskbar, HWND, HICON, *const u16) -> HRESULT,
+}
+
+#[repr(C)]
+struct Taskbar {
+    vtbl: *const TaskbarVtbl,
+}
+
+const CLSID_TASKBARLIST: GUID = GUID::from_u128(0x56fdf344_fd6d_11d0_958a_006097c9a090);
+const IID_ITASKBARLIST3: GUID = GUID::from_u128(0xea1afb91_9e28_4b86_90e9_9e9f8a5eefaf);
+
+thread_local! {
+    /// The main window (remember_window), the taskbar object (made on first use, kept for the process) and the label
+    /// asked for before the window was known. egui's thread only.
+    static WINDOW: Cell<HWND> = const { Cell::new(std::ptr::null_mut()) };
+    static TASKBAR: Cell<*mut Taskbar> = const { Cell::new(std::ptr::null_mut()) };
+    static LABEL: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// The main window's HWND, from the root viewport's frame (once a frame; cheap). A first or new window gets the label.
+pub fn remember_window(frame: &eframe::Frame) {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let Ok(h) = frame.window_handle() else { return };
+    let RawWindowHandle::Win32(h) = h.as_raw() else { return };
+    let hwnd = h.hwnd.get() as HWND;
+    if WINDOW.replace(hwnd) != hwnd {
+        LABEL.with_borrow(|l| overlay(hwnd, l.as_deref()));
+    }
+}
+
+/// The taskbar button's number (notify.rs decides, only when it changes): the web's Badging API, which on Windows is
+/// this overlay (web notifications/appBadge.ts). None takes it off.
+#[cfg_attr(test, allow(dead_code))]
+pub fn taskbar_badge(label: Option<&str>) {
+    LABEL.set(label.map(str::to_string));
+    let hwnd = WINDOW.get();
+    if !hwnd.is_null() {
+        overlay(hwnd, label);
+    }
+}
+
+fn overlay(hwnd: HWND, label: Option<&str>) {
+    let tb = taskbar();
+    if tb.is_null() {
+        return;
+    }
+    let icon = label.map_or(std::ptr::null_mut(), overlay_icon);
+    let words: Vec<u16> = label.unwrap_or("").encode_utf16().chain(Some(0)).collect();
+    // SAFETY: `tb` is a live ITaskbarList3 (taskbar(), never released); `words` is NUL-terminated and outlives the
+    // call; the taskbar keeps its own copy of the icon, so ours is destroyed right after.
+    unsafe {
+        ((*(*tb).vtbl).set_overlay_icon)(tb, hwnd, icon, words.as_ptr());
+        if !icon.is_null() {
+            DestroyIcon(icon);
+        }
+    }
+}
+
+/// The TaskbarList object, made once (null when COM or the shell refuses: then no number, as before).
+fn taskbar() -> *mut Taskbar {
+    if !TASKBAR.get().is_null() {
+        return TASKBAR.get();
+    }
+    let mut p: *mut core::ffi::c_void = std::ptr::null_mut();
+    // SAFETY: COM on this thread (S_FALSE / RPC_E_CHANGED_MODE when winit set it up already: fine either way);
+    // CoCreateInstance writes one interface pointer to `p`; HrInit is the first call the object wants.
+    unsafe {
+        CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
+        if CoCreateInstance(&CLSID_TASKBARLIST, std::ptr::null_mut(), CLSCTX_INPROC_SERVER, &IID_ITASKBARLIST3, &mut p) < 0 || p.is_null() {
+            return std::ptr::null_mut();
+        }
+        let tb = p as *mut Taskbar;
+        ((*(*tb).vtbl).hr_init)(tb);
+        TASKBAR.set(tb);
+        tb
+    }
+}
+
+/// notify.rs `overlay_pixels` as an HICON at the small icon's size (16 at 100 %, more on a scaled screen).
+fn overlay_icon(label: &str) -> HICON {
+    // SAFETY: plain Win32 call, no pointers.
+    let size = unsafe { GetSystemMetrics(SM_CXSMICON) }.clamp(16, 64) as u32;
+    let px = crate::notify::overlay_pixels(label, size);
+    // SAFETY: BITMAPINFO is plain data; a top-down 32-bit DIB of size x size, whose bits we fill from `px` (same
+    // length); the mask is all zeros (the color's alpha decides); both bitmaps are deleted once the icon has them.
+    unsafe {
+        let mut bi: BITMAPINFO = std::mem::zeroed();
+        bi.bmiHeader = BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: size as i32,
+            biHeight: -(size as i32),
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            ..std::mem::zeroed()
+        };
+        let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+        let color = CreateDIBSection(std::ptr::null_mut(), &bi, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+        if color.is_null() || bits.is_null() {
+            return std::ptr::null_mut();
+        }
+        std::ptr::copy_nonoverlapping(px.as_ptr(), bits as *mut u32, px.len());
+        let zeros = vec![0u8; (size as usize).div_ceil(16) * 2 * size as usize];
+        let mask = CreateBitmap(size as i32, size as i32, 1, 1, zeros.as_ptr().cast());
+        let info = ICONINFO { fIcon: 1, xHotspot: 0, yHotspot: 0, hbmMask: mask, hbmColor: color };
+        let icon = CreateIconIndirect(&info);
+        DeleteObject(color);
+        DeleteObject(mask);
+        icon
+    }
 }

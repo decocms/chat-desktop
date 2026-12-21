@@ -1,8 +1,10 @@
 //! A thread's menu, as the web's (room-sidebar/ThreadMenu.svelte, Sidebar.svelte): a right click on a thread's row in
-//! the sidebar (or on the open thread's title in the top bar) opens it at the pointer. Copiar link da thread, then
-//! Dispensar notificações (an open thread of a room you are in, not dismissed yet), Marcar como feita (Reabrir thread when it is done), then Webhooks, each with the web's icon; then, after a
-//! separator and only for who may (thread_actions.rs `can_kill_thread`), "Deletar thread" in red. Here too: deleting
-//! (the row gone at once, "Thread deletada · Desfazer" for 5 s) and the open thread's title as a field (Renomear).
+//! the sidebar (or on the open thread's title in the top bar) opens it at the pointer; Shift+F10 on the focused row, else
+//! the open one, opens it under the row (web roomMenuTrigger.ts). Copiar link da thread, then
+//! Não tenho interesse (web's words; it dismisses the thread's notifications: an open thread of a room you are in, not dismissed yet), Marcar como feita (Reabrir thread when it is done), then Webhooks, each with the web's icon; then, after a
+//! separator and only for who may (thread_actions.rs `can_kill_thread`), "Matar thread" in red. The thread's card
+//! under its message opens it too, without the status item and Webhooks (web ThreadCards.svelte). Here too: deleting
+//! (the row gone at once, "Thread morta · Desfazer" for 5 s) and the open thread's title as a field (Renomear).
 //!
 //! The link is the web's `threadLink`: `<origin>/b/<room>?t=<thread>` (targetHref). The status item sends the same
 //! `epic.status` as the row's ✓ (`RowAction`). Webhooks: the web opens its HooksDialog over the thread; the desktop has
@@ -17,6 +19,14 @@ use crate::thread_actions::{self, Command, TITLE_MAX, Via, can_dismiss, can_kill
 use crate::{App, Cmd, PENCIL_W, RowAction, View, actions, ds, epic_action, jobs, open_url};
 use egui::{Margin, Sense, vec2};
 use std::time::Instant;
+
+/// The row after `id` in `rows` for which `open` holds, else the nearest one above (web inbox.ts `threadAfterDone`).
+/// None: `id` is not in `rows`; Some(None): no other open row.
+fn thread_after_done<'a>(rows: &[&'a str], id: &str, open: impl Fn(&str) -> bool) -> Option<Option<&'a str>> {
+    let at = rows.iter().position(|r| *r == id)?;
+    let open = |r: &&&'a str| **r != id && open(r);
+    Some(rows[at + 1..].iter().find(open).or_else(|| rows[..at].iter().rev().find(open)).copied())
+}
 
 /// The menu's width (`w-56`).
 pub const WIDTH: f32 = 224.0;
@@ -47,7 +57,7 @@ pub fn thread_link(origin: &str, room: &str, thread: &str) -> String {
 impl App {
     /// The thread menu's items (ThreadMenu.svelte), into an open menu. `action`: its status item (none for an archived
     /// thread, which no status brings back).
-    /// `via`: where it opened (the row, or the open thread's title), as `epic.kill` says it.
+    /// `via`: where it opened (the row, the open thread's title, or its card under the message), as `epic.kill` says it.
     pub(crate) fn thread_menu_items(&mut self, m: &mut MenuUi, room: &str, epic: &str, action: Option<RowAction>, via: Via) {
         let link = m.item(Item::new(tr("Copiar link da thread")).icon(Icon::Link));
         self.hits.insert("thread_menu_link".into(), link.rect);
@@ -58,10 +68,11 @@ impl App {
         let mine = self.room.as_ref().filter(|r| r.room_id == room);
         if let Some(r) = mine.filter(|r| can_dismiss(r, epic, &me)) {
             let seen = self.thread_acts.seen_at_open(room, epic, m.ui.ctx().cumulative_pass_nr(), last_seen(r, epic));
-            let dismiss = m.item(Item::new(tr("Dispensar notificações")).icon(Icon::BellOff));
+            let dismiss = m.item(Item::new(tr("Não tenho interesse")).icon(Icon::BellOff));
             self.hits.insert("thread_menu_dismiss".into(), dismiss.rect);
             if dismiss.clicked() {
-                self.thread_cmd(room, thread_actions::dismiss(epic, seen));
+                // the same dismissal as Pra você's: the row leaves the room's list at once (decocms/chat#1534)
+                self.dismiss_thread(room, epic, seen);
             }
         }
         if let Some(action) = action {
@@ -71,16 +82,19 @@ impl App {
                 self.row_status(epic, action);
             }
         }
-        let hooks = m.item(Item::new(tr("Webhooks")).icon(Icon::Zap));
-        self.hits.insert("thread_menu_hooks".into(), hooks.rect);
-        if hooks.clicked() {
-            self.open_thread_hooks(room, epic);
+        // the card under the message has no Webhooks (web ThreadCards passes no onhooks)
+        if via != Via::Card {
+            let hooks = m.item(Item::new(tr("Webhooks")).icon(Icon::Zap));
+            self.hits.insert("thread_menu_hooks".into(), hooks.rect);
+            if hooks.clicked() {
+                self.open_thread_hooks(room, epic);
+            }
         }
-        // "Deletar thread": last, after a separator, only for who may (no item rather than a disabled one)
+        // "Matar thread": last, after a separator, only for who may (no item rather than a disabled one)
         let killable = self.room.as_ref().filter(|r| r.room_id == room).and_then(|r| r.epics.iter().find(|e| e.id == epic)).is_some_and(|e| can_kill_thread(e, &me));
         if killable {
             m.separator();
-            let kill = m.item(Item::new(tr("Deletar thread")).icon(Icon::Trash).destructive());
+            let kill = m.item(Item::new(tr("Matar thread")).icon(Icon::Trash).destructive());
             self.hits.insert("thread_menu_kill".into(), kill.rect);
             if kill.clicked() {
                 self.kill_thread(room, epic, via);
@@ -88,7 +102,7 @@ impl App {
         }
     }
 
-    /// "Deletar thread" (web threadActions.ts killThread): no confirmation; the row leaves at once, `epic.kill` goes,
+    /// "Matar thread" (web threadActions.ts killThread): no confirmation; the row leaves at once, `epic.kill` goes,
     /// the open thread goes back to the room's main conversation, and the notice offers "Desfazer" for 5 s.
     pub(crate) fn kill_thread(&mut self, room: &str, id: &str, via: Via) {
         let Some(r) = self.room.as_mut().filter(|r| r.room_id == room) else { return };
@@ -97,13 +111,56 @@ impl App {
         if self.room_id.as_deref() == Some(room) && self.view == View::Epic(id.to_string()) {
             self.go(View::Main);
         }
-        self.say_undo(tr("Thread deletada"));
+        self.say_undo(tr("Thread morta"));
     }
 
     /// The notice's "Desfazer": `epic.restore` goes (within 5 s of the kill); its answer says "Thread de volta" or why
     /// not.
     pub(crate) fn thread_undo(&mut self) {
         if let Some((room, c)) = self.thread_acts.undo(Instant::now()) {
+            self.thread_cmd(&room, c);
+        }
+    }
+
+    /// A thread's new state from the row's ✓ / reopen, the menu or the status pill (web session.ts `edit`): live, it
+    /// is drawn at once and a refusal puts it back with the sidebar's MutationStatus line (thread_actions.rs
+    /// `set_status`); `refused`: the notice then. Without a live session, the old /mcp tool as before.
+    pub(crate) fn thread_status(&mut self, epic: &str, status: &'static str, refused: Option<&'static str>) {
+        // the open thread marked done here (⌘⇧E, its menu, its row's ✓, the status pill): the list's next one opens
+        let next = if status == "done" { self.next_after_done(epic) } else { None };
+        self.write_thread_status(epic, status, refused);
+        if let Some(view) = next {
+            self.go(view);
+        }
+    }
+
+    /// The thread to open when the open thread `epic` is marked done (Gui, thread 000df478; web inbox.ts
+    /// `threadAfterDone`, decocms/chat#1457): the next open row under it in the room's list as drawn, else the nearest
+    /// open one above, else the main conversation. None (stay): `epic` is not the open thread, or not in the list on
+    /// screen (sidebar closed, a search, the room beside the Inbox).
+    fn next_after_done(&self, epic: &str) -> Option<View> {
+        let room = self.room.as_ref()?;
+        if self.view != View::Epic(epic.into()) || !self.sidebar_open || self.smart.beside.as_deref() == Some(room.room_id.as_str()) {
+            return None;
+        }
+        let prefix = format!("{}/", room.room_id);
+        let ids: Vec<&str> = self.thread_drawn.iter().filter_map(|k| k.strip_prefix(&prefix)).collect();
+        let open = |id: &str| room.epics.iter().any(|e| e.id == id && !e.archived && !matches!(e.status.as_str(), "done" | "dismissed"));
+        thread_after_done(&ids, epic, open).map(|next| next.map_or(View::Main, |id| View::Epic(id.into())))
+    }
+
+    fn write_thread_status(&mut self, epic: &str, status: &'static str, refused: Option<&'static str>) {
+        let room = self.room_id.clone().unwrap_or_default();
+        let live = self.room.as_ref().is_some_and(|r| r.live.is_some() && r.room_id == room);
+        if !live || !crate::chat_channel::allows_command(&room, thread_actions::STATUS) {
+            if let Some(e) = self.room.as_mut().and_then(|r| r.epics.iter_mut().find(|e| e.id == epic)) {
+                e.status = status.into();
+            }
+            self.act(thread_actions::STATUS, serde_json::json!({"id": epic, "status": status}), Some(("update_thread", serde_json::json!({"epic_id": epic, "status": status}))));
+            return;
+        }
+        let Some(r) = self.room.as_mut() else { return };
+        if let Some(c) = self.thread_acts.set_status(r, epic, status, refused) {
             self.thread_cmd(&room, c);
         }
     }
@@ -195,5 +252,20 @@ impl App {
     pub(crate) fn open_thread_hooks(&mut self, room: &str, epic: &str) {
         let ok = open_url(&thread_link(&jobs::origin(), room, epic)).is_ok();
         self.say(tr(if ok { "Webhooks abrem no navegador" } else { "Não deu pra abrir o navegador." }));
+    }
+}
+
+#[cfg(test)]
+mod after_done_tests {
+    use super::thread_after_done;
+
+    #[test]
+    fn next_below_else_above_else_main() {
+        let rows = ["a", "b", "c", "d"];
+        let open = |done: &'static [&'static str]| move |id: &str| !done.contains(&id);
+        assert_eq!(thread_after_done(&rows, "b", open(&["b", "c"])), Some(Some("d"))); // a done row is skipped
+        assert_eq!(thread_after_done(&rows, "d", open(&["d", "c"])), Some(Some("b"))); // the last: the one above
+        assert_eq!(thread_after_done(&rows, "a", open(&["a", "b", "c", "d"])), Some(None)); // none left: main
+        assert_eq!(thread_after_done(&rows, "x", open(&[])), None); // not in the list: stay
     }
 }

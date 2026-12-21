@@ -454,7 +454,7 @@ impl App {
                 let lead = if spin { 22.0 } else { 0.0 };
                 let x = r.center().x - (g.size().x + lead) / 2.0;
                 if spin {
-                    ui.put(Rect::from_center_size(pos2(x + 7.0, r.center().y), Vec2::splat(14.0)), egui::Spinner::new().size(14.0).color(p.muted_fg));
+                    ui.put(Rect::from_center_size(pos2(x + 7.0, r.center().y), Vec2::splat(14.0)), crate::ds::spinner::Spinner::new().size(14.0).color(p.muted_fg));
                 }
                 ui.painter().galley(ds::text_pos(x + lead, r.center().y, &g), g, p.muted_fg);
             };
@@ -511,7 +511,7 @@ impl App {
                             text(ui, &d.detail, ds::meta(), p.muted_fg, cy + 10.0);
                         }
                         if busy == Some(true) {
-                            ui.put(Rect::from_center_size(pos2(inner.right() - 16.0, cy), Vec2::splat(16.0)), egui::Spinner::new().size(16.0).color(p.muted_fg));
+                            ui.put(Rect::from_center_size(pos2(inner.right() - 16.0, cy), Vec2::splat(16.0)), crate::ds::spinner::Spinner::new().size(16.0).color(p.muted_fg));
                         }
                     });
                     if ui.clip_rect().contains(row.center()) {

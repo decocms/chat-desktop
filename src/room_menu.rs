@@ -36,7 +36,7 @@ const NOTICE: Duration = Duration::from_millis(2500);
 pub struct RoomMenuUi {
     pub dialog: Option<RoomDialog>,
     /// "Copiado", or why a change didn't go through, with when it was said, and whether it offers "Desfazer"
-    /// ("Thread deletada", thread_actions.rs: 5 s instead of NOTICE).
+    /// ("Thread morta", thread_actions.rs: 5 s instead of NOTICE).
     notice: Option<(String, Instant, bool)>,
     /// "Editar sala…" on a room that wasn't open: its dialog opens once the room is.
     edit_after_open: Option<String>,
@@ -116,6 +116,9 @@ pub struct Shown {
     /// The star's item and Webhooks: a room or a group conversation, never a DM (the web's `!room.dm`).
     pub star: bool,
     pub hooks: bool,
+    /// "Comunicado para a sala": a room or a group conversation you can name in a broadcast (not a DM, a smart Inbox or
+    /// a chat channel: the web's `closedRoom`).
+    pub broadcast: bool,
 }
 
 /// RoomMenu's rules: "Marcar como lido" only with news or a wait (also when its level hides them); a room has Editar / Mover / Arquivar and, when
@@ -133,6 +136,7 @@ pub fn shown(r: &RoomRef, dm: bool, own_dm: bool, me: &str) -> Shown {
         link: if dm { "Copiar link da conversa" } else { "Copiar link da sala" },
         star: !dm,
         hooks: !dm,
+        broadcast: !dm && !crate::smart_inbox::is_id(&r.room_id) && !crate::live::is_dm_id(&r.room_id),
     }
 }
 
@@ -266,7 +270,8 @@ impl App {
                 if self.room_menu.held_move(&id) {
                     m.open_submenu();
                 }
-                m.submenu(MenuItem::new(tr("Mover")).icon(Icon::SwitchVertical), |m| self.move_menu(m, &id, p));
+                m.submenu(MenuItem::new(tr("Mover para pasta")).icon(Icon::Folder), |m| self.move_menu(m, &id, p));
+                m.submenu(MenuItem::new(tr("Reordenar")).icon(Icon::SwitchVertical), |m| self.reorder_menu(m, &id));
             }
         }
         m.separator();
@@ -286,6 +291,16 @@ impl App {
             self.hits.insert("room_menu_hooks".into(), hooks.rect);
             if hooks.clicked() {
                 self.open_thread_hooks(&id, "main");
+            }
+        }
+        // "Comunicado para a sala" (web RoomMenu, `!room.dm && !closedRoom(id)`): "Novo comunicado" with this room's chip
+        if s.broadcast {
+            let en = crate::i18n::english();
+            let b = m.item(MenuItem::new(crate::broadcast_compose::say(en, "Comunicado para a sala")).icon(Icon::Bell));
+            self.hits.insert("room_menu_broadcast".into(), b.rect);
+            if b.clicked() {
+                let title = if r.title.trim().is_empty() { id.clone() } else { r.title.trim().to_string() };
+                self.open_broadcast(Some((id.clone(), title)));
             }
         }
         // the desktop's own: the room's notification level (mute.rs)
@@ -328,27 +343,47 @@ impl App {
             dms.insert(self.own_dm.clone());
         }
         self.notify.rooms(folders, dms);
-        for r in self.rooms.iter_mut() {
-            let dm = crate::live::is_dm_id(&r.room_id);
-            mute::apply(r, self.notify.level(&r.room_id), dm);
-        }
-        for r in self.dms.iter_mut().map(|(r, _)| r).chain(self.own_dm_ref.iter_mut()) {
-            mute::apply(r, self.notify.level(&r.room_id), true);
-        }
-        for g in self.groups.iter_mut() {
-            let level = self.notify.level(&g.room.room_id);
-            mute::apply(&mut g.room, level, false);
-        }
         self.recount();
     }
 
-    /// The tray's number (the cube, the Caixa de entrada row, the Dock and the window's title): the conversations
-    /// unread for you, the sum of /api/me `counts` per room (notify::tray_count, web appBadge.ts), Nada rooms' left out
-    /// (mute.rs; the Inbox still lists them). Before the rooms came (the notify demo): one per conversation with a `u`
-    /// wait, as live.rs `needs_you` reads an older server.
+    /// The threads in no number (web shared/state/facts.ts `done` and `dismissed`), "room/thread": dismissed (a wait
+    /// with `thread_dismissed`, the open room's `dismissedThreads`, a dismissal sent from Pra você's menu) or done (the
+    /// Inbox's thread done, the open room's thread done, one marked done from Pra você's menu).
+    pub(crate) fn hidden_threads(&self) -> HashSet<String> {
+        let key = |room: &str, thread: &str| format!("{room}/{thread}");
+        let mut out: HashSet<String> = self.waits.iter().filter(|w| w.thread_dismissed.is_some()).map(|w| key(&w.book_id, &w.thread)).collect();
+        let inbox = self.inbox.data.as_ref().and_then(|d| d.for_you.as_ref()).into_iter().chain(self.inbox.done_threads.as_ref());
+        out.extend(inbox.flatten().filter(|t| crate::inbox::is_done(t)).map(|t| key(&t.book_id, &t.thread)));
+        if let Some(room) = &self.room {
+            out.extend(room.epics.iter().filter(|e| matches!(e.status.as_str(), "done" | "dismissed")).map(|e| key(&room.room_id, &e.id)));
+            out.extend(room.live.iter().flat_map(|l| l.dismissed.iter()).map(|t| key(&room.room_id, t)));
+        }
+        out.extend(self.smart.gone.iter().cloned());
+        out.extend(self.smart.dismissals.keys().cloned());
+        out
+    }
+
+    /// The numbers, from the one count (live.rs `room_badge`, web shared/state/select.ts `badge`, decocms/chat#1509):
+    /// each room's and DM's red number (its main and its threads that are not done nor dismissed) at its level
+    /// (mute.rs; Nada rooms are out of every number, the Inbox still lists them); `cube`, the threads of every room
+    /// (web `"threads"`: the rail's cube and the Caixa de entrada row; not a main, not the smart Inbox's); `waiting`,
+    /// every number summed (web `"all"`: the Dock, the window's title; not the smart Inbox's main). Before the rooms
+    /// came (the notify demo): one per conversation with a `u` wait, as live.rs `needs_you` reads an older server.
     pub(crate) fn recount(&mut self) {
-        let rooms = self.rooms.iter().chain(self.dms.iter().map(|(r, _)| r)).chain(self.groups.iter().map(|g| &g.room)).chain(self.own_dm_ref.iter());
-        let mut n = crate::notify::tray_count(rooms);
+        let hidden = self.hidden_threads();
+        let (counts, notify) = (&self.thread_counts, &self.notify);
+        let rooms = self.rooms.iter_mut().map(|r| (crate::live::is_dm_id(&r.room_id), r));
+        let dms = self.dms.iter_mut().map(|(r, _)| r).chain(self.own_dm_ref.iter_mut()).map(|r| (true, r));
+        let groups = self.groups.iter_mut().map(|g| (false, &mut g.room));
+        let (mut cube, mut all, mut seen) = (0, 0, HashSet::new());
+        for (dm, r) in rooms.chain(dms).chain(groups) {
+            let (main, threads) = crate::live::room_badge(counts, &r.room_id, &hidden);
+            mute::set_waits(r, main + threads);
+            mute::apply(r, notify.level(&r.room_id), dm);
+            if r.waits > 0 && !crate::smart_inbox::is_id(&r.room_id) && seen.insert(r.room_id.clone()) {
+                (cube, all) = (cube + threads, all + r.waits);
+            }
+        }
         if self.rooms.is_empty() && self.dms.is_empty() && self.groups.is_empty() {
             let unread: std::collections::HashSet<(&str, &str)> = self
                 .waits
@@ -356,14 +391,14 @@ impl App {
                 .filter(|w| w.r#ref.starts_with('u') && self.notify.level(&w.book_id).alerts_for_you())
                 .map(|w| (w.book_id.as_str(), w.thread.as_str()))
                 .collect();
-            n = unread.len() as u32;
+            (cube, all) = (unread.len() as u32, unread.len() as u32);
         }
-        self.waiting = n;
+        (self.cube, self.waiting) = (cube, all);
     }
 
     /// "Marcar como lido": the dot and what waits on you there go now (web rooms.read: the cube's count too); the
     /// server keeps it for your other devices.
-    fn room_menu_mark_read(&mut self, id: &str) {
+    pub(crate) fn room_menu_mark_read(&mut self, id: &str) {
         for r in self.rooms.iter_mut().chain(self.dms.iter_mut().map(|(r, _)| r)).chain(self.groups.iter_mut().map(|g| &mut g.room)).chain(self.own_dm_ref.iter_mut()).filter(|r| r.room_id == id) {
             (r.unread, r.fresh, r.new_messages, r.waits, r.hidden) = (None, 0, 0, 0, None);
         }
@@ -426,11 +461,14 @@ impl App {
 
     pub(crate) fn say(&mut self, text: impl Into<String>) {
         self.room_menu.notice = Some((text.into(), Instant::now(), false));
+        self.rail_ui.gone = None;
     }
 
-    /// A notice with "Desfazer" (thread_menu.rs `thread_undo`), for thread_actions.rs UNDO.
+    /// A notice with "Desfazer" (thread_menu.rs `thread_undo`, for thread_actions.rs UNDO; or "Excluir pasta", which
+    /// sets `rail_ui.gone` right after).
     pub(crate) fn say_undo(&mut self, text: impl Into<String>) {
         self.room_menu.notice = Some((text.into(), Instant::now(), true));
+        self.rail_ui.gone = None;
     }
 
     /// A room-menu write answered (panels.rs nav_frame).
@@ -549,6 +587,7 @@ impl App {
         let left = life.saturating_sub(at.elapsed());
         if left.is_zero() && self.screenshot.is_none() {
             self.room_menu.notice = None;
+            self.rail_ui.gone = None;
             return;
         }
         ctx.request_repaint_after(left.max(Duration::from_millis(16)));
@@ -589,7 +628,10 @@ impl App {
         }).inner;
         if clicked {
             self.room_menu.notice = None;
-            self.thread_undo();
+            match self.rail_ui.gone.take() {
+                Some(g) => self.undo_folder_delete(g),
+                None => self.thread_undo(),
+            }
         }
     }
 

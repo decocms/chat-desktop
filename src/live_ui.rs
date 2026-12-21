@@ -4,6 +4,7 @@
 //! older-page request when the list is scrolled to the top, and the bench checks of all that.
 
 use crate::api::{Message, Room, RoomRef};
+use crate::ds::badge::{Badge, Size as BadgeSize, Variant};
 use crate::ds::{self, radius};
 use crate::icons::{self, Icon};
 use crate::live::{Ack, Extra, Receipt, agent_of};
@@ -284,7 +285,8 @@ pub fn spin_mark(painter: &egui::Painter, c: egui::Pos2, size: f32, glyph: &str,
 /// photo in a corner, ringed in `ring` (the page or the popover).
 fn agent_face(ui: &egui::Ui, painter: &egui::Painter, tile: Rect, kind: &str, email: &str, ring: Color32, corner: egui::Pos2, photo: f32, ring_w: f32) {
     let (glyph, bg, fg) = theme::agent_glyph(kind, theme::of(ui.ctx()));
-    painter.rect_filled(tile, 4.0, bg);
+    // Avatar.svelte's square is `rounded-lg` whatever its size: at 16 and 20 px that is a disc
+    painter.rect_filled(tile, radius::LG.min(tile.width() / 2.0), bg);
     painter.text(tile.center(), egui::Align2::CENTER_CENTER, glyph, FontId::proportional(tile.width() / 2.0), fg);
     painter.circle_filled(corner, photo / 2.0 + ring_w, ring);
     crate::avatar::paint(ui.ctx(), painter, Rect::from_center_size(corner, Vec2::splat(photo)), email);
@@ -306,7 +308,7 @@ pub fn stack(ui: &egui::Ui, at: egui::Pos2, faces: &[(String, Option<String>)], 
                 crate::avatar::paint(ui.ctx(), painter, face, email);
             }
             Some(k) => {
-                painter.rect_filled(face.expand(1.5), 5.5, ring);
+                painter.circle_filled(face.center(), 9.5, ring);
                 agent_face(ui, painter, face, k, email, ring, face.left_bottom() + vec2(2.0, -2.0), 8.0, 1.0);
             }
         }
@@ -765,13 +767,13 @@ pub fn dismiss_prod(dismissed: &mut Vec<String>, epic: &str, prod: &crate::api::
 }
 
 /// The web's small Badge (studio/badge.ts, size sm): a card-white pill with an edge, its tone a 6 px dot before the text.
-pub fn badge(ui: &mut egui::Ui, text: &str, tone: Color32, p: &Palette) {
-    let g = ui.painter().layout_no_wrap(text.into(), FontId::proportional(11.0), p.foreground);
-    let (rect, _) = ui.allocate_exact_size(vec2(g.size().x + 6.0 + 4.0 + 12.0, 18.0), Sense::hover());
-    ui.painter().rect_filled(rect, 9.0, p.card);
-    ui.painter().rect_stroke(rect, 9.0, egui::Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
-    ui.painter().circle_filled(pos2(rect.left() + 9.0, rect.center().y), 3.0, tone);
-    ui.painter().galley(pos2(rect.left() + 16.0, rect.center().y - g.size().y / 2.0), g, p.foreground);
+pub fn badge(ui: &mut egui::Ui, text: &str, tone: Color32, _p: &Palette) {
+    let c = crate::ds::colors(ui.ctx());
+    let variant = [(c.success, Variant::Success), (c.warning, Variant::Warning), (c.destructive, Variant::Destructive), (c.brand_purple_text, Variant::Agent), (c.notice, Variant::Info)]
+        .into_iter()
+        .find(|(t, _)| *t == tone)
+        .map_or(Variant::Default, |(_, v)| v);
+    ui.add(Badge::new(text).variant(variant).size(BadgeSize::Sm));
 }
 
 /// A mark on the rail's edge as the web's RailPill draws it (`rounded-r-full`, app-navigation/RailPill.svelte): CSS fits

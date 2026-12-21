@@ -80,3 +80,128 @@ pub fn corner(painter: &Painter, corner: Pos2, n: u64, ring: Color32, p: &Palett
     let w = measure(painter, &text, SMALL);
     paint(painter, corner - vec2(w / 2.0, SMALL / 2.0), &text, SMALL, Some(ring), p)
 }
+
+// ---- Badge (web studio/badge.ts, Badge.svelte, BadgeDot.svelte) ----
+
+/// A status, a count or a tag: the same card-white pill with an edge for all (like `Chip`). A tone doesn't paint the
+/// pill: it colours a 6 px dot before the text (or the leading icon, when there is one).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Variant {
+    #[default]
+    Default,
+    Muted,
+    Success,
+    Warning,
+    Destructive,
+    Agent,
+    Info,
+    Brand,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Size {
+    /// `h-4.5 gap-1 px-1.5 text-[0.6875rem]`.
+    Sm,
+    /// `h-5.5 px-2 text-xs gap-1.5`.
+    #[default]
+    Default,
+    /// `h-6 px-2.5 text-sm`, its icon 14.
+    Lg,
+}
+
+/// (height, side padding, gap, text size, icon size).
+pub fn metrics(size: Size) -> (f32, f32, f32, f32, f32) {
+    match size {
+        Size::Sm => (18.0, 6.0, 4.0, 11.0, 12.0),
+        Size::Default => (22.0, 8.0, 6.0, 12.0, 12.0),
+        Size::Lg => (24.0, 10.0, 6.0, 14.0, 14.0),
+    }
+}
+
+/// The tone's colour (`--badge-tone`), None for the plain ones.
+pub fn tone(v: Variant, c: &super::tokens::Colors) -> Option<Color32> {
+    match v {
+        Variant::Default | Variant::Muted => None,
+        Variant::Success => Some(c.success),
+        Variant::Warning => Some(c.warning),
+        Variant::Destructive => Some(c.destructive),
+        Variant::Agent => Some(c.brand_purple_text),
+        Variant::Info => Some(c.notice),
+        Variant::Brand => Some(c.brand),
+    }
+}
+
+pub struct Badge {
+    text: String,
+    variant: Variant,
+    size: Size,
+    icon: Option<crate::icons::Icon>,
+}
+
+impl Badge {
+    pub fn new(text: impl Into<String>) -> Self {
+        Self { text: text.into(), variant: Variant::Default, size: Size::Default, icon: None }
+    }
+    pub fn variant(mut self, v: Variant) -> Self {
+        self.variant = v;
+        self
+    }
+    pub fn size(mut self, s: Size) -> Self {
+        self.size = s;
+        self
+    }
+    /// A leading icon, in the tone (it takes the dot's place).
+    pub fn icon(mut self, i: crate::icons::Icon) -> Self {
+        self.icon = Some(i);
+        self
+    }
+}
+
+impl egui::Widget for Badge {
+    fn ui(self, ui: &mut egui::Ui) -> egui::Response {
+        let ctx = ui.ctx().clone();
+        let c = super::colors(&ctx);
+        let (h, pad, gap, size, icon) = metrics(self.size);
+        let fg = if self.variant == Variant::Muted { c.muted_foreground } else { c.foreground };
+        let tone = tone(self.variant, c);
+        let g = ui.painter().layout_no_wrap(self.text.clone(), super::font(size, super::weight::MEDIUM), fg);
+        let lead = if self.icon.is_some() { icon + gap } else if tone.is_some() { 6.0 + gap } else { 0.0 };
+        let (rect, resp) = ui.allocate_exact_size(vec2(pad * 2.0 + lead + g.size().x, h), egui::Sense::hover());
+        let text = self.text.clone();
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &text));
+        for s in super::elevation::surface(rect, h / 2.0, c.card, None, &super::elevation::edge(super::is_dark(&ctx), c)) {
+            ui.painter().add(s);
+        }
+        let mut x = rect.left() + pad;
+        if let Some(i) = self.icon {
+            crate::icons::paint(ui.painter(), Rect::from_center_size(pos2(x + icon / 2.0, rect.center().y), vec2(icon, icon)), i, icon, tone.unwrap_or(fg));
+            x += icon + gap;
+        } else if let Some(t) = tone {
+            dot(ui.painter(), pos2(x + 3.0, rect.center().y), t);
+            x += 6.0 + gap;
+        }
+        ui.painter().galley(pos2(x, rect.center().y - g.size().y / 2.0), g, fg);
+        resp
+    }
+}
+
+/// BadgeDot: the 6 px status dot, centred at `at`.
+pub fn dot(painter: &Painter, at: Pos2, color: Color32) {
+    painter.circle_filled(at, 3.0, color);
+}
+
+#[cfg(test)]
+mod badge_tests {
+    use super::*;
+
+    #[test]
+    fn sizes_and_tones_are_the_webs() {
+        assert_eq!(metrics(Size::Sm).0, 18.0);
+        assert_eq!(metrics(Size::Default).0, 22.0);
+        assert_eq!(metrics(Size::Lg).0, 24.0);
+        let c = &crate::ds::tokens::LIGHT;
+        assert_eq!(tone(Variant::Default, c), None);
+        assert_eq!(tone(Variant::Success, c), Some(c.success));
+        assert_eq!(tone(Variant::Agent, c), Some(c.brand_purple_text));
+    }
+}

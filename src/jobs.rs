@@ -83,6 +83,11 @@ impl Jobs {
         self.run(job, move || crate::person::with(&origin, f));
     }
 
+    /// A frame after `d` (a debounced read that must go even if nothing else repaints).
+    pub fn repaint_after(&self, d: std::time::Duration) {
+        self.ctx.request_repaint_after(d);
+    }
+
     pub fn drain(&self) -> Vec<(Job, Result<Value, String>)> {
         self.rx.try_iter().collect()
     }

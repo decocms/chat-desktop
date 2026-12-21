@@ -1015,14 +1015,11 @@ fn switch(ui: &mut Ui, p: &Palette, on: bool, enabled: bool) -> bool {
     enabled && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
-/// The web's Checkbox: a 16 px box, filled with ✓ when on.
-pub(crate) fn checkbox(painter: &egui::Painter, r: egui::Rect, on: bool, p: &Palette) {
-    if on {
-        painter.rect_filled(r, 4.0, p.primary);
-        icons::paint(painter, r.shrink(2.0), Icon::Check, 12.0, p.primary_fg);
-    } else {
-        painter.rect(r, 4.0, p.background, Stroke::new(1.0, p.input), egui::StrokeKind::Inside);
-    }
+/// The web's Checkbox (ds/checkbox.rs) in `r`, drawn by its row (the row takes the click).
+pub(crate) fn checkbox(painter: &egui::Painter, r: egui::Rect, on: bool, _p: &Palette) {
+    let ctx = painter.ctx();
+    let t = crate::ds::checkbox::amount(ctx, egui::Id::new(("settings_checkbox", r.min.x as i32, r.min.y as i32)), on);
+    crate::ds::checkbox::paint(painter, r, t, false, false, false, true, ctx);
 }
 
 /// The web's ToggleGroup `segmented` (32×26 items in a muted 2 px frame): the value clicked, if another than `current`.

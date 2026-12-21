@@ -4,8 +4,11 @@
 //! its newest `MAX_MESSAGES`, kept `EXPIRY` after it was last saved (the web replica's 7 days, decocms/chat
 //! docs/replica.md; `KEEP_FILES` at most per account). `logout` deletes all of it. Written on eframe's save (every
 //! 30 s, quit). No directory (scripted runs, no account yet) = memory only.
-//! ponytail: a room still reads whole from its socket; the replica's resume (`room.get` with since/at/eh/rev, only what
-//! changed) needs the desktop on `/realtime` + `/api/rpc` first.
+//! A room read again while its copy is in live.rs (a reconnect, a resync, a `state` notice) resumes (`room.get` with
+//! since/at/eh/rev, only what changed: live.rs `Wire::resume_of`, `Wire::resumed`). So does a room opened from here:
+//! its file keeps, beside the drawn `api::Room`, the server's state with its resume point (`Room::state`, live.rs
+//! `Wire::saved`, as the web's replica row: shared/replica/storage.ts savedRoom), which main.rs hands to live.rs
+//! (`Cmd::Saved`) before the room's open. A file written before that has no `state`: its room reads whole.
 
 use crate::api::Room;
 use std::collections::HashSet;
@@ -13,7 +16,7 @@ use std::path::PathBuf;
 
 pub const KEEP: usize = 30;
 const KEEP_FILES: usize = 300;
-const MAX_MESSAGES: usize = 400;
+pub const MAX_MESSAGES: usize = 400;
 /// The replica's expiry: a room saved longer ago than this doesn't draw (its file goes).
 const EXPIRY: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 3600);
 
@@ -94,6 +97,20 @@ impl Rooms {
         if let Some(i) = self.list.iter().position(|r| r.room_id == id) {
             return Some(self.list.remove(i));
         }
+        self.read(id)
+    }
+
+    /// The server's state kept with a room (`Room::state`, memory else disk) without taking it out: a warm room's
+    /// first read resumes from it (main.rs sends it as `Cmd::Saved`, as the open room's).
+    pub fn state(&self, id: &str) -> Option<std::sync::Arc<serde_json::Value>> {
+        match self.list.iter().find(|r| r.room_id == id) {
+            Some(r) => r.state.clone(),
+            None => self.read(id)?.state,
+        }
+    }
+
+    /// The room's file, unless it is past `EXPIRY` (then it goes).
+    fn read(&self, id: &str) -> Option<Room> {
         let f = self.file(id)?;
         if expired(&f) {
             let _ = std::fs::remove_file(f);
@@ -181,5 +198,50 @@ fn prune(dir: &std::path::Path) {
     let old = |t: &std::time::SystemTime| t.elapsed().is_ok_and(|age| age > EXPIRY);
     for (_, f) in files.into_iter().enumerate().filter(|(i, (t, _))| *i >= KEEP_FILES || old(t)).map(|(_, x)| x) {
         let _ = std::fs::remove_file(f); // a cache file: nothing of the person's is lost
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("deco-rooms-test-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    #[test]
+    fn a_room_file_keeps_its_server_state() {
+        let d = dir("state");
+        let state = json!({"me": "a@x", "messages": [{"id": 4, "thread": "main"}], "at": 10, "eh": "h", "rev": 2});
+        let room = Room { room_id: "r1".into(), title: "Sala".into(), state: Some(std::sync::Arc::new(state.clone())), ..Default::default() };
+        let mut rooms = Rooms::at(Some(d.clone()));
+        rooms.save(Some(&room));
+        let got = Rooms::at(Some(d.clone())).take("r1").unwrap();
+        assert_eq!((got.title.as_str(), got.state.as_deref()), ("Sala", Some(&state)));
+        // a warm room's state, read without taking the room (memory first, else its file)
+        let mut rooms = Rooms::at(Some(d.clone()));
+        assert_eq!(rooms.state("r1").as_deref(), Some(&state));
+        assert!(rooms.state("r2").is_none());
+        rooms.put(Room { room_id: "r1".into(), ..Default::default() }, false);
+        assert!(rooms.state("r1").is_none());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_file_from_before_the_state_still_draws_and_reads_whole() {
+        let d = dir("old");
+        std::fs::create_dir_all(&d).unwrap();
+        let old = json!({"room_id": "r1", "title": "Sala", "messages": [], "members": ["a@x"]});
+        std::fs::write(d.join("r1.json"), serde_json::to_vec(&old).unwrap()).unwrap();
+        let got = Rooms::at(Some(d.clone())).take("r1").unwrap();
+        assert_eq!((got.title.as_str(), got.members.len()), ("Sala", 1));
+        assert!(got.state.is_none());
+        // and a room without one writes no `state` key
+        let raw = serde_json::to_value(Room { room_id: "r2".into(), ..Default::default() }).unwrap();
+        assert!(raw.get("state").is_none());
+        let _ = std::fs::remove_dir_all(d);
     }
 }
