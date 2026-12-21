@@ -70,7 +70,8 @@ impl App {
             let dismiss = m.item(Item::new(tr("Não tenho interesse")).icon(Icon::BellOff));
             self.hits.insert("thread_menu_dismiss".into(), dismiss.rect);
             if dismiss.clicked() {
-                self.thread_cmd(room, thread_actions::dismiss(epic, seen));
+                // the same dismissal as Pra você's: the row leaves the room's list at once (decocms/chat#1534)
+                self.dismiss_thread(room, epic, seen);
             }
         }
         if let Some(action) = action {

@@ -1040,13 +1040,7 @@ impl App {
     fn inbox_menu(&mut self, pick: MenuPick, room: &str, thread: &str, seen: i64) {
         match pick {
             MenuPick::Link => self.copy_thread_link(room, thread),
-            // pending until the room answers (`inbox_dismiss_answered`); one at a time per row, as the web's
-            MenuPick::Dismiss => {
-                if self.smart.dismissals.start(&format!("{room}/{thread}")) {
-                    self.thread_cmd(room, crate::thread_actions::dismiss(thread, seen));
-                    self.recount();
-                }
-            }
+            MenuPick::Dismiss => self.dismiss_thread(room, thread, seen),
             MenuPick::Done => {
                 let path = format!("/api/books/{}/threads/{}/done", crate::person::url_encode(room), crate::person::url_encode(thread));
                 let back = json!({"room": room, "thread": thread});
@@ -1055,6 +1049,16 @@ impl App {
                     Ok(back)
                 });
             }
+        }
+    }
+
+    /// "Não tenho interesse" from any menu (Pra você's, the room's row, the open thread's title; web state/threads.ts
+    /// `dismissThread`, decocms/chat#1534): the thread leaves every list and number at once, pending until the room
+    /// answers (`inbox_dismiss_answered`); one at a time per thread, as the web's.
+    pub(crate) fn dismiss_thread(&mut self, room: &str, thread: &str, seen: i64) {
+        if self.smart.dismissals.start(&format!("{room}/{thread}")) {
+            self.thread_cmd(room, crate::thread_actions::dismiss(thread, seen));
+            self.recount();
         }
     }
 
