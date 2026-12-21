@@ -85,7 +85,7 @@ pub struct GhChip {
 }
 
 /// The web's `bg-brand-purple` (#a595ff in both themes).
-pub const BRAND_PURPLE: Color32 = Color32::from_rgb(0xa5, 0x95, 0xff);
+pub const BRAND_PURPLE: Color32 = crate::ds::tokens::LIGHT.brand_purple;
 
 /// A mention card's "Mandar mensagem": the href main.rs reads as "your DM with <email>".
 pub const DM_HREF: &str = "\u{1}dm:";

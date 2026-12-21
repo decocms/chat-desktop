@@ -127,7 +127,8 @@ pub fn tone(v: Variant, c: &super::tokens::Colors) -> Option<Color32> {
         Variant::Destructive => Some(c.destructive),
         Variant::Agent => Some(c.brand_purple_text),
         Variant::Info => Some(c.notice),
-        Variant::Brand => Some(c.brand),
+        // `--color-brand-soft`, the lime itself in dark
+        Variant::Brand => Some(if c.background == super::tokens::DARK.background { c.brand } else { c.brand_soft }),
     }
 }
 

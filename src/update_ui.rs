@@ -24,7 +24,7 @@ pub fn card_height(v: &View) -> f32 {
 pub fn track(painter: &Painter, track: Rect, frac: Option<f32>, p: &Palette, dark: bool) {
     let h = track.height();
     painter.rect_filled(track, h / 2.0, theme::mix(p.border, p.muted_fg, 0.25));
-    let fill = if dark { p.brand } else { theme::mix(p.brand, Color32::from_rgb(0x07, 0x40, 0x1a), 0.2) };
+    let fill = if dark { p.brand } else { theme::mix(p.brand, crate::ds::tokens::LIGHT.brand_green_dark, 0.2) };
     if let Some(f) = frac.map(|f| f.clamp(0.0, 1.0)).filter(|f| *f > 0.0) {
         painter.rect_filled(Rect::from_min_size(track.min, vec2((track.width() * f).max(h), h)), h / 2.0, fill);
     }
@@ -48,7 +48,7 @@ pub fn megabytes(got: u64, total: u64) -> String {
 pub fn card(ui: &mut egui::Ui, rect: Rect, v: &View, salt: &str, p: &Palette) -> Option<String> {
     let painter = ui.painter().clone();
     let dark = ui.visuals().dark_mode;
-    let brand_fg = Color32::from_rgb(0x07, 0x40, 0x1a); // --vb-brand-foreground
+    let brand_fg = crate::ds::tokens::LIGHT.brand_green_dark; // --vb-brand-green-dark
     let dim = |c: Color32| Color32::from_rgb((c.r() as f32 * 0.95) as u8, (c.g() as f32 * 0.95) as u8, (c.b() as f32 * 0.95) as u8); // hover:brightness-95
     let id = egui::Id::new((salt, "update_card"));
     let tx = rect.left() + 44.0;

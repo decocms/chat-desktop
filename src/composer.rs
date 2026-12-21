@@ -1956,7 +1956,7 @@ impl App {
                                         // Avatar xs circle, fallback "@": the solid tone of "@" (bg-brand text-brand-green-dark)
                                         None if pick.email.is_empty() => {
                                             ui.painter().circle_filled(lead_rect.center(), lead / 2.0, c.brand);
-                                            ui.painter().text(lead_rect.center(), Align2::CENTER_CENTER, "@", font(500, 10.0), Color32::from_rgb(0x07, 0x40, 0x1a));
+                                            ui.painter().text(lead_rect.center(), Align2::CENTER_CENTER, "@", font(500, 10.0), c.brand_green_dark);
                                         }
                                         None => {
                                             crate::avatar::paint(ui.ctx(), ui.painter(), lead_rect, &pick.email);
