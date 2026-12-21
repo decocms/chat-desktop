@@ -193,6 +193,8 @@ pub struct Button {
     passive: bool,
     /// An icon-only button's glyph (a call site's `<Icon size={18}>`); `ICON` by default.
     glyph: f32,
+    /// A key after the label, in a `<kbd>` (`rounded border border-current/30 px-1 text-[11px] leading-4`).
+    kbd: Option<String>,
 }
 
 impl Button {
@@ -220,7 +222,19 @@ impl Button {
             backdrop: None,
             passive: false,
             glyph: ICON,
+            kbd: None,
         }
+    }
+
+    /// The key that does it, after the label, in a `<kbd>` (web SmartBrief "Triar agora" `T`).
+    pub fn kbd(mut self, key: impl Into<String>) -> Self {
+        self.kbd = Some(key.into());
+        self
+    }
+
+    fn kbd_galley(&self, ui: &Ui) -> Option<std::sync::Arc<egui::Galley>> {
+        let k = self.kbd.as_ref()?;
+        Some(ui.painter().layout_no_wrap(k.clone(), super::font(11.0, super::weight::REGULAR), Color32::PLACEHOLDER))
     }
 
     /// The pill of every button inside a message (a card's buttons and links, an agent's choices, a permission's
@@ -379,6 +393,9 @@ impl Button {
         for _ in self.icon.iter().chain(self.trailing.iter()) {
             w += ICON + self.size.gap();
         }
+        if let Some(k) = self.kbd_galley(ui) {
+            w += self.size.gap() + k.size().x + 8.0;
+        }
         // `h-auto min-h-*`: the line's own padding (py) around however many lines the label takes
         let h = if self.min_height > 0.0 { h.max(self.min_height).max(g.size().y + self.min_height - self.size.text().line_height) } else { h };
         vec2(w.ceil().max(self.min_width), h)
@@ -448,7 +465,8 @@ impl Button {
         } else {
             let g = label_galley;
             let has_icon = self.icon.is_some() || self.trailing.is_some();
-            let content_w = g.size().x + self.icon.map_or(0.0, |_| ICON + self.size.gap()) + self.trailing.map_or(0.0, |_| ICON + self.size.gap());
+            let kbd = self.kbd_galley(ui);
+            let content_w = g.size().x + self.icon.map_or(0.0, |_| ICON + self.size.gap()) + self.trailing.map_or(0.0, |_| ICON + self.size.gap()) + kbd.as_ref().map_or(0.0, |k| self.size.gap() + k.size().x + 8.0);
             let mut x = if self.variant == Variant::Menu {
                 r.left() + self.size.pad(has_icon)
             } else {
@@ -463,6 +481,12 @@ impl Button {
             x += gw + self.size.gap();
             if let Some(i) = self.trailing {
                 icons::paint(&painter, Rect::from_min_size(pos2(x, r.center().y - ICON / 2.0), Vec2::splat(ICON)), i, ICON, fg);
+                x += ICON + self.size.gap();
+            }
+            if let Some(k) = kbd {
+                let b = Rect::from_min_size(pos2(x, r.center().y - 9.0), vec2(k.size().x + 8.0, 18.0));
+                painter.rect_stroke(b, super::radius::XS, egui::Stroke::new(1.0, fg.gamma_multiply(0.3)), egui::StrokeKind::Inside);
+                painter.galley(b.center() - k.size() / 2.0, k, fg);
             }
         }
         let mut resp = if enabled && !self.passive { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp };
