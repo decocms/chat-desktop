@@ -1630,6 +1630,10 @@ impl App {
         if let Ok(who) = std::env::var("DECO_PROFILE") {
             app.open_profile(&who, Some("ana@example.test".into()).filter(|_| who == "ana"));
         }
+        // DECO_AGENT_PAGE=<id>: an agent's page (the web's /a/<id>), for screenshots
+        if let Ok(id) = std::env::var("DECO_AGENT_PAGE") {
+            app.open_agent_page(&id);
+        }
         // DECO_LOCK=1: the lock screen (the switch on), for screenshots
         if std::env::var_os("DECO_LOCK").is_some() {
             app.device_lock = device_lock::DeviceLock::locked_now();
@@ -1900,6 +1904,7 @@ impl App {
             Some(links::Route::Archived) => self.open_archived(),
             // a person's profile is the app's own page too (profile.rs, as the web's /u/<who>)
             Some(links::Route::Profile(who)) => self.open_profile(&who, None),
+            Some(links::Route::Agent(id)) => self.open_agent_page(&id),
             Some(links::Route::Web(web)) => {
                 let _ = open_url(&web);
             }
