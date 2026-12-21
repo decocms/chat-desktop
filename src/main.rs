@@ -6806,7 +6806,9 @@ impl App {
             // "Conversas": the DMs you talked in and your group conversations, newest first (groups.rs)
             // the Inbox is "chat" from its own button, not a DM row (web home/model.ts isOwnerOnlyId)
             let talked = if flat { smart_inbox::dm_tab(&dms, own_ref.as_ref(), &me) } else { dms.iter().filter(|(r, _)| !inbox_chat::is_owner_only(&r.room_id)).cloned().collect() };
-            let mut convos = groups::conversations(&talked, &groups);
+            // by time, your send of a moment ago over the server's (web intents.ts `sent`, smart_inbox.rs `by_sent`)
+            let sent = self.sent_now();
+            let mut convos = smart_inbox::by_sent(groups::conversations(&talked, &groups), &sent);
             if flat {
                 // the DMs tab keeps the open row in its place (smart_inbox.rs `hold_dm`)
                 smart_inbox::hold_dm(&mut convos, |c| c.room().room_id.clone(), current, &mut self.smart.dm_hold);
@@ -6816,7 +6818,12 @@ impl App {
                 let (h, _) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
                 ui.painter().text(pos2(h.left() + 16.0, h.bottom() - 14.0), egui::Align2::LEFT_CENTER, i18n::tr("Conversas"), ds::body(ds::weight::MEDIUM), p.muted_fg);
             }
+            // a row whose place changed slides there (web DmNav's flipList, as Todas' and the room's list: flip.rs)
+            let (flip, origin, layer) = (egui::Id::new("dm_nav_flip"), ui.min_rect().top(), ui.layer_id());
+            flip::Flip::begin(ui.ctx(), flip, if flat { "dm_tab" } else { "dm_list" });
             for (index, c) in convos.into_iter().enumerate() {
+                let dy = flip::Flip::row(ui.ctx(), flip, &c.room().room_id, ui.cursor().top() - origin);
+                let mark = flip::Flip::mark(ui.ctx(), layer);
                 let own_dm = matches!(c, groups::Convo::Dm(r, _) if r.room_id == own);
                 // "Você" with no room yet (never written in): a row to open it, no room behind it for a menu
                 let unborn = own_dm && own_ref.is_none();
@@ -6842,6 +6849,7 @@ impl App {
                 if !unborn {
                     ds::menu::ContextMenu::new(&resp).kind(ds::menu::Kind::Dropdown).width(room_menu::WIDTH).held(held).show(|m| self.room_menu_items(m, r, dm, own_dm, p));
                 }
+                flip::Flip::shift(ui.ctx(), layer, mark, dy);
             }
             // the DMs and groups you archived stay out of the list: one row says how many (web DmNav data-dm-archived:
             // RoomRow faded, archive icon, the count at its end); it opens the Archive (archived.rs)

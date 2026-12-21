@@ -275,6 +275,14 @@ fn with_own_dm(talked: &[(RoomRef, String)], own: Option<&RoomRef>, me: &str) ->
     entries
 }
 
+/// The DM lists' rows (groups.rs `conversations`, by time) with your sends over the server's times (`sent`, by row key
+/// "dm:room"): a conversation you just wrote in goes to the top at once, as Todas' (web intents.ts `sent` moves the
+/// room's `updated_at`, which orders the DM list).
+pub fn by_sent<'a>(mut convos: Vec<crate::groups::Convo<'a>>, sent: &HashMap<String, i64>) -> Vec<crate::groups::Convo<'a>> {
+    convos.sort_by_cached_key(|c| std::cmp::Reverse(Conv::Convo(*c).at_sent(sent)));
+    convos
+}
+
 /// Conversas (web SmartSidebar `chats`): the open threads for you (the Inbox's own too) and your rooms (not DMs, not
 /// group conversations) in one list was Conversas. Todas now (web InboxNav, Gimenes #12773, #12814): the open threads
 /// you follow and your DMs and group conversations, the newest first. No rooms: being in a room is not following its
@@ -818,7 +826,15 @@ impl App {
         let dms = inbox_dms(&self.dms, self.own_dm_ref.as_ref(), &self.me);
         let rows = threads.iter().map(|t| Conv::Thread(t).at()).chain(crate::groups::conversations(&dms, &self.groups).into_iter().map(|c| Conv::Convo(c).at()));
         let at = sent_at(crate::live_ui::now_ms(), rows, self.smart.sent.values().map(|s| s.0));
+        // the thread's row, and its room's for the DM lists (web intents.ts `activity`: the room's `updated_at` too)
         self.smart.sent.insert(format!("{room}/{thread}"), (at, std::time::Instant::now()));
+        self.smart.sent.insert(format!("dm:{room}"), (at, std::time::Instant::now()));
+    }
+
+    /// Your sends of the last SENT_SECS by row key, as `sent_at` made them (older ones dropped).
+    pub(crate) fn sent_now(&mut self) -> HashMap<String, i64> {
+        self.smart.sent.retain(|_, (_, made)| made.elapsed().as_secs() < SENT_SECS);
+        self.smart.sent.iter().map(|(k, (at, _))| (k.clone(), *at)).collect()
     }
 
     fn conversas_list(&mut self, ui: &mut egui::Ui, list: Rect, p: &Palette) {
@@ -833,8 +849,7 @@ impl App {
         let mut menu_pick: Option<(MenuPick, String, String, i64)> = None;
         let en = crate::i18n::english();
         let (dms, groups) = (inbox_dms(&self.dms, self.own_dm_ref.as_ref(), &me), self.groups.clone());
-        self.smart.sent.retain(|_, (_, made)| made.elapsed().as_secs() < SENT_SECS);
-        let sent: HashMap<String, i64> = self.smart.sent.iter().map(|(k, (at, _))| (k.clone(), *at)).collect();
+        let sent = self.sent_now();
         let mut rows = todas(&threads, &self.waits, crate::groups::conversations(&dms, &groups), &sent);
         rows.retain(|c| !self.smart.gone.contains(&c.key()) && !self.smart.dismissals.hides(&c.key()));
         // no row before the Inbox's first page (web ThreadInbox `loading`, decocms/chat#1516): the DMs alone would draw
@@ -1402,6 +1417,18 @@ mod sent_tests {
         // personal.ts bump: past the rows and the other sends even with this clock behind the server's
         assert_eq!(sent_at(1_000, [5_000, 2_000], [7_000]), 7_001);
         assert_eq!(sent_at(9_000, [5_000], []), 9_000);
+    }
+
+    #[test]
+    fn a_send_puts_its_dm_on_top_of_the_dm_list() {
+        let dm = |id: &str, at: &str| RoomRef { room_id: id.into(), last_activity: at.into(), ..Default::default() };
+        let talked = vec![(dm("a", "300"), "a@x".to_string()), (dm("b", "200"), "b@x".to_string()), (dm("c", "100"), "c@x".to_string())];
+        let ids = |v: Vec<crate::groups::Convo>| v.iter().map(|c| c.room().room_id.clone()).collect::<Vec<_>>();
+        let none = HashMap::new();
+        assert_eq!(ids(by_sent(crate::groups::conversations(&talked, &[]), &none)), ["a", "b", "c"]);
+        let at = sent_at(0, crate::groups::conversations(&talked, &[]).into_iter().map(|c| Conv::Convo(c).at()), []);
+        let sent = HashMap::from([("dm:c".to_string(), at)]);
+        assert_eq!(ids(by_sent(crate::groups::conversations(&talked, &[]), &sent)), ["c", "a", "b"]);
     }
 
     #[test]
