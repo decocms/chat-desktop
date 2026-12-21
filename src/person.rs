@@ -699,7 +699,7 @@ impl Person {
     }
 
     /// Loopback OAuth (PKCE, dynamic registration), like `deco-chat login`, with scope `person`.
-    /// Opens the browser and waits up to 5 minutes for the redirect. The new session replaces the process's
+    /// Opens the system browser and waits up to 5 minutes for the redirect. The new session replaces the process's
     /// (an expired one too): every handle acts with it from now on. `attempt` is `login_begin`'s number: once the
     /// app cancels it or starts another, it ends with `Superseded` and installs nothing.
     pub fn login(origin: &str, attempt: u64) -> Result<Self> {
@@ -931,7 +931,7 @@ pub fn login_cancel() {
     a.url = None;
 }
 
-/// "Abrir o navegador de novo": the same authorize URL in the chosen browser (browsers.rs), and the wait starts over.
+/// "Abrir o navegador de novo": the same authorize URL in the browser again, and the wait starts over.
 /// False while there is no URL yet (still registering): the caller starts a new login instead.
 pub fn login_reopen() -> bool {
     let url = {
@@ -940,7 +940,7 @@ pub fn login_reopen() -> bool {
         a.until = std::time::Instant::now() + LOGIN_WAIT;
         url
     };
-    if let Err(e) = crate::browsers::open(&url) {
+    if let Err(e) = crate::open_url(&url) {
         eprintln!("login: reopen: {e}");
     }
     true
@@ -985,7 +985,7 @@ fn login_session(origin: &str, attempt: u64) -> Result<Session> {
     if std::env::var_os("DECO_NO_BROWSER").is_some() {
         println!("LOGIN_URL {url}");
     } else {
-        crate::browsers::open(url.as_str()).context("abrir o navegador")?;
+        crate::open_url(url.as_str()).context("abrir o navegador")?;
     }
     let code = wait_for_code(&listener, &state, attempt)?;
     current(attempt)?;

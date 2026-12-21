@@ -1,7 +1,6 @@
 // Windows release builds open no console window (the Tauri tray did the same); debug builds keep it for the logs.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod access;
-mod browsers;
 mod welcome_prompt;
 mod agent_queue;
 mod runner;
@@ -1368,7 +1367,6 @@ impl App {
         let saved = cc.storage.filter(|_| cache_on()).and_then(|s| s.get_string(THEME_KEY)).unwrap_or_else(|| "auto".into());
         // Configurações → Idioma, this device's like the theme (none: the system's)
         i18n::choose(cc.storage.filter(|_| cache_on()).and_then(|s| s.get_string(LANG_KEY)).as_deref());
-        browsers::choose(&cc.storage.filter(|_| cache_on()).and_then(|s| s.get_string(browsers::KEY)).unwrap_or_default());
         let sidebar_closed = std::env::var("DECO_SIDEBAR").map(|v| v == "closed").unwrap_or_else(|_| cc.storage.filter(|_| cache_on()).and_then(|s| s.get_string(SIDEBAR_KEY)).is_some_and(|v| v == "1"));
         // the home's last visit (its "new" dots); `DECO_HOME_VISIT=<minutes ago>` sets it for a scripted run
         let home_visit = cc.storage.filter(|_| cache_on()).and_then(|s| s.get_string(HOME_VISIT_KEY)).and_then(|v| v.parse::<f64>().ok()).or_else(|| {
@@ -5118,7 +5116,6 @@ impl eframe::App for App {
             // the device's, not the account's (a sign-out keeps it, as the theme)
             storage.set_string(folders::WIDE_KEY, if self.rail_ui.wide { "1" } else { "0" }.into());
             storage.set_string(LANG_KEY, i18n::chosen().into());
-            storage.set_string(browsers::KEY, browsers::chosen_path());
             storage.set_string(smart_inbox::TAB_KEY, self.smart.pill.value().into());
         }
         // `logout` ran (now, or before this launch): its account's rail, order and rooms go and aren't written back

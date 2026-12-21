@@ -9,8 +9,6 @@
 //! While the browser is open the person is never stuck on it (Pamela, Dec 2026: closing the browser left the app
 //! waiting with nothing to click): the button becomes "Abrir o navegador de novo" (the same login's page again) and
 //! "Cancelar" takes the screen back; after 5 minutes the login ends by itself ("O login no navegador expirou.").
-//! With more than one browser on the Mac, "Abrir em" picks which one (browsers.rs); picked while waiting, the page
-//! opens there at once.
 //!
 //! A failed login is a pill under the card (Figma 410-2164: `destructive` on its 6 % tint, the triangle icon, radius
 //! 20): what happened in words a person reads (`Issue`), "Tentar de novo" at its right, and "Ver detalhes" for the
@@ -162,7 +160,7 @@ pub enum Act {
     None,
     /// "Entrar com a deco" or "Tentar de novo".
     Login,
-    /// "Abrir o navegador de novo" (or another browser picked) while the login waits.
+    /// "Abrir o navegador de novo" while the login waits.
     Reopen,
     /// "Cancelar": back to "Entrar com a deco".
     Cancel,
@@ -184,12 +182,9 @@ pub fn screen(ui: &mut egui::Ui, p: &Palette, s: &mut State) -> Act {
     let w = 520f32.min(full.width() - 32.0);
     let (pad_x, pad_y, gap) = (40.0, 64.0, 40.0);
     let body = w - 2.0 * pad_x;
-    // "Abrir em" under the button with more than one browser: 12 + its field (32)
-    let browsers = crate::browsers::installed();
-    let picker = s.checked && browsers.len() > 1;
-    // then the sign-up hint (12 + its line, 20), or "Cancelar" while the browser is open (12 + 40)
+    // under the button the sign-up hint (12 + its line, 20), or "Cancelar" while the browser is open (12 + 40)
     let foot = if s.waiting { 12.0 + 40.0 } else { 12.0 + 20.0 };
-    let card_h = pad_y + 48.0 + gap + 32.0 + 8.0 + 24.0 + gap + 56.0 + if picker { 12.0 + 32.0 } else { 0.0 } + foot + pad_y;
+    let card_h = pad_y + 48.0 + gap + 32.0 + 8.0 + 24.0 + gap + 56.0 + foot + pad_y;
     let issue = s.error.as_deref().map(Issue::of);
     let pill = issue.map(|i| pill_layout(ui, i.message(), s.error.as_deref().filter(|_| s.details), w, p));
     let total = card_h + pill.as_ref().map_or(0.0, |(_, _, h)| 8.0 + h);
@@ -237,25 +232,7 @@ pub fn screen(ui: &mut egui::Ui, p: &Palette, s: &mut State) -> Act {
         (true, false) => Act::Login,
         (true, true) => Act::Reopen,
     };
-    let mut y = btn.bottom();
-    // "Abrir em [Safari ▾]": the system's default first; the choice is kept (browsers.rs)
-    if picker {
-        let row = Rect::from_min_size(pos2(x, y + 12.0), vec2(body, 32.0));
-        let lg = painter.layout_no_wrap(tr("Abrir em").to_owned(), ds::font(crate::ds::text::SM.size, weight::REGULAR), p.muted_fg);
-        painter.galley(pos2(x, row.center().y - lg.size().y / 2.0), lg.clone(), p.muted_fg);
-        let field = Rect::from_min_max(pos2(x + lg.size().x + 12.0, row.top()), row.max);
-        let names: Vec<String> = browsers.iter().map(|b| b.name.clone()).collect();
-        let at = crate::browsers::chosen();
-        let picked = ui.new_child(egui::UiBuilder::new().max_rect(field)).push_id("login_browser", |ui| crate::ds::select::select(ui, Id::new("login_browser"), &names[at], &names, Some(at))).inner;
-        if let Some(i) = picked.filter(|&i| i != at) {
-            crate::browsers::choose(&browsers[i].path);
-            // picked while the browser is open: the page goes to the new one now
-            if s.waiting {
-                act = Act::Reopen;
-            }
-        }
-        y = row.bottom();
-    }
+    let y = btn.bottom();
     if s.waiting {
         // "Cancelar": the login ends, the screen goes back to "Entrar com a deco"
         let at = Rect::from_min_size(pos2(x, y + 12.0), vec2(body, 40.0));
