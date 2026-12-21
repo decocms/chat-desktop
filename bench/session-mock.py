@@ -46,6 +46,8 @@ mode team   : mode groups, and the room Produto has six people (four online), GE
               Caio's four, Edu's Claude seen hours ago) and the room's acks say Caio's Claude is doing a line, for
               scripts/screenshots.sh `team*` (Equipe's one row per person with their agents' chip, a chip's "Agents de
               <Nome>" card, the remove icon on a row's hover, and the "Conectar agent" dialog).
+mode missing: mode groups, and GET /api/books/r-produto/agents answers Ana's Claude turned off because its PC has no
+              Claude Code (off_reason missing), and a claude-2 on a computer whose kinds list only Codex.
 mode smart-off: mode smart with none of your agents on (the sidebar foot's "Seu agent" without one).
 mode foryou : the person's token is good: room.get of r-foryou-<n> answers a room with n open threads (n = 0, 1 or 3)
               where colleagues and Caio's Claude wrote and nothing is for Ana, and one done thread of hers, for
@@ -136,7 +138,8 @@ BOARDS_SAY = mode.removeprefix("boards-") if mode.startswith("boards-") else ""
 if BOARDS_SAY:
     mode = "boards"
 TEAM = mode == "team"
-if TEAM:
+MISSING = mode == "missing"
+if TEAM or MISSING:
     mode = "groups"
 NEW = "fake-new-access"
 CHAT_CHANNEL_ID = "ch0123456789abcdef0123"
@@ -564,6 +567,8 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, BUSCA_ME)
         if TEAM and self.path == "/api/books/r-produto/agents":
             return self.send(200, team_agents())
+        if MISSING and self.path == "/api/books/r-produto/agents":
+            return self.send(200, missing_agents())
         if mode == "groups" and self.path.startswith("/api/books/") and self.path.endswith("/org"):
             return self.send(200, {"domain": "example.test", "org": None})
         if mode in ("groups", "threads", "busca", "forward") and self.path.startswith("/api/inbox"):
@@ -1696,6 +1701,24 @@ def team_agents():
                          {"id": "m2", "name": "Mac mini", "kind": "herdr", "online": False, "seen_at": now - 86400_000,
                           "kinds": {"claude": "2.1.0"}}],
             "roster": [], "claude_on": True}
+
+
+def missing_agents():
+    """GET /api/books/r-produto/agents in mode missing: Ana's Claude on the PC was turned off by the server because that
+    computer has no Claude Code (off_reason missing, off_detail its platform, CLI 1.10.180), and her claude-2 on the
+    Notebook, off, whose computer lists only Codex (kinds): its row warns before the switch is turned on."""
+    ana = "ana@example.test"
+    mine = [{"id": "a1", "name": "claude", "kind": "claude", "machine": "m2", "machine_name": "PC da Ana", "managed": True,
+             "online": True, "on": False, "listening": False, "off_reason": "missing", "off_detail": "win32"},
+            {"id": "a2", "name": "claude-2", "kind": "claude", "machine": "m3", "machine_name": "Notebook", "managed": True,
+             "online": True, "on": False, "listening": False}]
+    return {"mine": mine, "agents": [],
+            "callable": [{"id": a["id"], "email": ana, "source": "agent", "name": a["name"], "kind": a["kind"],
+                          "machine": a["machine"], "on": False, "listening": False} for a in mine],
+            "machines": [{"id": "m2", "name": "PC da Ana", "kind": "app", "online": True, "on": True, "kinds": {}},
+                         {"id": "m3", "name": "Notebook", "kind": "herdr", "online": True, "on": True,
+                          "kinds": {"codex": "0.50.0"}}],
+            "roster": [], "claude_on": False}
 
 
 BROADCAST_ME = broadcast_me() if mode == "broadcast" else None

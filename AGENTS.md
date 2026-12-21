@@ -705,7 +705,14 @@ In this repo:
   is the one way in. Computers are never listed in the
   popover (AgentFoot since chat #587; they are the wizard's step 1 cards): only your agents and the room's sandboxes, with
   their switches; no agent and no sandbox = the foot's "Conectar", which opens the wizard. The foot's line is AgentFoot's (ouvindo · N%, trabalhando only while one of your messages is `doing`,
-  Abrindo o Claude Code…, computador offline, desligado nesta sala). `DECO_AGENTS_OPEN=1` holds it open.
+  Abrindo o Claude Code…, computador offline, desligado nesta sala), plus "Claude Code não está instalado" (red dot) when an
+  agent of yours is on and its computer's `kinds` lack its kind, or all are off and one went off with `off_reason`
+  `missing` (decocms/chat CLI 1.10.180): never "Abrindo…" for an agent its computer cannot open. A row whose switch
+  went off with a reason (`off_reason`, `off_detail`) shows the web's message in red on its second line ("desligou"
+  after the @name) and the fix in a muted box under it (`stage_text`, ported from decocms/chat
+  shared/agentStageText.ts; `missing` adds the install command for `off_detail`'s platform). A row whose computer's
+  `kinds` lack its kind warns the same way before its switch is turned on. Mock: `session-mock.py missing`, print
+  `agents-missing`. `DECO_AGENTS_OPEN=1` holds it open.
 - `src/convos.rs`: the rooms you starred, pinned on the rail (Gui, 2026-12-15, in place of "Conversas ativas", its 3
   recent rooms). A star right under the home cube (Gui, 2026-12-16) opens and closes their folder; it stays as you
   left it (eframe storage `pins_closed`, open when never set, `DECO_PINS=closed|open` for a run; opening it reads the
