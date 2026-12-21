@@ -659,10 +659,10 @@ impl App {
                         let bar_w = (ui.available_width() - gal.size().x - 8.0).max(24.0);
                         let (r, _) = ui.allocate_exact_size(vec2(bar_w, gal.size().y), Sense::hover());
                         let track = egui::Rect::from_center_size(r.center(), vec2(r.width(), 8.0));
-                        ui.painter().rect_filled(track, 4.0, theme::mix(p.muted, p.foreground, 0.08));
+                        ui.painter().rect_filled(track, radius::FULL, theme::mix(p.muted, p.foreground, 0.08));
                         let fill = progress(&c);
                         if fill > 0.0 {
-                            ui.painter().rect_filled(track.with_max_x(track.left() + track.width() * fill), 4.0, p.foreground);
+                            ui.painter().rect_filled(track.with_max_x(track.left() + track.width() * fill), radius::FULL, p.foreground);
                         }
                         let (tr, _) = ui.allocate_exact_size(gal.size(), Sense::hover());
                         ui.painter().galley(tr.min, gal, p.foreground);

@@ -14,7 +14,7 @@ pub const STUDIO_SHA256: &str = "eb3311919cdb7d1d1ff2dfb8d422e3d449526450239c572
 pub const SOURCES: [(&str, &str); 4] = [
     ("assets/ds/studio-tokens.json", "2d783ceafd75bd532deaabac16d91e25bc10d9da71473ec7eda09a10d9a0d926"),
     ("assets/ds/tailwind.css", "e6017b8d80a39ab7dacc137ab2efa90b680d4287174f0be3e944efd36401db11"),
-    ("scripts/gen-tokens.ts", "6e39e8e27a4769a5c99257d0b168c0d21bda6a40c20efcadf730a2d869a6b7c0"),
+    ("scripts/gen-tokens.ts", "4cb0635a7f74becdbf406d267a4b09878d371a54b9adb10ace87d24c719a4f60"),
     ("scripts/ds-css.ts", "da4e12684ca8fc31c1b9d5f684982f9706d2fd9e9d89475c5362f1cd3842cd98"),
 ];
 
@@ -113,6 +113,36 @@ pub struct Colors {
     pub brand_purple_text: Color32,
     /// `--vb-brand-yellow-light`.
     pub brand_yellow: Color32,
+    /// `--vb-brand-green-dark`: ink on the lime.
+    pub brand_green_dark: Color32,
+    /// `--vb-brand-soft`: the lime as a dot on white.
+    pub brand_soft: Color32,
+    /// `--vb-brand-lime-tint`: an avatar's tint tones (web studio/avatar.ts).
+    pub brand_lime_tint: Color32,
+    /// `--vb-brand-purple-tint`.
+    pub brand_purple_tint: Color32,
+    /// `--vb-brand-purple-dark`.
+    pub brand_purple_dark: Color32,
+    /// `--vb-brand-yellow-tint`.
+    pub brand_yellow_tint: Color32,
+    /// `--vb-brand-yellow-dark`.
+    pub brand_yellow_dark: Color32,
+    /// `--vb-brand-blue`.
+    pub brand_blue: Color32,
+    /// `--vb-brand-blue-tint`.
+    pub brand_blue_tint: Color32,
+    /// `--vb-brand-blue-dark`.
+    pub brand_blue_dark: Color32,
+    /// `--vb-project-blue`: a side pane's icon (web RoomSidePanel).
+    pub project_blue: Color32,
+    /// `--vb-project-green`.
+    pub project_green: Color32,
+    /// `--vb-project-purple`.
+    pub project_purple: Color32,
+    /// `--vb-project-red`.
+    pub project_red: Color32,
+    /// `--vb-project-amber`.
+    pub project_amber: Color32,
     /// `--vb-chart-1`.
     pub chart_1: Color32,
     /// `--vb-chart-2`.
@@ -175,6 +205,42 @@ pub struct Colors {
     pub agent_opencode_foreground: Color32,
     /// `--vb-agent-opencode-text`.
     pub agent_opencode_text: Color32,
+    /// `--vb-room-tint-blue`: a room's colour in the rail (web app-navigation/tints.ts).
+    pub room_tint_blue: Color32,
+    /// `--vb-room-tint-green`.
+    pub room_tint_green: Color32,
+    /// `--vb-room-tint-yellow`.
+    pub room_tint_yellow: Color32,
+    /// `--vb-room-tint-orange`.
+    pub room_tint_orange: Color32,
+    /// `--vb-room-tint-pink`.
+    pub room_tint_pink: Color32,
+    /// `--vb-room-tint-purple`.
+    pub room_tint_purple: Color32,
+    /// `--vb-call-stage`: a call's stage (dark in both themes).
+    pub call_stage: Color32,
+    /// `--vb-call-foreground`.
+    pub call_foreground: Color32,
+    /// `--vb-call-muted-foreground`.
+    pub call_muted_foreground: Color32,
+    /// `--vb-call-chip`.
+    pub call_chip: Color32,
+    /// `--vb-call-button`.
+    pub call_button: Color32,
+    /// `--vb-call-button-hover`.
+    pub call_button_hover: Color32,
+    /// `--vb-call-1`: a call tile's colour.
+    pub call_1: Color32,
+    /// `--vb-call-2`.
+    pub call_2: Color32,
+    /// `--vb-call-3`.
+    pub call_3: Color32,
+    /// `--vb-call-4`.
+    pub call_4: Color32,
+    /// `--vb-call-5`.
+    pub call_5: Color32,
+    /// `--vb-call-6`.
+    pub call_6: Color32,
 }
 
 /// Light (`:root`).
@@ -225,6 +291,21 @@ pub const LIGHT: Colors = Colors {
     brand_purple: Color32::from_rgb(0xa5, 0x95, 0xff), // #a595ff
     brand_purple_text: Color32::from_rgb(0x6a, 0x58, 0xd6), // #6a58d6
     brand_yellow: Color32::from_rgb(0xff, 0xc1, 0x16), // #ffc116
+    brand_green_dark: Color32::from_rgb(0x07, 0x40, 0x1a), // #07401a
+    brand_soft: Color32::from_rgb(0x8c, 0xaa, 0x25), // #8caa25
+    brand_lime_tint: Color32::from_rgb(0xef, 0xf6, 0xcc), // #eff6cc
+    brand_purple_tint: Color32::from_rgb(0xef, 0xec, 0xff), // #efecff
+    brand_purple_dark: Color32::from_rgb(0x15, 0x10, 0x42), // #151042
+    brand_yellow_tint: Color32::from_rgb(0xff, 0xf4, 0xd1), // #fff4d1
+    brand_yellow_dark: Color32::from_rgb(0x39, 0x2b, 0x02), // #392b02
+    brand_blue: Color32::from_rgb(0x6a, 0xda, 0xec), // #6adaec
+    brand_blue_tint: Color32::from_rgb(0xe0, 0xf7, 0xfb), // #e0f7fb
+    brand_blue_dark: Color32::from_rgb(0x0b, 0x3b, 0x44), // #0b3b44
+    project_blue: Color32::from_rgb(0x3b, 0x82, 0xf6), // #3b82f6
+    project_green: Color32::from_rgb(0x22, 0xc5, 0x5e), // #22c55e
+    project_purple: Color32::from_rgb(0xa8, 0x55, 0xf7), // #a855f7
+    project_red: Color32::from_rgb(0xef, 0x44, 0x44), // #ef4444
+    project_amber: Color32::from_rgb(0xf5, 0x9e, 0x0b), // #f59e0b
     chart_1: Color32::from_rgb(0xa6, 0x96, 0xff), // #a696ff
     chart_2: Color32::from_rgb(0x00, 0x9c, 0x3f), // #009c3f
     chart_3: Color32::from_rgb(0xde, 0x3c, 0x6f), // #de3c6f
@@ -256,6 +337,24 @@ pub const LIGHT: Colors = Colors {
     agent_opencode: Color32::from_rgb(0x21, 0x1e, 0x1e), // #211e1e
     agent_opencode_foreground: Color32::from_rgb(0xff, 0xff, 0xff), // #ffffff
     agent_opencode_text: Color32::from_rgb(0x21, 0x1e, 0x1e), // #211e1e
+    room_tint_blue: Color32::from_rgb(0x1e, 0x85, 0xd4), // #1e85d4
+    room_tint_green: Color32::from_rgb(0x26, 0x9e, 0x5f), // #269e5f
+    room_tint_yellow: Color32::from_rgb(0xdc, 0xbc, 0x33), // #dcbc33
+    room_tint_orange: Color32::from_rgb(0xe4, 0x76, 0x2c), // #e4762c
+    room_tint_pink: Color32::from_rgb(0xdb, 0x58, 0x9e), // #db589e
+    room_tint_purple: Color32::from_rgb(0x8b, 0x5d, 0xce), // #8b5dce
+    call_stage: Color32::from_rgb(0x13, 0x14, 0x16), // #131416
+    call_foreground: Color32::from_rgb(0xf5, 0xf5, 0xf5), // #f5f5f5
+    call_muted_foreground: Color32::from_rgb(0xab, 0xae, 0xb4), // #abaeb4
+    call_chip: Color32::from_rgb(0x08, 0x09, 0x0b), // #08090b
+    call_button: Color32::from_rgb(0x2a, 0x2b, 0x2f), // #2a2b2f
+    call_button_hover: Color32::from_rgb(0x39, 0x3a, 0x3f), // #393a3f
+    call_1: Color32::from_rgb(0x33, 0x49, 0x65), // #334965
+    call_2: Color32::from_rgb(0x22, 0x50, 0x50), // #225050
+    call_3: Color32::from_rgb(0x34, 0x53, 0x3a), // #34533a
+    call_4: Color32::from_rgb(0x63, 0x46, 0x2d), // #63462d
+    call_5: Color32::from_rgb(0x64, 0x3a, 0x3a), // #643a3a
+    call_6: Color32::from_rgb(0x4c, 0x3d, 0x5f), // #4c3d5f
 };
 
 /// Dark (`:root[data-theme=dark]`).
@@ -306,6 +405,21 @@ pub const DARK: Colors = Colors {
     brand_purple: Color32::from_rgb(0xa5, 0x95, 0xff), // #a595ff
     brand_purple_text: Color32::from_rgb(0xa5, 0x95, 0xff), // #a595ff
     brand_yellow: Color32::from_rgb(0xff, 0xc1, 0x16), // #ffc116
+    brand_green_dark: Color32::from_rgb(0x07, 0x40, 0x1a), // #07401a
+    brand_soft: Color32::from_rgb(0x8c, 0xaa, 0x25), // #8caa25
+    brand_lime_tint: Color32::from_rgb(0xef, 0xf6, 0xcc), // #eff6cc
+    brand_purple_tint: Color32::from_rgb(0xef, 0xec, 0xff), // #efecff
+    brand_purple_dark: Color32::from_rgb(0x15, 0x10, 0x42), // #151042
+    brand_yellow_tint: Color32::from_rgb(0xff, 0xf4, 0xd1), // #fff4d1
+    brand_yellow_dark: Color32::from_rgb(0x39, 0x2b, 0x02), // #392b02
+    brand_blue: Color32::from_rgb(0x6a, 0xda, 0xec), // #6adaec
+    brand_blue_tint: Color32::from_rgb(0xe0, 0xf7, 0xfb), // #e0f7fb
+    brand_blue_dark: Color32::from_rgb(0x0b, 0x3b, 0x44), // #0b3b44
+    project_blue: Color32::from_rgb(0x3b, 0x82, 0xf6), // #3b82f6
+    project_green: Color32::from_rgb(0x22, 0xc5, 0x5e), // #22c55e
+    project_purple: Color32::from_rgb(0xa8, 0x55, 0xf7), // #a855f7
+    project_red: Color32::from_rgb(0xef, 0x44, 0x44), // #ef4444
+    project_amber: Color32::from_rgb(0xf5, 0x9e, 0x0b), // #f59e0b
     chart_1: Color32::from_rgb(0xa6, 0x96, 0xff), // #a696ff
     chart_2: Color32::from_rgb(0x00, 0x9c, 0x3f), // #009c3f
     chart_3: Color32::from_rgb(0xde, 0x3c, 0x6f), // #de3c6f
@@ -337,10 +451,28 @@ pub const DARK: Colors = Colors {
     agent_opencode: Color32::from_rgb(0xf1, 0xec, 0xec), // #f1ecec
     agent_opencode_foreground: Color32::from_rgb(0x21, 0x1e, 0x1e), // #211e1e
     agent_opencode_text: Color32::from_rgb(0xf1, 0xec, 0xec), // #f1ecec
+    room_tint_blue: Color32::from_rgb(0x1e, 0x85, 0xd4), // #1e85d4
+    room_tint_green: Color32::from_rgb(0x26, 0x9e, 0x5f), // #269e5f
+    room_tint_yellow: Color32::from_rgb(0xdc, 0xbc, 0x33), // #dcbc33
+    room_tint_orange: Color32::from_rgb(0xe4, 0x76, 0x2c), // #e4762c
+    room_tint_pink: Color32::from_rgb(0xdb, 0x58, 0x9e), // #db589e
+    room_tint_purple: Color32::from_rgb(0x8b, 0x5d, 0xce), // #8b5dce
+    call_stage: Color32::from_rgb(0x13, 0x14, 0x16), // #131416
+    call_foreground: Color32::from_rgb(0xf5, 0xf5, 0xf5), // #f5f5f5
+    call_muted_foreground: Color32::from_rgb(0xab, 0xae, 0xb4), // #abaeb4
+    call_chip: Color32::from_rgb(0x08, 0x09, 0x0b), // #08090b
+    call_button: Color32::from_rgb(0x2a, 0x2b, 0x2f), // #2a2b2f
+    call_button_hover: Color32::from_rgb(0x39, 0x3a, 0x3f), // #393a3f
+    call_1: Color32::from_rgb(0x33, 0x49, 0x65), // #334965
+    call_2: Color32::from_rgb(0x22, 0x50, 0x50), // #225050
+    call_3: Color32::from_rgb(0x34, 0x53, 0x3a), // #34533a
+    call_4: Color32::from_rgb(0x63, 0x46, 0x2d), // #63462d
+    call_5: Color32::from_rgb(0x64, 0x3a, 0x3a), // #643a3a
+    call_6: Color32::from_rgb(0x4c, 0x3d, 0x5f), // #4c3d5f
 };
 
 /// Each token's web name, in declaration order (the gallery's swatches).
-pub const COLOR_NAMES: [&str; 77] = [
+pub const COLOR_NAMES: [&str; 110] = [
     "background",
     "foreground",
     "card",
@@ -387,6 +519,21 @@ pub const COLOR_NAMES: [&str; 77] = [
     "brand-purple-light",
     "brand-purple-text",
     "brand-yellow-light",
+    "brand-green-dark",
+    "brand-soft",
+    "brand-lime-tint",
+    "brand-purple-tint",
+    "brand-purple-dark",
+    "brand-yellow-tint",
+    "brand-yellow-dark",
+    "brand-blue",
+    "brand-blue-tint",
+    "brand-blue-dark",
+    "project-blue",
+    "project-green",
+    "project-purple",
+    "project-red",
+    "project-amber",
     "chart-1",
     "chart-2",
     "chart-3",
@@ -418,11 +565,29 @@ pub const COLOR_NAMES: [&str; 77] = [
     "agent-opencode",
     "agent-opencode-foreground",
     "agent-opencode-text",
+    "room-tint-blue",
+    "room-tint-green",
+    "room-tint-yellow",
+    "room-tint-orange",
+    "room-tint-pink",
+    "room-tint-purple",
+    "call-stage",
+    "call-foreground",
+    "call-muted-foreground",
+    "call-chip",
+    "call-button",
+    "call-button-hover",
+    "call-1",
+    "call-2",
+    "call-3",
+    "call-4",
+    "call-5",
+    "call-6",
 ];
 
 impl Colors {
     /// (web name, color) for every token, in `COLOR_NAMES` order.
-    pub fn all(&self) -> [(&'static str, Color32); 77] {
+    pub fn all(&self) -> [(&'static str, Color32); 110] {
         [
             ("background", self.background),
             ("foreground", self.foreground),
@@ -470,6 +635,21 @@ impl Colors {
             ("brand-purple-light", self.brand_purple),
             ("brand-purple-text", self.brand_purple_text),
             ("brand-yellow-light", self.brand_yellow),
+            ("brand-green-dark", self.brand_green_dark),
+            ("brand-soft", self.brand_soft),
+            ("brand-lime-tint", self.brand_lime_tint),
+            ("brand-purple-tint", self.brand_purple_tint),
+            ("brand-purple-dark", self.brand_purple_dark),
+            ("brand-yellow-tint", self.brand_yellow_tint),
+            ("brand-yellow-dark", self.brand_yellow_dark),
+            ("brand-blue", self.brand_blue),
+            ("brand-blue-tint", self.brand_blue_tint),
+            ("brand-blue-dark", self.brand_blue_dark),
+            ("project-blue", self.project_blue),
+            ("project-green", self.project_green),
+            ("project-purple", self.project_purple),
+            ("project-red", self.project_red),
+            ("project-amber", self.project_amber),
             ("chart-1", self.chart_1),
             ("chart-2", self.chart_2),
             ("chart-3", self.chart_3),
@@ -501,6 +681,24 @@ impl Colors {
             ("agent-opencode", self.agent_opencode),
             ("agent-opencode-foreground", self.agent_opencode_foreground),
             ("agent-opencode-text", self.agent_opencode_text),
+            ("room-tint-blue", self.room_tint_blue),
+            ("room-tint-green", self.room_tint_green),
+            ("room-tint-yellow", self.room_tint_yellow),
+            ("room-tint-orange", self.room_tint_orange),
+            ("room-tint-pink", self.room_tint_pink),
+            ("room-tint-purple", self.room_tint_purple),
+            ("call-stage", self.call_stage),
+            ("call-foreground", self.call_foreground),
+            ("call-muted-foreground", self.call_muted_foreground),
+            ("call-chip", self.call_chip),
+            ("call-button", self.call_button),
+            ("call-button-hover", self.call_button_hover),
+            ("call-1", self.call_1),
+            ("call-2", self.call_2),
+            ("call-3", self.call_3),
+            ("call-4", self.call_4),
+            ("call-5", self.call_5),
+            ("call-6", self.call_6),
         ]
     }
 }
@@ -618,4 +816,4 @@ pub mod weight {
 
 /// Tailwind's spacing unit in px (`p-1` = 1 × this).
 pub const SPACING: f32 = 4.0;
-// body-sha256: 66e0719c37ff2ed98a74bee73e1866d0aa1fa1fe4c14a9f1a256b2cf3557993c
+// body-sha256: 6d2a0d4a03434ae82921f3492181cc28bf098daf7554e435348d96494d058448

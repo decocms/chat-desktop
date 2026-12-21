@@ -104,7 +104,7 @@ pub fn page(ui: &mut egui::Ui, a: &Access, p: &Palette) -> Option<Act> {
     let mut act = None;
     let button = |ui: &mut egui::Ui, label: &str, variant: Variant, enabled: bool| ui.add_enabled(enabled, Button::new(label).variant(variant)).clicked();
     let muted = |ui: &mut egui::Ui, text: &str| {
-        ui.label(RichText::new(text).size(14.0).color(p.muted_fg));
+        ui.label(RichText::new(text).size(crate::ds::text::SM.size).color(p.muted_fg));
     };
     ui.vertical_centered(|ui| {
         ui.set_max_width(ui.available_width().min(480.0));
@@ -112,7 +112,7 @@ pub fn page(ui: &mut egui::Ui, a: &Access, p: &Palette) -> Option<Act> {
         let (r, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
         icons::paint(ui.painter(), r, Icon::Lock, 28.0, p.muted_fg);
         ui.add_space(12.0);
-        ui.label(RichText::new(a.title()).size(16.0).color(p.foreground).strong());
+        ui.label(RichText::new(a.title()).size(crate::ds::text::BASE.size).color(p.foreground).strong());
         ui.add_space(12.0);
         let state = a.context.as_ref().map(|c| c.state.as_str());
         match (state, &a.context) {
@@ -149,14 +149,14 @@ pub fn page(ui: &mut egui::Ui, a: &Access, p: &Palette) -> Option<Act> {
             }
             (Some("invited"), _) => muted(ui, tr("Convite recusado.")),
             (Some("asked"), _) => {
-                ui.label(RichText::new(format!("✓ {}", tr("Pedido enviado."))).size(14.0).color(p.foreground));
+                ui.label(RichText::new(format!("✓ {}", tr("Pedido enviado."))).size(crate::ds::text::SM.size).color(p.foreground));
                 muted(ui, tr("Quando liberarem, você recebe um email com o link, e esta página abre a sala."));
             }
             _ => {}
         }
         if a.error {
             ui.add_space(8.0);
-            ui.label(RichText::new(tr("Algo deu errado. Tenta de novo.")).size(14.0).color(p.destructive));
+            ui.label(RichText::new(tr("Algo deu errado. Tenta de novo.")).size(crate::ds::text::SM.size).color(p.destructive));
             if !matches!(state, Some("ask" | "invited")) {
                 ui.add_space(8.0);
                 if button(ui, tr("Tentar novamente"), Variant::Outline, !a.loading) {

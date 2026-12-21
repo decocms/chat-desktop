@@ -511,7 +511,7 @@ pub struct Smart {
 /// same pace each day would be by now.
 fn meter(painter: &egui::Painter, r: Rect, value: f64, expected: Option<f64>, p: &Palette) {
     let track = Rect::from_center_size(r.center(), vec2(r.width(), 6.0));
-    painter.rect_filled(track, 3.0, theme::mix(p.card, p.foreground, 0.1));
+    painter.rect_filled(track, radius::FULL, theme::mix(p.card, p.foreground, 0.1));
     let w = (value.clamp(0.0, 100.0) / 100.0) as f32 * track.width();
     if w > 0.0 {
         painter.rect_filled(Rect::from_min_size(track.min, vec2(w.max(6.0), track.height())), 3.0, p.primary);
@@ -758,7 +758,8 @@ impl App {
         // "chat", the Inbox, pinned on top of both tabs (inbox_chat.rs, web ChatPinned)
         let top = head.bottom() + 8.0;
         let pinned = self.chat_pinned(ui, Rect::from_min_max(pos2(area.left(), top), area.max), p);
-        let mut list = Rect::from_min_max(pos2(area.left(), top + pinned), area.max);
+        let list = Rect::from_min_max(pos2(area.left(), top + pinned), area.max);
+        let mut list = self.welcome_dm_row(ui, list, p); // your DM with @chat, under the pinned Inbox (welcome.rs)
         // the tab switch: 0.75rem from the tab's side to its place in 200 ms, ease-out, fading in (web #12852)
         let mut lui = ui.new_child(egui::UiBuilder::new().id_salt("smart_list").max_rect(list));
         lui.set_clip_rect(list.intersect(ui.clip_rect()));
@@ -962,7 +963,7 @@ impl App {
                                 }
                                 // the room's icon in the face's corner (the web's composite avatar)
                                 let small = Rect::from_center_size(rect.right_bottom() - vec2(3.0, 3.0), Vec2::splat(16.0));
-                                painter.rect_filled(small.expand(2.0), 6.0, p.sidebar);
+                                painter.rect_filled(small.expand(2.0), radius::SM, p.sidebar);
                                 crate::avatar::paint_room(painter.ctx(), painter, small, &room_title, 4.0, icon.map(|v| (book.as_str(), v)));
                             },
                             p,

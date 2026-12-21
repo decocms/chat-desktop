@@ -117,10 +117,34 @@ fn system_reduce_motion() -> bool {
     crate::win::reduce_motion()
 }
 
-/// Linux: no setting read (GNOME's `enable-animations` needs gio or a subprocess); motion always plays.
+/// Linux: GNOME's `enable-animations` off, or KDE's animation speed at 0 (`AnimationDurationFactor`), read by their
+/// own tools off the UI thread every 10 s (a subprocess each frame would cost too much); motion plays until known.
 #[cfg(not(any(target_os = "macos", windows)))]
 fn system_reduce_motion() -> bool {
-    false
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static ON: AtomicBool = AtomicBool::new(false);
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        std::thread::spawn(|| {
+            let out = |cmd: &str, args: &[&str]| {
+                std::process::Command::new(cmd).args(args).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+            };
+            loop {
+                let gnome = out("gsettings", &["get", "org.gnome.desktop.interface", "enable-animations"]);
+                let kde = out("kreadconfig6", &["--group", "KDE", "--key", "AnimationDurationFactor"])
+                    .or_else(|| out("kreadconfig5", &["--group", "KDE", "--key", "AnimationDurationFactor"]));
+                ON.store(linux_reduced(gnome.as_deref(), kde.as_deref()), Ordering::Relaxed);
+                std::thread::sleep(Duration::from_secs(10));
+            }
+        });
+    });
+    ON.load(Ordering::Relaxed)
+}
+
+/// What the desktops answer: GNOME's `false` (animations off) or KDE's factor 0.
+#[cfg_attr(any(target_os = "macos", windows), allow(dead_code))]
+fn linux_reduced(gnome: Option<&str>, kde: Option<&str>) -> bool {
+    gnome.is_some_and(|g| g.trim() == "false") || kde.and_then(|k| k.trim().parse::<f32>().ok()).is_some_and(|f| f == 0.0)
 }
 
 /// One frame of an enter/exit: opacity and scale (around an origin) plus a slide in points.
@@ -229,4 +253,16 @@ pub fn paint_exits(ctx: &Context) {
 /// Forgets `key`'s picture: it closes without an exit (e.g. replaced by another surface in place).
 pub fn forget(ctx: &Context, key: Id) {
     ctx.data_mut(|d| d.get_temp_mut_or_default::<Vec<Afterimage>>(store_id()).retain(|a| a.key != key));
+}
+
+#[cfg(test)]
+mod linux_tests {
+    #[test]
+    fn linux_reads_gnome_and_kde() {
+        assert!(super::linux_reduced(Some("false\n"), None), "GNOME: animations off");
+        assert!(!super::linux_reduced(Some("true\n"), None));
+        assert!(super::linux_reduced(None, Some("0\n")), "KDE: speed 0");
+        assert!(!super::linux_reduced(None, Some("1\n")));
+        assert!(!super::linux_reduced(None, None), "not known: motion plays");
+    }
 }

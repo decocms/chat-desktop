@@ -36,8 +36,24 @@ pub struct RoomStart {
     pub seen: Seen,
     /// The welcome open: (room, step 0–3).
     pub welcome: Option<(String, u8)>,
-    /// The prompt was copied (its button says ✓ Copiado for a moment).
+    /// The setup's last copy (setup.rs says "Copiado").
     pub copied: Option<std::time::Instant>,
+    /// Your agent here last frame (`presence`), per room: what changed says the feedback.
+    pub last: Option<(String, (Option<bool>, bool, bool))>,
+    /// "✻ Seu agent está conectado." (6 s) or "está ouvindo esta sala." (5 s): (room, text, until).
+    pub feedback: Option<(String, &'static str, std::time::Instant)>,
+}
+
+/// AgentBanners' feedback (room.ts `feedback`): your first agent connected (hasAgent false → true: 6 s), or yours
+/// that was opening now listens here (on, not around → around: 5 s).
+pub fn feedback(before: (Option<bool>, bool, bool), after: (Option<bool>, bool, bool)) -> Option<(&'static str, u64)> {
+    if before.0 == Some(false) && after.0 == Some(true) {
+        Some(("Seu agent está conectado.", 6))
+    } else if before.1 && !before.2 && after.2 {
+        Some(("Seu agent está ouvindo esta sala.", 5))
+    } else {
+        None
+    }
 }
 
 /// The facts the start card reads.
@@ -96,10 +112,26 @@ impl App {
             dismissed: self.room_start.seen.start_off.contains(&room.room_id),
             others: others.iter().map(String::as_str).collect(),
         };
+        let now = presence(self.nav.agents.as_ref().filter(|(r, _)| *r == room.room_id).map(|(_, v)| v), &me);
+        let before = self.room_start.last.replace((room.room_id.clone(), now)).filter(|(r, _)| *r == room.room_id).map(|(_, b)| b);
+        if let Some((text, secs)) = before.and_then(|b| feedback(b, now)) {
+            self.room_start.feedback = Some((room.room_id.clone(), text, std::time::Instant::now() + std::time::Duration::from_secs(secs)));
+        }
+        let fb = self.room_start.feedback.clone().filter(|(r, _, until)| *r == room.room_id && std::time::Instant::now() < *until);
+        if let Some((_, text, until)) = fb {
+            // role=status: mx-4 rounded-surface border p-3 text-success
+            ui.ctx().request_repaint_after(until.saturating_duration_since(std::time::Instant::now()));
+            egui::Panel::top("room_feedback").frame(Frame::new().fill(p.background).inner_margin(Margin { left: 16, right: 16, top: 8, bottom: 0 })).show_separator_line(false).resizable(false).show(ui, |ui| {
+                Frame::new().stroke(Stroke::new(1.0, p.border)).corner_radius(crate::ds::radius::SURFACE).inner_margin(Margin::same(12)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(RichText::new(format!("✻ {}", tr(text))).size(crate::ds::text::SM.size).color(p.success));
+                });
+            });
+        }
         if !shows(&s) {
             return;
         }
-        let (has, on, around) = presence(self.nav.agents.as_ref().filter(|(r, _)| *r == room.room_id).map(|(_, v)| v), &me);
+        let (has, on, around) = now;
         let mut close = false;
         let mut turn_on = false;
         egui::Panel::top("room_start").frame(Frame::new().fill(p.background).inner_margin(Margin { left: 16, right: 16, top: 8, bottom: 4 })).show_separator_line(false).resizable(false).show(ui, |ui| {
@@ -110,7 +142,7 @@ impl App {
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 4.0;
                         let line = |ui: &mut egui::Ui, t: String| {
-                            ui.label(RichText::new(t).size(14.0).color(p.foreground));
+                            ui.label(RichText::new(t).size(crate::ds::text::SM.size).color(p.foreground));
                         };
                         ui.label(RichText::new(tr("Começando a sala")).font(crate::ds::body(crate::ds::weight::MEDIUM)).color(p.foreground));
                         line(ui, format!("✓ {}", tr("Sala criada")));
@@ -170,9 +202,8 @@ impl App {
         // the room named only when it adds something (a room titled with the owner's name)
         let room_name = Some(title.trim().to_string()).filter(|t| !t.is_empty() && t.to_lowercase() != inviter.trim().to_lowercase());
         let has_agent = presence(self.nav.agents.as_ref().filter(|(r, _)| *r == room.room_id).map(|(_, v)| v), &me).0;
-        let prompt = crate::agents::connect_prompt(&crate::jobs::origin(), &room.room_id);
-        let copied = self.room_start.copied.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(1500));
-        let (mut next, mut back, mut copy) = (false, false, false);
+        let origin = crate::jobs::origin();
+        let (mut next, mut back) = (false, false);
         let (heading, body) = match step {
             0 => (tr("Bem-vindo ao deco.chat").to_string(), {
                 let to = match &room_name {
@@ -191,21 +222,17 @@ impl App {
                 crate::chat_channel::paint(ui.ctx(), ui.painter(), r);
                 ui.add_space(12.0);
             }
-            ui.label(RichText::new(heading).size(22.0).color(p.foreground));
+            ui.label(RichText::new(heading).size(crate::ds::text::XL2.size).color(p.foreground));
             ui.add_space(8.0);
-            ui.add(egui::Label::new(RichText::new(body).size(14.0).color(p.muted_fg)).wrap());
+            ui.add(egui::Label::new(RichText::new(body).size(crate::ds::text::SM.size).color(p.muted_fg)).wrap());
             if step == 3 && has_agent != Some(true) {
+                // the web's SetupInstructions (setup.rs), as the dialog shows it
                 ui.add_space(12.0);
-                Frame::new().fill(p.muted).corner_radius(crate::ds::radius::CONTROL).inner_margin(Margin::same(10)).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.add(egui::Label::new(RichText::new(&prompt).monospace().size(12.0).color(p.foreground)).wrap());
-                    ui.add_space(6.0);
-                    copy = ui.add(Button::new(if copied { format!("✓ {}", tr("Copiado")) } else { tr("Copiar").to_string() }).variant(Variant::Outline).size(crate::ds::button::Size::Sm)).clicked();
-                });
+                crate::setup::instructions(ui, &origin, Some(&room.room_id), true, true, &mut self.room_start.copied);
             }
             ui.add_space(16.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("{} / 4", step + 1)).size(12.0).color(p.muted_fg));
+                ui.label(RichText::new(format!("{} / 4", step + 1)).size(crate::ds::text::XS.size).color(p.muted_fg));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     let n = ui.add(Button::new(if step == 3 { tr("Entrar na sala") } else { tr("Próximo") }));
@@ -215,10 +242,6 @@ impl App {
                 });
             });
         });
-        if copy {
-            ctx.copy_text(prompt);
-            self.room_start.copied = Some(std::time::Instant::now());
-        }
         self.room_start.welcome = if shown.close || (next && step == 3) || (back && step == 0) {
             None
         } else if next {
@@ -259,6 +282,14 @@ mod tests {
         seen.welcomed.insert("eu@x".into());
         assert!(!welcomes(&seen, "ana@x", "eu@x"), "once per account on this computer");
         assert!(welcomes(&seen, "ana@x", "bia@x"), "another account still gets it");
+    }
+
+    #[test]
+    fn feedback_says_what_changed() {
+        assert_eq!(feedback((Some(false), false, false), (Some(true), false, false)).map(|f| f.1), Some(6), "your first agent connected");
+        assert_eq!(feedback((Some(true), true, false), (Some(true), true, true)).map(|f| f.1), Some(5), "it listens here now");
+        assert_eq!(feedback((None, false, false), (Some(true), true, true)), None, "the list only arrived");
+        assert_eq!(feedback((Some(true), true, true), (Some(true), true, true)), None);
     }
 
     #[test]

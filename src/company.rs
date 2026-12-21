@@ -210,12 +210,12 @@ impl App {
         let w = ui.available_width();
         // the title: text-sm font-semibold, px-2 pt-1.5 pb-1
         let (t, _) = ui.allocate_exact_size(vec2(w, 30.0), Sense::hover());
-        ui.painter().text(pos2(t.left() + 8.0, t.top() + 6.0 + 10.0), Align2::LEFT_CENTER, tr("Salas da empresa"), crate::ds::font(14.0, crate::ds::weight::SEMIBOLD), p.foreground);
+        ui.painter().text(pos2(t.left() + 8.0, t.top() + 6.0 + 10.0), Align2::LEFT_CENTER, tr("Salas da empresa"), crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::SEMIBOLD), p.foreground);
         ui.add_space(4.0);
         if self.company.rooms.is_empty() {
             ui.add_space(24.0);
             ui.vertical_centered(|ui| {
-                ui.label(egui::RichText::new(tr("Nenhuma sala da sua empresa pra entrar agora.")).size(14.0).color(p.muted_fg));
+                ui.label(egui::RichText::new(tr("Nenhuma sala da sua empresa pra entrar agora.")).size(crate::ds::text::SM.size).color(p.muted_fg));
             });
             ui.add_space(24.0);
             return;
@@ -247,26 +247,26 @@ impl App {
                 self.hits.entry("company_join".into()).or_insert(btn);
                 // title (14 medium), the "Nova" pill, who opened it (12 muted)
                 let top = row.center().y - if failed { 24.0 } else { 16.0 };
-                let mut job = egui::text::LayoutJob::simple_singleline(room.title.clone(), crate::ds::font(14.0, crate::ds::weight::MEDIUM), p.foreground);
+                let mut job = egui::text::LayoutJob::simple_singleline(room.title.clone(), crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::MEDIUM), p.foreground);
                 let pill_w = if new { 6.0 + 38.0 } else { 0.0 };
                 job.wrap = egui::text::TextWrapping::truncate_at_width(text_w - pill_w);
                 let g = ui.fonts_mut(|f| f.layout_job(job));
                 let gw = g.size().x;
                 ui.painter().galley(pos2(text_l, top), g, p.foreground);
                 if new {
-                    let pill = ui.painter().layout_no_wrap(tr("Nova").into(), crate::ds::font(11.0, crate::ds::weight::MEDIUM), p.foreground);
+                    let pill = ui.painter().layout_no_wrap(tr("Nova").into(), crate::ds::font(crate::ds::text::XS2.size, crate::ds::weight::MEDIUM), p.foreground);
                     let pr = Rect::from_min_size(pos2(text_l + gw + 6.0, top + 1.0), vec2(pill.size().x + 12.0, 18.0));
-                    ui.painter().rect(pr, 9.0, p.card, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+                    ui.painter().rect(pr, crate::ds::radius::FULL, p.card, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
                     ui.painter().galley(pos2(pr.left() + 6.0, pr.center().y - pill.size().y / 2.0), pill, p.foreground);
                 }
                 let who = room.opened_by_name.clone().filter(|s| !s.is_empty()).or(room.opened_by.clone()).unwrap_or_default();
                 let sub = if room.people == 1 { trf("{who} abriu · 1 pessoa", &[("who", &who)]) } else { trf("{who} abriu · {n} pessoas", &[("who", &who), ("n", &room.people.to_string())]) };
-                let mut job = egui::text::LayoutJob::simple_singleline(sub, crate::ds::font(12.0, crate::ds::weight::REGULAR), p.muted_fg);
+                let mut job = egui::text::LayoutJob::simple_singleline(sub, crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.muted_fg);
                 job.wrap = egui::text::TextWrapping::truncate_at_width(text_w);
                 let g = ui.fonts_mut(|f| f.layout_job(job));
                 ui.painter().galley(pos2(text_l, top + 20.0), g, p.muted_fg);
                 if failed {
-                    ui.painter().text(pos2(text_l, top + 36.0 + 8.0), Align2::LEFT_CENTER, tr("Não deu certo. Tente de novo."), crate::ds::font(12.0, crate::ds::weight::REGULAR), p.destructive);
+                    ui.painter().text(pos2(text_l, top + 36.0 + 8.0), Align2::LEFT_CENTER, tr("Não deu certo. Tente de novo."), crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.destructive);
                 }
             }
         });

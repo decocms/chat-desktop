@@ -21,7 +21,7 @@ use crate::i18n::{tr, trf};
 use crate::thread_actions::Failure;
 use crate::{App, Cmd, View, live, live_ui, person};
 use crate::ds::tooltip::{DsTooltip, Side, Tip};
-use egui::{Color32, FontId, Frame, Key, Margin, Modifiers, Rect, RichText, Sense, Stroke, Vec2, pos2, vec2};
+use egui::{Color32, Frame, Key, Margin, Modifiers, Rect, RichText, Sense, Stroke, Vec2, pos2, vec2};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -607,8 +607,12 @@ impl App {
         egui::Area::new(egui::Id::new(("toolbar", m.id))).order(egui::Order::Middle).fixed_pos(rect.min).show(ui.ctx(), |ui| {
             ui.set_min_size(rect.size()); // the layer takes the pointer only over what it holds
             let painter = ui.painter();
-            painter.add(egui::epaint::RectShape::filled(rect.translate(vec2(0.0, 2.0)), 99.0, Color32::from_black_alpha(14)).with_blur_width(8.0));
-            painter.rect(rect, radius::BUTTON, p.card, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+            // web MessageActions: bg-card, shadow-[var(--vb-shadow-edge),0_2px_8px_rgb(0_0_0/0.06)]
+            let mut shadows = crate::ds::elevation::edge(crate::ds::is_dark(ui.ctx()), crate::ds::colors(ui.ctx()));
+            shadows.push(crate::ds::elevation::css(2.0, 8.0, 0.0, 0.06));
+            for s in crate::ds::elevation::surface(rect, radius::BUTTON, p.card, None, &shadows) {
+                painter.add(s);
+            }
             let mut x = rect.left() + 4.0;
             for (i, (item, tip)) in items.iter().enumerate() {
                 if i == split && split > 0 {
@@ -996,7 +1000,7 @@ impl App {
                 ui.set_width(w - 2.0 - 14.0);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    let font = FontId::proportional(14.0);
+                    let font = crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR);
                     let row_h = ui.fonts_mut(|f| f.row_height(&font));
                     let pad_y = ((32.0 - row_h) / 2.0).round().max(0.0) as i8;
                     let te = egui::TextEdit::multiline(&mut text)
@@ -1111,12 +1115,12 @@ impl App {
         let painter = ui.painter();
         icons::paint(painter, Rect::from_center_size(pos2(rect.left() + 21.0, rect.center().y), Vec2::splat(14.0)), Icon::ReplyBack, 14.0, p.muted_fg);
         let mut job = egui::text::LayoutJob::default();
-        let plain = egui::TextFormat::simple(FontId::proportional(12.0), p.muted_fg);
+        let plain = egui::TextFormat::simple(crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.muted_fg);
         match &m {
             Some(m) => {
                 let who = reply_who(m, |e| self.name_of(e));
                 job.append(tr("Respondendo a "), 0.0, plain.clone());
-                job.append(&who, 0.0, egui::TextFormat::simple(semibold(12.0), p.foreground));
+                job.append(&who, 0.0, egui::TextFormat::simple(semibold(crate::ds::text::XS.size), p.foreground));
                 // what a quote of it says (rows.rs): no Markdown marks, its files' names, "votação"
                 job.append(&format!(" · {}", crate::rows::Quote::read(&crate::rows::quote_of(m, &m.from)).snippet()), 0.0, plain);
             }
@@ -1211,11 +1215,11 @@ impl App {
         if answer.is_none() && actionable {
             if selected.contains(&-1) {
                 ui.add_space(CHOICES_GAP);
-                ui.label(RichText::new(tr("Escreva sua resposta na caixa de mensagem e envie. Seu Claude espera por ela.")).size(12.0).font(semibold(12.0)));
+                ui.label(RichText::new(tr("Escreva sua resposta na caixa de mensagem e envie. Seu Claude espera por ela.")).size(crate::ds::text::XS.size).font(semibold(crate::ds::text::XS.size)));
             }
         } else if answer.is_none() {
             ui.add_space(CHOICES_GAP);
-            ui.label(RichText::new(if closed { tr(if ch.dismissed { "Fechado sem resposta" } else { "foi pro terminal" }).to_string() } else { trf("esperando {who}", &[("who", &who)]) }).size(12.0).color(p.muted_fg));
+            ui.label(RichText::new(if closed { tr(if ch.dismissed { "Fechado sem resposta" } else { "foi pro terminal" }).to_string() } else { trf("esperando {who}", &[("who", &who)]) }).size(crate::ds::text::XS.size).color(p.muted_fg));
         }
     }
 
@@ -1227,12 +1231,12 @@ impl App {
             let t = crate::local_time(&a.at).map(|t| t.format("%H:%M").to_string()).unwrap_or_default();
             let line = format!("{} · {t}", trf(if ok { "✓ Aprovado por {who}" } else { "✕ Negado por {who}" }, &[("who", &self.name_of(&author(a)))]));
             Frame::new().fill(p.muted).stroke(Stroke::new(1.0, p.border)).corner_radius(radius::CONTROL).inner_margin(Margin::same(12)).show(ui, |ui| {
-                ui.label(RichText::new(line).size(14.0));
+                ui.label(RichText::new(line).size(crate::ds::text::SM.size));
             });
             return;
         }
         if c.closed {
-            ui.label(RichText::new(tr(if c.dismissed { "Fechado sem resposta" } else { "foi pro terminal" })).size(14.0).color(p.muted_fg));
+            ui.label(RichText::new(tr(if c.dismissed { "Fechado sem resposta" } else { "foi pro terminal" })).size(crate::ds::text::SM.size).color(p.muted_fg));
             return;
         }
         if actionable {
@@ -1247,7 +1251,7 @@ impl App {
                 ui.add(crate::native_app::answered_pill(tr(v), false, p).id(egui::Id::new(("perm", m.id, v))));
             }
         });
-        ui.label(RichText::new(trf("esperando {who}", &[("who", who)])).size(12.0).color(p.muted_fg));
+        ui.label(RichText::new(trf("esperando {who}", &[("who", who)])).size(crate::ds::text::XS.size).color(p.muted_fg));
     }
 
     /// A card's Button: your click is your reply to the card (session.ts reply), as its value or label.
@@ -1292,7 +1296,7 @@ impl App {
         if let Some(text) = crate::unconfirmed::poll_text(phase) {
             // web PollView.svelte: under the card, text-xs muted
             ui.add_space(4.0);
-            let l = ui.label(RichText::new(tr(text)).size(12.0).color(p.muted_fg));
+            let l = ui.label(RichText::new(tr(text)).size(crate::ds::text::XS.size).color(p.muted_fg));
             self.hits.insert("poll_status".into(), l.rect);
         }
     }
@@ -1420,7 +1424,7 @@ impl App {
             ui.spacing_mut().item_spacing.y = 0.0;
             let Some(rows) = &rows else {
                 let t = if failed { tr("Não deu para carregar o histórico.") } else { tr("Carregando…") };
-                ui.label(RichText::new(t).size(14.0).color(p.muted_fg));
+                ui.label(RichText::new(t).size(crate::ds::text::SM.size).color(p.muted_fg));
                 return;
             };
             let cap = ctx.content_rect().height() * 0.6;
@@ -1430,12 +1434,12 @@ impl App {
                     if i > 0 {
                         ui.add_space(12.0); // gap-3
                     }
-                    ui.label(RichText::new(head).size(12.0).color(p.muted_fg));
+                    ui.label(RichText::new(head).size(crate::ds::text::XS.size).color(p.muted_fg));
                     ui.add_space(4.0); // gap-1
-                    ui.add(egui::Label::new(RichText::new(text).size(14.0).color(p.foreground)).wrap());
+                    ui.add(egui::Label::new(RichText::new(text).size(crate::ds::text::SM.size).color(p.foreground)).wrap());
                     if !files.is_empty() {
                         ui.add_space(4.0);
-                        ui.add(egui::Label::new(RichText::new(files).size(12.0).color(p.muted_fg)).wrap());
+                        ui.add(egui::Label::new(RichText::new(files).size(crate::ds::text::XS.size).color(p.muted_fg)).wrap());
                     }
                 }
             });

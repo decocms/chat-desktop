@@ -8,7 +8,7 @@ use crate::i18n::tr;
 use crate::icons::{self, Icon};
 use crate::probe::Hits;
 use crate::theme::Palette;
-use egui::{FontId, Rect, Sense, Stroke, Vec2, pos2, vec2};
+use egui::{Rect, Sense, Stroke, Vec2, pos2, vec2};
 use serde_json::Value;
 
 /// At most this many chips.
@@ -47,7 +47,7 @@ pub fn show(ui: &mut egui::Ui, files: &[(Value, usize)], p: &Palette, hits: &mut
             ui.horizontal(|ui| {
                 ui.set_height(30.0);
                 ui.spacing_mut().item_spacing.x = 8.0;
-                let label = ui.painter().layout_no_wrap(tr("Arquivos desta thread").into(), FontId::proportional(14.0), p.muted_fg);
+                let label = ui.painter().layout_no_wrap(tr("Arquivos desta thread").into(), crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), p.muted_fg);
                 let (r, _) = ui.allocate_exact_size(vec2(20.0 + label.size().x, 30.0), Sense::hover());
                 icons::paint(ui.painter(), Rect::from_center_size(pos2(r.left() + 8.0, r.center().y), Vec2::splat(16.0)), Icon::FileText, 16.0, p.muted_fg);
                 ui.painter().galley(pos2(r.left() + 20.0, r.center().y - label.size().y / 2.0), label, p.muted_fg);
@@ -69,7 +69,7 @@ fn chip(ui: &mut egui::Ui, f: &Value, versions: usize, p: &Palette, hits: &mut H
     let name = f["name"].as_str().unwrap_or("");
     let v = (versions > 1).then(|| ui.painter().layout_no_wrap(format!("v{versions}"), ds::meta(), p.muted_fg));
     let v_w = v.as_ref().map_or(0.0, |g| 4.0 + g.size().x);
-    let mut job = egui::text::LayoutJob::simple_singleline(name.to_string(), FontId::proportional(14.0), p.foreground);
+    let mut job = egui::text::LayoutJob::simple_singleline(name.to_string(), crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), p.foreground);
     job.wrap = egui::text::TextWrapping::truncate_at_width(224.0 - 18.0 - 20.0 - v_w);
     let g = ui.fonts_mut(|fo| fo.layout_job(job));
     let (r, resp) = ui.allocate_exact_size(vec2(18.0 + 20.0 + g.size().x + v_w, 30.0), Sense::click());

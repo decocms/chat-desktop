@@ -535,8 +535,8 @@ impl App {
             job.wrap = egui::text::TextWrapping::truncate_at_width(128.0 - 4.0 - 16.0 - 4.0 - 22.0);
             let g = ui.fonts_mut(|fo| fo.layout_job(job));
             let chip = Rect::from_min_size(pos2(x, rect.center().y - 12.0), vec2(4.0 + 16.0 + 4.0 + g.size().x + 22.0, 24.0));
-            ds::elevation::paint_outer(ui.painter(), chip, 12.0, &ds::elevation::edge(ds::is_dark(ui.ctx()), c));
-            ui.painter().rect_filled(chip, 12.0, p.background);
+            ds::elevation::paint_outer(ui.painter(), chip, radius::FULL, &ds::elevation::edge(ds::is_dark(ui.ctx()), c));
+            ui.painter().rect_filled(chip, radius::FULL, p.background);
             crate::avatar::paint(ui.ctx(), ui.painter(), Rect::from_center_size(pos2(chip.left() + 12.0, chip.center().y), Vec2::splat(16.0)), &f.person);
             ui.painter().galley(pos2(chip.left() + 24.0, chip.center().y - g.size().y / 2.0), g, p.foreground);
             let xr = Rect::from_center_size(pos2(chip.right() - 12.0, chip.center().y), Vec2::splat(20.0));
@@ -658,7 +658,7 @@ impl App {
                 let first = if f.person == self.me_email() { tr("Você").to_string() } else { self.name_of(&f.person).split_whitespace().next().unwrap_or("").to_string() };
                 let g = ui.painter().layout_no_wrap(first.clone(), ds::meta(), p.foreground);
                 let (chip, _) = ui.allocate_exact_size(vec2(4.0 + 16.0 + 4.0 + g.size().x + 22.0, 24.0), Sense::hover());
-                ui.painter().rect(chip, 12.0, p.background, egui::Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+                ui.painter().rect(chip, radius::FULL, p.background, egui::Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
                 crate::avatar::paint(ui.ctx(), ui.painter(), Rect::from_center_size(pos2(chip.left() + 12.0, chip.center().y), Vec2::splat(16.0)), &f.person);
                 ui.painter().galley(pos2(chip.left() + 24.0, chip.center().y - g.size().y / 2.0), g, p.foreground);
                 let xr = Rect::from_center_size(pos2(chip.right() - 12.0, chip.center().y), Vec2::splat(20.0));
@@ -828,9 +828,9 @@ impl App {
                 let head = |ui: &mut egui::Ui, label: &str, n: usize, spin: bool| {
                     let (r, _) = ui.allocate_exact_size(vec2(w, 26.0), Sense::hover());
                     let y = r.bottom() - 2.0 - 8.0;
-                    let font = ds::font(11.0, ds::weight::MEDIUM);
+                    let font = ds::font(crate::ds::text::XS2.size, ds::weight::MEDIUM);
                     ui.painter().text(pos2(r.left() + 12.0, y), Align2::LEFT_CENTER, label, font, p.muted_fg);
-                    ui.painter().text(pos2(r.right() - 12.0, y), Align2::RIGHT_CENTER, n.to_string(), ds::font(11.0, ds::weight::REGULAR), p.muted_fg);
+                    ui.painter().text(pos2(r.right() - 12.0, y), Align2::RIGHT_CENTER, n.to_string(), ds::font(crate::ds::text::XS2.size, ds::weight::REGULAR), p.muted_fg);
                     if spin {
                         let sr = Rect::from_center_size(pos2(r.right() - 12.0 - 24.0, y), Vec2::splat(10.0));
                         ui.put(sr, crate::ds::spinner::Spinner::new().size(10.0).color(p.muted_fg));
@@ -853,10 +853,10 @@ impl App {
                             ui.painter().rect_filled(bg, radius::LG, p.sidebar_accent.gamma_multiply(0.7));
                         }
                         let time = if t.ts > 0.0 { crate::live_ui::ago(t.ts as i64) } else { String::new() };
-                        let tg = ui.painter().layout_no_wrap(time, ds::font(11.0, ds::weight::REGULAR), p.muted_fg);
+                        let tg = ds::tabular(ui.painter(), time, ds::font(crate::ds::text::XS2.size, ds::weight::REGULAR), p.muted_fg);
                         let mut job = egui::text::LayoutJob::default();
                         for (piece, on) in marks(&t.title, &text) {
-                            let mut fmt = egui::TextFormat::simple(ds::font(13.0, ds::weight::MEDIUM), p.foreground);
+                            let mut fmt = egui::TextFormat::simple(ds::font(crate::ds::text::SM.size, ds::weight::MEDIUM), p.foreground);
                             if on {
                                 fmt.background = mark_bg;
                             }
@@ -958,11 +958,11 @@ impl App {
         } else {
             self.name_of(&h.author)
         };
-        let tg = ui.painter().layout_no_wrap(crate::live_ui::ago(h.ts), ds::font(11.0, ds::weight::REGULAR), p.muted_fg);
+        let tg = ui.painter().layout_no_wrap(crate::live_ui::ago(h.ts), ds::font(crate::ds::text::XS2.size, ds::weight::REGULAR), p.muted_fg);
         let mut job = egui::text::LayoutJob::default();
-        job.append(&format!("{who}: "), 0.0, egui::TextFormat::simple(ds::font(12.5, ds::weight::MEDIUM), p.foreground));
+        job.append(&format!("{who}: "), 0.0, egui::TextFormat::simple(ds::font(crate::ds::text::XS.size, ds::weight::MEDIUM), p.foreground));
         for (piece, on) in marks(&h.line().replace('\n', " "), query) {
-            let mut fmt = egui::TextFormat::simple(ds::font(12.5, ds::weight::REGULAR), p.foreground);
+            let mut fmt = egui::TextFormat::simple(ds::font(crate::ds::text::XS.size, ds::weight::REGULAR), p.foreground);
             if on {
                 fmt.background = mark_bg;
             }
@@ -975,8 +975,8 @@ impl App {
         ui.painter().galley(pos2(right - tg.size().x, cy - tg.size().y / 2.0), tg, p.muted_fg);
         let thread = titles.iter().find(|t| t.0 == h.thread).map_or(h.thread.clone(), |t| t.1.clone());
         let mut job = egui::text::LayoutJob::default();
-        job.append(&format!("{} ", tr("mensagem em")), 0.0, egui::TextFormat::simple(ds::font(11.0, ds::weight::REGULAR), p.muted_fg));
-        job.append(&thread, 0.0, egui::TextFormat::simple(ds::font(11.0, ds::weight::MEDIUM), p.foreground));
+        job.append(&format!("{} ", tr("mensagem em")), 0.0, egui::TextFormat::simple(ds::font(crate::ds::text::XS2.size, ds::weight::REGULAR), p.muted_fg));
+        job.append(&thread, 0.0, egui::TextFormat::simple(ds::font(crate::ds::text::XS2.size, ds::weight::MEDIUM), p.foreground));
         job.wrap = egui::text::TextWrapping::truncate_at_width((right - x0).max(40.0));
         let g = ui.fonts_mut(|fo| fo.layout_job(job));
         ui.painter().galley(pos2(x0, cy + 9.0 + 2.0 + 8.0 - g.size().y / 2.0), g, p.foreground);
@@ -1034,7 +1034,7 @@ impl App {
         };
         let time = crate::live_ui::ago(h.ts);
         let thread = (h.thread != "main").then(|| titles.iter().find(|t| t.0 == h.thread).map(|t| format!("› {}", t.1))).flatten();
-        let tg = ui.painter().layout_no_wrap(time, ds::meta(), p.muted_fg);
+        let tg = ds::tabular(ui.painter(), time, ds::meta(), p.muted_fg);
         let ink = if h.by_agent && h.author != "ai" { theme::agent_name(h.agent.as_deref().unwrap_or(""), p) } else { p.foreground };
         let mut nj = egui::text::LayoutJob::simple_singleline(name, ds::body(ds::weight::SEMIBOLD), ink);
         nj.wrap = egui::text::TextWrapping::truncate_at_width((rect.right() - 10.0 - x0 - tg.size().x - 8.0).max(40.0));

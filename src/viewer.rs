@@ -25,11 +25,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 /// The image stage (web `call-*` tokens: a dark surface in both themes).
-const STAGE: Color32 = Color32::from_rgb(0x13, 0x14, 0x16);
-const STAGE_FG: Color32 = Color32::from_rgb(0xf5, 0xf5, 0xf5);
-const STAGE_MUTED: Color32 = Color32::from_rgb(0xab, 0xae, 0xb4);
-const STAGE_BUTTON: Color32 = Color32::from_rgb(0x2a, 0x2b, 0x2f);
-const STAGE_HOVER: Color32 = Color32::from_rgb(0x39, 0x3a, 0x3f);
+const STAGE: Color32 = crate::ds::tokens::LIGHT.call_stage;
+const STAGE_FG: Color32 = crate::ds::tokens::LIGHT.call_foreground;
+const STAGE_MUTED: Color32 = crate::ds::tokens::LIGHT.call_muted_foreground;
+const STAGE_BUTTON: Color32 = crate::ds::tokens::LIGHT.call_button;
+const STAGE_HOVER: Color32 = crate::ds::tokens::LIGHT.call_button_hover;
 
 /// The image stage's share of the window (a modal over the dimmed room, clear of the window's controls).
 const STAGE_SHARE: f32 = 0.88;
@@ -193,7 +193,7 @@ impl App {
         let name = f["name"].as_str().unwrap_or("");
         let left = bar.left() + 16.0;
         let right = bui.cursor().right() - 8.0;
-        let mut job = egui::text::LayoutJob::simple_singleline(name.into(), semibold(14.0), p.foreground);
+        let mut job = egui::text::LayoutJob::simple_singleline(name.into(), semibold(crate::ds::text::SM.size), p.foreground);
         job.wrap = egui::text::TextWrapping::truncate_at_width((right - left).max(24.0));
         let g = ui.fonts_mut(|fo| fo.layout_job(job));
         ui.painter().galley(pos2(left, bar.center().y - g.size().y / 2.0), g, p.foreground);
@@ -216,7 +216,7 @@ impl App {
     /// web SourceToggle: "Renderizado | Código", a segmented pair in the title bar.
     fn source_toggle(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let c = ds::colors(ui.ctx());
-        let font = FontId::proportional(12.0); // the web's text-xs toggle
+        let font = crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR); // the web's text-xs toggle
         let items = [(tr("Código"), true), (tr("Renderizado"), false)]; // right to left
         let ws: Vec<f32> = items.iter().map(|(t, _)| ui.fonts_mut(|fo| fo.layout_no_wrap((*t).into(), font.clone(), p.foreground).size().x) + 16.0).collect();
         let (r, _) = ui.allocate_exact_size(vec2(ws.iter().sum::<f32>() + 6.0, 30.0), Sense::hover());
@@ -243,7 +243,7 @@ impl App {
     fn file_body(&mut self, ui: &mut egui::Ui, f: &Value, slot: usize, own: Vec<LayerId>, p: &Palette) {
         let kind = fileview::kind_of(f);
         let id = f["id"].as_str().unwrap_or("").to_string();
-        let loading = |ui: &mut egui::Ui| ui.label(RichText::new(tr("Carregando arquivo…")).size(14.0).color(p.muted_fg));
+        let loading = |ui: &mut egui::Ui| ui.label(RichText::new(tr("Carregando arquivo…")).size(crate::ds::text::SM.size).color(p.muted_fg));
         match kind {
             ViewerKind::Audio => {
                 ui.vertical_centered(|ui| self.audio_player(ui, f, p));
@@ -267,7 +267,7 @@ impl App {
             }
             Some(FileData::Failed(e)) => {
                 let e = e.clone();
-                ui.label(RichText::new(trf("Esta prévia não está disponível. ({e})", &[("e", &e)])).size(14.0).color(ds::colors(ui.ctx()).destructive));
+                ui.label(RichText::new(trf("Esta prévia não está disponível. ({e})", &[("e", &e)])).size(crate::ds::text::SM.size).color(ds::colors(ui.ctx()).destructive));
                 ui.add_space(8.0);
                 if ui.add(Button::new(tr("Tentar de novo")).variant(Variant::Outline)).clicked() {
                     self.nav.files.remove(&id);
@@ -279,7 +279,7 @@ impl App {
         match (kind, data) {
             (ViewerKind::Html | ViewerKind::Pdf, FileData::Raw(_)) => {
                 if cfg!(target_os = "linux") {
-                    ui.label(RichText::new(tr("Esta prévia não está disponível.")).size(14.0).color(p.muted_fg));
+                    ui.label(RichText::new(tr("Esta prévia não está disponível.")).size(crate::ds::text::SM.size).color(p.muted_fg));
                     if ui.add(Button::new(tr("Abrir em outra aba"))).clicked() {
                         self.open_in_browser(f);
                     }
@@ -330,7 +330,7 @@ impl App {
         let body: Vec<&Vec<String>> = rows.iter().skip(1 + page * 19).take(19).collect();
         let w = ui.available_width();
         // columns: each by its widest cell, scaled to the width (the web's table is w-full)
-        let font = FontId::proportional(14.0);
+        let font = crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR);
         let mut widths = vec![40.0f32; cols];
         for r in std::iter::once(&rows[0]).chain(body.iter().copied()) {
             for (i, c) in r.iter().enumerate() {
@@ -352,7 +352,7 @@ impl App {
                 let cell = Rect::from_min_size(pos2(x, r.top()), vec2(*cw, h));
                 ui.painter().rect_stroke(cell, 0.0, Stroke::new(1.0, p.border), egui::StrokeKind::Middle);
                 let t = cells.get(i).map(String::as_str).unwrap_or("");
-                let f = if head { semibold(14.0) } else { font.clone() };
+                let f = if head { semibold(crate::ds::text::SM.size) } else { font.clone() };
                 let mut job = egui::text::LayoutJob::simple_singleline(t.into(), f, p.foreground);
                 job.wrap = egui::text::TextWrapping::truncate_at_width(cw - 16.0);
                 let g = ui.fonts_mut(|fo| fo.layout_job(job));
@@ -375,7 +375,7 @@ impl App {
                     self.nav.viewer.csv_page = Some((id.to_string(), page.saturating_sub(1)));
                 }
                 let (a, b) = (page * 19 + 2, ((page + 1) * 19 + 1).min(rows.len()));
-                ui.label(RichText::new(format!("{} {a}–{b} / {}", tr("Linhas"), rows.len())).size(14.0));
+                ui.label(RichText::new(format!("{} {a}–{b} / {}", tr("Linhas"), rows.len())).size(crate::ds::text::SM.size));
                 if ui.add(Button::new(tr("Próximas linhas")).variant(Variant::Outline).enabled((page + 1) * 19 + 1 < rows.len())).clicked() {
                     self.nav.viewer.csv_page = Some((id.to_string(), page + 1));
                 }
@@ -383,7 +383,7 @@ impl App {
         }
         if truncated {
             ui.add_space(16.0);
-            ui.label(RichText::new(tr("Prévia reduzida. Abra o arquivo original para ler o restante.")).size(14.0).color(p.muted_fg));
+            ui.label(RichText::new(tr("Prévia reduzida. Abra o arquivo original para ler o restante.")).size(crate::ds::text::SM.size).color(p.muted_fg));
         }
     }
 
@@ -557,7 +557,7 @@ impl App {
                 zoom = Some(z);
             } else {
                 let text = if failed { tr("Esta prévia não está disponível.") } else { tr("Carregando arquivo…") };
-                ui.painter().text(stage.center(), Align2::CENTER_CENTER, text, FontId::proportional(14.0), STAGE_MUTED);
+                ui.painter().text(stage.center(), Align2::CENTER_CENTER, text, crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), STAGE_MUTED);
             }
             // the bar: the tools from the right, then the name in what is left of it
             let mut bui = ui.new_child(egui::UiBuilder::new().max_rect(bar.shrink2(vec2(12.0, 8.0))).layout(egui::Layout::right_to_left(egui::Align::Center)));
@@ -600,7 +600,7 @@ impl App {
                 }
             }
             let name_w = (bui.min_rect().left() - 16.0 - (bar.left() + 12.0)).max(0.0);
-            let mut job = egui::text::LayoutJob::simple_singleline(f["name"].as_str().unwrap_or("").into(), ds::font(14.0, ds::weight::MEDIUM), STAGE_FG);
+            let mut job = egui::text::LayoutJob::simple_singleline(f["name"].as_str().unwrap_or("").into(), ds::font(crate::ds::text::SM.size, ds::weight::MEDIUM), STAGE_FG);
             job.wrap = egui::text::TextWrapping::truncate_at_width(name_w);
             let name = ui.fonts_mut(|fo| fo.layout_job(job));
             ui.painter().galley(pos2(bar.left() + 12.0, bar.center().y - name.size().y / 2.0), name, STAGE_FG);
@@ -630,7 +630,7 @@ impl App {
             if let (Some(i), true) = (at, siblings.len() > 1) {
                 line += &format!(" · {} {} {}", i + 1, tr("de"), siblings.len());
             }
-            let small = FontId::proportional(12.0);
+            let small = crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR);
             ui.painter().text(pos2(foot.left() + 12.0, foot.center().y), Align2::LEFT_CENTER, line, small.clone(), STAGE_MUTED);
             let size = fileview::size_label(f["size"].as_u64().unwrap_or(0), crate::i18n::english());
             ui.painter().text(pos2(foot.right() - 12.0, foot.center().y), Align2::RIGHT_CENTER, size, small, STAGE_MUTED);

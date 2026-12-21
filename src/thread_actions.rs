@@ -46,14 +46,15 @@ pub enum Failure {
     Lost,
 }
 
-/// Where "Matar thread" was chosen: the `via` of `epic.kill` (shared/commands.ts; the card's "card" has no menu
-/// here).
+/// Where "Matar thread" was chosen: the `via` of `epic.kill` (shared/commands.ts).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Via {
     /// The thread's row in the sidebar.
     Menu,
     /// The open thread's title in the top bar (its right click opens the same menu).
     Header,
+    /// The thread's card under the message it started from (web ThreadCards.svelte).
+    Card,
 }
 
 impl Via {
@@ -61,6 +62,7 @@ impl Via {
         match self {
             Via::Menu => "menu",
             Via::Header => "header",
+            Via::Card => "card",
         }
     }
 }

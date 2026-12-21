@@ -376,8 +376,8 @@ pub fn footer(ui: &egui::Ui, rect: Rect, key: i64, f: &Footer, live: &Extra, p: 
         let ring = if resp.hovered() { p.accent } else { p.background };
         stack(ui, pos2(first_left, y), &faces, ring, p);
         if let Some((r, g, read)) = check {
-            painter.rect_filled(r.expand(2.0), 8.0, ring);
-            painter.rect_filled(r, 6.0, p.muted);
+            painter.rect_filled(r.expand(2.0), radius::MD, ring);
+            painter.rect_filled(r, radius::SM, p.muted);
             let at = pos2(r.left() + 4.0, r.center().y - g.size().y / 2.0);
             if read {
                 // read: the two ticks almost on top of each other, as WhatsApp (and the sidebar's preview) draws them
@@ -400,7 +400,7 @@ pub fn footer(ui: &egui::Ui, rect: Rect, key: i64, f: &Footer, live: &Extra, p: 
             AckLine::Doing => (format!("{} · {}", crate::i18n::trf("{who} está fazendo isso", &[("who", &name)]), ago(a.ts)), p.muted_fg),
             AckLine::Waiting => (format!("⏳ {}", crate::i18n::trf("aguardando {who}", &[("who", &s.owners.join(", "))])), p.muted_fg),
         };
-        let g = painter.layout_no_wrap(text, FontId::proportional(14.0), color);
+        let g = painter.layout_no_wrap(text, crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), color);
         x -= g.size().x;
         let mut r = Rect::from_min_size(pos2(x, y - g.size().y / 2.0), g.size());
         painter.galley(r.min, g, color);
@@ -532,7 +532,7 @@ fn seen_rows(f: &Footer, live: &Extra) -> (Vec<SeenRow>, Vec<SeenRow>) {
 
 /// The popover's inner width: as wide as its rows need, 240–320 outside (`min-w-60`, `max-w-[20rem]`).
 fn seen_width(ui: &egui::Ui, (people, agents): &(Vec<SeenRow>, Vec<SeenRow>)) -> f32 {
-    let w = |t: &str| ui.painter().layout_no_wrap(t.to_string(), FontId::proportional(14.0), Color32::WHITE).size().x;
+    let w = |t: &str| ui.painter().layout_no_wrap(t.to_string(), crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), Color32::WHITE).size().x;
     let need = people.iter().chain(agents).map(|r| 20.0 + 8.0 + w(&r.before) + w(&r.agent) + w(&r.after) + 8.0 + w(&r.did)).fold(0.0, f32::max);
     need.clamp(240.0 - 24.0, 320.0 - 24.0)
 }
@@ -541,7 +541,7 @@ fn seen_list(ui: &mut egui::Ui, (people, agents): &(Vec<SeenRow>, Vec<SeenRow>),
     let w = ui.available_width();
     ui.set_width(w);
     ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
-    ui.label(egui::RichText::new(crate::i18n::tr("Visto por")).font(semibold(14.0)).color(p.foreground));
+    ui.label(egui::RichText::new(crate::i18n::tr("Visto por")).font(semibold(crate::ds::text::SM.size)).color(p.foreground));
     ui.add_space(8.0);
     let both = !people.is_empty() && !agents.is_empty();
     // about five and a half rows, then the list scrolls inside (max-h-44)
@@ -552,7 +552,7 @@ fn seen_list(ui: &mut egui::Ui, (people, agents): &(Vec<SeenRow>, Vec<SeenRow>),
                 ui.add_space(12.0);
             }
             if both {
-                ui.label(egui::RichText::new(crate::i18n::tr(label)).size(12.0).color(p.muted_fg));
+                ui.label(egui::RichText::new(crate::i18n::tr(label)).size(crate::ds::text::XS.size).color(p.muted_fg));
                 ui.add_space(8.0);
             }
             for (k, r) in rows.iter().enumerate() {
@@ -575,7 +575,7 @@ fn seen_row(ui: &mut egui::Ui, r: &SeenRow, p: &Palette) {
         }
         Some(k) => agent_face(ui, painter, face, k, &r.email, p.popover, face.right_bottom() + vec2(-2.0, -2.0), 12.0, 1.5),
     }
-    let font = FontId::proportional(14.0);
+    let font = crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR);
     let did = painter.layout_no_wrap(r.did.clone(), font.clone(), p.foreground);
     let did_x = rect.right() - did.size().x;
     let name_w = did_x - 8.0 - (face.right() + 8.0);

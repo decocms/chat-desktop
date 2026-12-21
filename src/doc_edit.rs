@@ -345,7 +345,7 @@ impl App {
             if bar_button(ui, b, Icon::ArrowLeft, false, tr("Voltar pro doc"), p).clicked() {
                 self.doc.decisions = false;
             }
-            let mut job = egui::text::LayoutJob::simple_singleline(name.to_string(), semibold(14.0), p.foreground);
+            let mut job = egui::text::LayoutJob::simple_singleline(name.to_string(), semibold(crate::ds::text::SM.size), p.foreground);
             job.wrap = egui::text::TextWrapping::truncate_at_width((x - b.right() - 16.0).max(40.0));
             let g = ui.fonts_mut(|f| f.layout_job(job));
             ui.painter().galley(pos2(b.right() + 2.0, y - g.size().y / 2.0), g, p.foreground);
@@ -396,7 +396,7 @@ impl App {
             let resp = ui.interact(r, egui::Id::new("doc_versions"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             self.hits.insert("doc_versions".into(), r);
             let c = crate::ds::colors(ui.ctx());
-            ui.painter().rect_filled(r, 14.0, if resp.hovered() || self.doc.picker { c.secondary_hover } else { p.muted });
+            ui.painter().rect_filled(r, radius::XL, if resp.hovered() || self.doc.picker { c.secondary_hover } else { p.muted });
             if resp.has_focus() && crate::ds::elevation::keyboard_focus(ui.ctx()) {
                 crate::ds::elevation::focus_ring(ui.painter(), r, 14.0, c.ring);
             }
@@ -441,7 +441,7 @@ impl App {
         }
         let mut job = egui::text::LayoutJob::simple_singleline(
             name.to_string(),
-            semibold(14.0),
+            semibold(crate::ds::text::SM.size),
             p.foreground,
         );
         job.wrap = egui::text::TextWrapping::truncate_at_width(title_w);
@@ -472,7 +472,7 @@ impl App {
                         ui.set_width(ui.available_width());
                         ui.label(
                             RichText::new(tr("O doc mudou enquanto você editava."))
-                                .size(14.0)
+                                .size(crate::ds::text::SM.size)
                                 .color(p.foreground),
                         );
                         ui.horizontal(|ui| {
@@ -540,7 +540,7 @@ impl App {
                 pos2(r.left() + 12.0, r.center().y),
                 Align2::LEFT_CENTER,
                 status,
-                FontId::proportional(12.0),
+                crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR),
                 p.muted_fg,
             );
             return true;
@@ -565,7 +565,7 @@ impl App {
                         ui.set_width(ui.available_width());
                         ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
                         let head = format!("{} {n} · {} · {}", tr("Versão"), when(v["ts"].as_f64().unwrap_or(0.0), english()), who(&v["by"], &room));
-                        ui.label(RichText::new(head).font(md::bold(14.0)).line_height(Some(20.0)).color(p.foreground));
+                        ui.label(RichText::new(head).font(md::bold(crate::ds::text::SM.size)).line_height(Some(20.0)).color(p.foreground));
                         ui.horizontal_wrapped(|ui| {
                             let mut b = |label: &str, variant: Variant, hit: &str| {
                                 let r = ui.add(Button::new(label).variant(variant).size(Size::Sm));
