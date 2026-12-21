@@ -1137,8 +1137,6 @@ struct App {
     switch: Option<(String, Instant)>,
     switch_step: u8,
     switch_due: Option<Instant>,
-    /// The doc's "nova task" field.
-    new_task: String,
     /// The message whose hover toolbar is up, and the toolbar's rect (the pointer may move onto it, above the row).
     toolbar: Option<(i64, egui::Rect)>,
     /// The sidebar inbox's chip: "you" (Pra você), "all" (Todas) or "done".
@@ -1533,7 +1531,6 @@ impl App {
             switch: None,
             switch_step: 0,
             switch_due: None,
-            new_task: String::new(),
             toolbar: None,
             filter: "you",
             thread_hold: None,
@@ -3056,7 +3053,6 @@ impl App {
 
 enum TaskAct {
     Toggle(String, bool),
-    Add(String),
     Status(&'static str),
     Rename(String, String),
     /// (task, owner email; "" = nobody)
@@ -5572,9 +5568,11 @@ impl App {
             let head = egui::Rect::from_min_size(doc.min, vec2(doc.width(), 52.0));
             self.column_header(ui, head, &p);
             doc.min.y = head.max.y;
-            // a file or an app expanded keeps the conversation's composer floating at its foot, centered (web paneFocus:
+            // a file, an app or the doc expanded keeps the conversation's composer floating at its foot, centered (web paneFocus:
             // max-w-3xl): a card with a border and a shadow; the pane ends above it (a webview can't be drawn over)
-            if (file_full || app_full) && (self.expired || !(self.no_access.is_some() && self.no_access == self.room_id)) {
+            // the doc expanded (⤢) hides the chat too: the same composer at its foot (decocms/chat#1199, web paneFocus)
+            let doc_full = self.doc.expanded && self.nav.side.is_none() && self.app.is_none() && !self.launcher && !self.nav.home;
+            if (file_full || app_full || doc_full) && (self.expired || !(self.no_access.is_some() && self.no_access == self.room_id)) {
                 let cw = (doc.width() - 64.0).min(768.0);
                 let slot = egui::Rect::from_min_max(pos2(doc.center().x - cw / 2.0, doc.min.y), pos2(doc.center().x + cw / 2.0, doc.max.y));
                 let mut under = ui.new_child(egui::UiBuilder::new().id_salt("full_composer").max_rect(slot));
@@ -8323,7 +8321,7 @@ impl App {
                                     ui.add_space(9.0);
                                     let owners = self.owners();
                                     let top = ui.cursor().top();
-                                    act = tasks_block(ui, e, &mut self.new_task, &mut self.acts, &owners, &mut self.hits, p);
+                                    act = tasks_block(ui, e, &mut self.acts, &owners, &mut self.hits, p);
                                     own_click.push(block(ui, top));
                                     ui.add_space(10.0);
                                     continue;
@@ -10372,10 +10370,14 @@ fn tasks_slot(doc: &str) -> String {
 }
 
 /// The web's tasks block (web/features/tasks/TaskList.svelte): "Tarefas  done/n" with a progress bar,
-/// one row per task (checkbox, title, owner), then the "nova task" field with a round `+`.
+/// one row per task (checkbox, title, owner). No field to add one (decocms/chat#1199: a person asks in the message box
+/// and the agent writes the tasks), and a thread with no task has no block (TaskList `{#if list.tasks.length}`).
 /// A title click renames the task in place (Enter or leaving saves, Esc cancels); the owner opens the room's members.
 #[allow(clippy::too_many_arguments)]
-fn tasks_block(ui: &mut egui::Ui, e: &Epic, new_task: &mut String, acts: &mut actions::Acts, owners: &[(String, String)], hits: &mut Hits, p: &Palette) -> Option<TaskAct> {
+fn tasks_block(ui: &mut egui::Ui, e: &Epic, acts: &mut actions::Acts, owners: &[(String, String)], hits: &mut Hits, p: &Palette) -> Option<TaskAct> {
+    if e.tasks.is_empty() {
+        return None;
+    }
     let mut act = None;
     let done = e.tasks.iter().filter(|t| t.done).count();
     ui.add_space(12.0);
@@ -10533,31 +10535,6 @@ fn tasks_block(ui: &mut egui::Ui, e: &Epic, new_task: &mut String, acts: &mut ac
                 acts.due = Some((id, draft));
             }
         }
-        ui.add_space(3.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 7.0;
-            let mut submit = false;
-            Frame::new().stroke(Stroke::new(1.0, p.input)).corner_radius(radius::CONTROL).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
-                ui.visuals_mut().weak_text_color = Some(p.subtle_fg);
-                let f = ui.add(
-                    egui::TextEdit::singleline(new_task)
-                        .hint_text(RichText::new(i18n::tr("nova task")).size(15.0))
-                        .font(FontId::proportional(15.0))
-                        .frame(Frame::NONE)
-                        .margin(Margin::ZERO)
-                        .desired_width(w - 33.0 - 7.0 - 26.0),
-                );
-                hits.insert("new_task".into(), f.rect);
-                submit = f.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-            });
-            let (rect, plus) = ui.allocate_exact_size(Vec2::splat(33.0), Sense::click());
-            ui.painter().circle_stroke(rect.center(), 16.0, Stroke::new(1.0, p.input));
-            icons::paint(ui.painter(), rect, Icon::Plus, 16.0, p.foreground);
-            submit |= plus.ds_tooltip(i18n::tr("Adicionar tarefa")).clicked();
-            if submit && !new_task.trim().is_empty() {
-                act = Some(TaskAct::Add(std::mem::take(new_task).trim().to_string()));
-            }
-        });
     });
     ui.add_space(12.0);
     act
