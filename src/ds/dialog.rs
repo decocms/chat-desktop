@@ -56,8 +56,6 @@ pub struct Dialog {
     preview: Option<egui::Pos2>,
     /// `inset-2`-style: the card takes the window but this much on each side (the file viewer's large dialog).
     fill: Option<f32>,
-    /// `top-[N%] translate-y-0`: the card's top at this share of the window's height, not centered.
-    top: Option<f32>,
     /// The padding in place of `p-6` (a call site's `p-2`).
     pad: f32,
     /// `closeButtonClassName="hidden"`: no ✕ (Esc and the overlay still close it).
@@ -80,7 +78,7 @@ struct State {
 
 impl Dialog {
     pub fn new(id: impl std::hash::Hash + std::fmt::Debug) -> Self {
-        Dialog { id: Id::new(id), title: None, description: None, alert: false, busy: false, width: WIDTH, close_label: crate::i18n::tr("Fechar").to_string(), preview: None, fill: None, top: None, pad: PAD, no_close: false }
+        Dialog { id: Id::new(id), title: None, description: None, alert: false, busy: false, width: WIDTH, close_label: crate::i18n::tr("Fechar").to_string(), preview: None, fill: None, pad: PAD, no_close: false }
     }
 
     pub fn title(mut self, t: impl Into<String>) -> Self {
@@ -121,13 +119,6 @@ impl Dialog {
     /// The ✕'s label (`closeLabel`).
     pub fn close_label(mut self, l: impl Into<String>) -> Self {
         self.close_label = l.into();
-        self
-    }
-
-    /// `top-[N%] translate-y-0` (web NewThreadLauncher: `top-[18%]`): the card hangs from this share of the window's
-    /// height.
-    pub fn top(mut self, share: f32) -> Self {
-        self.top = Some(share);
         self
     }
 
@@ -175,14 +166,11 @@ impl Dialog {
         };
         let fill_h = self.fill.map(|inset| screen.height() - 2.0 * inset - 2.0 * self.pad);
         let center = self.preview.unwrap_or(screen.center());
-        // `top-[N%]`: the card's top there, its centre as tall as it was last frame (`last` below)
-        let hang = self.top.map(|share| pos2(screen.center().x, screen.top() + screen.height() * share));
         let card_layer = LayerId::new(Order::Foreground, self.id);
         let scrim_id = self.id.with("scrim");
         let scrim_layer = LayerId::new(Order::Foreground, scrim_id);
         // the card's rect last frame (its height is known after a first, invisible pass)
         let last = ctx.memory(|m| m.area_rect(self.id)).unwrap_or(Rect::from_center_size(center, vec2(w, 200.0)));
-        let center = hang.map_or(center, |top| pos2(top.x, top.y + last.height() / 2.0));
         let shown_card = f.transform(center) * last;
 
         // overlay: scrim + the backdrop blur under the card
