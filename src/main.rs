@@ -6622,7 +6622,7 @@ impl App {
                             if let Some(read) = self.room_for_you.foot(local_more) {
                                 self.tx.send(Cmd::RoomForYou(read)).ok();
                             }
-                            ui.put(egui::Rect::from_center_size(b.center(), Vec2::splat(16.0)), egui::Spinner::new().size(16.0).color(p.muted_fg));
+                            ui.put(egui::Rect::from_center_size(b.center(), Vec2::splat(16.0)), crate::ds::spinner::Spinner::new().size(16.0).color(p.muted_fg));
                         }
                     }
                 });

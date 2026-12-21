@@ -719,7 +719,7 @@ impl App {
         ui.painter().galley(at, g, p.muted_fg);
         if loading {
             let sr = Rect::from_center_size(pos2(at.x + gw + 8.0 + 6.0, at.y + 7.0), Vec2::splat(12.0));
-            ui.put(sr, egui::Spinner::new().size(12.0).color(p.muted_fg));
+            ui.put(sr, crate::ds::spinner::Spinner::new().size(12.0).color(p.muted_fg));
         }
         self.hits.insert("convo_search_count".into(), line);
         ui.add_space(8.0);
@@ -833,7 +833,7 @@ impl App {
                     ui.painter().text(pos2(r.right() - 12.0, y), Align2::RIGHT_CENTER, n.to_string(), ds::font(11.0, ds::weight::REGULAR), p.muted_fg);
                     if spin {
                         let sr = Rect::from_center_size(pos2(r.right() - 12.0 - 24.0, y), Vec2::splat(10.0));
-                        ui.put(sr, egui::Spinner::new().size(10.0).color(p.muted_fg));
+                        ui.put(sr, crate::ds::spinner::Spinner::new().size(10.0).color(p.muted_fg));
                     }
                 };
                 if !threads.is_empty() {

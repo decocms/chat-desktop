@@ -652,7 +652,7 @@ fn draw(ui: &mut Ui, els: &Value, id: &str, sc: Scope, p: &Palette, depth: u8, o
                     out.clicks.push((id.to_string(), props["action"].clone()));
                 }
                 if busy {
-                    ui.add(egui::Spinner::new().size(16.0).color(p.muted_fg));
+                    ui.add(crate::ds::spinner::Spinner::new().size(16.0).color(p.muted_fg));
                 }
             });
         }

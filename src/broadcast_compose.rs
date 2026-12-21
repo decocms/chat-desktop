@@ -986,7 +986,7 @@ fn audience_step(ui: &mut egui::Ui, c: &mut Compose, rooms: &[(String, String)],
         };
         ui.label(RichText::new(head).font(crate::ds::body(crate::ds::weight::MEDIUM)).color(p.foreground));
         if c.preview_busy {
-            ui.add(egui::Spinner::new().size(14.0).color(p.muted_fg));
+            ui.add(crate::ds::spinner::Spinner::new().size(14.0).color(p.muted_fg));
         }
     });
     ui.add_space(8.0);
@@ -1194,7 +1194,7 @@ fn write_step(ui: &mut egui::Ui, c: &mut Compose, now: f64, en: bool, hits: &mut
             let send = ui.add(Button::new(label).enabled(ready && !c.sending).id(egui::Id::new("bc_send")));
             hits.push(("broadcast_send".into(), send.rect));
             if c.sending {
-                ui.add(egui::Spinner::new().size(14.0).color(p.muted_fg));
+                ui.add(crate::ds::spinner::Spinner::new().size(14.0).color(p.muted_fg));
             }
             let back = ui.add(Button::new(say(en, "Voltar")).variant(Variant::Ghost).leading(Icon::ArrowLeft).enabled(!c.sending).id(egui::Id::new("bc_back")));
             if back.clicked() {
