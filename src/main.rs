@@ -5911,6 +5911,10 @@ impl App {
                 (p.before > 0.0 && (people - p.before).abs() <= 1.0, format!("dock {} px for the Doc, {people} px for Equipe", p.before))
             }
             // closed: the panel is gone (no `sidebar` hit) and the ◧ that opens it again is still in the bar
+            "team_connect_sidebar_closed" => (
+                !self.sidebar_open && self.hits.contains_key("add_agent"),
+                format!("sidebar open: {}, dialog drawn: {}", self.sidebar_open, self.hits.contains_key("add_agent")),
+            ),
             "sidebar_shortcut" | "sidebar_toggle_button" => (
                 !self.sidebar_open && !self.hits.contains_key("sidebar") && self.hits.contains_key("sidebar_toggle"),
                 format!("sidebar open: {}, drawn: {}", self.sidebar_open, self.hits.contains_key("sidebar")),

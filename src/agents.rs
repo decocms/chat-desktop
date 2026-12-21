@@ -381,7 +381,6 @@ impl App {
                 self.open_wizard();
             }
         }
-        self.add_wizard(ctx, p);
         if std::env::var_os("DECO_AGENTS_OPEN").is_some() && self.room_id.is_some() {
             self.picker.open = true;
         }
@@ -634,7 +633,9 @@ impl App {
         self.picker.wizard = Some(Wizard::default());
     }
 
-    /// The dialog, once a frame while it is open (a modal over the window). `DECO_ADD_AGENT=1|2|edit` holds it open at
+    /// The dialog, once a frame while it is open (a modal over the window), from `overlays` (panels.rs): every place
+    /// that opens it (the foot, Equipe's "+ Conectar agent", the Inbox) gets it, with the sidebar closed too (the foot
+    /// is not drawn then). `DECO_ADD_AGENT=1|2|edit` holds it open at
     /// that step (2: the first agent of the first computer that has one picked; `other`, the old third step, is 1; edit:
     /// "Editar agent" on the first of your agents), for
     /// screenshots and the bench.
