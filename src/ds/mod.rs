@@ -83,6 +83,12 @@ pub fn tabular(painter: &egui::Painter, text: impl Into<String>, font: FontId, c
     painter.layout_job(job)
 }
 
+/// A hand-drawn clickable's accessible name (the web's `aria-label`): what VoiceOver, NVDA and Orca read for it. A DS
+/// widget names itself, and a tooltip names an unnamed one (tooltip.rs); this is for the rest.
+pub fn name(resp: &egui::Response, label: &str) {
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, resp.enabled(), label));
+}
+
 /// `size` px at weight `w`.
 pub fn font(size: f32, w: u16) -> FontId {
     FontId::new(size, family(w))

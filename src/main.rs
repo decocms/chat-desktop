@@ -2851,6 +2851,7 @@ impl App {
             let g = ui.painter().layout_no_wrap(text.into(), font.clone(), color);
             let r = egui::Rect::from_min_size(pos2(*x, line.top()), vec2(g.size().x + 8.0, 24.0));
             let resp = ui.interact(r, egui::Id::new((key, &item.client_id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            ds::name(&resp, text);
             let c = if resp.hovered() { p.foreground } else { color };
             ui.painter().galley(pos2(r.left() + 4.0, cy - g.size().y / 2.0), g, c);
             self.hits.insert(key.into(), r);
@@ -3076,6 +3077,7 @@ fn tab_button(ui: &mut egui::Ui, icon: Icon, label: &str, count: Option<String>,
     let n = count.clone().map(|n| ui.painter().layout_no_wrap(n, ds::meta(), p.muted_fg));
     let w = tab_width(ui, label, count);
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 32.0), Sense::click());
+    ds::name(&resp, label);
     let c = ds::colors(ui.ctx());
     let look = ds::button::look(ds::button::Variant::Tab, resp.hovered(), on, c, ds::is_dark(ui.ctx()));
     // the label in the look's ink (web variant tab: muted at rest, foreground on hover or pressed)
@@ -3346,6 +3348,7 @@ fn open_chip(ui: &mut egui::Ui, tab: PanelTab<'_>, p: &Palette) -> (bool, bool, 
     let (rect, body) = ui.allocate_exact_size(vec2(w, CHIP_H), Sense::click());
     let x = chip_x(rect);
     let close = ui.interact(x, ui.id().with(("open_chip_x", tab.id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    ds::name(&close, i18n::tr("Fechar"));
     let hovered = body.hovered() || close.hovered();
     let focused = body.has_focus() || close.has_focus();
     let show_x = tab.on || hovered || focused;
@@ -3517,6 +3520,7 @@ fn back_crumb(ui: &mut egui::Ui, label: &str, p: &Palette) -> egui::Response {
     };
     let w = 8.0 + 16.0 + 6.0 + cut(p.muted_fg).size().x + 8.0;
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 32.0), Sense::click());
+    ds::name(&resp, label);
     let on = resp.hovered() || resp.has_focus();
     if on {
         painter.rect_filled(rect, radius::LG, c.accent);
@@ -4262,6 +4266,7 @@ fn inbox_item_at(ui: &mut egui::Ui, it: &Item, place: &str, face: impl FnOnce(&e
     // 14 px text (Rafael: the web's 13/12 read small here): two 20 pt lines 2 apart, py 10; the bar 6 under
     let h = 62.0;
     let (row, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
+    ds::name(&resp, &it.title);
     // the pointer on the row or on its hover action (drawn over it after, so the row itself is no longer hovered)
     let hovered = resp.hovered() || (it.action && ui.rect_contains_pointer(row));
     if it.selected {
@@ -6245,6 +6250,7 @@ impl App {
                         // with names, the whole row is the DM's, its name beside the face (new messages: strong)
                         let row = egui::Rect::from_min_max(pos2(full.left(), tile.top()), pos2(full.right(), tile.bottom()));
                         let resp = ui.interact(if named { row } else { tile }, egui::Id::new(("rail_dm", &r.room_id)), Sense::click());
+                        ds::name(&resp, &r.title);
                         if named {
                             live_ui::rail_name(ui.painter(), row, tile, &r.title, true, false, resp.hovered(), p);
                         }
@@ -6899,6 +6905,7 @@ impl App {
             // Caixa de entrada (navRow sidebar: min-h-9 px-2 gap-2 rounded-lg, inset 8 by the list's px-2)
             if inbox_row {
                 let (cell, ir) = ui.allocate_exact_size(vec2(w, 36.0), Sense::click());
+                ds::name(&ir, i18n::tr("Caixa de entrada"));
                 let row = cell.shrink2(vec2(8.0, 0.0));
                 let selected = current.is_none();
                 if selected || ir.hovered() {
@@ -7353,6 +7360,7 @@ impl App {
         for (i, pane) in items.iter().enumerate() {
             let row = egui::Rect::from_min_size(pos2(inner.left(), inner.top() + HEAD + GAP + (ROW + GAP) * i as f32), vec2(inner.width(), ROW));
             let r = ui.interact(row, ui.id().with(("side_card", pane.hit())), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            ds::name(&r, pane.label());
             if i == 0 && focus_first {
                 r.request_focus();
             }
@@ -7430,6 +7438,7 @@ impl App {
             let (r, c) = (i / cols, i % cols);
             let cell = egui::Rect::from_min_size(pos2(origin.x + c as f32 * (cell_w + GAP), origin.y + HEAD + r as f32 * (ROW + GAP)), vec2(cell_w, ROW));
             let resp = ui.interact(cell, ui.id().with(("column_launcher", pane.hit())), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            ds::name(&resp, pane.label());
             if focus_first && i == 0 {
                 resp.request_focus();
             }
@@ -10659,6 +10668,7 @@ fn thread_card(ui: &mut egui::Ui, room: &Room, e: &Epic, p: &Palette) -> (egui::
     let text_h = title.size().y + bc_h + small.size().y;
     let done_button = bc.as_ref().filter(|c| c.mine && !c.done);
     let (full, resp) = ui.allocate_exact_size(vec2(w, text_h.max(32.0) + 24.0 + if done_button.is_some() { 36.0 } else { 0.0 }), Sense::click());
+    ds::name(&resp, &e.title);
     // the card's lines, face and arrow sit in its top part; the button takes the 36 added at its foot
     let r = egui::Rect::from_min_size(full.min, vec2(w, text_h.max(32.0) + 24.0));
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
