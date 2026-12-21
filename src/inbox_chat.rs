@@ -139,7 +139,7 @@ pub fn picture(ctx: &egui::Context, painter: &egui::Painter, rect: Rect, roundin
             painter.add(shape);
         }
         None => {
-            painter.rect_filled(rect, rounding, Color32::from_rgb(0xd0, 0xec, 0x1a));
+            painter.rect_filled(rect, rounding, crate::ds::tokens::LIGHT.brand);
         }
     }
 }
@@ -149,22 +149,16 @@ pub fn face(ctx: &egui::Context, painter: &egui::Painter, rect: Rect, id: &str) 
     if is_chat_channel(id) { crate::chat_channel::paint(ctx, painter, rect) } else { picture(ctx, painter, rect, radius::LG) }
 }
 
-/// The pill beside a line's time: "Aviso oficial" (lime, bell) or "só você vê" (muted, lock).
-pub fn mark_pill(ui: &mut egui::Ui, m: Mark, p: &Palette) -> egui::Response {
+/// The pill beside a line's time (web Message.svelte): a DS Badge sm, "Aviso oficial" (lime, bell) or "só você vê"
+/// (muted, lock).
+pub fn mark_pill(ui: &mut egui::Ui, m: Mark, _p: &Palette) -> egui::Response {
+    use crate::ds::badge::{Badge, Size, Variant};
     let en = crate::i18n::english();
-    let (icon, text, bg, fg) = match m {
-        Mark::Notice => (Icon::Bell, say(en, "Aviso oficial"), Color32::from_rgb(0xd0, 0xec, 0x1a), Color32::from_rgb(0x1a, 0x2e, 0x05)),
-        Mark::Private => (Icon::Lock, say(en, "só você vê"), crate::theme::mix(p.background, p.muted, 0.9), p.muted_fg),
+    let (icon, text, variant) = match m {
+        Mark::Notice => (Icon::Bell, say(en, "Aviso oficial"), Variant::Brand),
+        Mark::Private => (Icon::Lock, say(en, "só você vê"), Variant::Muted),
     };
-    let g = ui.painter().layout_no_wrap(text.into(), crate::ds::font(11.0, crate::ds::weight::MEDIUM), fg);
-    let (r, resp) = ui.allocate_exact_size(vec2(6.0 + 12.0 + 4.0 + g.size().x + 6.0, 18.0), Sense::hover());
-    ui.painter().rect_filled(r, radius::SM, bg);
-    if m == Mark::Private {
-        ui.painter().rect_stroke(r, radius::SM, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
-    }
-    icons::paint(ui.painter(), Rect::from_center_size(pos2(r.left() + 12.0, r.center().y), Vec2::splat(12.0)), icon, 12.0, fg);
-    ui.painter().galley(pos2(r.left() + 22.0, r.center().y - g.size().y / 2.0), g, fg);
-    resp
+    ui.add(Badge::new(text).variant(variant).size(Size::Sm).icon(icon))
 }
 
 impl App {

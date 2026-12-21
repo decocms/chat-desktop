@@ -3094,11 +3094,11 @@ impl Pane {
     /// and dark; the tile is this at 15 %.
     fn tint(self) -> Color32 {
         match self {
-            Pane::Doc => Color32::from_rgb(0xa8, 0x55, 0xf7),       // project-purple
-            Pane::Files => Color32::from_rgb(0x3b, 0x82, 0xf6),     // project-blue
-            Pane::Apps => Color32::from_rgb(0x22, 0xc5, 0x5e),      // project-green
-            Pane::Reminders => Color32::from_rgb(0xf5, 0x9e, 0x0b), // project-amber
-            Pane::People => Color32::from_rgb(0xef, 0x44, 0x44),    // project-red
+            Pane::Doc => crate::ds::tokens::LIGHT.project_purple,
+            Pane::Files => crate::ds::tokens::LIGHT.project_blue,
+            Pane::Apps => crate::ds::tokens::LIGHT.project_green,
+            Pane::Reminders => crate::ds::tokens::LIGHT.project_amber,
+            Pane::People => crate::ds::tokens::LIGHT.project_red,
         }
     }
 

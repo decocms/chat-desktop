@@ -25,11 +25,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 /// The image stage (web `call-*` tokens: a dark surface in both themes).
-const STAGE: Color32 = Color32::from_rgb(0x13, 0x14, 0x16);
-const STAGE_FG: Color32 = Color32::from_rgb(0xf5, 0xf5, 0xf5);
-const STAGE_MUTED: Color32 = Color32::from_rgb(0xab, 0xae, 0xb4);
-const STAGE_BUTTON: Color32 = Color32::from_rgb(0x2a, 0x2b, 0x2f);
-const STAGE_HOVER: Color32 = Color32::from_rgb(0x39, 0x3a, 0x3f);
+const STAGE: Color32 = crate::ds::tokens::LIGHT.call_stage;
+const STAGE_FG: Color32 = crate::ds::tokens::LIGHT.call_foreground;
+const STAGE_MUTED: Color32 = crate::ds::tokens::LIGHT.call_muted_foreground;
+const STAGE_BUTTON: Color32 = crate::ds::tokens::LIGHT.call_button;
+const STAGE_HOVER: Color32 = crate::ds::tokens::LIGHT.call_button_hover;
 
 /// The image stage's share of the window (a modal over the dimmed room, clear of the window's controls).
 const STAGE_SHARE: f32 = 0.88;
