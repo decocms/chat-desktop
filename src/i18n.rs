@@ -7,6 +7,8 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 /// (pt-BR, English)
 const TABLE: &[(&str, &str)] = &[
+    ("O nome é o @ dele em todas as salas.", "The name is its @ in every room."),
+    ("Editar agent", "Edit agent"),
     // a room's link you can't open yet (access.rs; web features/auth/copy.ts)
     ("Sala não encontrada", "Room not found"),
     ("O link pode estar errado, ou a sala não existe mais.", "The link may be wrong, or the room no longer exists."),

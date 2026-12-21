@@ -752,6 +752,11 @@ impl Person {
         self.store.call(&self.origin, |token| api_answer(http()?.post(format!("{}{path}", self.origin)).bearer_auth(token).json(&body).send()?))
     }
 
+    /// A JSON PATCH to the web's API as the person (rename one of your agents: `/api/books/<id>/room-agents/<aid>`).
+    pub fn api_patch(&mut self, path: &str, body: Value) -> Result<Value> {
+        self.store.call(&self.origin, |token| api_answer(http()?.patch(format!("{}{path}", self.origin)).bearer_auth(token).json(&body).send()?))
+    }
+
     /// A JSON POST as the person that hands back the status with the body, for routes whose non-2xx answers mean
     /// something (the call's `tracks`: 409 = the month's screen budget is spent). A 401 is renewed and retried.
     #[cfg_attr(not(feature = "calls"), allow(dead_code))]
