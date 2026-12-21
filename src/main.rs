@@ -8097,6 +8097,10 @@ impl App {
         };
         let doc = if epic.is_some() { tasks_slot(&raw) } else { raw.clone() };
         let (mut calls, mut want, mut settled, mut act) = (vec![], vec![], false, None);
+        // a click on the doc's text opens the editor there (the web's): the preview's labels are recorded for it, and
+        // what takes its own click (tasks, cards, apps, the Inbox's "Hoje") is kept out
+        let editable = !self.doc.editing && self.doc_editable() && !doc.trim().is_empty();
+        let (mut own_click, mut text_area, mut layer) = (vec![], None::<egui::Rect>, None);
         // the doc's HTML apps laid out this frame (name, opening, rect, the doc's visible part) and a marker resized
         let (mut webs, mut resize) = (vec![], None);
         egui::CentralPanel::default_margins()
@@ -8114,12 +8118,19 @@ impl App {
                 if self.doc_body(ui, p) {
                     return;
                 }
-                egui::ScrollArea::vertical().id_salt("doc").auto_shrink(false).show(ui, |ui| {
-                    Frame::new().inner_margin(Margin { left: 16, right: 16, top: 23, bottom: 12 }).show(ui, |ui| {
+                md::record_doc(editable);
+                let scrolled = egui::ScrollArea::vertical().id_salt("doc").auto_shrink(false).show(ui, |ui| {
+                    // the hover's outline and tint go under the text
+                    let under = ui.painter().add(egui::Shape::Noop);
+                    let framed = Frame::new().inner_margin(Margin { left: 16, right: 16, top: 23, bottom: 12 }).show(ui, |ui| {
+                        // a block that takes its own clicks: the rect it took
+                        let block = |ui: &egui::Ui, top: f32| egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=ui.cursor().top());
                         // the Inbox's doc "Hoje": the week's usage and what needs you over the doc (smart_inbox.rs)
                         if epic.is_none() && self.in_smart() {
                             ui.set_max_width(ui.clip_rect().width() - 34.0);
+                            let top = ui.cursor().top();
                             self.smart_today(ui, p);
+                            own_click.push(block(ui, top));
                         }
                         if doc.trim().is_empty() {
                             ui.label(RichText::new(i18n::tr("Sem doc ainda.")).color(p.muted_fg));
@@ -8146,7 +8157,9 @@ impl App {
                                         md::doc(ui, &std::mem::take(&mut chunk), p);
                                         ui.add_space(6.0);
                                         let id = doc_card_id(epic.as_ref().map_or("main", |e| e.id.as_str()), n_cards);
+                                        let top = ui.cursor().top();
                                         self.card_ui(ui, id, &spec, native_app::CardCx { actionable: false, picked: None }, p);
+                                        own_click.push(block(ui, top));
                                         ui.add_space(6.0);
                                     } else {
                                         chunk.push_str(&format!("{open_line}\n{src}{line}\n"));
@@ -8165,7 +8178,9 @@ impl App {
                                     md::doc(ui, &std::mem::take(&mut chunk), p);
                                     ui.add_space(9.0);
                                     let owners = self.owners();
+                                    let top = ui.cursor().top();
                                     act = tasks_block(ui, e, &mut self.new_task, &mut self.acts, &owners, &mut self.hits, p);
+                                    own_click.push(block(ui, top));
                                     ui.add_space(10.0);
                                     continue;
                                 }
@@ -8175,6 +8190,7 @@ impl App {
                                     continue;
                                 };
                                 md::doc(ui, &std::mem::take(&mut chunk), p);
+                                let top = ui.cursor().top();
                                 match self.doc_apps.get_mut(name) {
                                     Some(DocApp::App(a)) => {
                                         ui.add_space(6.0);
@@ -8216,6 +8232,7 @@ impl App {
                                         });
                                     }
                                 }
+                                own_click.push(block(ui, top));
                             }
                             if let Some((open_line, src)) = card {
                                 // not closed yet (still being written): the code, as Markdown draws it
@@ -8237,7 +8254,32 @@ impl App {
                             }
                         }
                     });
+                    // the doc's text, with the web's `.doc` padding around it (px-2 py-1)
+                    let m = framed.response.rect;
+                    let text = egui::Rect::from_min_max(m.min + vec2(8.0, 19.0), m.max - vec2(8.0, 8.0));
+                    (text_area, layer) = (Some(text), Some(ui.layer_id()));
+                    // hover: a text cursor and a light outline (not over a link, a task, a card or an app)
+                    let over = ui.ctx().pointer_hover_pos().filter(|&at| text.contains(at) && ui.clip_rect().contains(at) && ui.ctx().layer_id_at(at) == Some(ui.layer_id()));
+                    let busy = ui.ctx().output(|o| o.cursor_icon != egui::CursorIcon::Default && o.cursor_icon != egui::CursorIcon::Text);
+                    if editable && !busy && over.is_some_and(|at| !own_click.iter().any(|r| r.contains(at))) {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+                        let shape = egui::epaint::RectShape::new(text, radius::LG, p.muted.gamma_multiply(0.35), Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+                        ui.painter().set(under, shape);
+                    }
                 });
+                let labels = md::record_doc(false);
+                if let Some(t) = text_area {
+                    self.hits.insert("doc_text".into(), t.intersect(scrolled.inner_rect));
+                }
+                // a click on the text (not a drag, not on what takes its own click): the editor, the caret there
+                let clicked = ui.input(|i| (i.pointer.primary_clicked() && !i.modifiers.shift).then(|| i.pointer.interact_pos()).flatten());
+                let busy = ui.ctx().output(|o| o.cursor_icon != egui::CursorIcon::Default && o.cursor_icon != egui::CursorIcon::Text);
+                if let (true, Some(at), Some(text)) = (editable, clicked, text_area) {
+                    let on_text = text.contains(at) && scrolled.inner_rect.contains(at) && ui.ctx().layer_id_at(at) == layer;
+                    if on_text && !busy && act.is_none() && !md::link_clicked() && !own_click.iter().any(|r| r.contains(at)) {
+                        self.edit_doc_at(ui.ctx(), &labels, at, at.y - scrolled.inner_rect.top());
+                    }
+                }
             });
         if let Some(a) = act {
             self.task_act(a);
