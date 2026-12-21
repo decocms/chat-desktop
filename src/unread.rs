@@ -6,8 +6,9 @@
 //!   since you left it (not yours);
 //! - @ over it while a mention of you after the read point is unread: a tap goes to the next one (jump.rs, lit).
 //!
-//! The read point is the room's `read_id` in /api/me (human_reads) when the room opened, raised per thread by the
-//! newest message you saw there earlier in this run. main.rs `messages` draws the line and the buttons.
+//! The read point is the room's (`room_read_point`, decocms/chat#1537: /api/me's `read_id`, or a read here a moment
+//! ago) when the room opened, raised per thread by the newest message you saw there earlier in this run. main.rs
+//! `messages` draws the line and the buttons.
 
 use crate::i18n::{tr, trf};
 use std::collections::{HashMap, HashSet};
@@ -44,6 +45,21 @@ pub struct Mark {
 pub struct Line {
     pub id: i64,
     pub count: usize,
+}
+
+/// Your read point in a room, the one source of the line (web shared/state/select.ts `readPoint`, state/index.ts
+/// `openedReadPoint`, decocms/chat#1537): /api/me's `read_id` (`server`; None while the account does not know the
+/// room), or a read here a moment ago in any of its threads (`reads`, "room/thread" → the newest line read) when that
+/// one is further, so the line does not come back over lines you read when /api/me is late. Taken as the room opens,
+/// before that open reads anything (`State::open_room`): this open's own read does not hide the line. The room's socket
+/// receipt is not a source (it moves as the socket opens and can already hold this open's read). None: not known.
+pub fn room_read_point(server: Option<i64>, reads: &HashMap<String, i64>, room: &str) -> Option<i64> {
+    let prefix = format!("{room}/");
+    let here = reads.iter().filter(|(k, _)| k.starts_with(&prefix)).map(|(_, v)| *v).max();
+    match server {
+        Some(server) => Some(server.max(here.unwrap_or(0))),
+        None => here.filter(|h| *h > 0),
+    }
 }
 
 /// The read point: the room's when it opened, raised by what you saw of this thread in this run. None: not known.
@@ -213,6 +229,13 @@ impl State {
         }
     }
 
+    /// What the thread on screen has read: its newest line, or up to where the window went to the background (what
+    /// came after is still unread). ("room/thread", id), for `room_read_point`'s reads.
+    pub fn read(&self) -> Option<(String, i64)> {
+        let (room, thread) = self.key.as_ref()?;
+        Some((format!("{room}/{thread}"), self.hidden_at.unwrap_or(self.newest))).filter(|(_, id)| *id > 0)
+    }
+
     /// The window went to the background (`false`) or came back (`true`): web `visibility`, the tab hidden or shown.
     pub fn visibility(&mut self, visible: bool) {
         if self.key.is_none() {
@@ -314,6 +337,38 @@ mod tests {
 
     fn m(id: i64, mine: bool) -> Mark {
         Mark { id, mine, mention: false }
+    }
+
+    #[test]
+    fn one_read_point_per_room_a_read_a_moment_ago_counts() {
+        let room = "aaaaaaaaaaaa";
+        let mut reads = HashMap::new();
+        assert_eq!(room_read_point(Some(10), &reads, room), Some(10), "nothing read here: the server's");
+        // you read a thread of the room up to 14 and left; /api/me still says 10: back, the line goes after 14
+        reads.insert(format!("{room}/tA1"), 14);
+        assert_eq!(room_read_point(Some(10), &reads, room), Some(14));
+        assert_eq!(room_read_point(Some(20), &reads, room), Some(20), "/api/me caught up and went further");
+        assert_eq!(room_read_point(Some(4), &reads, "bbbbbbbbbbbb"), Some(4), "only the room that was read");
+    }
+
+    #[test]
+    fn the_read_point_as_the_room_opened_this_opens_read_does_not_hide_the_line() {
+        let room = "aaaaaaaaaaaa";
+        let mut reads = HashMap::from([(format!("{room}/main"), 14)]);
+        let mut s = State::default();
+        s.open_room(room, room_read_point(Some(10), &reads, room));
+        reads.insert(format!("{room}/main"), 20); // this open reads the room
+        s.frame(room, "main", &[m(12, false), m(16, false), m(20, false)], true, false);
+        assert_eq!(s.divider, Some(16));
+        assert_eq!(s.read(), Some((format!("{room}/main"), 20)));
+        assert_eq!(room_read_point(Some(10), &reads, room), Some(20));
+    }
+
+    #[test]
+    fn a_room_opened_before_api_me_came() {
+        let room = "aaaaaaaaaaaa";
+        assert_eq!(room_read_point(None, &HashMap::new(), room), None);
+        assert_eq!(room_read_point(None, &HashMap::from([(format!("{room}/main"), 14)]), room), Some(14));
     }
 
     #[test]
