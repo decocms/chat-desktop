@@ -133,7 +133,6 @@ pub struct Extra {
     pub polls: HashMap<String, Value>,
     /// The room's members (emails) and its owner: task owners to pick, who may close a poll.
     pub members: Vec<String>,
-    #[allow(dead_code)]
     pub owner: String,
     /// The room's decision log and reminders (shared/room.ts DecisionSchema, ReminderSchema), as sent.
     pub decisions: Vec<Value>,

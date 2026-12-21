@@ -1,6 +1,7 @@
 // Windows release builds open no console window (the Tauri tray did the same); debug builds keep it for the logs.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod access;
+mod room_start;
 mod actions;
 mod agent_browser;
 mod agents;
@@ -914,6 +915,8 @@ struct App {
     relogin_seen: bool,
     /// The guided onboarding after a login (onboarding.rs).
     onb: onboarding::Onboarding,
+    /// A room's first moments (room_start.rs): "Começando a sala" and the welcome.
+    room_start: room_start::RoomStart,
     room_menu: room_menu::RoomMenuUi,
     /// "Matar thread" and "Renomear thread" (thread_actions.rs): what is drawn before the room takes it, the
     /// notice's Desfazer, the title being edited.
@@ -1374,6 +1377,7 @@ impl App {
             relogin_hidden: false,
             relogin_seen: false,
             onb: onboarding::Onboarding::new(cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, onboarding::KEY)).unwrap_or_default()),
+            room_start: room_start::RoomStart { seen: cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, room_start::KEY)).unwrap_or_default(), ..Default::default() },
             signed_out,
             rail_ui: folders::RailUi::new(
                 kept().and_then(|s| eframe::get_value(s, folders::OPEN_KEY)).unwrap_or_default(),
@@ -4785,6 +4789,7 @@ impl eframe::App for App {
         // the onboarding is per account and outlives a sign-out (it is not an account key)
         if cache_on() {
             eframe::set_value(storage, onboarding::KEY, &self.onb.seen);
+            eframe::set_value(storage, room_start::KEY, &self.room_start.seen);
             // the device's, not the account's (a sign-out keeps it, as the theme)
             storage.set_string(folders::WIDE_KEY, if self.rail_ui.wide { "1" } else { "0" }.into());
             storage.set_string(LANG_KEY, i18n::chosen().into());
@@ -8367,6 +8372,9 @@ impl App {
         }
         let unread_line = unread::line(&marks, self.unread.divider);
         let mention_ids: HashSet<i64> = self.unread.mentions(&marks).into_iter().collect();
+        // a room's first moments (room_start.rs, web AgentBanners): the start card over the chat, the welcome dialog
+        self.room_start_card(ui, &room, view_epic == "main", p);
+        self.room_welcome(ui.ctx(), &room, p);
         let files = thread_files::list(&room, &view_epic);
         if !files.is_empty() {
             let strip = Frame::new().fill(p.background).inner_margin(Margin::symmetric(16, 0));

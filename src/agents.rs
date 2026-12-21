@@ -283,7 +283,7 @@ fn listed(v: &Value) -> Vec<Value> {
 }
 
 /// AgentFoot's `empty`: no sandbox here and no agent of yours (the foot's "Conectar", which opens the wizard).
-fn empty(v: &Value, me: &str) -> bool {
+pub(crate) fn empty(v: &Value, me: &str) -> bool {
     listed(v).is_empty() && !has_personas(v, me)
 }
 
@@ -928,7 +928,7 @@ fn setup_command(origin: &str) -> String {
 const MSI: &str = "https://github.com/decocms/chat-desktop/releases/latest/download/deco.chat-windows-x86_64.msi";
 
 /// The web's connectPrompt: what "Numa sessão aberta" copies.
-fn connect_prompt(origin: &str, room: &str) -> String {
+pub(crate) fn connect_prompt(origin: &str, room: &str) -> String {
     format!("Read {origin}/llms.txt and set up deco.chat for this project. Room: {origin}/b/{room}")
 }
 
