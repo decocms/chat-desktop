@@ -657,17 +657,22 @@ fn draw(ui: &mut Ui, els: &Value, id: &str, sc: Scope, p: &Palette, depth: u8, o
             });
         }
         "LinkButton" => {
-            // web: the message's pill; http(s) opens the browser (↗), a room place (`#e…`, `#app:room/…`) goes there (→)
+            // web: the message's pill; http(s) opens the browser (↗), a room place (`#e…`, `#app:room/…`) goes there (→).
+            // A link to this app (chat.decocms.com/b/<room>?t=<thread>, the Inbox's "Resumo do dia") is a room place
+            // too: in a message card it goes to main.rs's card_link, which opens it here (applinks.rs), not the browser.
+            // Outside a message card (an app's item or state preview) every http(s) link opens in the browser.
+            // Not egui's open_url: eframe is built without its "links" feature, so that click did nothing.
             let url = s("url");
             let web = url.starts_with("https://") || url.starts_with("http://");
+            let app = web && sc.card.is_some() && crate::applinks::parse(&url).is_some();
             let room_place = url.starts_with('#') && sc.card.is_some();
             if web || room_place {
-                let b = pill(&s("label"), &props).trailing(if web { Icon::LinkExternal } else { Icon::ArrowRight });
+                let b = pill(&s("label"), &props).trailing(if web && !app { Icon::LinkExternal } else { Icon::ArrowRight });
                 if ui.add(b).ds_tooltip(&url).clicked() {
-                    if web {
-                        ui.ctx().open_url(egui::OpenUrl::new_tab(&url));
-                    } else {
+                    if sc.card.is_some() {
                         out.card.link = Some(url);
+                    } else {
+                        let _ = crate::open_url(&url);
                     }
                 }
             }
