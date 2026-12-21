@@ -3838,10 +3838,19 @@ mod inbox_order_tests {
         assert!(matches!(state_badge(true, 1, Level::Nothing), Signal::None));
     }
 
-    /// web "the rows with a red number first, each part newest first; bold alone moves nothing".
+    /// web "a list is newest first: a red number or bold moves nothing" (decocms/chat#1556, df22340d msg 4594).
     #[test]
-    fn the_rows_with_a_red_number_first_each_part_newest_first() {
+    fn a_list_is_newest_first_a_red_number_moves_nothing() {
         // (key, at, red); bold is not an input
+        let mut lines = vec![("new", 90, 0), ("reply", 10, 1), ("agent", 80, 0), ("mention", 30, 1)];
+        lines.sort_by_key(|a| std::cmp::Reverse(a.1));
+        let keys: Vec<_> = lines.into_iter().map(|l| l.0).collect();
+        assert_eq!(keys, ["new", "agent", "mention", "reply"]);
+    }
+
+    /// web "notifiedFirst (kept for the sort button, no list uses it): red rows first, each part newest first".
+    #[test]
+    fn notified_first_for_the_sort_button_red_rows_first() {
         let mut lines = vec![("new", 90, 0), ("reply", 10, 1), ("agent", 80, 0), ("mention", 30, 1)];
         lines.sort_by_key(|a| std::cmp::Reverse(a.1));
         let keys: Vec<_> = crate::inbox::notified_first(lines, |l| l.2).into_iter().map(|l| l.0).collect();
@@ -3853,25 +3862,24 @@ mod inbox_order_tests {
     fn the_open_row_keeps_its_place_until_another_opens() {
         use crate::smart_inbox::{hold_open, open_place};
         use std::collections::HashMap;
-        let order = |lines: &[(&'static str, i64, u64)], held: Option<&(String, usize)>| -> Vec<&'static str> {
-            let mut sorted = lines.to_vec();
-            sorted.sort_by_key(|a| std::cmp::Reverse(a.1));
-            let mut rows = crate::inbox::notified_first(sorted, |l| l.2);
+        let order = |lines: &[(&'static str, i64)], held: Option<&(String, usize)>| -> Vec<&'static str> {
+            let mut rows = lines.to_vec();
+            rows.sort_by_key(|a| std::cmp::Reverse(a.1));
             hold_open(&mut rows, |l| l.0.to_string(), held);
             rows.into_iter().map(|l| l.0).collect()
         };
         let drawn_at = |keys: &[&str]| -> HashMap<String, usize> { keys.iter().enumerate().map(|(i, k)| (k.to_string(), i)).collect() };
-        let mut lines = vec![("b", 50, 1), ("a", 90, 0), ("c", 40, 0)];
+        let mut lines = vec![("b", 50), ("a", 90), ("c", 40)];
         let first = order(&lines, None);
-        assert_eq!(first, ["b", "a", "c"]);
-        let mut held = open_place(None, Some("b"), &drawn_at(&first));
-        // reading b takes its number: by the rule it would go under a
-        lines[0].2 = 0;
-        assert_eq!(order(&lines, held.as_ref()), ["b", "a", "c"]);
-        assert_eq!(open_place(held.clone(), Some("b"), &HashMap::new()), held);
-        // another opens: b goes to its place
-        held = open_place(held, Some("c"), &drawn_at(&["b", "a", "c"]));
+        assert_eq!(first, ["a", "b", "c"]);
+        let mut held = open_place(None, Some("c"), &drawn_at(&first));
+        // a new message in c while you read it: by time it would go to the top
+        lines[2].1 = 99;
         assert_eq!(order(&lines, held.as_ref()), ["a", "b", "c"]);
+        assert_eq!(open_place(held.clone(), Some("c"), &HashMap::new()), held);
+        // another opens: c goes to its place
+        held = open_place(held, Some("b"), &drawn_at(&["a", "b", "c"]));
+        assert_eq!(order(&lines, held.as_ref()), ["c", "b", "a"]);
         assert_eq!(open_place(held, None, &drawn_at(&["a"])), None);
     }
 }
@@ -6717,10 +6725,8 @@ impl App {
                 if searching && !query.is_empty() {
                     rows.sort_by(|a, b| b.at.cmp(&a.at));
                 } else {
+                    // newest first, a red number or not (web InboxList conversationOrder, decocms/chat#1556)
                     rows.sort_by(|a, b| inbox_order(a, b));
-                    // the threads with a red number first, each part newest first (web InboxList notifiedFirst,
-                    // decocms/chat#1545); bold moves nothing
-                    rows = inbox::notified_first(rows, |r| if r.done { 0 } else { r.needs_you.into() });
                     smart_inbox::hold_open(&mut rows, |r| key(&r.id), self.thread_hold.as_ref());
                     self.thread_drawn = rows.iter().map(|r| key(&r.id)).collect();
                 }
