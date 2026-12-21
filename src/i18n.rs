@@ -181,6 +181,13 @@ const TABLE: &[(&str, &str)] = &[
     ("A conversa original não está disponível. Copie ou descarte este rascunho local. Nada será enviado ou movido. Descartar não desfaz um upload ou uma mensagem já enviada.", "The original conversation is not available. Copy or discard this local draft. Nothing will be sent or moved. Discarding does not undo an upload or a message already sent."),
     ("Copiar", "Copy"),
     ("Descartar rascunho", "Discard draft"),
+    // a suggested thread (suggestion.rs; web SuggestionPreview)
+    ("O chat sugere uma thread", "chat suggests a thread"),
+    ("Ele viu isso na conversa e acha que vale virar uma thread, com as tarefas abaixo.", "It saw this in the conversation and thinks it's worth a thread, with the tasks below."),
+    ("Tarefas propostas", "Proposed tasks"),
+    ("Pedir pro meu agent", "Ask my agent"),
+    ("Descartar", "Dismiss"),
+    ("Vira um pedido seu na sala: seu agent confere se ainda faz sentido, ajusta o doc e as tarefas e cria a thread.", "It becomes your request in the room: your agent checks it still makes sense, adjusts the doc and tasks and creates the thread."),
     // rail folders (web app-navigation/RailFolder, FolderMenu, RoomMenu's "Mover para pasta")
     ("Pasta", "Folder"),
     ("{n} sala", "{n} room"),
