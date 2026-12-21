@@ -2,7 +2,8 @@
 //! the sidebar (or on the open thread's title in the top bar) opens it at the pointer; Shift+F10 on the focused row, else
 //! the open one, opens it under the row (web roomMenuTrigger.ts). Copiar link da thread, then
 //! Não tenho interesse (web's words; it dismisses the thread's notifications: an open thread of a room you are in, not dismissed yet), Marcar como feita (Reabrir thread when it is done), then Webhooks, each with the web's icon; then, after a
-//! separator and only for who may (thread_actions.rs `can_kill_thread`), "Matar thread" in red. Here too: deleting
+//! separator and only for who may (thread_actions.rs `can_kill_thread`), "Matar thread" in red. The thread's card
+//! under its message opens it too, without the status item and Webhooks (web ThreadCards.svelte). Here too: deleting
 //! (the row gone at once, "Thread morta · Desfazer" for 5 s) and the open thread's title as a field (Renomear).
 //!
 //! The link is the web's `threadLink`: `<origin>/b/<room>?t=<thread>` (targetHref). The status item sends the same
@@ -56,7 +57,7 @@ pub fn thread_link(origin: &str, room: &str, thread: &str) -> String {
 impl App {
     /// The thread menu's items (ThreadMenu.svelte), into an open menu. `action`: its status item (none for an archived
     /// thread, which no status brings back).
-    /// `via`: where it opened (the row, or the open thread's title), as `epic.kill` says it.
+    /// `via`: where it opened (the row, the open thread's title, or its card under the message), as `epic.kill` says it.
     pub(crate) fn thread_menu_items(&mut self, m: &mut MenuUi, room: &str, epic: &str, action: Option<RowAction>, via: Via) {
         let link = m.item(Item::new(tr("Copiar link da thread")).icon(Icon::Link));
         self.hits.insert("thread_menu_link".into(), link.rect);
@@ -81,10 +82,13 @@ impl App {
                 self.row_status(epic, action);
             }
         }
-        let hooks = m.item(Item::new(tr("Webhooks")).icon(Icon::Zap));
-        self.hits.insert("thread_menu_hooks".into(), hooks.rect);
-        if hooks.clicked() {
-            self.open_thread_hooks(room, epic);
+        // the card under the message has no Webhooks (web ThreadCards passes no onhooks)
+        if via != Via::Card {
+            let hooks = m.item(Item::new(tr("Webhooks")).icon(Icon::Zap));
+            self.hits.insert("thread_menu_hooks".into(), hooks.rect);
+            if hooks.clicked() {
+                self.open_thread_hooks(room, epic);
+            }
         }
         // "Matar thread": last, after a separator, only for who may (no item rather than a disabled one)
         let killable = self.room.as_ref().filter(|r| r.room_id == room).and_then(|r| r.epics.iter().find(|e| e.id == epic)).is_some_and(|e| can_kill_thread(e, &me));
