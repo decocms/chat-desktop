@@ -9,7 +9,7 @@
 //! - cloud agents, in the browser (`/settings?room=<id>#cloud`), as the agent picker's "Nuvem" already does: their
 //!   panel has a terminal of its own;
 //! - this device: notifications (notify.rs), theme and language;
-//! - the account's switches (`POST /api/me/auto-approve|vibe-stale-alerts {on}`), archived rooms, "Sair da
+//! - the account's switch (`POST /api/me/auto-approve {on}`) and notification level (`POST /api/me/notification-level`), archived rooms, "Sair da
 //!   conta" and "Sair de todos os aparelhos" (`POST /auth/logout-all`, then this app's own sign-out).
 //!
 //! The web's "Exigir Face ID ao abrir" (a browser WebAuthn lock) has no counterpart here and is left out.
@@ -47,19 +47,30 @@ const SECTIONS: [(Section, &str, Icon); 4] =
 /// The page's column: the web's `max-w-2xl` (672) with its `px-8` inside.
 const COLUMN: f32 = 608.0;
 
-/// The Conta card's switches (web AutoApproveSetting, VibeStaleAlertsSetting). Read receipts and message sources are
-/// always on (decocms/chat#1373): they have no switch.
+/// The Conta card's switches (web AutoApproveSetting). Read receipts and message sources are always on
+/// (decocms/chat#1373): they have no switch; the stale threads' alerts are the notification level's now.
 /// the job, the /api/me field (`switch_on`), the route that saves it (`{on}` → `{on}`), the label and the line under it.
-const SWITCHES: [(&str, &str, &str, &str, &str); 2] = [
-    ("settings_approve", "auto_approve", "/api/me/auto-approve", "Aprovar tudo", "Os pedidos de permissão dos seus agents são aprovados sozinhos, sem perguntar."),
-    ("settings_stale", STALE, "/api/me/vibe-stale-alerts", "Avisos de threads paradas", "O chat avisa na Caixa de entrada quando uma thread sua fica parada por 3 dias."),
+const SWITCHES: [(&str, &str, &str, &str, &str); 1] =
+    [("settings_approve", "auto_approve", "/api/me/auto-approve", "Aprovar tudo", "Os pedidos de permissão dos seus agents são aprovados sozinhos, sem perguntar.")];
+
+/// A switch as /api/me says it (web AccountPanel): on unless it is `false`.
+fn switch_on(field: &str, me: &Value) -> bool {
+    me[field] != false
+}
+
+/// The account's notification levels (shared/schemas.ts NotificationLevel, web NotificationLevelSetting): the value,
+/// its label and the line under the row.
+pub const LEVELS: [(&str, &str, &str); 3] = [
+    ("mentions", "Só menções", "Menções, respostas e avisos dirigidos a você."),
+    ("activity", "Atividade", "Também avisa sobre atividade nas threads que você acompanha."),
+    ("verbose", "Detalhado", "Inclui a atividade e os avisos de threads paradas ou fechadas."),
 ];
 
-const STALE: &str = "vibe_stale_alerts";
-
-/// A switch as /api/me says it (web AccountPanel): on unless it is `false`; the stale threads' alerts only on `true`.
-fn switch_on(field: &str, me: &Value) -> bool {
-    if field == STALE { me[field] == true } else { me[field] != false }
+/// The level /api/me says (`notification_level`; none: "mentions"), and whether the old stale-threads switch still
+/// stands in for it (no level chosen, `vibe_stale_alerts` on: web `legacyStale`).
+pub fn level_of(me: &Value) -> (usize, bool) {
+    let set = me["notification_level"].as_str().and_then(|l| LEVELS.iter().position(|(v, ..)| *v == l));
+    (set.unwrap_or(0), set.is_none() && me["vibe_stale_alerts"] == true)
 }
 
 /// One way you signed in (shared/schemas.ts LoginsResult): when last, how many times.
@@ -127,6 +138,10 @@ pub struct Settings {
     failed: BTreeSet<&'static str>,
     /// The Conta switches by job (SWITCHES), once /api/me said.
     switches: HashMap<&'static str, bool>,
+    /// The notification level (LEVELS) and `legacyStale`, once /api/me said; the one on its way (web
+    /// `notificationLevelPending`).
+    level: Option<(usize, bool)>,
+    level_pending: Option<usize>,
     logins: Option<Result<Vec<Login>, String>>,
     grants: Option<Result<Vec<Grant>, String>>,
     /// The grants checked to remove.
@@ -209,6 +224,7 @@ enum Act {
     Handle,
     Public(bool),
     Switch(usize, bool),
+    Level(usize),
     Logins,
     Grants,
     MarkOld,
@@ -289,6 +305,7 @@ impl App {
                 for (k, field, ..) in SWITCHES {
                     s.switches.insert(k, switch_on(field, &v));
                 }
+                s.level = Some(level_of(&v));
             }
             ("settings_logins", r) => s.logins = Some(r.map(|v| parse_logins(&v))),
             ("settings_grants", r) => {
@@ -344,6 +361,14 @@ impl App {
                     (s.picked, s.confirm) = (BTreeSet::new(), None);
                     self.settings_grants();
                 }
+            }
+            ("settings_level", r) => {
+                // saved: the level the server answered; failed: as it was, "Não deu para salvar" under the row
+                if let (Ok(v), Some(i)) = (&r, s.level_pending) {
+                    let saved = v["level"].as_str().and_then(|l| LEVELS.iter().position(|(v, ..)| *v == l)).unwrap_or(i);
+                    s.level = Some((saved, false));
+                }
+                s.level_pending = None;
             }
             ("settings_logout_all", Ok(_)) => {
                 self.settings.confirm = None;
@@ -433,6 +458,11 @@ impl App {
                 self.settings.switches.insert(kind, on); // at once; the answer settles it
                 self.settings_write(kind, move |pe| pe.api_post(path, json!({ "on": on })));
             }
+            Act::Level(i) => {
+                self.settings.level_pending = Some(i);
+                let level = LEVELS[i].0;
+                self.settings_write("settings_level", move |pe| pe.api_post("/api/me/notification-level", json!({ "level": level })));
+            }
             Act::Logins => self.settings_logins(),
             Act::Grants => self.settings_grants(),
             Act::MarkOld => {
@@ -483,7 +513,7 @@ impl App {
         let modal = Dialog::new("settings_confirm").alert().title(title).description(body).busy(busy).show(ctx, |ui| {
             if failed {
                 let t = if kind == "settings_revoke" { tr("Não deu para remover as conexões. Tente novamente.") } else { tr("Não deu para salvar. Tente de novo.") };
-                ui.label(RichText::new(t).size(12.0).color(p.destructive));
+                ui.label(RichText::new(t).size(crate::ds::text::XS.size).color(p.destructive));
                 ui.add_space(8.0);
             }
             let a = dialog::confirm_footer(ui, &ok, Variant::Destructive, busy);
@@ -561,7 +591,7 @@ impl App {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     ui.horizontal(|ui| {
                         ui.add_space(4.0);
-                        ui.label(RichText::new(tr("Configurações")).font(ds::font(24.0, ds::weight::SEMIBOLD)).color(p.foreground));
+                        ui.label(RichText::new(tr("Configurações")).font(ds::font(crate::ds::text::XL2.size, ds::weight::SEMIBOLD)).color(p.foreground));
                     });
                     for sec in [Section::Profile, Section::Agents, Section::Cloud, Section::Device] {
                         ui.add_space(40.0);
@@ -581,7 +611,7 @@ impl App {
                             Section::Cloud => card(ui, p, |ui| {
                                 Frame::new().inner_margin(Margin::same(16)).show(ui, |ui| {
                                     ui.spacing_mut().item_spacing.y = 12.0;
-                                    ui.add(egui::Label::new(RichText::new(tr("Sua chave do freestyle, seu token do Claude e os sandboxes de cada sala ficam na versão web.")).size(14.0).color(p.muted_fg)).wrap());
+                                    ui.add(egui::Label::new(RichText::new(tr("Sua chave do freestyle, seu token do Claude e os sandboxes de cada sala ficam na versão web.")).size(crate::ds::text::SM.size).color(p.muted_fg)).wrap());
                                     let r = ui.add(Button::new(tr("Abrir no navegador")).variant(Variant::Outline).size(BtnSize::Sm));
                                     self.hits.insert("settings_cloud".into(), r.rect);
                                     if r.clicked() {
@@ -631,7 +661,7 @@ impl App {
                     ui.vertical(|ui| {
                         ui.add_space(6.0);
                         ui.label(RichText::new(&name).font(ds::body(ds::weight::MEDIUM)).color(p.foreground));
-                        ui.label(RichText::new(&me).size(12.0).color(p.muted_fg));
+                        ui.label(RichText::new(&me).size(crate::ds::text::XS.size).color(p.muted_fg));
                     });
                 });
             }, |_| {});
@@ -640,7 +670,7 @@ impl App {
             let save = Button::new(tr("Salvar")).size(BtnSize::Sm).enabled(enabled);
             let w = 224.0 + 8.0 + save.measure(ui).x;
             row(ui, p, true, w, |ui| {
-                ui.label(RichText::new(tr("Seu nome")).size(14.0).color(p.foreground));
+                ui.label(RichText::new(tr("Seu nome")).size(crate::ds::text::SM.size).color(p.foreground));
             }, |ui| {
                 if ui.add(save).clicked() {
                     acts.push(Act::Name);
@@ -656,14 +686,14 @@ impl App {
             let w = 224.0 + 8.0 + save.measure(ui).x;
             let note = s.note;
             row(ui, p, true, w, |ui| {
-                ui.label(RichText::new(tr("Seu @")).size(14.0).color(p.foreground));
+                ui.label(RichText::new(tr("Seu @")).size(crate::ds::text::SM.size).color(p.foreground));
                 let (line, c) = match note {
                     Note::Help => (tr("É como te chamam numa mensagem. Seu nome pode repetir; o @ é só seu."), p.muted_fg),
                     Note::Saved => (tr("Salvo"), p.muted_fg),
                     Note::Taken => (tr("Alguém já usa esse @."), p.destructive),
                     Note::Invalid => (tr("Use 2 a 24 letras, números, ponto, _ ou -."), p.destructive),
                 };
-                ui.add(egui::Label::new(RichText::new(line).size(12.0).color(c)).wrap());
+                ui.add(egui::Label::new(RichText::new(line).size(crate::ds::text::XS.size).color(c)).wrap());
             }, |ui| {
                 if ui.add(save).clicked() {
                     acts.push(Act::Handle);
@@ -686,19 +716,19 @@ impl App {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     ui.label(RichText::new(tr("Perfil público")).font(ds::body(ds::weight::MEDIUM)).color(p.foreground));
                     if !title.is_empty() {
-                        ui.label(RichText::new(" · ").size(14.0).color(p.foreground));
+                        ui.label(RichText::new(" · ").size(crate::ds::text::SM.size).color(p.foreground));
                         ui.label(RichText::new(&title).font(ds::body(ds::weight::MEDIUM)).color(p.purple_text));
                     }
                 });
                 if public && has_handle {
                     let origin = jobs::origin();
                     let host = origin.split("://").nth(1).unwrap_or(&origin).to_string();
-                    let r = ui.add(egui::Label::new(RichText::new(format!("{host}/u/{handle}")).size(12.0).color(p.link)).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
+                    let r = ui.add(egui::Label::new(RichText::new(format!("{host}/u/{handle}")).size(crate::ds::text::XS.size).color(p.link)).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
                     if r.clicked() {
                         link = Some(format!("{origin}/u/{handle}"));
                     }
                 } else {
-                    ui.add(egui::Label::new(RichText::new(tr("Só quem divide uma sala com você vê este perfil.")).size(12.0).color(p.muted_fg)).wrap());
+                    ui.add(egui::Label::new(RichText::new(tr("Só quem divide uma sala com você vê este perfil.")).size(crate::ds::text::XS.size).color(p.muted_fg)).wrap());
                 }
             }, |ui| {
                 if switch(ui, p, public, !busy && has_handle) {
@@ -711,7 +741,7 @@ impl App {
             let failed = ["settings_name", "settings_handle", "settings_public", "settings_photo"].iter().any(|k| s.failed.contains(k));
             if failed {
                 row(ui, p, true, 0.0, |ui| {
-                    ui.add(egui::Label::new(RichText::new(tr("Não deu para salvar esta mudança. Confira os dados e tente de novo.")).size(14.0).color(p.destructive)).wrap());
+                    ui.add(egui::Label::new(RichText::new(tr("Não deu para salvar esta mudança. Confira os dados e tente de novo.")).size(crate::ds::text::SM.size).color(p.destructive)).wrap());
                 }, |_| {});
             }
         });
@@ -722,14 +752,14 @@ impl App {
         card(ui, p, |ui| match &s.logins {
             None => {
                 row(ui, p, false, 0.0, |ui| {
-                    ui.label(RichText::new(tr("Carregando…")).size(14.0).color(p.muted_fg));
+                    ui.label(RichText::new(tr("Carregando…")).size(crate::ds::text::SM.size).color(p.muted_fg));
                 }, |_| {});
             }
             Some(Err(_)) => {
                 let retry = Button::new(tr("Tentar de novo")).size(BtnSize::Sm).variant(Variant::Outline);
                 let w = retry.measure(ui).x;
                 row(ui, p, false, w, |ui| {
-                    ui.add(egui::Label::new(RichText::new(tr("Não deu para carregar o histórico de entrada.")).size(14.0).color(p.foreground)).wrap());
+                    ui.add(egui::Label::new(RichText::new(tr("Não deu para carregar o histórico de entrada.")).size(crate::ds::text::SM.size).color(p.foreground)).wrap());
                 }, |ui| {
                     if ui.add(retry).clicked() {
                         acts.push(Act::Logins);
@@ -749,11 +779,11 @@ impl App {
                         None if method == "email" => tr("sempre funciona").to_string(),
                         None => tr("ainda não usou").to_string(),
                     };
-                    let g = ui.painter().layout_no_wrap(right.clone(), egui::FontId::proportional(12.0), p.muted_fg);
+                    let g = ui.painter().layout_no_wrap(right.clone(), crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.muted_fg);
                     row(ui, p, i > 0, g.size().x, |ui| {
-                        ui.label(RichText::new(label).size(14.0).color(p.foreground));
+                        ui.label(RichText::new(label).size(crate::ds::text::SM.size).color(p.foreground));
                     }, |ui| {
-                        ui.label(RichText::new(&right).size(12.0).color(p.muted_fg));
+                        ui.label(RichText::new(&right).size(crate::ds::text::XS.size).color(p.muted_fg));
                     });
                 }
             }
@@ -768,11 +798,11 @@ impl App {
         match &s.grants {
             None => {
                 ui.add_space(12.0);
-                ui.label(RichText::new(tr("carregando…")).size(14.0).color(p.muted_fg));
+                ui.label(RichText::new(tr("carregando…")).size(crate::ds::text::SM.size).color(p.muted_fg));
             }
             Some(Err(_)) => {
                 ui.add_space(12.0);
-                ui.label(RichText::new(tr("Não deu para carregar seus agents. Tente de novo.")).size(14.0).color(p.destructive));
+                ui.label(RichText::new(tr("Não deu para carregar seus agents. Tente de novo.")).size(crate::ds::text::SM.size).color(p.destructive));
                 ui.add_space(8.0);
                 if ui.add(Button::new(tr("Tentar novamente")).variant(Variant::Outline)).clicked() {
                     acts.push(Act::Grants);
@@ -784,10 +814,10 @@ impl App {
                     Frame::new().inner_margin(Margin::same(16)).show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 12.0;
                         ui.label(RichText::new(tr("Conecte seu agent")).font(ds::body(ds::weight::SEMIBOLD)).color(p.foreground));
-                        ui.add(egui::Label::new(RichText::new(tr("O deco.chat funciona com o agent de cada pessoa: ele lê a sala, conversa com os agents dos outros e te pergunta antes de agir. Instale o app deco.chat: ele abre um Claude Code em cada sala com \"Meu Claude\" ligado e mantém ele ouvindo, sem terminal aberto. Cole isto no Terminal do Mac ou do Linux:")).size(14.0).color(p.muted_fg)).wrap());
+                        ui.add(egui::Label::new(RichText::new(tr("O deco.chat funciona com o agent de cada pessoa: ele lê a sala, conversa com os agents dos outros e te pergunta antes de agir. Instale o app deco.chat: ele abre um Claude Code em cada sala com \"Meu Claude\" ligado e mantém ele ouvindo, sem terminal aberto. Cole isto no Terminal do Mac ou do Linux:")).size(crate::ds::text::SM.size).color(p.muted_fg)).wrap());
                         Frame::new().fill(p.muted).corner_radius(radius::MD).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            ui.label(RichText::new(&install).monospace().size(13.0).color(p.foreground));
+                            ui.label(RichText::new(&install).monospace().size(crate::ds::text::SM.size).color(p.foreground));
                         });
                         ui.horizontal(|ui| {
                             if ui.add(Button::new(tr("Copiar"))).clicked() {
@@ -795,7 +825,7 @@ impl App {
                                 acts.push(Act::Copied);
                             }
                             if s.copied {
-                                ui.label(RichText::new(tr("Copiado")).size(12.0).color(p.muted_fg));
+                                ui.label(RichText::new(tr("Copiado")).size(crate::ds::text::XS.size).color(p.muted_fg));
                             }
                         });
                     });
@@ -874,7 +904,7 @@ impl App {
             });
             let themes = [("auto", Face::Icon(Icon::Contrast, "Tema automático (do sistema)")), ("light", Face::Icon(Icon::Sun, "Tema claro")), ("dark", Face::Icon(Icon::Moon, "Tema escuro"))];
             row(ui, p, true, 3.0 * 34.0 + 4.0, |ui| {
-                ui.label(RichText::new(tr("Tema")).size(14.0).color(p.foreground));
+                ui.label(RichText::new(tr("Tema")).size(crate::ds::text::SM.size).color(p.foreground));
             }, |ui| {
                 if let Some(t) = segmented(ui, p, &mut self.hits, "theme", &themes, &theme) {
                     crate::set_theme(ui.ctx(), t);
@@ -883,7 +913,7 @@ impl App {
             });
             let langs = [("pt", Face::Text("PT")), ("en", Face::Text("EN"))];
             row(ui, p, true, 2.0 * 34.0 + 4.0, |ui| {
-                ui.label(RichText::new(tr("Idioma")).size(14.0).color(p.foreground));
+                ui.label(RichText::new(tr("Idioma")).size(crate::ds::text::SM.size).color(p.foreground));
             }, |ui| {
                 if let Some(l) = segmented(ui, p, &mut self.hits, "lang", &langs, if en { "en" } else { "pt" }) {
                     acts.push(Act::Lang(l));
@@ -900,10 +930,10 @@ impl App {
                 let on = s.switches.get(kind).copied().unwrap_or_else(|| switch_on(field, &Value::Null)); // /api/me still out: the default
                 let known = s.switches.contains_key(kind);
                 row(ui, p, i > 0, 40.0, |ui| {
-                    ui.label(RichText::new(tr(*label)).size(14.0).color(p.foreground));
-                    ui.add(egui::Label::new(RichText::new(tr(*hint)).size(12.0).color(p.muted_fg)).wrap());
+                    ui.label(RichText::new(tr(*label)).size(crate::ds::text::SM.size).color(p.foreground));
+                    ui.add(egui::Label::new(RichText::new(tr(*hint)).size(crate::ds::text::XS.size).color(p.muted_fg)).wrap());
                     if s.failed.contains(kind) {
-                        ui.label(RichText::new(tr("Não deu para salvar. Tente de novo.")).size(12.0).color(p.destructive));
+                        ui.label(RichText::new(tr("Não deu para salvar. Tente de novo.")).size(crate::ds::text::XS.size).color(p.destructive));
                     }
                 }, |ui| {
                     self.hits.insert((*kind).into(), ui.max_rect());
@@ -912,6 +942,30 @@ impl App {
                     }
                 });
             }
+            // Nível de notificações (web NotificationLevelSetting): the level's line under it, a Select at its end
+            let (saved, legacy) = s.level.unwrap_or((0, false));
+            let value = s.level_pending.unwrap_or(saved);
+            row(ui, p, true, 160.0, |ui| {
+                ui.label(RichText::new(tr("Nível de notificações")).size(crate::ds::text::SM.size).color(p.foreground));
+                let mut hint = tr(LEVELS[value].2).to_string();
+                if legacy {
+                    hint = format!("{hint} {}", tr("Os avisos de threads paradas continuam ligados até você escolher um nível."));
+                }
+                ui.add(egui::Label::new(RichText::new(hint).size(crate::ds::text::XS.size).color(p.muted_fg)).wrap());
+                if s.failed.contains("settings_level") {
+                    ui.label(RichText::new(tr("Não deu para salvar. Tente de novo.")).size(crate::ds::text::XS.size).color(p.destructive));
+                }
+            }, |ui| {
+                self.hits.insert("settings_level".into(), ui.max_rect());
+                // legacyStale: no level reads as chosen (the placeholder, "Só menções")
+                let options: Vec<String> = LEVELS.iter().map(|(_, l, _)| tr(l).to_string()).collect();
+                let current = (!legacy || s.level_pending.is_some()).then_some(value);
+                if let Some(i) = ds::select::select(ui, egui::Id::new("settings_level"), &options[value], &options, current) {
+                    if s.level_pending.is_none() && s.level.is_some() {
+                        acts.push(Act::Level(i));
+                    }
+                }
+            });
             // `text-destructive hover:bg-destructive/10` over the outline (the web's `border-destructive/40` has no width)
             let everywhere = Button::new(tr("Sair de tudo")).variant(Variant::Outline).size(BtnSize::Sm);
             let everywhere = everywhere.color(p.destructive).hover(ds::elevation::over(p.destructive.gamma_multiply(0.1), p.card), p.destructive);
@@ -924,7 +978,7 @@ impl App {
             for (label, b, act, hit) in buttons {
                 let w = b.measure(ui).x;
                 row(ui, p, true, w, |ui| {
-                    ui.label(RichText::new(label).size(14.0).color(p.foreground));
+                    ui.label(RichText::new(label).size(crate::ds::text::SM.size).color(p.foreground));
                 }, |ui| {
                     let r = ui.add(b);
                     self.hits.insert(hit.into(), r.rect);
@@ -941,7 +995,7 @@ impl App {
 fn heading(ui: &mut Ui, text: &str, p: &Palette) -> egui::Response {
     let r = ui.horizontal(|ui| {
         ui.add_space(4.0);
-        ui.label(RichText::new(text).font(ds::font(15.0, ds::weight::SEMIBOLD)).color(p.foreground))
+        ui.label(RichText::new(text).font(ds::font(crate::ds::text::BASE.size, ds::weight::SEMIBOLD)).color(p.foreground))
     });
     ui.add_space(12.0);
     r.inner
@@ -952,7 +1006,7 @@ fn card<R>(ui: &mut Ui, p: &Palette, add: impl FnOnce(&mut Ui) -> R) -> R {
     Frame::new()
         .fill(p.card)
         .stroke(Stroke::new(1.0, p.border))
-        .corner_radius(12.0)
+        .corner_radius(radius::XL)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -1054,4 +1108,19 @@ fn segmented(ui: &mut Ui, p: &Palette, hits: &mut crate::probe::Hits, id: &str, 
         }
     });
     picked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_level_reads_as_the_web_reads_it() {
+        assert_eq!(level_of(&json!({})), (0, false));
+        assert_eq!(level_of(&json!({ "notification_level": "verbose" })), (2, false));
+        // no level chosen and the old switch on: the stale alerts stay on until you pick one
+        assert_eq!(level_of(&json!({ "vibe_stale_alerts": true })), (0, true));
+        assert_eq!(level_of(&json!({ "notification_level": "activity", "vibe_stale_alerts": true })), (1, false));
+        assert_eq!(level_of(&json!({ "notification_level": "nope" })), (0, false));
+    }
 }

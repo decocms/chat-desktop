@@ -568,9 +568,9 @@ fn badge(ui: &Ui, b: Rect, r: &Rank) {
     let tier = fit(ui, r.tier_name, 11.0, weight::MEDIUM, holo::TIER, inner.width());
     painter.galley(pos2(inner.left(), inner.top() + 20.0), tier.clone(), holo::TIER);
     let bar = Rect::from_min_size(pos2(inner.left(), inner.bottom() - 2.0), vec2(inner.width(), 2.0));
-    painter.rect_filled(bar, 1.0, holo::LINE);
+    painter.rect_filled(bar, radius::FULL, holo::LINE);
     let fill = Rect::from_min_size(bar.min, vec2(bar.width() * r.progress.clamp(0.0, 1.0) as f32, 2.0));
-    painter.rect_filled(fill, 1.0, ds::colors(ui.ctx()).brand_purple);
+    painter.rect_filled(fill, radius::FULL, ds::colors(ui.ctx()).brand_purple);
 }
 
 /// The kind an agent's card names (AgentCard kindLabel from agentProvider).
@@ -600,7 +600,7 @@ fn bot_card(ui: &mut Ui, rect: Rect, owner: &str, name: &str) {
     let c = ds::colors(ui.ctx());
     let g = text(ui, "BOT", 10.0, weight::SEMIBOLD, c.background);
     let pill = Rect::from_center_size(pos2(inner.center().x, y + 24.0 + 4.0 + 7.0), vec2(g.size().x + 12.0, 14.0));
-    painter.rect_filled(pill, 7.0, c.brand_purple_text);
+    painter.rect_filled(pill, radius::FULL, c.brand_purple_text);
     painter.galley(pos2(pill.left() + 6.0, pill.center().y - g.size().y / 2.0), g, c.background);
     // who made it and when (web AgentCard data-bot-info): a row in the card's row style, then a muted line
     let Some(info) = bot_info(ui.ctx(), &crate::md::open_room(), owner) else { return };
@@ -608,7 +608,7 @@ fn bot_card(ui: &mut Ui, rect: Rect, owner: &str, name: &str) {
     if let Some(by) = &info.by {
         let t = fit(ui, &trf("Criado por {who}", &[("who", by)]), 12.0, weight::REGULAR, holo::FOREGROUND, inner.width() - 16.0);
         let row = Rect::from_min_size(pos2(inner.left(), y), vec2(inner.width(), t.size().y + 12.0));
-        painter.rect_filled(row, 8.0, holo::LINE);
+        painter.rect_filled(row, radius::MD, holo::LINE);
         painter.galley(pos2(row.left() + 8.0, row.center().y - t.size().y / 2.0), t.clone(), holo::FOREGROUND);
         y = row.bottom() + 6.0;
     }
@@ -625,7 +625,7 @@ fn system_card(ui: &mut Ui, rect: Rect) {
     let w = inner.width() - 16.0;
     let name = text(ui, crate::api::CHAT_NAME, 20.0, weight::SEMIBOLD, holo::FOREGROUND);
     let role = fit(ui, tr("Perfil oficial do deco.chat"), 14.0, weight::REGULAR, holo::MUTED, w);
-    let mut job = egui::text::LayoutJob::simple(tr("Atualizações da sala, pedidos de acesso e lembretes aparecem aqui.").to_string(), FontId::proportional(14.0), holo::FOREGROUND, w);
+    let mut job = egui::text::LayoutJob::simple(tr("Atualizações da sala, pedidos de acesso e lembretes aparecem aqui.").to_string(), crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), holo::FOREGROUND, w);
     job.halign = egui::Align::Center; // text-center: each line centered on the card
     let about = ui.painter().layout_job(job);
     // the column, centered (`flex-1 justify-center gap-3`): face 64, gap 12, name 28 + role 20, mt-3 + pt-4 over the text
@@ -633,7 +633,7 @@ fn system_card(ui: &mut Ui, rect: Rect) {
     let mut y = inner.center().y - total / 2.0;
     let face = Rect::from_center_size(pos2(inner.center().x, y + 32.0), Vec2::splat(64.0));
     crate::avatar::paint(ui.ctx(), &painter, face, "ai");
-    painter.rect_stroke(face, 16.0, Stroke::new(2.0, holo::MUTED), StrokeKind::Outside); // ring-2, on its rounded tile
+    painter.rect_stroke(face, radius::SURFACE, Stroke::new(2.0, holo::MUTED), StrokeKind::Outside); // ring-2, on its rounded tile
     y = face.bottom() + 12.0;
     painter.galley(pos2(inner.center().x - name.size().x / 2.0, y + (28.0 - name.size().y) / 2.0), name, holo::FOREGROUND);
     y += 28.0;
@@ -657,7 +657,7 @@ fn agent_card(ui: &mut Ui, rect: Rect, owner: &str, name: &str) {
     // AgentMark xl tinted: size-16 rounded-[1.125rem], its glyph text-3xl
     let tile = Rect::from_center_size(pos2(inner.center().x, inner.top() + 8.0 + 32.0), Vec2::splat(64.0));
     let (glyph, bg, fg) = theme::agent_glyph(name, theme::of(ui.ctx()));
-    painter.rect_filled(tile, 18.0, bg);
+    painter.rect_filled(tile, crate::ds::avatar::radius(crate::ds::avatar::Shape::Square, crate::ds::avatar::Size::Xl), bg);
     painter.text(tile.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(30.0), fg);
     let full = crate::composer::fold(&format!("{handle}-{name}"));
     let t = fit(ui, &format!("@{full}"), 18.0, weight::SEMIBOLD, holo::FOREGROUND, inner.width());

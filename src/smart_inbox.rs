@@ -9,7 +9,8 @@
 //! - the sidebar is "Pra você | DMs" (web SmartSidebar, web d38765e6), as a room sidebar's chips (`smart_tabs`, no
 //!   number on them: Pamela, Dec 2026): Pra você one flat
 //!   list, newest first, of the threads you follow (`/api/inbox/threads`, the home's read, kept while the list shows;
-//!   no rooms: being in one is not following its threads) and your DMs and groups, newest first (no unread part on top: thread 000df478);
+//!   no rooms: being in one is not following its threads) and your DMs and groups, newest first (a red number or bold moves nothing: thread 000df478, df22340d msg 4594,
+//!   decocms/chat#1556);
 //!   DMs the same rows in one list by time, "Você" among them once written in (`dm_tab`, DmNav without its header), with the + of a
 //!   new DM. A thread's row has the face
 //!   of who opened it with its room's icon in the corner, and its unsent draft ("Rascunho: …") over the last line. A
@@ -356,6 +357,17 @@ pub fn hold_open<T>(rows: &mut Vec<T>, key_of: impl Fn(&T) -> String, anchor: Op
     rows.insert(to, open);
 }
 
+/// The row open beside the list and the place it had when it opened (web threadInbox.ts `openPlace`): kept while it
+/// stays open; another opens: its place in `drawn` (the list as last drawn, key → index). Nothing open, or a row not
+/// drawn yet: none.
+pub fn open_place(held: Option<(String, usize)>, open: Option<&str>, drawn: &HashMap<String, usize>) -> Option<(String, usize)> {
+    let open = open?;
+    if held.as_ref().is_some_and(|(key, _)| key == open) {
+        return held;
+    }
+    drawn.get(open).map(|&index| (open.to_string(), index))
+}
+
 pub fn hold_dm<T>(rows: &mut Vec<T>, key: impl Fn(&T) -> String, current: Option<&str>, anchor: &mut Option<(String, usize)>) {
     if let Some((id, _)) = anchor.as_ref() {
         if Some(id.as_str()) != current || !rows.iter().any(|r| key(r) == *id) {
@@ -499,7 +511,7 @@ pub struct Smart {
 /// same pace each day would be by now.
 fn meter(painter: &egui::Painter, r: Rect, value: f64, expected: Option<f64>, p: &Palette) {
     let track = Rect::from_center_size(r.center(), vec2(r.width(), 6.0));
-    painter.rect_filled(track, 3.0, theme::mix(p.card, p.foreground, 0.1));
+    painter.rect_filled(track, radius::FULL, theme::mix(p.card, p.foreground, 0.1));
     let w = (value.clamp(0.0, 100.0) / 100.0) as f32 * track.width();
     if w > 0.0 {
         painter.rect_filled(Rect::from_min_size(track.min, vec2(w.max(6.0), track.height())), 3.0, p.primary);
@@ -746,7 +758,8 @@ impl App {
         // "chat", the Inbox, pinned on top of both tabs (inbox_chat.rs, web ChatPinned)
         let top = head.bottom() + 8.0;
         let pinned = self.chat_pinned(ui, Rect::from_min_max(pos2(area.left(), top), area.max), p);
-        let mut list = Rect::from_min_max(pos2(area.left(), top + pinned), area.max);
+        let list = Rect::from_min_max(pos2(area.left(), top + pinned), area.max);
+        let mut list = self.welcome_dm_row(ui, list, p); // your DM with @chat, under the pinned Inbox (welcome.rs)
         // the tab switch: 0.75rem from the tab's side to its place in 200 ms, ease-out, fading in (web #12852)
         let mut lui = ui.new_child(egui::UiBuilder::new().id_salt("smart_list").max_rect(list));
         lui.set_clip_rect(list.intersect(ui.clip_rect()));
@@ -861,17 +874,16 @@ impl App {
         if self.smart.holding {
             hold_order(&mut rows, Conv::key, &self.smart.drawn);
         }
-        self.smart.drawn = rows.iter().enumerate().map(|(i, c)| (c.key(), i)).collect();
-        // the row open beside the list keeps its place (none open: the anchor is gone)
+        // the row open beside the list keeps the place it was drawn at when it opened, however it opened, until
+        // another opens (web threadInbox.ts openPlace / keepOpen): a new message in it would move it while you read it
         let open_key = match (&current.0, &current.1) {
-            (Some(r), View::Epic(t)) => format!("{r}/{t}"),
-            (Some(r), _) => format!("dm:{r}"),
-            _ => String::new(),
+            (Some(r), View::Epic(t)) => Some(format!("{r}/{t}")),
+            (Some(r), _) => Some(format!("dm:{r}")),
+            _ => None,
         };
-        if self.smart.hold.as_ref().is_some_and(|(k, _)| *k != open_key) {
-            self.smart.hold = None;
-        }
+        self.smart.hold = open_place(self.smart.hold.take(), open_key.as_deref(), &self.smart.drawn);
         hold_open(&mut rows, Conv::key, self.smart.hold.as_ref());
+        self.smart.drawn = rows.iter().enumerate().map(|(i, c)| (c.key(), i)).collect();
         let drafts: Vec<Option<String>> = rows
             .iter()
             .map(|c| match c {
@@ -901,16 +913,11 @@ impl App {
                 match c {
                     Conv::Thread(t) => {
                         let n = thread_unread(&self.thread_counts, t);
-                        // web badge.ts with the level (decocms/chat#1401): an unread m<message> wait is the red @, in
-                        // place of the number; at Só @menções only the @; at Nada nothing (mute.rs)
+                        // web badge.ts stateBadge (decocms/chat#1545): an unread m<message> wait is the red @, in place
+                        // of the number; else the number, at every level; at Nada nothing (mute.rs)
                         let level = self.notify.level(&t.book_id);
                         let mention = self.waits.iter().any(|w| w.book_id == t.book_id && w.thread == t.thread && w.r#ref.starts_with('m'));
-                        let signal = match level {
-                            crate::mute::Level::Nothing => Signal::None,
-                            _ if mention => Signal::Mention,
-                            crate::mute::Level::All if n > 0 => Signal::Unread(n),
-                            _ => Signal::None,
-                        };
+                        let signal = crate::state_badge(mention, n, level);
                         let last = t.last.as_ref();
                         let (face, who) = thread_speaker(t, &me);
                         let text = last.map(|l| l.text.as_str()).unwrap_or("");
@@ -949,7 +956,7 @@ impl App {
                                 }
                                 // the room's icon in the face's corner (the web's composite avatar)
                                 let small = Rect::from_center_size(rect.right_bottom() - vec2(3.0, 3.0), Vec2::splat(16.0));
-                                painter.rect_filled(small.expand(2.0), 6.0, p.sidebar);
+                                painter.rect_filled(small.expand(2.0), radius::SM, p.sidebar);
                                 crate::avatar::paint_room(painter.ctx(), painter, small, &room_title, 4.0, icon.map(|v| (book.as_str(), v)));
                             },
                             p,

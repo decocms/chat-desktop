@@ -943,7 +943,7 @@ fn preset(v: &mut View, b: &Brief, how: &str, en: bool) {
 /// A key cap inside a button (the web's KBD_CLASS): bordered, 11 px.
 fn kbd(painter: &egui::Painter, r: Rect, k: &str, fg: Color32, border: Color32) {
     painter.rect_stroke(r, radius::SM - 2.0, Stroke::new(1.0, border), egui::StrokeKind::Inside);
-    painter.text(r.center(), Align2::CENTER_CENTER, k, FontId::proportional(11.0), fg);
+    painter.text(r.center(), Align2::CENTER_CENTER, k, crate::ds::font(crate::ds::text::XS2.size, crate::ds::weight::REGULAR), fg);
 }
 
 fn galley(ui: &egui::Ui, text: impl Into<String>, font: FontId, color: Color32, width: f32) -> std::sync::Arc<egui::Galley> {
@@ -1451,16 +1451,9 @@ impl App {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 12.0;
                 let label = say(en, "Triar agora");
-                let font = crate::ds::body(crate::ds::weight::MEDIUM);
-                let lg = ui.painter().layout_no_wrap(label.into(), font, p.primary_fg);
-                let (r, resp) = ui.allocate_exact_size(vec2(12.0 + 14.0 + 6.0 + lg.size().x + 6.0 + 16.0 + 10.0, 28.0), Sense::click());
-                let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-                let c = crate::ds::colors(ui.ctx());
-                ui.painter().rect_filled(r, 14.0, if resp.hovered() { c.primary_hover } else { c.primary });
-                icons::paint(ui.painter(), Rect::from_center_size(pos2(r.left() + 19.0, r.center().y), Vec2::splat(14.0)), Icon::List, 14.0, p.primary_fg);
-                ui.painter().galley(pos2(r.left() + 32.0, r.center().y - lg.size().y / 2.0), lg.clone(), p.primary_fg);
-                let k = Rect::from_center_size(pos2(r.right() - 10.0 - 8.0, r.center().y), vec2(16.0, 16.0));
-                kbd(ui.painter(), k, "T", p.primary_fg, p.primary_fg.gamma_multiply(0.3));
+                // web SmartBrief: Button sm, its list icon and a kbd "T"
+                let resp = ui.add(crate::ds::button::Button::new(label).size(crate::ds::button::Size::Sm).leading(Icon::List).kbd("T"));
+                let r = resp.rect;
                 self.hits.insert("brief_triage".into(), r);
                 if resp.clicked() {
                     out.start = true;
@@ -1536,7 +1529,7 @@ impl App {
             ui.fonts_mut(|f| f.layout_job(job))
         });
         let title_g = {
-            let mut job = LayoutJob::simple(row.title().to_string(), crate::ds::font(16.0, crate::ds::weight::SEMIBOLD), p.foreground, w - 32.0);
+            let mut job = LayoutJob::simple(row.title().to_string(), crate::ds::font(crate::ds::text::BASE.size, crate::ds::weight::SEMIBOLD), p.foreground, w - 32.0);
             job.wrap.max_rows = 2;
             ui.fonts_mut(|f| f.layout_job(job))
         };
@@ -1545,10 +1538,11 @@ impl App {
         let foot_h = 40.0;
         let (card, _) = ui.allocate_exact_size(vec2(w, head_h + body_h + foot_h), Sense::hover());
         self.hits.insert("brief_card".into(), card);
-        let dark = crate::ds::is_dark(ui.ctx());
-        let shadow = egui::epaint::Shadow { offset: [0, 2], blur: 8, spread: 0, color: Color32::from_black_alpha(if dark { 70 } else { 18 }) };
-        ui.painter().add(shadow.as_shape(card, radius::SURFACE));
-        ui.painter().rect_filled(card, radius::SURFACE, p.card);
+        // a card: rounded-surface, shadow-edge (web SmartBrief)
+        let edge = crate::ds::elevation::edge(crate::ds::is_dark(ui.ctx()), crate::ds::colors(ui.ctx()));
+        for s in crate::ds::elevation::surface(card, radius::SURFACE, p.card, None, &edge) {
+            ui.painter().add(s);
+        }
         let hy = card.top() + 12.0 + 8.0;
         let icon = self.rooms.iter().find(|x| x.room_id == row.book()).and_then(|x| x.icon);
         let tile = Rect::from_center_size(pos2(card.left() + 16.0 + 8.0, hy), Vec2::splat(16.0));
@@ -1558,7 +1552,7 @@ impl App {
         self.hits.insert("brief_progress".into(), Rect::from_min_size(pos2(px, hy - prog.size().y / 2.0), prog.size()));
         ui.painter().galley(pos2(px, hy - prog.size().y / 2.0), prog, p.muted_fg);
         let bar = Rect::from_min_max(pos2(px - 8.0 - 96.0, hy - 2.0), pos2(px - 8.0, hy + 2.0));
-        ui.painter().rect_filled(bar, 2.0, theme::mix(p.card, p.foreground, 0.1));
+        ui.painter().rect_filled(bar, radius::FULL, theme::mix(p.card, p.foreground, 0.1));
         let fill = bar.width() * at as f32 / of.max(1) as f32;
         ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(fill, bar.height())), 2.0, p.foreground);
         let what = match row {
@@ -1599,11 +1593,11 @@ impl App {
             let font = crate::ds::font(crate::ds::META, if strong { crate::ds::weight::SEMIBOLD } else { crate::ds::weight::REGULAR });
             let color = if strong { p.foreground } else { p.muted_fg };
             let lg = ui.painter().layout_no_wrap(label.into(), font, color);
-            let kw = (ui.painter().layout_no_wrap(k.into(), FontId::proportional(11.0), color).size().x + 8.0).max(16.0);
+            let kw = (ui.painter().layout_no_wrap(k.into(), crate::ds::font(crate::ds::text::XS2.size, crate::ds::weight::REGULAR), color).size().x + 8.0).max(16.0);
             let r = Rect::from_min_size(pos2(x, foot.center().y - 12.0), vec2(8.0 + kw + 6.0 + lg.size().x + 8.0, 24.0));
             let resp = ui.interact(r, egui::Id::new(("brief_key", id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             if resp.hovered() {
-                ui.painter().rect_filled(r, 12.0, c.accent);
+                ui.painter().rect_filled(r, radius::FULL, c.accent);
             }
             kbd(ui.painter(), Rect::from_min_size(pos2(r.left() + 8.0, r.center().y - 8.0), vec2(kw, 16.0)), k, p.muted_fg, p.border);
             ui.painter().galley(pos2(r.left() + 8.0 + kw + 6.0, r.center().y - lg.size().y / 2.0), lg, color);
@@ -1621,7 +1615,7 @@ impl App {
         {
             let font = crate::ds::meta();
             let lg = ui.painter().layout_no_wrap(say(en, "Parar").into(), font.clone(), p.muted_fg);
-            let kg = ui.painter().layout_no_wrap("esc".into(), FontId::proportional(11.0), p.muted_fg);
+            let kg = ui.painter().layout_no_wrap("esc".into(), crate::ds::font(crate::ds::text::XS2.size, crate::ds::weight::REGULAR), p.muted_fg);
             let kw = kg.size().x + 8.0;
             let wdt = 8.0 + kw + 6.0 + lg.size().x + 8.0;
             let ex = foot.right() - 8.0 - wdt;

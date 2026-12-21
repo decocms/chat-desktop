@@ -14,13 +14,12 @@ use crate::ds::{self, elevation, radius, weight};
 use crate::i18n::{english, tr, trf};
 use crate::icons::{self, Icon};
 use crate::jobs::{self, Job};
-use crate::md::semibold;
 use crate::panels::{field, pane_header};
 use crate::person;
 use crate::theme::Palette;
 use chrono::{DateTime, Datelike, Local, NaiveDate};
 use egui::text::{LayoutJob, TextFormat};
-use egui::{Align2, Color32, FontId, Frame, Galley, Key, Margin, Rect, RichText, Sense, Shape, Vec2, pos2, vec2};
+use egui::{Align2, Color32, FontId, Frame, Galley, Key, Margin, Rect, Sense, Vec2, pos2, vec2};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -250,20 +249,6 @@ pub fn file_name(name: &str) -> String {
     n.replace(['/', '\\'], "-")
 }
 
-pub(crate) fn empty(ui: &mut egui::Ui, title: &str, text: &str, p: &Palette) {
-    ui.add_space(24.0);
-    ui.vertical_centered(|ui| {
-        ui.label(
-            RichText::new(title)
-                .font(semibold(15.0))
-                .color(p.foreground),
-        );
-        ui.add_space(4.0);
-        ui.label(RichText::new(text).size(13.0).color(p.muted_fg));
-    });
-    ui.add_space(12.0);
-}
-
 fn name_of(app: &App, email: &str) -> String {
     app.room.as_ref().and_then(|r| r.live.as_ref()).map_or_else(
         || email.split('@').next().unwrap_or(email).to_string(),
@@ -342,18 +327,14 @@ fn over(ui: &mut egui::Ui, r: Rect, w: impl egui::Widget) -> egui::Response {
     ui.new_child(egui::UiBuilder::new().max_rect(r)).put(r, w)
 }
 
-/// The web's Card: `card` with `shadow-edge`, radius 16.
-fn card<R>(ui: &mut egui::Ui, pad: i8, add: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
-    let bg = ui.painter().add(Shape::Noop);
-    let r = Frame::new().inner_margin(Margin::same(pad)).show(ui, |ui| {
+/// The web's Card (ds::card): `card` with `shadow-edge`, radius 16, padded by `size` (RemindersPanel: the form's
+/// `<Card>` p-5, a reminder's `<Card class="p-4">`).
+fn card<R>(ui: &mut egui::Ui, size: ds::card::Size, add: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
+    ds::card::Card::new().size(size).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 0.0;
         add(ui)
-    });
-    let c = ds::colors(ui.ctx());
-    let edge = elevation::edge(ds::is_dark(ui.ctx()), c);
-    ui.painter().set(bg, Shape::Vec(elevation::surface(r.response.rect, radius::SURFACE, c.card, None, &edge)));
-    r
+    })
 }
 
 /// What was answered to a question on screen.
@@ -647,7 +628,7 @@ impl App {
         let pending = self.board.rems.pending(&id);
         let body = ds::body(weight::REGULAR);
         let meta = rem_meta(r, &name_of(self, r["owner"].as_str().unwrap_or("")), english());
-        let shown = card(ui, 16, |ui| {
+        let shown = card(ui, ds::card::Size::Tile, |ui| {
             let w = ui.available_width();
             // the name and its line: one button that unfolds the text
             let title = name.map_or_else(|| text.to_string(), |n| format!("{n}.md"));
@@ -775,7 +756,7 @@ impl App {
         let (mut save, mut cancel) = (false, false);
         let saving = self.board.saving.is_some();
         let focus = std::mem::take(&mut self.board.focus_text);
-        let shown = card(ui, 20, |ui| {
+        let shown = card(ui, ds::card::Size::Default, |ui| {
             let Some(d) = self.board.draft.as_mut() else { return };
             let before = d.clone();
             ds::input::label(ui, tr("Nome"));

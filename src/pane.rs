@@ -5,16 +5,16 @@ use crate::App;
 use crate::ds::button::Button;
 use crate::ds::{self, elevation, radius, text, weight};
 use crate::i18n::tr;
-use crate::icons::{self, Icon};
-use egui::{Align2, Color32, Rect, RichText, Sense, Vec2, pos2, vec2};
+use crate::icons::Icon;
+use egui::{Align2, Rect, Sense, pos2, vec2};
 
 /// The web's `Badge` (default): a 22 px pill, `card` with `shadow-edge`, 12/500. Its left edge at `x`, centred on `y`.
 pub(crate) fn count_pill(ui: &egui::Ui, x: f32, y: f32, n: usize) -> Rect {
     let c = ds::colors(ui.ctx());
-    let g = ui.painter().layout_no_wrap(n.to_string(), ds::font(text::XS.size, weight::MEDIUM), c.foreground);
+    let g = crate::ds::tabular(ui.painter(), n.to_string(), ds::font(text::XS.size, weight::MEDIUM), c.foreground);
     let r = Rect::from_min_size(pos2(x, y - 11.0), vec2((g.size().x + 16.0).max(22.0), 22.0));
     elevation::paint_outer(ui.painter(), r, 11.0, &elevation::edge(ds::is_dark(ui.ctx()), c));
-    ui.painter().rect_filled(r, 11.0, c.card);
+    ui.painter().rect_filled(r, radius::XL, c.card);
     ui.painter().text(r.center(), Align2::CENTER_CENTER, n.to_string(), ds::font(text::XS.size, weight::MEDIUM), c.foreground);
     r
 }
@@ -31,23 +31,12 @@ pub(crate) struct EmptyClicks {
 /// An empty tab: the icon's tile, the title, why it helps, then the two ways in (`action`: do it yourself; `ask`: the
 /// prompt for your Claude, which a click puts in the composer and never sends).
 pub(crate) fn empty(ui: &mut egui::Ui, icon: Icon, title: &str, about: &str, action: Option<(Icon, &str)>, ask: Option<&str>) -> EmptyClicks {
-    let c = ds::colors(ui.ctx());
+    // PaneEmpty: the DS EmptyState inline, the ask under it (ds/empty_state.rs)
     let mut out = EmptyClicks::default();
     let w = ui.available_width().min(320.0);
-    ui.add_space(32.0);
-    ui.vertical_centered(|ui| {
-        ui.spacing_mut().item_spacing.y = 0.0;
-        let (tile, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
-        ui.painter().rect_filled(tile, radius::XL, c.muted);
-        icons::paint(ui.painter(), tile, icon, 20.0, c.muted_foreground);
-        ui.add_space(16.0);
-        let line = |s: &str, w: u16, color: Color32| RichText::new(s).font(ds::body(w)).line_height(Some(20.0)).color(color);
-        ui.scope(|ui| {
-            ui.set_max_width(w + 4.0); // the same words per line as the web's 320
-            ui.label(line(title, weight::MEDIUM, c.foreground));
-            ui.add_space(4.0);
-            ui.label(line(about, weight::REGULAR, c.muted_foreground));
-        });
+    let state = ds::empty_state::EmptyState::new(title).icon(icon).description(about).size(ds::empty_state::Size::Inline);
+    state.show(ui, |ui| {
+        // the tab's own action (PaneEmpty `buttonComponent`: a default-size button), then the ask (`children`)
         if let Some((icon, label)) = action {
             ui.add_space(16.0);
             let b = ui.add(Button::new(label).leading(icon));
@@ -58,7 +47,6 @@ pub(crate) fn empty(ui: &mut egui::Ui, icon: Icon, title: &str, about: &str, act
             out.ask = ask_box(ui, w, prompt);
         }
     });
-    ui.add_space(32.0);
     out
 }
 

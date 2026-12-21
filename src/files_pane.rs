@@ -498,10 +498,10 @@ impl App {
                     let on = m.kind == key;
                     let fg = if on { c.background } else { c.foreground };
                     let a = ui.painter().layout_no_wrap(kind_label(key, label).into(), font.clone(), fg);
-                    let b = ui.painter().layout_no_wrap(n.to_string(), font.clone(), if on { fg.gamma_multiply(0.7) } else { c.muted_foreground });
+                    let b = crate::ds::tabular(ui.painter(), n.to_string(), font.clone(), if on { fg.gamma_multiply(0.7) } else { c.muted_foreground });
                     let (r, resp) = ui.allocate_exact_size(vec2(12.0 + a.size().x + 6.0 + b.size().x + 12.0, 28.0), Sense::click());
                     let fill = if on { c.foreground } else if resp.hovered() { c.accent } else { c.background };
-                    ui.painter().rect(r, 14.0, fill, Stroke::new(1.0, if on { c.foreground } else { c.border }), egui::StrokeKind::Inside);
+                    ui.painter().rect(r, radius::FULL, fill, Stroke::new(1.0, if on { c.foreground } else { c.border }), egui::StrokeKind::Inside);
                     let x = r.left() + 12.0 + a.size().x + 6.0;
                     let y = r.center().y;
                     ui.painter().galley(pos2(r.left() + 12.0, y - a.size().y / 2.0), a, fg);
@@ -523,7 +523,7 @@ impl App {
             ui.spacing_mut().item_spacing = Vec2::splat(6.0);
             let max = ui.max_rect().width();
             for (name, n) in &m.folders {
-                let count = ui.painter().layout_no_wrap(n.to_string(), ds::meta(), p.muted_fg);
+                let count = crate::ds::tabular(ui.painter(), n.to_string(), ds::meta(), p.muted_fg);
                 let fixed = 12.0 + 16.0 + 8.0 + 8.0 + count.size().x + 12.0;
                 let g = cut(ui, name, ds::body(weight::MEDIUM), p.foreground, max - fixed);
                 let (r, resp) = ui.allocate_exact_size(vec2(fixed + g.size().x, 36.0), Sense::click());
@@ -574,7 +574,7 @@ impl App {
                 } else {
                     let ext: String = str_of(f, "name").rsplit('.').next().unwrap_or("").chars().take(4).collect::<String>().to_uppercase();
                     icons::paint(ui.painter(), Rect::from_center_size(top.center() - vec2(0.0, 11.0), Vec2::splat(24.0)), Icon::Doc, 24.0, p.muted_fg);
-                    ui.painter().text(top.center() + vec2(0.0, 16.0), Align2::CENTER_CENTER, ext, ds::font(11.0, weight::SEMIBOLD), p.muted_fg);
+                    ui.painter().text(top.center() + vec2(0.0, 16.0), Align2::CENTER_CENTER, ext, ds::font(crate::ds::text::XS2.size, weight::SEMIBOLD), p.muted_fg);
                 }
                 ui.painter().rect_stroke(r, radius::LG, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
                 let name = str_of(f, "name");
@@ -586,7 +586,7 @@ impl App {
                 };
                 let ts = f["ts"].as_f64().map(|t| ago(t as i64)).unwrap_or_default();
                 let meta = [name_of(str_of(f, "author")), ts, last].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
-                let g = cut(ui, &meta, ds::font(11.0, weight::REGULAR), p.muted_fg, w - 20.0);
+                let g = cut(ui, &meta, ds::font(crate::ds::text::XS2.size, weight::REGULAR), p.muted_fg, w - 20.0);
                 ui.painter().galley(pos2(r.left() + 10.0, top.bottom() + 30.0 + (16.0 - g.size().y) / 2.0), g, p.muted_fg);
                 if resp.has_focus() && elevation::keyboard_focus(ui.ctx()) {
                     elevation::focus_ring(ui.painter(), r, radius::LG, ds::colors(ui.ctx()).ring);

@@ -29,6 +29,8 @@ pub struct Seen {
     pub welcomed: HashSet<String>,
     /// Rooms whose "Começando a sala" was closed (web `vb.start.<room>`).
     pub start_off: HashSet<String>,
+    /// The accounts this app knew before it kept `welcomed` were counted as welcomed (`seen_on_start`).
+    pub carried: bool,
 }
 
 #[derive(Default)]
@@ -36,8 +38,24 @@ pub struct RoomStart {
     pub seen: Seen,
     /// The welcome open: (room, step 0–3).
     pub welcome: Option<(String, u8)>,
-    /// The prompt was copied (its button says ✓ Copiado for a moment).
+    /// The setup's last copy (setup.rs says "Copiado").
     pub copied: Option<std::time::Instant>,
+    /// Your agent here last frame (`presence`), per room: what changed says the feedback.
+    pub last: Option<(String, (Option<bool>, bool, bool))>,
+    /// "✻ Seu agent está conectado." (6 s) or "está ouvindo esta sala." (5 s): (room, text, until).
+    pub feedback: Option<(String, &'static str, std::time::Instant)>,
+}
+
+/// AgentBanners' feedback (room.ts `feedback`): your first agent connected (hasAgent false → true: 6 s), or yours
+/// that was opening now listens here (on, not around → around: 5 s).
+pub fn feedback(before: (Option<bool>, bool, bool), after: (Option<bool>, bool, bool)) -> Option<(&'static str, u64)> {
+    if before.0 == Some(false) && after.0 == Some(true) {
+        Some(("Seu agent está conectado.", 6))
+    } else if before.1 && !before.2 && after.2 {
+        Some(("Seu agent está ouvindo esta sala.", 5))
+    } else {
+        None
+    }
 }
 
 /// The facts the start card reads.
@@ -57,8 +75,24 @@ pub fn shows(s: &Start) -> bool {
 }
 
 /// Whether opening this room starts the welcome (room.ts: someone else's room, the first on this device for you).
-pub fn welcomes(seen: &Seen, owner: &str, me: &str) -> bool {
-    !owner.is_empty() && !me.is_empty() && owner != me && !seen.welcomed.contains(me)
+/// `been_here`: you already wrote in this room, so it is not your first (no tour over a room you know).
+pub fn welcomes(seen: &Seen, owner: &str, me: &str, been_here: bool) -> bool {
+    !owner.is_empty() && !me.is_empty() && owner != me && !seen.welcomed.contains(me) && !been_here
+}
+
+/// What this computer remembers, as stored. An account that used this app before it kept `welcomed`
+/// (decocms/chat-desktop#345; `cached_me`, the last signed-in one) has seen rooms already: it counts as welcomed, as on
+/// the web, where the mark was set on the first room you ever opened. Without it everyone who updated got the tour in
+/// rooms they have been in for months. Once (`carried`): also for a copy 1.11.180 saved without the mark.
+pub fn seen_on_start(stored: Option<Seen>, cached_me: &str) -> Seen {
+    let mut seen = stored.unwrap_or_default();
+    if !seen.carried {
+        seen.carried = true;
+        if !cached_me.is_empty() {
+            seen.welcomed.insert(cached_me.to_string());
+        }
+    }
+    seen
 }
 
 /// Your agent here, as the card's third line reads it (model.ts `agentPresence`, room.ts `hasAgent`): (has an agent:
@@ -96,10 +130,26 @@ impl App {
             dismissed: self.room_start.seen.start_off.contains(&room.room_id),
             others: others.iter().map(String::as_str).collect(),
         };
+        let now = presence(self.nav.agents.as_ref().filter(|(r, _)| *r == room.room_id).map(|(_, v)| v), &me);
+        let before = self.room_start.last.replace((room.room_id.clone(), now)).filter(|(r, _)| *r == room.room_id).map(|(_, b)| b);
+        if let Some((text, secs)) = before.and_then(|b| feedback(b, now)) {
+            self.room_start.feedback = Some((room.room_id.clone(), text, std::time::Instant::now() + std::time::Duration::from_secs(secs)));
+        }
+        let fb = self.room_start.feedback.clone().filter(|(r, _, until)| *r == room.room_id && std::time::Instant::now() < *until);
+        if let Some((_, text, until)) = fb {
+            // role=status: mx-4 rounded-surface border p-3 text-success
+            ui.ctx().request_repaint_after(until.saturating_duration_since(std::time::Instant::now()));
+            egui::Panel::top("room_feedback").frame(Frame::new().fill(p.background).inner_margin(Margin { left: 16, right: 16, top: 8, bottom: 0 })).show_separator_line(false).resizable(false).show(ui, |ui| {
+                Frame::new().stroke(Stroke::new(1.0, p.border)).corner_radius(crate::ds::radius::SURFACE).inner_margin(Margin::same(12)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(RichText::new(format!("✻ {}", tr(text))).size(crate::ds::text::SM.size).color(p.success));
+                });
+            });
+        }
         if !shows(&s) {
             return;
         }
-        let (has, on, around) = presence(self.nav.agents.as_ref().filter(|(r, _)| *r == room.room_id).map(|(_, v)| v), &me);
+        let (has, on, around) = now;
         let mut close = false;
         let mut turn_on = false;
         egui::Panel::top("room_start").frame(Frame::new().fill(p.background).inner_margin(Margin { left: 16, right: 16, top: 8, bottom: 4 })).show_separator_line(false).resizable(false).show(ui, |ui| {
@@ -110,7 +160,7 @@ impl App {
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 4.0;
                         let line = |ui: &mut egui::Ui, t: String| {
-                            ui.label(RichText::new(t).size(14.0).color(p.foreground));
+                            ui.label(RichText::new(t).size(crate::ds::text::SM.size).color(p.foreground));
                         };
                         ui.label(RichText::new(tr("Começando a sala")).font(crate::ds::body(crate::ds::weight::MEDIUM)).color(p.foreground));
                         line(ui, format!("✓ {}", tr("Sala criada")));
@@ -154,7 +204,13 @@ impl App {
         let rref = self.rooms.iter().find(|r| r.room_id == room.room_id);
         let owner = owner_of(room, rref);
         let title = room.title.clone();
-        if self.room_start.welcome.is_none() && !self.is_conversation(&room.room_id) && welcomes(&self.room_start.seen, &owner, &me) {
+        // you wrote here: not your first time in it; the first-run tour you finished or skipped stands for the welcome
+        // (web onboarding/session.ts `finish` sets `vb.welcomed.<account>`)
+        let been_here = room.messages.iter().any(|m| !m.by_agent && crate::person(&m.from).1 == me);
+        if self.onb.seen.contains_key(&me) {
+            self.room_start.seen.welcomed.insert(me.clone());
+        }
+        if self.room_start.welcome.is_none() && !self.is_conversation(&room.room_id) && welcomes(&self.room_start.seen, &owner, &me, been_here) {
             self.room_start.seen.welcomed.insert(me.clone());
             self.room_start.welcome = Some((room.room_id.clone(), 0));
         }
@@ -170,9 +226,8 @@ impl App {
         // the room named only when it adds something (a room titled with the owner's name)
         let room_name = Some(title.trim().to_string()).filter(|t| !t.is_empty() && t.to_lowercase() != inviter.trim().to_lowercase());
         let has_agent = presence(self.nav.agents.as_ref().filter(|(r, _)| *r == room.room_id).map(|(_, v)| v), &me).0;
-        let prompt = crate::agents::connect_prompt(&crate::jobs::origin(), &room.room_id);
-        let copied = self.room_start.copied.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(1500));
-        let (mut next, mut back, mut copy) = (false, false, false);
+        let origin = crate::jobs::origin();
+        let (mut next, mut back) = (false, false);
         let (heading, body) = match step {
             0 => (tr("Bem-vindo ao deco.chat").to_string(), {
                 let to = match &room_name {
@@ -191,21 +246,17 @@ impl App {
                 crate::chat_channel::paint(ui.ctx(), ui.painter(), r);
                 ui.add_space(12.0);
             }
-            ui.label(RichText::new(heading).size(22.0).color(p.foreground));
+            ui.label(RichText::new(heading).size(crate::ds::text::XL2.size).color(p.foreground));
             ui.add_space(8.0);
-            ui.add(egui::Label::new(RichText::new(body).size(14.0).color(p.muted_fg)).wrap());
+            ui.add(egui::Label::new(RichText::new(body).size(crate::ds::text::SM.size).color(p.muted_fg)).wrap());
             if step == 3 && has_agent != Some(true) {
+                // the web's SetupInstructions (setup.rs), as the dialog shows it
                 ui.add_space(12.0);
-                Frame::new().fill(p.muted).corner_radius(crate::ds::radius::CONTROL).inner_margin(Margin::same(10)).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.add(egui::Label::new(RichText::new(&prompt).monospace().size(12.0).color(p.foreground)).wrap());
-                    ui.add_space(6.0);
-                    copy = ui.add(Button::new(if copied { format!("✓ {}", tr("Copiado")) } else { tr("Copiar").to_string() }).variant(Variant::Outline).size(crate::ds::button::Size::Sm)).clicked();
-                });
+                crate::setup::instructions(ui, &origin, Some(&room.room_id), true, true, &mut self.room_start.copied);
             }
             ui.add_space(16.0);
             ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("{} / 4", step + 1)).size(12.0).color(p.muted_fg));
+                ui.label(RichText::new(format!("{} / 4", step + 1)).size(crate::ds::text::XS.size).color(p.muted_fg));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     let n = ui.add(Button::new(if step == 3 { tr("Entrar na sala") } else { tr("Próximo") }));
@@ -215,10 +266,6 @@ impl App {
                 });
             });
         });
-        if copy {
-            ctx.copy_text(prompt);
-            self.room_start.copied = Some(std::time::Instant::now());
-        }
         self.room_start.welcome = if shown.close || (next && step == 3) || (back && step == 0) {
             None
         } else if next {
@@ -253,12 +300,36 @@ mod tests {
     #[test]
     fn the_welcome_is_once_per_account_for_someone_elses_room() {
         let mut seen = Seen::default();
-        assert!(welcomes(&seen, "ana@x", "eu@x"));
-        assert!(!welcomes(&seen, "eu@x", "eu@x"), "your own room");
-        assert!(!welcomes(&seen, "", "eu@x"), "no owner known");
+        assert!(welcomes(&seen, "ana@x", "eu@x", false));
+        assert!(!welcomes(&seen, "eu@x", "eu@x", false), "your own room");
+        assert!(!welcomes(&seen, "", "eu@x", false), "no owner known");
+        assert!(!welcomes(&seen, "ana@x", "eu@x", true), "a room you already wrote in");
         seen.welcomed.insert("eu@x".into());
-        assert!(!welcomes(&seen, "ana@x", "eu@x"), "once per account on this computer");
-        assert!(welcomes(&seen, "ana@x", "bia@x"), "another account still gets it");
+        assert!(!welcomes(&seen, "ana@x", "eu@x", false), "once per account on this computer");
+        assert!(welcomes(&seen, "ana@x", "bia@x", false), "another account still gets it");
+    }
+
+    #[test]
+    fn who_used_the_app_before_the_welcome_counts_as_welcomed() {
+        // updating: nothing stored, or 1.11.180's copy without the mark; the account signed in before is welcomed
+        for stored in [None, Some(Seen::default())] {
+            let seen = seen_on_start(stored, "pam@x");
+            assert!(!welcomes(&seen, "ana@x", "pam@x", false));
+            assert!(welcomes(&seen, "ana@x", "nova@x", false), "a new account on this computer still gets it");
+        }
+        // a fresh install (no account before): the welcome on the first room of someone else's
+        assert!(welcomes(&seen_on_start(None, ""), "ana@x", "eu@x", false));
+        // carried once: a later start does not welcome whoever is signed in then
+        let later = seen_on_start(Some(seen_on_start(None, "")), "eu@x");
+        assert!(welcomes(&later, "ana@x", "eu@x", false));
+    }
+
+    #[test]
+    fn feedback_says_what_changed() {
+        assert_eq!(feedback((Some(false), false, false), (Some(true), false, false)).map(|f| f.1), Some(6), "your first agent connected");
+        assert_eq!(feedback((Some(true), true, false), (Some(true), true, true)).map(|f| f.1), Some(5), "it listens here now");
+        assert_eq!(feedback((None, false, false), (Some(true), true, true)), None, "the list only arrived");
+        assert_eq!(feedback((Some(true), true, true), (Some(true), true, true)), None);
     }
 
     #[test]

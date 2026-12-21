@@ -395,10 +395,42 @@ fn components(ui: &mut Ui, p: &Palette, dark: bool) {
         ui.add(Badge::new("sm").variant(V::Success).size(B::Sm));
         ui.add(Badge::new("lg").variant(V::Agent).size(B::Lg).icon(Icon::Check));
     });
+    // EmptyState: inline, the error tone and its action
+    let r = Rect::from_min_size(pos2(left, cy + 128.0), vec2(320.0, 260.0));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| {
+        super::empty_state::EmptyState::new("Não deu para carregar")
+            .icon(Icon::X)
+            .description("A conexão caiu. Tente de novo.")
+            .size(super::empty_state::Size::Inline)
+            .tone(super::empty_state::Tone::Error)
+            .action(None, "Tentar de novo")
+            .show(ui, |_| {});
+    });
     let r = Rect::from_min_size(pos2(left, cy + 80.0), vec2(640.0, 1.0));
     ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| {
         super::separator::separator(ui);
     });
+    // Avatar: initials on the four tints (squares), solid (circles), muted; the size scale; a selected one
+    {
+        use super::avatar::{Shape, Size as A, Tone, paint_initials, radius as ar, selected_ring};
+        let mut x = left + 340.0;
+        let y = cy + 140.0;
+        for name in ["Ana Souza", "Produto", "Bia Teste", "deco"] {
+            paint_initials(&painter, Rect::from_min_size(pos2(x, y), vec2(40.0, 40.0)), Shape::Square, A::Base, name, None, false);
+            paint_initials(&painter, Rect::from_min_size(pos2(x, y + 48.0), vec2(40.0, 40.0)), Shape::Circle, A::Base, name, Some(Tone::Solid), false);
+            x += 48.0;
+        }
+        paint_initials(&painter, Rect::from_min_size(pos2(x, y), vec2(40.0, 40.0)), Shape::Square, A::Base, "Acme", None, true);
+        let sel = Rect::from_min_size(pos2(x, y + 48.0), vec2(40.0, 40.0));
+        paint_initials(&painter, sel, Shape::Square, A::Base, "Acme", None, false);
+        selected_ring(&painter, sel, ar(Shape::Square, A::Base));
+        let mut x = left + 340.0;
+        for s in [A::Xs2, A::Xs, A::Sm, A::Md, A::Base, A::Lg, A::Chat] {
+            let side = s.side();
+            paint_initials(&painter, Rect::from_min_size(pos2(x, y + 100.0 + 56.0 - side), vec2(side, side)), Shape::Square, s, "Sala Teste", None, false);
+            x += side + 8.0;
+        }
+    }
 
     // dialog over a scrim box (bottom right)
     let dbox = Rect::from_min_max(pos2(mx - 20.0, py + 250.0), pos2(right, full.bottom() - sp(4.0)));

@@ -440,18 +440,18 @@ pub fn previewable(shape: &Shape, id: &str, intent: Option<&Intent>) -> bool {
 /// The tints a room or a folder can have (shared/schemas.ts TINTS).
 pub const TINTS: [&str; 6] = ["blue", "green", "yellow", "orange", "pink", "purple"];
 
-/// A tint's colour (web/styles/tailwind.css `--vb-room-tint-*`, oklch → sRGB; the same in both themes).
+/// A tint's colour: the DS token `room-tint-*` (web/styles/tailwind.css `--vb-room-tint-*`, the same in both themes).
 pub fn tint_color(tint: Option<&str>) -> Option<egui::Color32> {
-    let hex = |v: u32| egui::Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8);
-    Some(hex(match tint? {
-        "blue" => 0x1e85d4,
-        "green" => 0x269e5f,
-        "yellow" => 0xdcbc33,
-        "orange" => 0xe4762c,
-        "pink" => 0xdb589e,
-        "purple" => 0x8b5dce,
+    let c = &crate::ds::tokens::LIGHT;
+    Some(match tint? {
+        "blue" => c.room_tint_blue,
+        "green" => c.room_tint_green,
+        "yellow" => c.room_tint_yellow,
+        "orange" => c.room_tint_orange,
+        "pink" => c.room_tint_pink,
+        "purple" => c.room_tint_purple,
         _ => return None,
-    }))
+    })
 }
 
 /// How a room of the rail's root sits on its colour (web AppNavigation `joinsBefore` / `joinsAfter`): neighbours of one
