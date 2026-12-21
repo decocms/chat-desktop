@@ -608,7 +608,7 @@ impl Store {
 pub fn with<T>(origin: &str, f: impl FnOnce(&mut Person) -> Result<T>) -> Result<T> {
     let mut p = match Person::load(origin) {
         Some(p) => p,
-        None => Person::login(origin)?,
+        None => Person::login(origin, login_begin())?,
     };
     f(&mut p)
 }
@@ -690,9 +690,15 @@ impl Person {
 
     /// Loopback OAuth (PKCE, dynamic registration), like `deco-chat login`, with scope `person`.
     /// Opens the system browser and waits up to 5 minutes for the redirect. The new session replaces the process's
-    /// (an expired one too): every handle acts with it from now on.
-    pub fn login(origin: &str) -> Result<Self> {
-        let s = login_session(origin)?;
+    /// (an expired one too): every handle acts with it from now on. `attempt` is `login_begin`'s number: once the
+    /// app cancels it or starts another, it ends with `Superseded` and installs nothing.
+    pub fn login(origin: &str, attempt: u64) -> Result<Self> {
+        let s = login_session(origin, attempt)?;
+        // held until it is installed: a "Cancelar" now either comes first (nothing installed) or after (signed in)
+        let a = ATTEMPT.lock().unwrap_or_else(|e| e.into_inner());
+        if a.n != attempt {
+            return Err(Superseded.into());
+        }
         STORE.save(&s)?;
         STORE.install(s);
         Ok(Self { origin: origin.to_string(), store: &STORE })
@@ -873,8 +879,71 @@ fn api_answer(res: reqwest::blocking::Response) -> Result<Value> {
     Ok(v)
 }
 
+/// How long the browser login waits for its redirect (from the last time the browser was opened).
+const LOGIN_WAIT: Duration = Duration::from_secs(300);
+
+/// The browser login in progress (one at a time): its number (moves on cancel and on a new one), its authorize URL
+/// once registered, and when it stops waiting.
+struct Attempt {
+    n: u64,
+    url: Option<String>,
+    until: std::time::Instant,
+}
+
+static ATTEMPT: LazyLock<Mutex<Attempt>> = LazyLock::new(|| Mutex::new(Attempt { n: 0, url: None, until: std::time::Instant::now() }));
+
+/// A login the app cancelled or replaced with a newer one: not an error to show.
+#[derive(Debug)]
+pub struct Superseded;
+
+impl std::fmt::Display for Superseded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("login substituído")
+    }
+}
+
+impl std::error::Error for Superseded {}
+
+/// A new browser login: its number for `Person::login`. Any earlier one ends (`Superseded`), so a late redirect of an
+/// old browser tab finds its port closed and only the latest attempt can sign in.
+pub fn login_begin() -> u64 {
+    let mut a = ATTEMPT.lock().unwrap_or_else(|e| e.into_inner());
+    a.n += 1;
+    a.url = None;
+    a.until = std::time::Instant::now() + LOGIN_WAIT;
+    a.n
+}
+
+/// "Cancelar": the login in progress ends without a word.
+pub fn login_cancel() {
+    let mut a = ATTEMPT.lock().unwrap_or_else(|e| e.into_inner());
+    a.n += 1;
+    a.url = None;
+}
+
+/// "Abrir o navegador de novo": the same authorize URL in the browser again, and the wait starts over.
+/// False while there is no URL yet (still registering): the caller starts a new login instead.
+pub fn login_reopen() -> bool {
+    let url = {
+        let mut a = ATTEMPT.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(url) = a.url.clone() else { return false };
+        a.until = std::time::Instant::now() + LOGIN_WAIT;
+        url
+    };
+    if let Err(e) = crate::open_url(&url) {
+        eprintln!("login: reopen: {e}");
+    }
+    true
+}
+
+/// `attempt` is still the latest login.
+fn current(attempt: u64) -> Result<()> {
+    if ATTEMPT.lock().unwrap_or_else(|e| e.into_inner()).n == attempt { Ok(()) } else { Err(Superseded.into()) }
+}
+
 /// Loopback OAuth (PKCE, dynamic registration) with scope `person`: the browser, then the code for a token.
-fn login_session(origin: &str) -> Result<Session> {
+fn login_session(origin: &str, attempt: u64) -> Result<Session> {
+    current(attempt)?;
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let redirect = format!("http://127.0.0.1:{}/callback", listener.local_addr()?.port());
     let http = http()?;
@@ -895,12 +964,21 @@ fn login_session(origin: &str) -> Result<Session> {
           ("scope", "person offline_access"), ("code_challenge", &challenge),
           ("code_challenge_method", "S256"), ("state", &state)],
     )?;
+    {
+        let mut a = ATTEMPT.lock().unwrap_or_else(|e| e.into_inner());
+        if a.n != attempt {
+            return Err(Superseded.into());
+        }
+        a.url = Some(url.to_string());
+        a.until = std::time::Instant::now() + LOGIN_WAIT;
+    }
     if std::env::var_os("DECO_NO_BROWSER").is_some() {
         println!("LOGIN_URL {url}");
     } else {
         crate::open_url(url.as_str()).context("abrir o navegador")?;
     }
-    let code = wait_for_code(&listener, &state)?;
+    let code = wait_for_code(&listener, &state, attempt)?;
+    current(attempt)?;
     let tok: Value = http
         .post(format!("{origin}/oauth/token"))
         .form(&[("grant_type", "authorization_code"), ("code", &code), ("redirect_uri", &redirect),
@@ -945,11 +1023,20 @@ fn connect(origin: &str, path: &str, token: &str) -> Result<Socket> {
 
 pub type Socket = tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>>;
 
-/// Accept connections on the loopback until the browser brings `?code=…&state=…`.
-fn wait_for_code(listener: &TcpListener, state: &str) -> Result<String> {
+/// Accept connections on the loopback until the browser brings `?code=…&state=…` (this login's `state`; a stray or
+/// stale request is answered and the wait goes on), the wait runs out, or the app cancels or replaces `attempt`.
+fn wait_for_code(listener: &TcpListener, state: &str, attempt: u64) -> Result<String> {
     listener.set_nonblocking(true)?;
-    let deadline = std::time::Instant::now() + Duration::from_secs(300);
-    while std::time::Instant::now() < deadline {
+    loop {
+        {
+            let a = ATTEMPT.lock().unwrap_or_else(|e| e.into_inner());
+            if a.n != attempt {
+                return Err(Superseded.into());
+            }
+            if std::time::Instant::now() >= a.until {
+                break;
+            }
+        }
         let (mut s, _) = match listener.accept() {
             Ok(c) => c,
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -968,14 +1055,18 @@ fn wait_for_code(listener: &TcpListener, state: &str) -> Result<String> {
             let _ = s.write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n");
             continue;
         }
-        let (ok, body, out) = match (q("code"), q("state"), q("error")) {
-            (Some(c), Some(st), _) if st == state => (true, crate::i18n::tr("Pronto. Pode voltar pro app."), Ok(c)),
-            (_, _, Some(e)) => (false, crate::i18n::tr("Login cancelado."), Err(anyhow!("login recusado: {e}"))),
-            _ => (false, crate::i18n::tr("Resposta inválida."), Err(anyhow!("callback sem code/state válidos"))),
+        let ours = q("state").is_some_and(|st| st == state);
+        let (ok, body, out) = match (q("code"), q("error")) {
+            (Some(c), _) if ours => (true, crate::i18n::tr("Pronto. Pode voltar pro app."), Some(Ok(c))),
+            (_, Some(e)) if ours => (false, crate::i18n::tr("Login cancelado."), Some(Err(anyhow!("login recusado: {e}")))),
+            // another login's tab (or a broken redirect): this one keeps waiting
+            _ => (false, crate::i18n::tr("Resposta inválida."), None),
         };
         let page = done_page(ok, body);
         let _ = write!(s, "HTTP/1.1 200 OK\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{page}", page.len());
-        return out;
+        if let Some(out) = out {
+            return out;
+        }
     }
     bail!("login não terminou em 5 minutos")
 }

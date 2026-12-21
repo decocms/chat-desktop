@@ -226,8 +226,9 @@ enum Cmd {
     RoomCmd { room: String, cmd: serde_json::Value },
     /// A task write through /mcp (set_task_status, add_task, update_thread): only with no person session.
     Write { room: String, tool: &'static str, args: serde_json::Value },
-    /// The "Entrar" button: log the person in (browser), then go live without a relaunch.
-    Login,
+    /// The "Entrar" button: log the person in (browser), then go live without a relaunch. Its number is
+    /// `person::login_begin`'s: a cancelled or replaced login ends quietly.
+    Login(u64),
     /// Live only: keep these rooms' sockets warm (peeks), newest first.
     Warm(Vec<String>),
     /// Live only: read /api/me again (the window came forward: the rail may have changed elsewhere, e.g. reordered).
@@ -638,21 +639,27 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Sender<Ev>, Receiver<Ev>) {
                 }
                 // live with an expired session ("Entrar de novo"): the login on a thread of its own (it waits up to 5 min
                 // on the browser); the live worker sees the new session and connects again (person::Store::install)
-                Cmd::Login if live.is_some() => {
+                Cmd::Login(n) if live.is_some() => {
                     let (origin, tx, ctx) = (origin.clone(), ev_tx.clone(), ctx.clone());
                     std::thread::spawn(move || {
-                        let _ = tx.send(match Person::login(&origin) {
+                        let _ = tx.send(match Person::login(&origin, n) {
                             Ok(_) => Ev::Expired(false),
+                            // cancelled or replaced: the app already moved on
+                            Err(e) if e.is::<person::Superseded>() => return,
                             Err(e) => Ev::LoginFailed(format!("{e:#}")),
                         });
                         ctx.request_repaint();
                     });
                     continue;
                 }
-                Cmd::Login => Person::login(&origin).map(|p| {
-                    live = Some(start_live(p));
-                    Ev::Live(true)
-                }),
+                Cmd::Login(n) => match Person::login(&origin, n) {
+                    Ok(p) => {
+                        live = Some(start_live(p));
+                        Ok(Ev::Live(true))
+                    }
+                    Err(e) if e.is::<person::Superseded>() => continue,
+                    Err(e) => Err(e),
+                },
                 // not live: `room.command` over /api/rpc on this thread
                 Cmd::RoomCmd { room, cmd } => {
                     let epic = live::epic_answer(&cmd).map(|id| (cmd["t"].as_str().unwrap_or("").to_string(), id));
@@ -5369,6 +5376,28 @@ impl App {
         }
     }
 
+    /// What the login screen or the session bar asked for (login.rs `Act`). Never stuck on the browser: the login can
+    /// be opened again or cancelled at any time, and only the latest one signs in (person.rs `login_begin`).
+    pub(crate) fn login_act(&mut self, act: login::Act) {
+        match act {
+            login::Act::None => {}
+            login::Act::Login => {
+                (self.login.waiting, self.login.error) = (true, None);
+                self.tx.send(Cmd::Login(person::login_begin())).ok();
+            }
+            // the same login's page again (and its 5 minutes start over); before it has one, a new login
+            login::Act::Reopen => {
+                if !person::login_reopen() {
+                    self.login_act(login::Act::Login);
+                }
+            }
+            login::Act::Cancel => {
+                person::login_cancel();
+                (self.login.waiting, self.login.error) = (false, None);
+            }
+        }
+    }
+
     /// Right after the window's login: the bundled CLI's login too, when this computer's CLI has no session. Its
     /// browser page follows the one just used (already signed in there, it is one click). The tokens are not shared:
     /// the window's is a person session, the CLI's an agents' grant the server gives to `deco-chat login` only.
@@ -5499,14 +5528,8 @@ impl App {
         if gate && !self.live && (self.login.checked || self.rooms.is_empty()) {
             // the session ended: the login takes the window, and no file page or PDF stays on top of its form
             self.nav.viewer.drop_webs();
-            match login::screen(ui, &p, &mut self.login) {
-                login::Act::Login => {
-                    self.login.waiting = true;
-                    self.login.error = None;
-                    self.tx.send(Cmd::Login).ok();
-                }
-                login::Act::None => {}
-            }
+            let act = login::screen(ui, &p, &mut self.login);
+            self.login_act(act);
             self.core_failed_dialog(&ctx, &p);
             self.maybe_screenshot(&ctx);
             return;

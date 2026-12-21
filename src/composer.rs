@@ -1334,12 +1334,9 @@ impl App {
                 .show_separator_line(false)
                 .show(ui, |ui| {
                     if self.expired {
-                        let (clicked, button) = crate::login::session_bar(ui, p, &self.login);
+                        let (act, button) = crate::login::session_bar(ui, p, &self.login);
                         self.hits.insert("session_relogin".into(), button);
-                        if clicked {
-                            (self.login.waiting, self.login.error) = (true, None);
-                            self.tx.send(crate::Cmd::Login).ok();
-                        }
+                        self.login_act(act);
                     }
                     let r = ui.vertical_centered(|ui| {
                         ui.label(egui::RichText::new(tr(crate::chat_channel::NOTICE)).font(crate::ds::body(crate::ds::weight::REGULAR)).color(p.muted_fg))
@@ -1459,12 +1456,9 @@ impl App {
             .show_separator_line(false)
             .show(ui, |ui| {
                 if self.expired {
-                    let (clicked, button) = crate::login::session_bar(ui, p, &self.login);
+                    let (act, button) = crate::login::session_bar(ui, p, &self.login);
                     self.hits.insert("session_relogin".into(), button);
-                    if clicked {
-                        (self.login.waiting, self.login.error) = (true, None);
-                        self.tx.send(crate::Cmd::Login).ok();
-                    }
+                    self.login_act(act);
                     ui.add_space(6.0);
                 }
                 self.ask_pill(ui, p);
