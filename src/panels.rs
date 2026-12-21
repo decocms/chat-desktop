@@ -339,6 +339,7 @@ impl App {
                 Job::Write("smart_inbox") => self.smart_answered(r),
                 Job::Write("inbox_thread_done") => self.inbox_done_answered(r),
                 Job::Write("invite_answer") => self.invite_answered(r),
+                Job::Write(kind) if crate::access::answers(kind) => self.access_answered(kind, r),
                 Job::Write(kind @ ("org_rooms" | "org_join" | "org_seen")) => self.company_answered(kind, r),
                 Job::Write(kind @ ("onb_profile" | "onb_rooms" | "onb_save" | "onb_join" | "onb_create")) => self.onboarding_answered(kind, r),
                 Job::Write(kind @ ("rail" | "rail_folder" | "rail_read")) => self.rail_wrote(kind, r),

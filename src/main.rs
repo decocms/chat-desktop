@@ -1,5 +1,6 @@
 // Windows release builds open no console window (the Tauri tray did the same); debug builds keep it for the logs.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+mod access;
 mod actions;
 mod agent_browser;
 mod agents;
@@ -906,6 +907,8 @@ struct App {
     company: company::Company,
     /// Room invites waiting for your yes, in the foot (invites.rs).
     invites: invites::Invites,
+    /// A refused room's access page (access.rs, web AccessPage).
+    access: access::Access,
     /// The agents' login dialog (panels.rs `relogin_dialog`): "Agora não" was clicked / this refusal was seen.
     relogin_hidden: bool,
     relogin_seen: bool,
@@ -1367,6 +1370,7 @@ impl App {
             forward: Default::default(),
             company: Default::default(),
             invites: invites::Invites::demo().unwrap_or_default(),
+            access: access::Access::default(),
             relogin_hidden: false,
             relogin_seen: false,
             onb: onboarding::Onboarding::new(cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, onboarding::KEY)).unwrap_or_default()),
@@ -1657,6 +1661,7 @@ impl App {
     /// The room `id` on screen at its main thread, not at the thread you left there (web #1514, Gimenes deco.chat msg
     /// 4047); open_at then picks a thread. What it shows is not read here (open_room, open_at).
     fn enter_room(&mut self, id: &str) {
+        self.access.forget(); // a refused room's page reads again when it comes back
         let from = self.place();
         if self.nav.home || self.room_id.as_deref() != Some(id) {
             self.visit(from);
@@ -8211,6 +8216,11 @@ impl App {
             let title = self.room_id.as_ref().and_then(|id| self.rooms.iter().find(|r| &r.room_id == id)).map(|r| r.title.clone()).unwrap_or_default();
             egui::CentralPanel::default().frame(Frame::new().fill(p.background).inner_margin(Margin::symmetric(24, 0))).show(ui, |ui| {
                 match &self.room_id {
+                    // a link to a room you never had: the web's access page (missing, invited, ask, asked)
+                    Some(id) if self.no_access.as_ref() == Some(id) && !self.no_access_removed => {
+                        let id = id.clone();
+                        self.access_page(ui, &id, p);
+                    }
                     Some(id) if self.no_access.as_ref() == Some(id) => match no_access_ui(ui, self.no_access_removed, p) {
                         Some(AccessAct::Retry) => {
                             self.tx.send(Cmd::Room(id.clone())).ok();

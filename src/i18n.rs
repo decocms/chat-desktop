@@ -7,6 +7,19 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 /// (pt-BR, English)
 const TABLE: &[(&str, &str)] = &[
+    // a room's link you can't open yet (access.rs; web features/auth/copy.ts)
+    ("Sala não encontrada", "Room not found"),
+    ("O link pode estar errado, ou a sala não existe mais.", "The link may be wrong, or the room no longer exists."),
+    ("Abrir o deco.chat", "Open deco.chat"),
+    ("Peça permissão para entrar nesta sala", "Ask to join this room"),
+    ("Você entrou como {email}. Quem está na sala vê seu pedido e libera.", "You're signed in as {email}. People in the room see your request and let you in."),
+    ("Pedir acesso", "Ask to join"),
+    ("Pedido enviado.", "Request sent."),
+    ("Quando liberarem, você recebe um email com o link, e esta página abre a sala.", "When they let you in, you get an email with the link, and this page opens the room."),
+    ("{who} te chamou pra esta sala. Você só entra se quiser: até lá, nada dela chega em você.", "{who} invited you to this room. You only join if you want to: until then, nothing from it reaches you."),
+    ("Entrar na sala", "Join the room"),
+    ("Convite recusado.", "Invite declined."),
+    ("Algo deu errado. Tenta de novo.", "Something went wrong. Try again."),
     // picking messages, copying and forwarding them (forward.rs, forward_ui.rs; web application/copy.ts)
     // new messages (unread.rs; web application/copy.ts, decocms/chat#1498)
     ("1 mensagem nova. Ir para a mais recente", "1 new message. Go to the latest"),
