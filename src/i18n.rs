@@ -1585,6 +1585,16 @@ const TABLE: &[(&str, &str)] = &[
     ("Você entrou em {rooms}.", "You joined {rooms}."),
     ("Só você e o @chat", "Only you and @chat"),
     ("Ir pro Inbox", "Go to the Inbox"),
+    ("Conectar app", "Connect an app"),
+    ("URL do servidor MCP", "MCP server URL"),
+    ("Sem token aqui: se o servidor pedir login, cada pessoa entra com a própria conta dela, e o deco.chat só diz quem é e de qual sala.", "No token here: if the server asks for a sign-in, each person signs in with their own account, and deco.chat only says who they are and from which room."),
+    ("Quem pode usar", "Who can use it"),
+    ("Só minha: só eu e meus agents", "Only mine: just me and my agents"),
+    ("Da sala: todo mundo vê; cada um entra com a própria conta", "Room: everyone sees it; each one signs in with their own account"),
+    ("Remover conexão", "Remove connection"),
+    ("Remover a conexão {name}? Os apps dela saem da sala.", "Remove the connection {name}? Its apps leave the room."),
+    ("Você entrou em {host} com a sua conta.", "You're signed in to {host} with your account."),
+    ("Não deu para concluir. Tente de novo.", "Could not finish. Try again."),
     ("O @chat não lê mensagens: o que você escrever aqui vai pro seu Inbox, onde o seu agent responde.", "@chat does not read messages: what you write here goes to your Inbox, where your agent answers."),
     // END onboarding paper cuts
 ];

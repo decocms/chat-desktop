@@ -99,6 +99,8 @@ pub struct Nav {
     /// Apps: the room's `/api/books/<id>/connections` ({connections}) and the room its reads were asked for.
     pub connections: Option<(String, Value)>,
     pub apps_for: Option<String>,
+    /// Apps: "Conectar app", "Remover" and "Sair" (connections.rs).
+    pub connect: crate::connections::Connect,
     pub(crate) app_shares: HashMap<crate::app_share::Target, crate::app_share::Status>,
     /// A read failed: no new ones before this (then asked again; they were never asked again, and the foot said "não
     /// conectado" until another room was opened).
@@ -162,6 +164,7 @@ impl Nav {
             agents_for: None,
             agents_reads: Default::default(),
             connections: None,
+            connect: Default::default(),
             apps_for: None,
             app_shares: HashMap::new(),
             read_after: None,
@@ -345,6 +348,7 @@ impl App {
                 Job::Write(kind @ ("rail" | "rail_folder" | "rail_read")) => self.rail_wrote(kind, r),
                 Job::Write(kind) if crate::room_menu::answers(kind) => self.room_wrote(kind, r),
                 Job::Write(kind) if crate::settings::answers(kind) => self.settings_answered(kind, r),
+                Job::Write(kind) if crate::connections::answers(kind) => self.connections_answered(kind, r),
                 Job::App(generation) => self.app_answered(generation, r),
                 Job::Forward(step) => self.forward_answered(step, r),
                 Job::Ask(scope) => self.ask_sent(&scope, r),
@@ -1868,9 +1872,10 @@ impl App {
     fn apps_pane(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let (Some(room), Some(id)) = (self.room.clone(), self.room_id.clone()) else { return };
         // once per room: the whole file list (the state has the newest 12) and the connections, as the person
-        if self.nav.apps_for.as_deref() != Some(id.as_str()) && self.nav.read_after.is_none_or(|t| std::time::Instant::now() >= t) {
+        // (asked once the room is live: a pane open as the room loads asks when its state comes, not never)
+        if self.nav.apps_for.as_deref() != Some(id.as_str()) && room.live.is_some() && self.nav.read_after.is_none_or(|t| std::time::Instant::now() >= t) {
             self.nav.apps_for = Some(id.clone());
-            if room.live.is_some() {
+            {
                 self.room_cmd(json!({"t": "files.get"}));
                 let rid = id.clone();
                 self.nav.jobs.write(Job::Read("connections"), jobs::origin(), move |pe| Ok(json!({"room": rid, "v": pe.get(&format!("/api/books/{rid}/connections"))?})));
@@ -1882,14 +1887,29 @@ impl App {
             Some((r, v)) if *r == id => v["connections"].as_array().cloned().unwrap_or_default(),
             _ => vec![],
         };
-        pane_header(ui, "Apps", Some(apps.len() + conns.len()), p);
-        if apps.is_empty() && conns.is_empty() {
-            // PaneEmpty with the Apps tab's icon and its ask (web AppsPanel.svelte); no "Conectar app" here yet
+        let empty = apps.is_empty() && conns.is_empty();
+        // the header's "Conectar app" (outline sm) once there is something; empty, the PaneEmpty's own
+        ui.horizontal(|ui| {
+            pane_header(ui, "Apps", Some(apps.len() + conns.len()), p);
+            if !empty {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_space(12.0); // the pane's clip cuts the button's right edge otherwise
+                    self.connect_button(ui, true);
+                });
+            }
+        });
+        if empty && self.nav.connect.form.is_none() {
+            // PaneEmpty with the Apps tab's icon, its ask and "Conectar app" (web AppsPanel.svelte)
             let ask = tr("Faz um app de enquete pra esta sala, pra gente votar.");
             if crate::pane::empty(ui, Icon::Poll, tr("Nenhum app ainda"), tr("Ferramentas pequenas que vivem nesta sala: uma enquete, um painel, um tracker. Seu Claude pode fazer uma, ou você conecta um app que já usa."), None, Some(ask)).ask {
                 self.ask_claude(ui.ctx(), ask);
             }
+            ui.vertical_centered(|ui| self.connect_button(ui, false));
             return;
+        }
+        self.connect_form(ui, &id, p);
+        if let Some(e) = self.nav.connect.error.clone() {
+            ui.add(egui::Label::new(RichText::new(e).size(crate::ds::text::SM.size).color(p.destructive)).wrap());
         }
         let name = |e: &str| room.live.as_ref().map_or_else(|| e.split('@').next().unwrap_or(e).to_string(), |l| l.name(e));
         let (mut open, mut copy) = (None, None);
@@ -1902,6 +1922,7 @@ impl App {
             });
         };
         // one row: a 36 tile (the pane's icon, or the app's initial), name, the line under it, › on hover
+        let mut hits: Vec<(String, egui::Rect)> = vec![];
         let mut row = |ui: &mut egui::Ui, hit: &str, tile: Result<Icon, String>, title: &str, sub: &str| {
             let w = ui.available_width();
             let (r, resp) = ui.allocate_exact_size(vec2(w, 52.0), Sense::click());
@@ -1927,7 +1948,7 @@ impl App {
             if hover {
                 icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(r.right() - 16.0, r.center().y), Vec2::splat(16.0)), Icon::ChevronRight, 16.0, p.muted_fg);
             }
-            self.hits.entry(hit.into()).or_insert(r);
+            hits.push((hit.into(), r));
             resp.on_hover_cursor(egui::CursorIcon::PointingHand)
         };
         if !apps.is_empty() {
@@ -1950,6 +1971,7 @@ impl App {
             let scope = if c["scope"] == "me" { tr("minha") } else { tr("da sala") };
             ui.label(RichText::new(format!("{} · {scope}", c["title"].as_str().unwrap_or(""))).size(crate::ds::text::XS.size).color(p.muted_fg));
             ui.label(RichText::new(format!("{} · {}", c["host"].as_str().unwrap_or(""), name(c["owner"].as_str().unwrap_or("")))).size(crate::ds::text::XS.size).color(p.muted_fg));
+            self.connection_actions(ui, &id, c, p);
             // the web's connectionApps: each tool once; its screens when it has any
             let mut all: Vec<&Value> = vec![];
             for a in c["apps"].as_array().into_iter().flatten() {
@@ -1972,6 +1994,9 @@ impl App {
                     open = Some((c["id"].as_str().map(String::from), tool.to_string()));
                 }
             }
+        }
+        for (hit, r) in hits {
+            self.hits.entry(hit).or_insert(r);
         }
         if let Some((conn, tool)) = open {
             self.open_app_in(conn, &tool);
