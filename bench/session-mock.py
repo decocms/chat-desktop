@@ -697,10 +697,19 @@ class H(BaseHTTPRequestHandler):
         if self.path == "/api/archived" and mode == "menus":
             with lock:
                 return self.send(200, menus_archived())
+        if self.path.startswith("/api/books/") and self.path.endswith("/sandboxes"):
+            return self.send(200, {"connected": True, "claude": False, "sandboxes": [
+                {"id": "sb1", "name": "api", "vm_id": "vm1", "ready": True, "state": "running", "created_at": now - day, "rate": 0.13, "cost": 2.47},
+                {"id": "sb2", "name": None, "vm_id": "vm2", "ready": False, "state": "paused", "created_at": now - 2 * day, "rate": 0.0, "cost": 0.0,
+                 "cost_unknown": True, "error": "setup: npm install falhou", "log": "$ npm install\nnpm ERR! network"}]})
         if self.path.startswith("/auth/profile/"):
             return self.send(200, {"handle": "ana", "name": "Ana Teste", "avatar": None, "public": True, "self": True,
                                    "since": now - 90 * day,
-                                   "totals": {"tokens": 48_000_000, "messages": 1200, "deploys": 30, "limits": 4}})
+                                   "totals": {"tokens": 48_000_000, "messages": 1200, "deploys": 30, "limits": 4},
+                                   "days": [{"day": time.strftime("%Y-%m-%d", time.gmtime((now - (29 - i) * day) / 1000)),
+                                             "tokens": [0, 2, 5, 1, 0, 8, 3][i % 7] * 300_000} for i in range(30)],
+                                   "limits": {"five_hour": {"p": 42, "r": int(now / 1000) + 7200}, "seven_day": {"p": 86, "r": int(now / 1000) + 3 * 86400}},
+                                   "hits": [{"kind": "five_hour", "at": now - 5 * day}]})
         if self.path.startswith("/api/me"):
             if mode == "chat-channel":
                 return self.send(200, channel_me())
@@ -1350,6 +1359,8 @@ def boards_seed():
             {"id": "rem-1", "name": "resumo", "text": "Todo dia útil às 8h: posta um resumo do que mudou nesta sala.", "owner": ana, "enabled": True, "every": "todo dia útil às 8h", "cron": "0 8 * * 1-5", "next_at": now + day},
             {"id": "rem-2", "name": "metricas", "text": "Toda segunda às 9h: os números da semana.", "owner": bia, "enabled": False, "every": "toda segunda às 9h", "cron": "0 9 * * 1", "next_at": now + 3 * day},
             {"id": "rem-3", "name": "sem-hora", "text": "Lembra de revisar.", "owner": ana, "enabled": True, "error": "não achei o horário no texto; diga quando, ex.: todo dia às 8h"}],
+        suggestions=[{"title": "Preparar o lançamento de janeiro", "why": "A conversa fechou janeiro e ninguém pegou o plano ainda.",
+                      "tasks": ["Listar o que falta para a versão de janeiro", "Combinar a data com a equipe", "Escrever o anúncio"]}],
         doc=BOARDS_DOC, versions=[{"id": 1, "ts": now - 3600000, "by": [ana], "msg_id": 1, "text": "# Sala de teste\n\nA primeira versão.\n"}])
 
 
@@ -1358,7 +1369,7 @@ def boards_room(room):
     now, ana, bia = int(time.time() * 1000), "ana@example.test", "bia@example.test"
     msgs = [{"id": 1, "thread": "main", "author": ana, "ts": now - 9 * 60000, "text": "Fechado: lançamos em janeiro."},
             {"id": 2, "thread": "main", "author": bia, "ts": now - 5 * 60000, "text": "Combinado!"}]
-    own = {} if room == "r-vazia" else {"decisions": BOARDS["decisions"], "reminders": BOARDS["reminders"], "doc": BOARDS["doc"]}
+    own = {} if room == "r-vazia" else {"decisions": BOARDS["decisions"], "reminders": BOARDS["reminders"], "doc": BOARDS["doc"], "suggestions": BOARDS["suggestions"]}
     return {"t": "state", "me": ana, "book": {"title": "Sala de teste", "owner": ana}, "messages": msgs, "epics": [], "members": [ana, bia],
             "names": {ana: "Ana Teste", bia: "Bia Teste"}, "online": [ana], "doc": "", "full": ["main"], **own}
 
@@ -1378,6 +1389,9 @@ def boards_command(room, cmd):
         elif t in ("reminder.enable", "reminder.delete"):
             BOARDS["reminders"] = [{**r, "enabled": cmd.get("on")} if r["id"] == rid and t == "reminder.enable" else r for r in BOARDS["reminders"] if r["id"] != rid or t != "reminder.delete"]
             boards_tell(room, {"t": "reminders", "reminders": BOARDS["reminders"]})
+        elif t == "suggestion":
+            BOARDS["suggestions"] = [x for i, x in enumerate(BOARDS["suggestions"]) if i != cmd.get("i")]
+            BOARDS_PUSH.append({"book": room, "event": {"t": "suggestions", "suggestions": BOARDS["suggestions"]}})
         elif t == "doc.versions" and room != "r-vazia":
             boards_tell(room, {"t": "docVersions", "epic": cmd.get("epic"), "versions": [{k: v for k, v in x.items() if k != "text"} for x in BOARDS["versions"]]})
         elif t == "doc.version":

@@ -80,6 +80,9 @@ mod links;
 mod live_ui;
 mod md;
 mod mermaid;
+mod suggestion;
+mod profile;
+mod cloud;
 mod mention;
 mod mute;
 mod mdkeys;
@@ -1023,6 +1026,10 @@ struct App {
     history: history::Stack<Place>,
     /// A `#f<id>` link's file, opened in the viewer once the room's messages show it (given up after 10 s).
     link_file: Option<(String, Instant)>,
+    /// The web's `pre:<n>` open: a suggested thread's preview in the chat's place (suggestion.rs).
+    suggestion: Option<suggestion::Open>,
+    /// A person's profile page open (profile.rs, the web's /u/<who>).
+    profile_page: Option<profile::Page>,
     /// The one `files.get` a missing file chip or `link_file` sends per partial read of the room (links.rs FileIndex).
     file_index: links::FileIndex,
     /// A message to bring into view and highlight (a clicked banner, a `#m<id>` link, a quote), and the search for it.
@@ -1451,6 +1458,8 @@ impl App {
             doc_bench: (0, Duration::ZERO),
             history: Default::default(),
             link_file: None,
+            suggestion: None,
+            profile_page: None,
             file_index: Default::default(),
             jump: None,
             flash: None,
@@ -1611,6 +1620,15 @@ impl App {
         if std::env::var("DECO_SIDE").as_deref() == Ok("decisions") {
             app.doc.decisions = true; // the doc's ⋯ → Decisões, for screenshots
         }
+        // DECO_PROFILE=<who>: a person's profile page (the web's /u/<who>), for screenshots
+        if let Ok(who) = std::env::var("DECO_PROFILE") {
+            app.open_profile(&who, Some("ana@example.test".into()).filter(|_| who == "ana"));
+        }
+        // DECO_SUGGESTION=<n>: the open room's suggested thread n (the web's `?t=pre:<n>`), for screenshots: the mock's
+        // room ids are not link-shaped
+        if let (Some(index), Some(room)) = (std::env::var("DECO_SUGGESTION").ok().and_then(|n| n.parse().ok()), app.room_id.clone()) {
+            app.suggestion = Some(suggestion::Open { room, index, shown: None, answered: false });
+        }
         // DECO_LINK=<a deco.chat link>: open at it (a room's message, thread, doc, file or app), as a click would
         if let Some(links::Route::Room(t)) = std::env::var("DECO_LINK").ok().and_then(|l| links::route(&l, &jobs::origin(), None)) {
             app.follow(t);
@@ -1698,6 +1716,7 @@ impl App {
         }
         self.nav.home = false;
         self.settings.open = false; // a room or a DM from the rail: off the settings page, as a web link
+        self.profile_page = None;
         if self.room_id.as_deref() != Some(id) {
             if let Some(old) = self.room_id.take() {
                 let docs = std::mem::take(&mut self.doc_apps).into_iter().map(|(k, d)| (k, d.park())).collect();
@@ -1865,6 +1884,8 @@ impl App {
             Some(links::Route::Home { inbox }) => self.go_home(inbox),
             // the Archive is the app's own page (archived.rs), as the web's /archived
             Some(links::Route::Archived) => self.open_archived(),
+            // a person's profile is the app's own page too (profile.rs, as the web's /u/<who>)
+            Some(links::Route::Profile(who)) => self.open_profile(&who, None),
             Some(links::Route::Web(web)) => {
                 let _ = open_url(&web);
             }
@@ -1881,7 +1902,13 @@ impl App {
     /// Opens a room target (the web's RoomTarget): its room, thread, then the message (a jump: found, centred and
     /// lit, jump.rs), the file in the viewer, the doc or the app.
     pub(crate) fn follow(&mut self, t: links::Target) {
+        self.suggestion = None;
         match &t.thread {
+            // the web's `pre:<n>`: the room's main, its suggestion's preview in the chat's place (suggestion.rs)
+            Some(th) if suggestion::index_of(th).is_some() => {
+                self.open_at(&t.room, "main");
+                self.suggestion = suggestion::index_of(th).map(|index| suggestion::Open { room: t.room.clone(), index, shown: None, answered: false });
+            }
             Some(th) => self.open_at(&t.room, th),
             None => self.open_room(&t.room),
         }
@@ -1992,12 +2019,14 @@ impl App {
         }
         self.nav.home = true;
         self.settings.open = false;
+        self.profile_page = None;
         self.tx.send(Cmd::Home(true)).ok();
     }
 
     /// Off the home, back to the room under it: a step back can undo.
     pub(crate) fn leave_home(&mut self) {
         self.settings.open = false;
+        self.profile_page = None;
         if self.nav.home {
             self.visit(None);
             self.nav.home = false;
@@ -5449,6 +5478,7 @@ impl App {
         self.history_dialog(&ctx, &p);
         self.home_over(&ctx, surface, &p);
         self.settings_over(&ctx, surface, &p);
+        self.profile_over(&ctx, surface, &p);
         self.overlays(&ctx, &p);
         self.ring_card(&ctx, &p);
         // the large file viewer / image stage, then every file webview where this frame drew it
@@ -8441,7 +8471,7 @@ impl App {
                         }
                         Some(AccessAct::Home) => self.go_home(false),
                         Some(AccessAct::Browser) => {
-                            let _ = open_url(&format!("{}/b/{id}", jobs::origin()));
+                            let _ = open_url(&thread_menu::in_browser(&thread_menu::thread_link(&jobs::origin(), id, "")));
                         }
                         None => {}
                     },
@@ -8451,6 +8481,14 @@ impl App {
             });
             return;
         };
+        // a suggested thread's preview (the web's `pre:<n>`) is the main's while it stays open: another room or thread
+        // closes it
+        if self.suggestion.as_ref().is_some_and(|o| o.room != room.room_id || !matches!(self.view, View::Main)) {
+            self.suggestion = None;
+        }
+        if self.suggestion_preview(ui, &room, p) {
+            return;
+        }
         let names = panels::names(&room);
         md::set_mentions(&room.members, &names, &self.me); // who an @tag in the messages below names
         // whom a mention link names, and whether its card's "Mandar mensagem" can open a DM
