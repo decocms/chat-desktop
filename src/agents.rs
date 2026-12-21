@@ -177,6 +177,20 @@ fn s(v: &Value) -> String {
     v.as_str().unwrap_or("").to_string()
 }
 
+/// web agents/wizard.ts `openingClient`: the client being opened when every row opening is of one known kind.
+fn opening_client(kinds: &[Option<&str>]) -> Option<&'static str> {
+    let (first, rest) = kinds.split_first()?;
+    let kind = (*first)?;
+    let name = KINDS.iter().find(|(id, _)| *id == kind)?.1;
+    rest.iter().all(|k| *k == Some(kind)).then_some(name)
+}
+
+/// The foot's "opening" line (web roomCopy `footOpening` / `footOpeningAgent`): "Abrindo o Codex…", else "Abrindo seu
+/// agent…".
+pub(crate) fn opening_text(kinds: &[Option<&str>]) -> String {
+    opening_client(kinds).map_or_else(|| tr("Abrindo seu agent…").to_string(), |c| crate::i18n::trf("Abrindo o {client}…", &[("client", c)]))
+}
+
 pub(crate) fn kind_name(k: &str) -> &str {
     KINDS.iter().find(|(id, _)| *id == k).map_or(k, |(_, n)| n)
 }
@@ -333,9 +347,11 @@ pub fn foot(v: Option<&Value>, me: &str, busy: bool, p: &Palette) -> (String, Op
         };
         return (pct.map_or_else(|| tr("ouvindo").to_string(), |n| format!("{} · {n}%", tr("ouvindo"))), Some(p.brand));
     }
-    // "Abrindo…" only for an agent its computer can open: one whose computer lacks its client never opens
+    // "Abrindo…" only for an agent its computer can open: one whose computer lacks its client never opens. The client
+    // being opened (Codex, Claude Code…), from its row's kind; mixed or unknown = "your agent" (web AgentFoot)
     if on.iter().any(|x| x.1 && x.3.is_none()) {
-        return (tr("Abrindo o Claude Code…").into(), Some(p.warning));
+        let kinds: Vec<Option<&str>> = rows.iter().filter(|r| r["on"] == true && r["listening"] != true).map(|r| r["kind"].as_str()).collect();
+        return (opening_text(&kinds), Some(p.warning));
     }
     if let Some(kind) = on.iter().find_map(|x| x.3) {
         return missing(kind);
@@ -1408,4 +1424,19 @@ pub fn working(room: &crate::api::Room, now_ms: i64) -> Vec<(String, Option<Stri
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::opening_client;
+
+    #[test]
+    fn opening_names_one_known_client() {
+        assert_eq!(opening_client(&[Some("codex")]), Some("Codex"));
+        assert_eq!(opening_client(&[Some("claude"), Some("claude")]), Some("Claude Code"));
+        assert_eq!(opening_client(&[Some("claude"), Some("codex")]), None);
+        assert_eq!(opening_client(&[None]), None);
+        assert_eq!(opening_client(&[Some("other")]), None);
+        assert_eq!(opening_client(&[]), None);
+    }
 }
