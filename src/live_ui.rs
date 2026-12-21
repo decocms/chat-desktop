@@ -370,6 +370,7 @@ pub fn footer(ui: &egui::Ui, rect: Rect, key: i64, f: &Footer, live: &Extra, p: 
         let first_left = last_right - 16.0 - 12.0 * (shown - 1) as f32;
         let button = Rect::from_min_max(pos2(first_left - 4.0, y - 12.0), pos2(rect.right(), y + 12.0));
         let resp = ui.interact(button, fid, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        crate::ds::name(&resp, crate::i18n::tr("Visto por"));
         if resp.hovered() {
             painter.rect_filled(button, radius::CONTROL, p.accent);
         }

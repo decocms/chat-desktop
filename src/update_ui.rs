@@ -127,7 +127,7 @@ pub fn relogin_height(r: Relogin) -> f32 {
 
 /// The agents' card ("Os agents desta máquina estão desconectados"), over your agent's row: the line, the error after a
 /// failed try, and "Reconectar" (the whole card is the button) or "Abrindo o navegador…". True = clicked.
-pub fn relogin_card(ui: &mut egui::Ui, rect: Rect, r: Relogin, salt: &str, p: &Palette) -> bool {
+pub fn relogin_card(ui: &mut egui::Ui, rect: Rect, r: Relogin, first: bool, salt: &str, p: &Palette) -> bool {
     let painter = ui.painter().clone();
     let can = matches!(r, Relogin::Needed | Relogin::Failed);
     let resp = ui.interact(rect, egui::Id::new((salt, "relogin_card", ui.layer_id())) /* the home draws a foot over the room's: one id per layer */, if can { Sense::click() } else { Sense::hover() });
@@ -137,15 +137,17 @@ pub fn relogin_card(ui: &mut egui::Ui, rect: Rect, r: Relogin, salt: &str, p: &P
     painter.rect_filled(t, radius::MD, p.muted);
     icons::paint(&painter, t, Icon::CircleAlert, 16.0, p.warning);
     let (tx, w) = (rect.left() + 44.0, rect.width() - 56.0);
-    let g = painter.layout(tr("Os agents desta máquina estão desconectados").into(), ds::body(ds::weight::SEMIBOLD), p.foreground, w);
+    // a first run (the CLI never had a session) is asked to connect, not told it is disconnected (paper cut 1)
+    let (line, action) = crate::tray_menu::relogin_words(first);
+    let g = painter.layout(line.into(), ds::body(ds::weight::SEMIBOLD), p.foreground, w);
     let mut y = rect.top() + 10.0;
     painter.galley(pos2(tx, y), g.clone(), p.foreground);
     y += g.size().y.min(36.0) + 4.0;
     if r == Relogin::Failed {
-        painter.text(pos2(tx, y), Align2::LEFT_TOP, tr("Não deu para reconectar"), ds::meta(), p.destructive);
+        painter.text(pos2(tx, y), Align2::LEFT_TOP, if first { tr("Não deu para conectar") } else { tr("Não deu para reconectar") }, ds::meta(), p.destructive);
         y += 16.0;
     }
-    let (action, c) = if can { (tr("Reconectar"), p.link) } else { (tr("Abrindo o navegador…"), p.muted_fg) };
+    let (action, c) = if can { (action, p.link) } else { (tr("Abrindo o navegador…"), p.muted_fg) };
     painter.text(pos2(tx, y), Align2::LEFT_TOP, action, ds::meta(), c);
     can && resp.clicked()
 }

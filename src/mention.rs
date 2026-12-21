@@ -657,7 +657,7 @@ fn agent_card(ui: &mut Ui, rect: Rect, owner: &str, name: &str) {
     // AgentMark xl tinted: size-16 rounded-[1.125rem], its glyph text-3xl
     let tile = Rect::from_center_size(pos2(inner.center().x, inner.top() + 8.0 + 32.0), Vec2::splat(64.0));
     let (glyph, bg, fg) = theme::agent_glyph(name, theme::of(ui.ctx()));
-    painter.rect_filled(tile, radius::XL2, bg);
+    painter.rect_filled(tile, crate::ds::avatar::radius(crate::ds::avatar::Shape::Square, crate::ds::avatar::Size::Xl), bg);
     painter.text(tile.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(30.0), fg);
     let full = crate::composer::fold(&format!("{handle}-{name}"));
     let t = fit(ui, &format!("@{full}"), 18.0, weight::SEMIBOLD, holo::FOREGROUND, inner.width());

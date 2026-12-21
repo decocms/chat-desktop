@@ -1451,16 +1451,9 @@ impl App {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 12.0;
                 let label = say(en, "Triar agora");
-                let font = crate::ds::body(crate::ds::weight::MEDIUM);
-                let lg = ui.painter().layout_no_wrap(label.into(), font, p.primary_fg);
-                let (r, resp) = ui.allocate_exact_size(vec2(12.0 + 14.0 + 6.0 + lg.size().x + 6.0 + 16.0 + 10.0, 28.0), Sense::click());
-                let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-                let c = crate::ds::colors(ui.ctx());
-                ui.painter().rect_filled(r, radius::XL, if resp.hovered() { c.primary_hover } else { c.primary });
-                icons::paint(ui.painter(), Rect::from_center_size(pos2(r.left() + 19.0, r.center().y), Vec2::splat(14.0)), Icon::List, 14.0, p.primary_fg);
-                ui.painter().galley(pos2(r.left() + 32.0, r.center().y - lg.size().y / 2.0), lg.clone(), p.primary_fg);
-                let k = Rect::from_center_size(pos2(r.right() - 10.0 - 8.0, r.center().y), vec2(16.0, 16.0));
-                kbd(ui.painter(), k, "T", p.primary_fg, p.primary_fg.gamma_multiply(0.3));
+                // web SmartBrief: Button sm, its list icon and a kbd "T"
+                let resp = ui.add(crate::ds::button::Button::new(label).size(crate::ds::button::Size::Sm).leading(Icon::List).kbd("T"));
+                let r = resp.rect;
                 self.hits.insert("brief_triage".into(), r);
                 if resp.clicked() {
                     out.start = true;

@@ -341,7 +341,7 @@ impl App {
                 Job::Write("invite_answer") => self.invite_answered(r),
                 Job::Write(kind) if crate::access::answers(kind) => self.access_answered(kind, r),
                 Job::Write(kind @ ("org_rooms" | "org_join" | "org_seen")) => self.company_answered(kind, r),
-                Job::Write(kind @ ("onb_profile" | "onb_rooms" | "onb_save" | "onb_join" | "onb_create")) => self.onboarding_answered(kind, r),
+                Job::Write(kind @ ("onb_rooms" | "onb_join" | "onb_create" | "onb_inbox" | "onb_agents" | "onb_add" | "onb_land")) => self.onboarding_answered(kind, r),
                 Job::Write(kind @ ("rail" | "rail_folder" | "rail_read")) => self.rail_wrote(kind, r),
                 Job::Write(kind) if crate::room_menu::answers(kind) => self.room_wrote(kind, r),
                 Job::Write(kind) if crate::settings::answers(kind) => self.settings_answered(kind, r),
@@ -533,8 +533,43 @@ impl App {
         crate::native_app::full_table(ctx, p);
         self.invite_dialog(ctx, p);
         self.relogin_dialog(ctx, p);
+        self.core_failed_dialog(ctx, p);
         self.smart_agents_modal(ctx, p);
         self.room_overlays(ctx, p);
+    }
+
+    /// The core (the bundled CLI's `watch` and its herdr-core `hc`) ended right after it started (tray.rs `core_end`):
+    /// the app used to quit without a word. Now the window stays with why, "Tentar de novo" (the core starts again) and
+    /// "Sair" (paper cut 16). `DECO_CORE_FAIL_DEMO=<why>` draws it.
+    pub(crate) fn core_failed_dialog(&mut self, ctx: &egui::Context, p: &Palette) {
+        let why = std::env::var("DECO_CORE_FAIL_DEMO").ok().or_else(|| self.tray.as_ref().and_then(|t| t.down.clone()));
+        let Some(why) = why else { return };
+        let shown = DsDialog::new("core_failed")
+            .alert()
+            .title(tr("Os agents deste computador não iniciaram"))
+            .description(tr("O deco.chat continua aberto, mas sem os agents daqui. Tente de novo; se repetir, reinstale o app."))
+            .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                if !why.is_empty() {
+                    egui::Frame::new().fill(p.muted).corner_radius(radius::CONTROL).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.add(egui::Label::new(RichText::new(&why).font(FontId::monospace(12.0)).color(p.muted_fg)).wrap());
+                    });
+                }
+                dialog::footer(ui, |ui| {
+                    let again = button(ui, tr("Tentar de novo"), true, p);
+                    self.hits.insert("core_retry".into(), again.rect);
+                    (again.clicked(), button(ui, tr("Sair"), false, p).clicked())
+                })
+            });
+        self.hits.insert("core_failed".into(), shown.rect);
+        let (again, quit) = shown.inner;
+        if again && let Some(t) = self.tray.as_mut() {
+            t.restart_core();
+        }
+        if quit {
+            crate::tray::quit(ctx);
+        }
     }
 
     /// The agents' login refused (tray.rs `read_relogin`), from `logic`: it runs while the window is hidden or
@@ -557,18 +592,26 @@ impl App {
     fn relogin_dialog(&mut self, ctx: &egui::Context, p: &Palette) {
         use crate::tray_menu::Relogin;
         let state = self.relogin();
-        if state == Relogin::Fine || self.relogin_hidden {
+        // never over the onboarding (paper cut 3): its own Agent step connects this computer
+        if state == Relogin::Fine || self.relogin_hidden || self.onb.active() {
             return;
         }
         let opening = state == Relogin::Opening;
+        // a first run: no login ever expired here, the agents were never connected (paper cut 1)
+        let first = self.relogin_first();
+        let (title, desc) = if first {
+            (tr("Conecte seus agents a este computador"), tr("Entre uma vez e os agents deste computador passam a responder nas salas."))
+        } else {
+            (tr("Seus agents estão desconectados"), tr("O login dos agents deste computador expirou. Até você entrar de novo, eles não respondem nas salas."))
+        };
         let shown = DsDialog::new("relogin_dialog")
-            .title(tr("Seus agents estão desconectados"))
-            .description(tr("O login dos agents deste computador expirou. Até você entrar de novo, eles não respondem nas salas."))
+            .title(title)
+            .description(desc)
             .busy(opening)
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let line = match state {
-                    Relogin::Failed => Some((tr("Não deu para reconectar. Tente de novo."), p.destructive)),
+                    Relogin::Failed => Some((if first { tr("Não deu para conectar. Tente de novo.") } else { tr("Não deu para reconectar. Tente de novo.") }, p.destructive)),
                     Relogin::Opening => Some((tr("Termine o login no navegador que abriu."), p.muted_fg)),
                     _ => None,
                 };
@@ -576,7 +619,7 @@ impl App {
                     ui.label(RichText::new(t).font(crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR)).color(c));
                 }
                 dialog::footer(ui, |ui| {
-                    let go = button(ui, if opening { tr("Abrindo o navegador…") } else { tr("Entrar") }, true, p).clicked() && !opening;
+                    let go = button(ui, if opening { tr("Abrindo o navegador…") } else if first { tr("Conectar") } else { tr("Entrar") }, true, p).clicked() && !opening;
                     (go, button(ui, tr("Agora não"), false, p).clicked())
                 })
             });
@@ -621,6 +664,15 @@ impl App {
         self.tray.as_ref().map_or(crate::tray_menu::Relogin::Fine, |t| t.relogin())
     }
 
+    /// The agents' card is a first run's (no CLI session ever here): "Conecte", not "desconectados".
+    /// `DECO_RELOGIN_DEMO=first` draws it.
+    pub(crate) fn relogin_first(&self) -> bool {
+        if let Ok(v) = std::env::var("DECO_RELOGIN_DEMO") {
+            return v == "first";
+        }
+        self.tray.as_ref().is_some_and(|t| t.relogin_first())
+    }
+
     /// What the foot holds under the update card: the invites, your agents' questions, then the agents' card.
     pub(crate) fn foot_cards_height(&self) -> f32 {
         let h = crate::update_ui::relogin_height(self.relogin());
@@ -636,7 +688,7 @@ impl App {
         if rh > 0.0 {
             let rect = egui::Rect::from_min_size(pos2(l + 4.0, top + h + 4.0), vec2(r - l - 8.0, rh - 2.0));
             self.hits.insert("relogin_card".into(), rect);
-            if crate::update_ui::relogin_card(ui, rect, state, "relogin", p)
+            if crate::update_ui::relogin_card(ui, rect, state, self.relogin_first(), "relogin", p)
                 && let Some(t) = self.tray.as_mut()
             {
                 t.click("login");
@@ -1473,6 +1525,7 @@ impl App {
         crate::avatar::paint_room(ui.ctx(), &painter, egui::Rect::from_center_size(pos2(x + 16.0, head_c), Vec2::splat(32.0)), &c.room, 9.0, icon.map(|v| (c.book.as_str(), v)));
         let close = egui::Rect::from_center_size(pos2(end - 16.0, head_c), Vec2::splat(32.0));
         let xr = ui.interact(close, egui::Id::new("home_detail_close"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        crate::ds::name(&xr, tr("Fechar"));
         if xr.hovered() {
             painter.rect_filled(close, radius::MD, p.accent);
         }
@@ -2382,7 +2435,7 @@ impl App {
                             i.events.retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, modifiers, .. } if modifiers.is_none()));
                             i.events.len() != n
                         });
-                    let r = field(ui, text, tr("Ex.: viagem de avião pra SP com os dogs, eu e a Alexia"), "new_room", 4);
+                    let r = field(ui, text, tr("Ex.: Lançamento do site, com a bia@empresa.com"), "new_room", 4);
                     if !r.has_focus() && text.is_empty() {
                         r.request_focus();
                     }

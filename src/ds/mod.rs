@@ -2,8 +2,10 @@
 //! color tokens (light/dark), the radius, type and weight scales as the web redefines them, and the spacing unit.
 //! `theme::Palette` reads its colors from here; new code takes radii, sizes and weights from here too.
 
+pub mod avatar;
 pub mod badge;
 pub mod button;
+pub mod card;
 pub mod checkbox;
 pub mod chip;
 pub mod collapsible;
@@ -79,6 +81,12 @@ pub fn tabular(painter: &egui::Painter, text: impl Into<String>, font: FontId, c
     }
     job.append(&run, pending, format);
     painter.layout_job(job)
+}
+
+/// A hand-drawn clickable's accessible name (the web's `aria-label`): what VoiceOver, NVDA and Orca read for it. A DS
+/// widget names itself, and a tooltip names an unnamed one (tooltip.rs); this is for the rest.
+pub fn name(resp: &egui::Response, label: &str) {
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, resp.enabled(), label));
 }
 
 /// `size` px at weight `w`.

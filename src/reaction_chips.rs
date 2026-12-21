@@ -226,6 +226,7 @@ pub fn show(ui: &mut Ui, id: i64, chips: &[Chip], me: &str, add: Option<Add>, st
         if let Some(Add { shown, open }) = add {
             let (r, _) = ui.allocate_exact_size(vec2(ADD_W, H), Sense::hover());
             let resp = ui.interact(r, Id::new(("reaction_add", id)), Sense::click());
+            ds::name(&resp, crate::i18n::tr("Reagir a esta mensagem"));
             let focused = resp.has_focus() && elevation::keyboard_focus(ui.ctx());
             let a = ds::motion::tween(ui.ctx(), resp.id.with("shown"), if shown || open || focused { 1.0 } else { 0.0 }, ds::motion::COLOR_SECS, EASE);
             if a > 0.0 {
