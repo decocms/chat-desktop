@@ -783,6 +783,9 @@ const TABLE: &[(&str, &str)] = &[
     ("Criando…", "Creating…"),
     ("Cancelar", "Cancel"),
     ("Fechar", "Close"),
+    // fold.rs (web MessageFold)
+    ("Expandir mensagem", "Expand message"),
+    ("Recolher mensagem", "Collapse message"),
     // room_start.rs (web AgentBanners, roomCopy.ts)
     ("Começando a sala", "Getting the room started"),
     ("Sala criada", "Room created"),

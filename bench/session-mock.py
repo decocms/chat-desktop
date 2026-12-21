@@ -910,6 +910,10 @@ def midia_room(room):
         said = [{**at(1), **agent, "text": RICH_TEXT}, {**at(2), "author": bia, "text": "```\nbun run check\n```\nCom o `--watch` fica igual?"},
                 {**at(3), "author": ana, "text": "Fica. @todos, podem testar."}]
         receipts = [{"email": bia, "who": "", "person": True, "read": 3, "delivered": 3, "at": now}, {"email": caio, "who": "claude", "read": 3, "delivered": 3, "at": now}]
+    elif room == "r-longa":
+        # a long message (fold.rs, web MessageFold): folded under 420 px with ⌄
+        long = "Relatório da semana:\n\n" + "\n".join(f"- item {i}: revisado, testado e entregue no ambiente de teste" for i in range(1, 25))
+        said = [{**at(1), **agent, "text": long}, {**at(2), "author": bia, "text": "Valeu!"}]
     elif room == "r-imagens":
         f = lambda fid, name, kind="image/png": {"id": fid, "name": name, "type": kind, "size": 48_000}
         said = [{**at(1), "author": bia, "text": "Uma larga", "files": [f("f-larga", "larga.png")]},
