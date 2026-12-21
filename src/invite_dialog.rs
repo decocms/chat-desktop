@@ -447,7 +447,7 @@ impl App {
                     let c = at.translate(origin.to_vec2());
                     let issue = r.issue(&email).is_some();
                     let (fill, ink) = if issue { (p.bad.gamma_multiply(0.1), p.bad) } else { (p.muted, p.foreground) };
-                    ui.painter().rect_filled(c, 14.0, fill);
+                    ui.painter().rect_filled(c, radius::XL, fill);
                     crate::avatar::paint(ui.ctx(), ui.painter(), Rect::from_center_size(pos2(c.left() + 13.0, c.center().y), Vec2::splat(22.0)), &email);
                     ui.painter().galley(pos2(c.left() + 30.0, c.center().y - g.size().y / 2.0), g, ink);
                     let xb = Rect::from_center_size(pos2(c.right() - 14.0, c.center().y), Vec2::splat(20.0));
@@ -707,7 +707,7 @@ impl App {
                         let t = if declined { tr("recusou") } else { tr("aguardando") };
                         let g = ui.painter().layout_no_wrap(t.into(), FontId::proportional(12.0), if declined { p.bad } else { p.muted_fg });
                         let b = Rect::from_min_size(pos2(x - g.size().x - 16.0, row.center().y - 11.0), vec2(g.size().x + 16.0, 22.0));
-                        ui.painter().rect(b, 11.0, p.card, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+                        ui.painter().rect(b, radius::FULL, p.card, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
                         ui.painter().galley(b.center() - g.size() / 2.0, g, if declined { p.bad } else { p.muted_fg });
                         x = b.left() - 8.0;
                     }

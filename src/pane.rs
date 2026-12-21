@@ -14,7 +14,7 @@ pub(crate) fn count_pill(ui: &egui::Ui, x: f32, y: f32, n: usize) -> Rect {
     let g = ui.painter().layout_no_wrap(n.to_string(), ds::font(text::XS.size, weight::MEDIUM), c.foreground);
     let r = Rect::from_min_size(pos2(x, y - 11.0), vec2((g.size().x + 16.0).max(22.0), 22.0));
     elevation::paint_outer(ui.painter(), r, 11.0, &elevation::edge(ds::is_dark(ui.ctx()), c));
-    ui.painter().rect_filled(r, 11.0, c.card);
+    ui.painter().rect_filled(r, radius::XL, c.card);
     ui.painter().text(r.center(), Align2::CENTER_CENTER, n.to_string(), ds::font(text::XS.size, weight::MEDIUM), c.foreground);
     r
 }

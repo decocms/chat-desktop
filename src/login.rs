@@ -180,8 +180,8 @@ pub fn screen(ui: &mut egui::Ui, p: &Palette, s: &mut State) -> Act {
     let total = card_h + pill.as_ref().map_or(0.0, |(_, _, h)| 8.0 + h);
     let card = Rect::from_min_size(pos2(full.center().x - w / 2.0, full.center().y - total / 2.0), vec2(w, card_h));
     let painter = ui.painter().clone();
-    crate::ds::elevation::paint_outer(&painter, card, 24.0, &crate::ds::elevation::SHADOW_LG);
-    painter.rect_filled(card, 24.0, p.card);
+    crate::ds::elevation::paint_outer(&painter, card, radius::XL3, &crate::ds::elevation::SHADOW_LG);
+    painter.rect_filled(card, radius::XL3, p.card);
     let x = card.left() + pad_x;
     let mut y = card.top() + pad_y;
     // the positive mark on the white card, the negative one on the dark card
@@ -220,7 +220,7 @@ pub fn screen(ui: &mut egui::Ui, p: &Palette, s: &mut State) -> Act {
     if let Some((msg, raw, h)) = pill {
         let rect = Rect::from_min_size(pos2(card.left(), card.bottom() + 8.0), vec2(w, h));
         let tint = mix(p.card, p.destructive, if ds::is_dark(&ctx) { 0.14 } else { 0.06 });
-        painter.rect_filled(rect, 20.0, tint);
+        painter.rect_filled(rect, radius::XL2, tint);
         let row_h = msg.size().y.max(32.0);
         let row_c = rect.top() + 16.0 + row_h / 2.0;
         icons::paint(&painter, Rect::from_center_size(pos2(rect.left() + 16.0 + 12.0, row_c), Vec2::splat(24.0)), Icon::AlertTriangle, 22.0, p.destructive);
@@ -266,7 +266,7 @@ pub fn session_bar(ui: &mut egui::Ui, p: &Palette, s: &State) -> (bool, Rect) {
     let w = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(vec2(w, 48.0), Sense::hover());
     let painter = ui.painter();
-    painter.rect(rect, 12.0, p.card, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+    painter.rect(rect, radius::XL, p.card, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
     let label = semibold(13.0);
     let g = painter.layout_no_wrap(tr("Entrar de novo").into(), label.clone(), p.primary_fg);
     let button = Rect::from_min_size(pos2(rect.right() - 10.0 - g.size().x - 24.0, rect.center().y - 15.0), vec2(g.size().x + 24.0, 30.0));

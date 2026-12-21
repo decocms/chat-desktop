@@ -2995,7 +2995,7 @@ fn apply_visuals(ctx: &egui::Context, p: &Palette) {
     v.selection.bg_fill = p.input;
     v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, p.border);
     for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active] {
-        w.corner_radius = CornerRadius::same(10);
+        w.corner_radius = CornerRadius::same(radius::CONTROL as u8);
     }
     v.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
     // translucent, so a hover reads on any surface (herdr): foreground at ~5% and ~9%
@@ -3053,7 +3053,7 @@ fn tab_button(ui: &mut egui::Ui, icon: Icon, label: &str, count: Option<String>,
     if look.edge {
         ds::elevation::paint_outer(ui.painter(), rect, 16.0, &ds::elevation::edge(ds::is_dark(ui.ctx()), c));
     }
-    ui.painter().rect_filled(rect, 16.0, look.fill);
+    ui.painter().rect_filled(rect, radius::SURFACE, look.fill);
     let mut x = if label.is_empty() { rect.center().x - 8.0 } else { rect.left() + 12.0 };
     icons::paint(ui.painter(), egui::Rect::from_min_size(pos2(x, rect.center().y - 8.0), Vec2::splat(16.0)), icon, 16.0, look.fg);
     x += 24.0;
@@ -5628,7 +5628,7 @@ impl App {
         if r.hovered() || r.dragged() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
             let line = egui::Rect::from_center_size(rect.center(), vec2(2.0, rect.height() - 16.0));
-            ui.painter().rect_filled(line, 1.0, p.subtle_fg.gamma_multiply(0.6));
+            ui.painter().rect_filled(line, radius::FULL, p.subtle_fg.gamma_multiply(0.6));
         }
     }
 
@@ -6767,7 +6767,7 @@ impl App {
         let plus = egui::Rect::from_center_size(pos2(if convo { search_r.left() - 2.0 - 12.0 } else { area.right() - 20.0 }, head.center().y), Vec2::splat(24.0));
         let pr = ui.interact(plus, egui::Id::new("home_new_dm"), Sense::click()).on_hover_cursor(ptr).ds_tooltip_side(i18n::tr("Nova mensagem"), Side::Bottom, 0.0);
         if pr.hovered() {
-            painter.rect_filled(plus, 12.0, p.accent);
+            painter.rect_filled(plus, radius::FULL, p.accent);
         }
         icons::paint(&painter, plus, Icon::Plus, 16.0, p.foreground);
         self.hits.insert("new_dm".into(), plus);
@@ -7045,7 +7045,7 @@ impl App {
                 // the web's "Conectar": opens the picker on its three ways in
                 let g = ui.painter().layout_no_wrap(i18n::tr("Conectar").into(), ds::body(ds::weight::MEDIUM), p.primary_fg);
                 let pill = egui::Rect::from_min_max(pos2(agent.right() - 8.0 - g.size().x - 24.0, agent.center().y - 13.0), pos2(agent.right() - 8.0, agent.center().y + 13.0));
-                ui.painter().rect_filled(pill, 13.0, p.primary);
+                ui.painter().rect_filled(pill, radius::FULL, p.primary);
                 ui.painter().galley(pill.center() - g.size() / 2.0, g, p.primary_fg);
             } else {
                 icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(agent.right() - 18.0, agent.center().y), Vec2::splat(16.0)), Icon::ChevronsUpDown, 16.0, p.muted_fg);
@@ -9924,10 +9924,10 @@ fn tasks_block(ui: &mut egui::Ui, e: &Epic, new_task: &mut String, acts: &mut ac
                 ui.add(ds::badge::Badge::new(format!("{done}/{}", e.tasks.len()))); // web TaskList <Badge>
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let (bar, _) = ui.allocate_exact_size(vec2(96.0, 4.0), Sense::hover());
-                    ui.painter().rect_filled(bar, 2.0, p.sidebar_accent);
+                    ui.painter().rect_filled(bar, radius::FULL, p.sidebar_accent);
                     let mut fill = bar;
                     fill.set_width(bar.width() * done as f32 / e.tasks.len() as f32);
-                    ui.painter().rect_filled(fill, 2.0, p.primary);
+                    ui.painter().rect_filled(fill, radius::FULL, p.primary);
                 });
             }
         });
@@ -10186,7 +10186,7 @@ fn quote_line(ui: &mut egui::Ui, room: &Room, q: Option<&serde_json::Value>, bar
             icons::paint(painter, tile, Icon::Phone, 10.0, p.muted_fg);
         }
         rows::Face::Vibe => {
-            painter.rect_filled(tile, 4.0, theme::agent_glyph("gemini", p).1);
+            painter.rect_filled(tile, radius::XS, theme::agent_glyph("gemini", p).1);
             painter.text(tile.center(), egui::Align2::CENTER_CENTER, "✦", FontId::proportional(8.0), Color32::WHITE);
         }
         rows::Face::Bot(b) => paint_bot(ui, tile, &room.room_id, &b, p),
@@ -10449,8 +10449,8 @@ fn round_button(ui: &mut egui::Ui, rect: Rect, id: &str, glyph: Result<Icon, &st
         let text = painter.layout_no_wrap(b, semibold(11.0), colors.brand_foreground);
         let w = (text.size().x + 8.0).max(18.0);
         let r = Rect::from_min_size(pos2(rect.right() + 6.0 - w, rect.top() - 6.0), vec2(w, 18.0));
-        painter.rect_filled(r.expand(2.0), 11.0, p.background); // ring-2 ring-background
-        painter.rect_filled(r, 9.0, p.brand);
+        painter.rect_filled(r.expand(2.0), radius::FULL, p.background); // ring-2 ring-background
+        painter.rect_filled(r, radius::FULL, p.brand);
         painter.galley(r.center() - text.size() / 2.0, text, colors.brand_foreground);
     }
     resp

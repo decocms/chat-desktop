@@ -759,8 +759,8 @@ impl App {
             let side = if hole.width() > screen.width() * 0.4 { Side::Top } else if hole.center().x > screen.center().x { Side::Left } else { Side::Right };
             let placed = float::place(hole, vec2(w, h), side, Align::Start, 12.0, screen.shrink(12.0));
             let card = placed.rect;
-            elevation::paint_outer(painter, card, 16.0, &SHADOW_LG);
-            painter.rect(card, 16.0, p.popover, Stroke::new(1.0, p.border), StrokeKind::Inside);
+            elevation::paint_outer(painter, card, crate::ds::radius::SURFACE, &SHADOW_LG);
+            painter.rect(card, crate::ds::radius::SURFACE, p.popover, Stroke::new(1.0, p.border), StrokeKind::Inside);
             let x = card.left() + 16.0;
             let mut y = card.top() + 16.0;
             let count = trf("{n} de {total}", &[("n", &(pos + 1).to_string()), ("total", &shown.len().to_string())]);
@@ -836,7 +836,7 @@ fn banner(ui: &mut egui::Ui, n: u32) {
     let step = trf("Passo {n} de 2", &[("n", &n.to_string())]);
     let g = ui.painter().layout_no_wrap(step, ds::font(12.0, weight::MEDIUM), c.brand_foreground);
     let pill = Rect::from_min_size(pos2(rect.right() - 20.0 - g.size().x - 20.0, rect.top() + 16.0), vec2(g.size().x + 20.0, 24.0));
-    ui.painter().rect_filled(pill, 12.0, c.brand);
+    ui.painter().rect_filled(pill, crate::ds::radius::FULL, c.brand);
     ui.painter().galley(pill.center() - g.size() / 2.0, g, c.brand_foreground);
 }
 

@@ -256,7 +256,7 @@ impl App {
                 if new {
                     let pill = ui.painter().layout_no_wrap(tr("Nova").into(), crate::ds::font(11.0, crate::ds::weight::MEDIUM), p.foreground);
                     let pr = Rect::from_min_size(pos2(text_l + gw + 6.0, top + 1.0), vec2(pill.size().x + 12.0, 18.0));
-                    ui.painter().rect(pr, 9.0, p.card, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+                    ui.painter().rect(pr, crate::ds::radius::FULL, p.card, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
                     ui.painter().galley(pos2(pr.left() + 6.0, pr.center().y - pill.size().y / 2.0), pill, p.foreground);
                 }
                 let who = room.opened_by_name.clone().filter(|s| !s.is_empty()).or(room.opened_by.clone()).unwrap_or_default();

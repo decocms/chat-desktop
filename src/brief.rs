@@ -1456,7 +1456,7 @@ impl App {
                 let (r, resp) = ui.allocate_exact_size(vec2(12.0 + 14.0 + 6.0 + lg.size().x + 6.0 + 16.0 + 10.0, 28.0), Sense::click());
                 let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                 let c = crate::ds::colors(ui.ctx());
-                ui.painter().rect_filled(r, 14.0, if resp.hovered() { c.primary_hover } else { c.primary });
+                ui.painter().rect_filled(r, radius::XL, if resp.hovered() { c.primary_hover } else { c.primary });
                 icons::paint(ui.painter(), Rect::from_center_size(pos2(r.left() + 19.0, r.center().y), Vec2::splat(14.0)), Icon::List, 14.0, p.primary_fg);
                 ui.painter().galley(pos2(r.left() + 32.0, r.center().y - lg.size().y / 2.0), lg.clone(), p.primary_fg);
                 let k = Rect::from_center_size(pos2(r.right() - 10.0 - 8.0, r.center().y), vec2(16.0, 16.0));
@@ -1558,7 +1558,7 @@ impl App {
         self.hits.insert("brief_progress".into(), Rect::from_min_size(pos2(px, hy - prog.size().y / 2.0), prog.size()));
         ui.painter().galley(pos2(px, hy - prog.size().y / 2.0), prog, p.muted_fg);
         let bar = Rect::from_min_max(pos2(px - 8.0 - 96.0, hy - 2.0), pos2(px - 8.0, hy + 2.0));
-        ui.painter().rect_filled(bar, 2.0, theme::mix(p.card, p.foreground, 0.1));
+        ui.painter().rect_filled(bar, radius::FULL, theme::mix(p.card, p.foreground, 0.1));
         let fill = bar.width() * at as f32 / of.max(1) as f32;
         ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(fill, bar.height())), 2.0, p.foreground);
         let what = match row {
@@ -1603,7 +1603,7 @@ impl App {
             let r = Rect::from_min_size(pos2(x, foot.center().y - 12.0), vec2(8.0 + kw + 6.0 + lg.size().x + 8.0, 24.0));
             let resp = ui.interact(r, egui::Id::new(("brief_key", id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             if resp.hovered() {
-                ui.painter().rect_filled(r, 12.0, c.accent);
+                ui.painter().rect_filled(r, radius::FULL, c.accent);
             }
             kbd(ui.painter(), Rect::from_min_size(pos2(r.left() + 8.0, r.center().y - 8.0), vec2(kw, 16.0)), k, p.muted_fg, p.border);
             ui.painter().galley(pos2(r.left() + 8.0 + kw + 6.0, r.center().y - lg.size().y / 2.0), lg, color);

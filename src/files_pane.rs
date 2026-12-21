@@ -501,7 +501,7 @@ impl App {
                     let b = ui.painter().layout_no_wrap(n.to_string(), font.clone(), if on { fg.gamma_multiply(0.7) } else { c.muted_foreground });
                     let (r, resp) = ui.allocate_exact_size(vec2(12.0 + a.size().x + 6.0 + b.size().x + 12.0, 28.0), Sense::click());
                     let fill = if on { c.foreground } else if resp.hovered() { c.accent } else { c.background };
-                    ui.painter().rect(r, 14.0, fill, Stroke::new(1.0, if on { c.foreground } else { c.border }), egui::StrokeKind::Inside);
+                    ui.painter().rect(r, radius::FULL, fill, Stroke::new(1.0, if on { c.foreground } else { c.border }), egui::StrokeKind::Inside);
                     let x = r.left() + 12.0 + a.size().x + 6.0;
                     let y = r.center().y;
                     ui.painter().galley(pos2(r.left() + 12.0, y - a.size().y / 2.0), a, fg);

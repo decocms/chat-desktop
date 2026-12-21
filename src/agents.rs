@@ -1112,7 +1112,7 @@ fn way_head(ui: &mut egui::Ui, w: f32, icon: Icon, title: &str, line: &str, butt
     let bw = button.map_or(0.0, |b| ui.painter().layout_no_wrap(b.into(), crate::md::semibold(13.0), p.foreground).size().x + 24.0);
     let (r, _) = ui.allocate_exact_size(vec2(w, 36.0), Sense::hover());
     let tile = Rect::from_min_size(pos2(r.left(), r.center().y - 16.0), Vec2::splat(32.0));
-    ui.painter().rect_filled(tile, 9.0, p.muted);
+    ui.painter().rect_filled(tile, radius::MD, p.muted);
     icons::paint(ui.painter(), tile, icon, 16.0, p.foreground);
     let right = r.right() - if button.is_some() { bw + 10.0 } else { 0.0 };
     for (t, font, c, y) in [(title, crate::md::semibold(14.0), p.foreground, r.center().y - 9.0), (line, FontId::proportional(12.0), p.muted_fg, r.center().y + 9.0)] {
@@ -1124,7 +1124,7 @@ fn way_head(ui: &mut egui::Ui, w: f32, icon: Icon, title: &str, line: &str, butt
     let label = button?;
     let b = Rect::from_min_max(pos2(r.right() - bw, r.center().y - 15.0), pos2(r.right(), r.center().y + 15.0));
     let resp = ui.interact(b, egui::Id::new(("way", title)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-    ui.painter().rect_filled(b, 15.0, if resp.hovered() { p.accent } else { p.secondary });
+    ui.painter().rect_filled(b, radius::FULL, if resp.hovered() { p.accent } else { p.secondary });
     ui.painter().text(b.center(), Align2::CENTER_CENTER, label, crate::md::semibold(13.0), p.foreground);
     Some(resp)
 }
@@ -1136,7 +1136,7 @@ fn command_box(ui: &mut egui::Ui, w: f32, cmd: &str, label: &str, hit: &str, p: 
     let g = ui.painter().layout_no_wrap(label.into(), crate::md::semibold(13.0), p.foreground);
     let b = Rect::from_min_max(pos2(r.right() - 5.0 - g.size().x - 36.0, r.top() + 6.0), pos2(r.right() - 5.0, r.bottom() - 6.0));
     let resp = ui.interact(b, egui::Id::new(("command_copy", hit)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-    ui.painter().rect(b, 14.0, if resp.hovered() { p.accent } else { p.card }, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+    ui.painter().rect(b, radius::FULL, if resp.hovered() { p.accent } else { p.card }, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
     icons::paint(ui.painter(), Rect::from_center_size(pos2(b.left() + 17.0, b.center().y), Vec2::splat(14.0)), Icon::Copy, 14.0, p.foreground);
     ui.painter().galley(pos2(b.left() + 29.0, b.center().y - g.size().y / 2.0), g, p.foreground);
     let mut job = egui::text::LayoutJob::simple_singleline(cmd.into(), FontId::monospace(12.0), p.foreground);
