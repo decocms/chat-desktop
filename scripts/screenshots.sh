@@ -187,6 +187,7 @@ for theme in $THEMES; do
       panel-people-width) shot panel-people-width "$theme" rail DECO_ROOM=room-expiry DECO_SIDE=people ;;
       panel-last-tab) shot panel-last-tab "$theme" rail DECO_ROOM=room-expiry DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:people_button_close,wait:20,tap:doc_button_close,wait:60 ;;
       live-frame) shot live-frame "$theme" rail DECO_ROOM=room-expiry DECO_LIVE=about:blank DECO_PROBE=steps DECO_PROBE_STEPS=wait:90 ;;
+      device-lock) shot device-lock "$theme" rail DECO_ROOM=room-expiry DECO_LOCK=1 ;;
       apps-list) shot apps-list "$theme" boards DECO_ROOM=r-quadros DECO_SIDE=apps DECO_PROBE=steps DECO_PROBE_STEPS=wait:130 ;;
       apps-connect) shot apps-connect "$theme" rail DECO_ROOM=room-expiry DECO_SIDE=apps DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:apps_connect,wait:40 ;;
       apps-remove) shot apps-remove "$theme" boards DECO_ROOM=r-quadros DECO_SIDE=apps DECO_PROBE=steps DECO_PROBE_STEPS=wait:130,tap:apps_remove,wait:40 ;;
