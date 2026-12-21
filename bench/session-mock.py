@@ -1805,13 +1805,19 @@ def team_agents():
 
 def missing_agents():
     """GET /api/books/r-produto/agents in mode missing: Ana's Claude on the PC was turned off by the server because that
-    computer has no Claude Code (off_reason missing, off_detail its platform, CLI 1.10.180), and her claude-2 on the
-    Notebook, off, whose computer lists only Codex (kinds): its row warns before the switch is turned on."""
+    computer has no Claude Code (off_reason missing, off_detail its platform, CLI 1.10.180), her claude-2 on the
+    Notebook, off, whose computer lists only Codex (kinds): its row warns before the switch is turned on, and her
+    cli-antiga, whose computer's deco.chat is out of date."""
     ana = "ana@example.test"
     mine = [{"id": "a1", "name": "claude", "kind": "claude", "machine": "m2", "machine_name": "PC da Ana", "managed": True,
              "online": True, "on": False, "listening": False, "off_reason": "missing", "off_detail": "win32"},
             {"id": "a2", "name": "claude-2", "kind": "claude", "machine": "m3", "machine_name": "Notebook", "managed": True,
-             "online": True, "on": False, "listening": False}]
+             "online": True, "on": False, "listening": False},
+            # the row of decocms/chat#1551's review: on, its computer's CLI out of date (the server's status), its
+            # one line cut with … on the row's whole width and "Atualizar" on its own line
+            {"id": "a3", "name": "cli-antiga", "kind": "claude", "machine": "m3", "machine_name": "Notebook",
+             "managed": True, "online": True, "on": True, "listening": False,
+             "status": {"kind": "update", "tone": "bad", "action": "update", "needs_you": True}}]
     return {"mine": mine, "agents": [],
             "callable": [{"id": a["id"], "email": ana, "source": "agent", "name": a["name"], "kind": a["kind"],
                           "machine": a["machine"], "on": False, "listening": False} for a in mine],

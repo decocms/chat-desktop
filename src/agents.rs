@@ -167,15 +167,15 @@ pub fn status_line(kind: Kind, agent: &str) -> String {
     let pt = match kind {
         Kind::Listening => "ouvindo",
         Kind::Working => "trabalhando",
-        Kind::Starting => "abrindo o {agent}…",
-        Kind::Retrying => "reconectando sozinho…",
-        Kind::Asleep => "computador dormindo · volta sozinho",
-        Kind::Login => "o {agent} pede login",
-        Kind::Ask => "o {agent} espera sua resposta",
-        Kind::Stuck => "não conseguiu reconectar",
-        Kind::Update => "o deco.chat do computador está desatualizado",
-        Kind::Install => "o {agent} não está instalado",
-        Kind::Closed => "o {agent} fechou · abra de novo",
+        Kind::Starting => "abrindo…",
+        Kind::Retrying => "reconectando…",
+        Kind::Asleep => "computador dormindo",
+        Kind::Login => "pede login",
+        Kind::Ask => "espera sua resposta",
+        Kind::Stuck => "não reconectou",
+        Kind::Update => "desatualizado",
+        Kind::Install => "{agent} não instalado",
+        Kind::Closed => "fechado",
         Kind::Off => "desligado",
     };
     crate::i18n::trf(pt, &[("agent", agent)])
@@ -602,10 +602,13 @@ impl App {
                 let tile = Rect::from_center_size(pos2(r.left() + 24.0, cy), Vec2::splat(32.0));
                 logo(ui.painter(), tile, &row.kind, !row.on, p);
                 dot(ui.painter(), tile, row_dot(row, p), p);
-                let sw = Rect::from_min_size(pos2(r.right() - 4.0 - 32.0, cy - 9.0), vec2(32.0, 18.0));
+                // The switch, the pencil and the trash sit on the @name's line (AgentRows.svelte, decocms/chat#1551
+                // review): the status under it takes the row's whole width, so they never squeeze it.
+                let ny = cy - 8.0;
+                let sw = Rect::from_min_size(pos2(r.right() - 4.0 - 32.0, ny - 9.0), vec2(32.0, 18.0));
                 let fg = if row.on { p.foreground } else { p.muted_fg };
                 // The trash (AgentRows.svelte): on the row's hover, left of its switch; every agent of yours here.
-                let trash = Rect::from_center_size(pos2(sw.left() - 18.0, cy), Vec2::splat(24.0));
+                let trash = Rect::from_center_size(pos2(sw.left() - 18.0, ny), Vec2::splat(24.0));
                 // its pencil, left of the trash: "Editar agent" (AgentAddWizard `edit`: the name)
                 let pencil = trash.translate(vec2(-26.0, 0.0));
                 let removable = hot && writes && row.mine;
@@ -639,13 +642,20 @@ impl App {
                     (format!("@{}", row.name), crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), cy - 8.0, fg),
                     (row.line.clone(), crate::ds::font(crate::ds::text::XS.size, if strong { crate::ds::weight::MEDIUM } else { crate::ds::weight::REGULAR }), cy + 10.0, line_c),
                 ] {
-                    let left = if y > cy { lx } else { x };
+                    let line = y > cy;
+                    let left = if line { lx } else { x };
+                    // the status: one line on the whole width, cut with … (its full text on hover)
+                    let end = if line { r.right() - 8.0 } else { right };
+                    let full = t.clone();
                     let mut job = egui::text::LayoutJob::simple_singleline(t, font, c);
-                    job.wrap = egui::text::TextWrapping::truncate_at_width((right - left).max(10.0));
+                    job.wrap = egui::text::TextWrapping::truncate_at_width((end - left).max(10.0));
                     let g = ui.fonts_mut(|f| f.layout_job(job));
                     let rect = Rect::from_min_size(pos2(left, y - g.size().y / 2.0), g.size());
                     ui.painter().galley(rect.min, g, c);
-                    if i == 0 && y > cy {
+                    if line {
+                        ui.interact(rect, egui::Id::new(("agent_line", &row.id)), Sense::hover()).ds_tooltip(&full);
+                    }
+                    if i == 0 && line {
                         self.hits.insert("agent_line".into(), rect);
                     }
                 }
@@ -1468,7 +1478,7 @@ mod tests {
         Some(v)
     }
 
-    /// The server's status wins: a switch it left on with a stuck agent says "não conseguiu reconectar" with one button,
+    /// The server's status wins: a switch it left on with a stuck agent says "não reconectou" with one button,
     /// Tentar de novo, and its switch stays on (the intent).
     #[test]
     fn the_servers_status_is_the_line_and_the_one_button() {
@@ -1477,15 +1487,15 @@ mod tests {
         let r = &rows(&v, ME)[0];
         assert!(r.on, "the switch is the intent: on");
         assert_eq!(r.status, Status { kind: Kind::Stuck, tone: Tone::Bad, action: Some(Action::Retry), needs_you: true });
-        assert_eq!(r.line, "não conseguiu reconectar");
+        assert_eq!(r.line, "não reconectou");
         let v = room(&[("claude", true, false, true, "m1", st("login", "bad", Some("login")))], one_mac());
-        assert_eq!(rows(&v, ME)[0].line, "o Claude Code pede login");
+        assert_eq!(rows(&v, ME)[0].line, "pede login");
         assert_eq!(action_label(Action::Login, "Claude Code"), "Fazer login");
         assert_eq!(action_label(Action::Open, "Claude Code"), "Abrir o Claude Code");
         // retrying: amber, no button
         let v = room(&[("claude", true, false, true, "m1", st("retrying", "warn", None))], one_mac());
         let r = &rows(&v, ME)[0];
-        assert_eq!((r.status.tone, r.status.action, r.line.as_str()), (Tone::Warn, None, "reconectando sozinho…"));
+        assert_eq!((r.status.tone, r.status.action, r.line.as_str()), (Tone::Warn, None, "reconectando…"));
         // listening: its client after the line
         let v = room(&[("claude", true, true, true, "m1", st("listening", "on", None))], one_mac());
         assert_eq!(rows(&v, ME)[0].line, "ouvindo · Claude Code");
@@ -1505,7 +1515,7 @@ mod tests {
         // on, online, not listening yet: opening
         let v = room(&[("claude", true, false, true, "m1", None)], one_mac());
         assert_eq!(rows(&v, ME)[0].status.kind, Kind::Starting);
-        assert_eq!(rows(&v, ME)[0].line, "abrindo o Claude Code…");
+        assert_eq!(rows(&v, ME)[0].line, "abrindo…");
         // on, its computer offline: asleep, grey
         let v = room(&[("claude", true, false, false, "m1", None)], one_mac());
         assert_eq!(rows(&v, ME)[0].status, Status::of(Kind::Asleep));
@@ -1529,7 +1539,7 @@ mod tests {
         assert!(!rows(&v, ME)[0].line.contains("Mac m1"));
         let two = json!([{"id": "m1", "name": "Mac m1", "kind": "app", "online": true}, {"id": "m2", "name": "Mac m2", "kind": "app", "online": true}]);
         let v = room(&[("claude", true, false, true, "m1", st("login", "bad", Some("login")))], two);
-        assert_eq!(rows(&v, ME)[0].line, "o Claude Code pede login · Mac m1");
+        assert_eq!(rows(&v, ME)[0].line, "pede login · Mac m1");
         // a sandbox is not a computer of yours
         let sandbox = json!([{"id": "m1", "name": "Mac m1", "kind": "app", "online": true}, {"id": "s1", "name": "box", "kind": "sandbox", "online": true}]);
         let v = room(&[("claude", true, true, true, "m1", None)], sandbox);
@@ -1559,8 +1569,8 @@ mod tests {
             assert!(!status_line(k, "Codex").is_empty());
             assert_eq!(Status::of(k).needs_you, Status::of(k).tone == Tone::Bad);
         }
-        assert_eq!(trf_in(true, "o {agent} pede login", &[("agent", "Codex")]), "Codex needs a login");
-        assert_eq!(trf_in(true, "computador dormindo · volta sozinho", &[]), "computer asleep · comes back on its own");
+        assert_eq!(trf_in(true, "{agent} não instalado", &[("agent", "Codex")]), "Codex not installed");
+        assert_eq!(trf_in(true, "computador dormindo", &[]), "computer asleep");
         assert_eq!(Status::parse(&json!({"kind": "dancing", "tone": "on"})), None);
         assert_eq!(Status::parse(&Value::Null), None);
         // the server's tone and action are taken as sent
@@ -1583,9 +1593,9 @@ mod tests {
         pt();
         let p = crate::theme::LIGHT;
         let v = room(&[("claude", true, false, true, "m1", st("stuck", "bad", Some("retry")))], one_mac());
-        assert_eq!(foot(Some(&v), ME, false, &p), ("não conseguiu reconectar".to_string(), Some(p.destructive)));
+        assert_eq!(foot(Some(&v), ME, false, &p), ("não reconectou".to_string(), Some(p.destructive)));
         let v = room(&[("claude", true, false, true, "m1", st("retrying", "warn", None))], one_mac());
-        assert_eq!(foot(Some(&v), ME, false, &p), ("reconectando sozinho…".to_string(), Some(p.warning)));
+        assert_eq!(foot(Some(&v), ME, false, &p), ("reconectando…".to_string(), Some(p.warning)));
         // an older server: as before
         let v = room(&[("claude", true, false, true, "m1", None)], one_mac());
         assert_eq!(foot(Some(&v), ME, false, &p).0, "Abrindo o Claude Code…");

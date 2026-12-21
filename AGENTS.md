@@ -738,12 +738,12 @@ In this repo:
   Abrindo o Claude Code…, computador offline, desligado nesta sala), plus "o Claude Code não está instalado" (red dot) when an
   agent of yours is on and its computer's `kinds` lack its kind, or all are off and one went off with `off_reason`
   `missing` (decocms/chat CLI 1.10.180): never "Abrindo…" for an agent its computer cannot open; with the server's
-  `status`, none listening, the first of yours that needs you says its line (red dot), else "reconectando sozinho…".
+  `status`, none listening, the first of yours that needs you says its line (red dot), else "reconectando…".
   Agent status (decocms/chat shared/agentStatus.ts, thread 7320b629, mock `seus-agents` "Web e desktop"): the switch is
   the person's intent only (the server no longer turns it off on failures). Each row has one short line under the
   @name from the server's `status` {kind, tone, action, needs_you} in each `mine` row (`Status::parse`,
-  `status_line`: ouvindo · Claude Code, abrindo o Claude Code… and reconectando sozinho… with a spinner, computador
-  dormindo · volta sozinho, o Claude Code pede login, … desligado); an older server sends none and `status_of` works it
+  `status_line`: ouvindo · Claude Code, abrindo… and reconectando… with a spinner, computador dormindo, pede login,
+  desatualizado, … desligado; short so it fits one line, decocms/chat#1551 review); an older server sends none and `status_of` works it
   out from on / listening / online / its computer's `kinds` / `off_reason` `missing`. The line is muted unless it needs
   you (then foreground, medium); the dot is the tone (green, amber, grey, red). At most one button under the line
   (`status_action`): Fazer login / Abrir o {agent} → `POST /api/books/<id>/focus`, Tentar de novo → `POST
