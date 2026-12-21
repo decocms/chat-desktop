@@ -783,6 +783,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Criando…", "Creating…"),
     ("Cancelar", "Cancel"),
     ("Fechar", "Close"),
+    ("Abrir no X", "Open on X"),
     ("Perfil oficial do deco.chat", "Official deco.chat profile"),
     ("Atualizações da sala, pedidos de acesso e lembretes aparecem aqui.", "Room updates, access requests and reminders appear here."),
     // fold.rs (web MessageFold)

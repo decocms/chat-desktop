@@ -459,6 +459,17 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         who = self.who()
         log(f"GET {self.path} {who}")
+        # X's pictures come without the session (tweets.rs asks them as the web's <img>)
+        if mode == "midia" and self.path.startswith("/tweet-pic/"):
+            raw = png(64, 64) if self.path.endswith("avatar") else png(480, 270)
+            self.send_response(200)
+            self.send_header("content-type", "image/png")
+            self.send_header("content-length", str(len(raw)))
+            self.send_header("connection", "close")
+            self.end_headers()
+            self.wfile.write(raw)
+            self.close_connection = True
+            return
         if who != "new":
             return self.send(401, {"error": "unauthenticated"})
         if self.headers.get("upgrade", "").lower() == "websocket":
@@ -499,6 +510,14 @@ class H(BaseHTTPRequestHandler):
             return
         if mode == "forward" and self.path.startswith("/api/search"):
             return self.send(200, forward_search(self.path))
+        if mode == "midia" and self.path.startswith("/api/tweets/"):
+            # a post on X (tweets.rs, web TweetCard): its pictures from this mock too
+            base = f"http://127.0.0.1:{self.server.server_port}"
+            return self.send(200, {"id": "1869", "url": "https://x.com/deco_cx/status/1869", "ts": int(time.time() * 1000),
+                                   "text": "O deco.chat agora mostra posts do X direto na conversa.",
+                                   "author": {"name": "deco.cx", "handle": "deco_cx", "avatar": f"{base}/tweet-pic/avatar"},
+                                   "media": [{"kind": "photo", "url": f"{base}/tweet-pic/a", "width": 960, "height": 540},
+                                             {"kind": "photo", "url": f"{base}/tweet-pic/b", "width": 960, "height": 540}]})
         if mode == "midia" and self.path.startswith("/api/books/") and "/files/" in self.path:
             size = {"f-larga": (960, 540), "f-alta": (300, 600), "f-pequena": (120, 80)}.get(self.path.rsplit("/", 1)[-1])
             raw, ctype = (png(*size), "image/png") if size else (b"nota de teste", "text/plain")
@@ -910,6 +929,8 @@ def midia_room(room):
         said = [{**at(1), **agent, "text": RICH_TEXT}, {**at(2), "author": bia, "text": "```\nbun run check\n```\nCom o `--watch` fica igual?"},
                 {**at(3), "author": ana, "text": "Fica. @todos, podem testar."}]
         receipts = [{"email": bia, "who": "", "person": True, "read": 3, "delivered": 3, "at": now}, {"email": caio, "who": "claude", "read": 3, "delivered": 3, "at": now}]
+    elif room == "r-tweet":
+        said = [{**at(1), "author": bia, "text": "Olha isso: https://x.com/deco_cx/status/1869"}, {**at(2), "author": ana, "text": "Boa!"}]
     elif room == "r-longa":
         # a long message (fold.rs, web MessageFold): folded under 420 px with ⌄
         long = "Relatório da semana:\n\n" + "\n".join(f"- item {i}: revisado, testado e entregue no ambiente de teste" for i in range(1, 25))
