@@ -640,7 +640,6 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Sender<Ev>, Receiver<Ev>) {
                 // not live: `room.command` over /api/rpc on this thread
                 Cmd::RoomCmd { room, cmd } => {
                     let epic = live::epic_answer(&cmd).map(|id| (cmd["t"].as_str().unwrap_or("").to_string(), id));
-                    let method = cmd["t"].as_str().unwrap_or("").to_string();
                     let out = person::with(&origin, |p| p.command_revision(&room, cmd));
                     // a thread's delete, restore or rename: its own answer, never the "Failed" banner
                     if let Some((method, id)) = epic {
@@ -654,8 +653,9 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Sender<Ev>, Receiver<Ev>) {
                     }
                     Ok(match out {
                         Ok(_) => Ev::Posted(room),
-                        // a delete or edit the room refused (not yours, gone): a clear line, not the server's words
-                        Err(e) => Ev::Failed(room, person::refusal_text(&method, &e).map_or_else(|| format!("{e:#}"), String::from)),
+                        // a delete or edit the room refused (not yours, gone): the server's words, which the snackbar
+                        // says in the person's (snackbar.rs REFUSALS), else "Não deu certo."
+                        Err(e) => Ev::Failed(room, person::rpc_error(&e).map_or_else(|| format!("{e:#}"), |r| r.message.clone())),
                     })
                 }
                 // handled above (the fetches on their own thread)
@@ -2533,13 +2533,14 @@ impl App {
                 }
                 Ev::Left(client) => self.outbox.left(&client, Instant::now()),
                 // an edit's or a delete's answer, by its message: the box or the dialog that asked hears it
-                Ev::Epic { room, method, id, failed, .. } if actions::WAITED.contains(&method.as_str()) => {
+                Ev::Epic { room, method, id, failed, error, .. } if actions::WAITED.contains(&method.as_str()) => {
                     let id = id.parse().unwrap_or_default();
-                    // a room you left meanwhile keeps no box: the failure is said all the same
-                    let mut said = actions::Acts::default().answered(&method, id, failed);
-                    self.in_room(&room, false, |a| said = a.acts.answered(&method, id, failed));
-                    if let Some(text) = said {
-                        self.warn(text.to_string());
+                    // a room you left meanwhile keeps no box: the failure is said all the same, on the snackbar, from
+                    // the room's words (a known refusal in its own sentence, else "Não deu certo.")
+                    let mut said = actions::Acts::default().answered(&method, id, failed, &error);
+                    self.in_room(&room, false, |a| said = a.acts.answered(&method, id, failed, &error));
+                    if said.is_some() {
+                        self.warn(if error.is_empty() { method.clone() } else { error.clone() });
                     }
                 }
                 // a reaction's answer, by its chip: refused rolls back (and shakes), ok / lost wait for the room's copy
@@ -2773,15 +2774,11 @@ impl App {
         if let (Err(e), true) = (&r, self.probe.is_some()) {
             self.error = Some(e.clone());
         }
-        // a refusal goes back to its own thread's composer, only when that one holds nothing: the open one, or the
-        // draft kept for it; otherwise it stays in the thread as failed
-        let open = self.comp.open_key().to_string();
-        let open_empty = self.draft.trim().is_empty() && self.comp.files.is_empty() && self.comp.quotes.is_empty() && self.acts.reply.is_none();
-        let comp = &self.comp;
-        let empty = |room: &str, thread: &str| {
-            let key = format!("{room}:{thread}");
-            if key == open { open_empty } else { comp.draft_empty(&key) }
-        };
+        // a refusal stays in its thread as "Não enviada · Tentar de novo · Apagar", whatever the reason and even with
+        // the composer empty: never back in the composer, which stays as it is (the warnings standard, Pamela #4624)
+        if let Err(e) = &r {
+            eprintln!("send {client} refused: {e}");
+        }
         // without the live channel (DECO_LIVE=0, or before it is up) the re-read has no client_id to settle on: the
         // room's ok is the settle
         let live = |room: &str| self.room.as_ref().filter(|x| x.room_id == room).is_some_and(|x| x.live.is_some());
@@ -2790,23 +2787,7 @@ impl App {
             self.outbox.discard_sent(client);
             return;
         }
-        if let outbox::Answered::PutBack(room, item, e) = self.outbox.answer(client, r, empty, Instant::now()) {
-            self.put_back(&room, item, &e);
-        }
-    }
-
-    /// A refused send back in its thread's composer (the web's putBack): the open one with the reason under it, or
-    /// that thread's kept draft.
-    fn put_back(&mut self, room: &str, item: outbox::Item, error: &str) {
-        let key = format!("{room}:{}", item.thread);
-        if key == self.comp.open_key() {
-            self.draft = item.text;
-            self.acts.reply = item.reply_to;
-            self.comp.restore(&item.files);
-            self.comp.error = Some(outbox::error_text(error));
-        } else {
-            self.comp.keep_draft(&key, item.text, item.reply_to, &item.files);
-        }
+        self.outbox.answer(client, r, Instant::now());
     }
 
     /// The thread's unsent messages as chat rows (outbox.ts outboxMessage): yours, with a negative id.
@@ -2860,16 +2841,11 @@ impl App {
         let at = egui::Rect::from_min_size(pos2(x - g.size().x, cy - g.size().y / 2.0), g.size());
         ui.painter().galley(at.min, g, p.destructive);
         x += 4.0;
-        // why (the web says only "Não enviada"): on hover, and in the line when the room refused it for good, since
-        // trying again would fail the same way
+        // the row says only "Não enviada" (web Message.svelte); a known refusal's sentence is its hint (snackbar.rs
+        // REFUSALS), never the room's words
         let error = item.error.as_deref().unwrap_or("failed");
-        let reason = outbox::error_text(error);
-        ui.interact(at, egui::Id::new(("outbox_reason", &item.client_id)), Sense::hover()).on_hover_text(&reason);
-        let retryable = outbox::retryable(error);
-        if !retryable {
-            let g = ui.painter().layout_no_wrap(reason, font.clone(), p.muted_fg);
-            ui.painter().galley(pos2(x, cy - g.size().y / 2.0), g.clone(), p.muted_fg);
-            x += g.size().x + 4.0;
+        if let Some(why) = crate::snackbar::refusal_text(error) {
+            ui.interact(at, egui::Id::new(("outbox_reason", &item.client_id)), Sense::hover()).on_hover_text(i18n::tr(why));
         }
         // Button variant link, size sm, h-auto px-1, at 14 px: foreground/80, hover foreground; Apagar muted
         let mut link = |ui: &mut egui::Ui, x: &mut f32, text: &str, color: Color32, key: &str| {
@@ -2882,18 +2858,11 @@ impl App {
             *x = r.right() + 4.0;
             resp.clicked()
         };
-        let (retry, edit) = if retryable {
-            (link(ui, &mut x, i18n::tr("Tentar de novo"), p.foreground.gamma_multiply(0.8), "outbox_retry"), false)
-        } else {
-            (false, link(ui, &mut x, i18n::tr("Editar"), p.foreground.gamma_multiply(0.8), "outbox_edit"))
-        };
+        // always "Tentar de novo" and "Apagar" (the warnings standard: the same row for every failed send)
+        let retry = link(ui, &mut x, i18n::tr("Tentar de novo"), p.foreground.gamma_multiply(0.8), "outbox_retry");
         let discard = link(ui, &mut x, i18n::tr("Apagar"), p.muted_fg, "outbox_discard");
         if retry {
             self.outbox_retry(&item.client_id);
-        }
-        if edit {
-            self.outbox_edit(item);
-            ui.memory_mut(|mem| mem.request_focus(egui::Id::from("composer")));
         }
         if discard {
             self.outbox.discard(&item.client_id);
@@ -2935,27 +2904,13 @@ impl App {
             let id = item.client_id.clone();
             self.outbox.push(&room, item);
             if demo == "failed" {
-                self.outbox.answer(&id, Err("offline".into()), |_, _| false, Instant::now());
+                self.outbox.answer(&id, Err("offline".into()), Instant::now());
             }
             self.to_bottom = true; // as a real send: the new row in view
         }
     }
 
     /// "Tentar de novo" on an unsent message.
-    /// A refused message back in the composer to fix: its text after what is there, its files, its reply when the
-    /// composer has none; the failed row goes.
-    fn outbox_edit(&mut self, item: &outbox::Item) {
-        if self.draft.trim().is_empty() {
-            self.draft = item.text.clone();
-        } else {
-            self.draft = format!("{}\n\n{}", self.draft.trim_end(), item.text);
-        }
-        self.acts.reply = self.acts.reply.or(item.reply_to);
-        self.comp.restore(&item.files);
-        self.comp.error = None;
-        self.outbox.discard(&item.client_id);
-    }
-
     pub(crate) fn outbox_retry(&mut self, client: &str) {
         if let Some((room, cmd)) = self.outbox.retry(client) {
             // a retry moves the row up again (web drafts.ts `retry` → `sent`)

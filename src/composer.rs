@@ -776,23 +776,9 @@ impl Composer {
         self.drafts.get(&key).map(|d| d.text.trim()).filter(|t| !t.is_empty())
     }
 
-    /// The open room/thread's key ("room:thread").
-    pub fn open_key(&self) -> &str {
-        &self.key
-    }
-
     /// Whether another thread's kept draft holds nothing (text, reply or files).
     pub fn draft_empty(&self, key: &str) -> bool {
         self.drafts.get(key).is_none_or(Draft::is_empty) && self.parked.get(key).is_none_or(Vec::is_empty)
-    }
-
-    /// A refused send back as another thread's draft (it shows when that thread opens).
-    pub fn keep_draft(&mut self, key: &str, text: String, reply: Option<i64>, files: &[Value]) {
-        self.drafts.insert(key.into(), Draft { text, reply, at: now_ms() });
-        let open = std::mem::replace(&mut self.files, self.parked.remove(key).unwrap_or_default());
-        self.restore(files);
-        let back = std::mem::replace(&mut self.files, open);
-        self.parked.insert(key.into(), back);
     }
 
     /// A stored draft (scripted runs: `DECO_COMPOSER_DEMO=orphan`).
@@ -818,15 +804,6 @@ impl Composer {
             }
         }
         Some(metas)
-    }
-
-    /// A send the room refused comes back to the box: its files as ready cards again (the web's putBack).
-    pub fn restore(&mut self, metas: &[Value]) {
-        for meta in metas {
-            self.next += 1;
-            let name = meta["name"].as_str().unwrap_or("arquivo").to_string();
-            self.files.push(Attachment { id: self.next, name, state: Up::Ready(meta.clone()), thumb: None, source: None });
-        }
     }
 
     /// Another room or thread opened: park this one's draft (text, reply) and files, bring back that one's.
@@ -1782,7 +1759,7 @@ impl App {
                             });
                         });
                     });
-                // under the box: the composer's own line (an upload, the reply, a refused draft put back; text-destructive at
+                // under the box: the composer's own line (an upload, the reply; a refused send stays in the thread; text-destructive at
                 // the app's 14 px, the web's text-xs), gap-2. Connection and background errors are the snackbar's
                 // (snackbar.rs), never here: the composer does not move for them
                 if let Some(err) = self.comp.error.as_ref() {

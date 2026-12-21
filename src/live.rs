@@ -2144,12 +2144,11 @@ impl<F: Fn(Out)> Worker<F> {
                     if !a.report {
                         trace(None, || format!("{} {}: {e:#}", a.method, a.room));
                     } else {
-                        (self.on)(Out::Failed(a.room.clone(), match (crate::person::refusal_text(&a.method, &e), crate::person::rpc_error(&e)) {
-                            // a delete or edit the room refused (not yours, gone): a clear line (chat#1446)
-                            (Some(t), _) => t.into(),
-                            // the server's words and the network's: for the log, the snackbar says the catalogue's
-                            (None, Some(r)) => r.message.clone(),
-                            (None, None) => format!("offline: {e:#}"),
+                        // the server's words and the network's: for the log; the snackbar says the catalogue's, a
+                        // known refusal (not yours, gone: chat#1446) in its own sentence (snackbar.rs REFUSALS)
+                        (self.on)(Out::Failed(a.room.clone(), match crate::person::rpc_error(&e) {
+                            Some(r) => r.message.clone(),
+                            None => format!("offline: {e:#}"),
                         }));
                     }
                 }

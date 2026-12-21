@@ -6,6 +6,8 @@
 //! - A card's or a permission's answer that did not go: "Resposta não enviada." for `ACTION`, "Tentar de novo" sends
 //!   that same answer again (the same client_id: never twice in the room).
 //! - Too many calls (429): "Muitas tentativas. Aguarde um pouco." for `RATE`, no button.
+//! - A refusal the room gives for a known reason (`REFUSALS`: "Você só pode apagar…"): its own sentence for `ACTION`,
+//!   with no button (the room would refuse it again).
 //! - Anything else that failed in the background: "Não deu certo." for `ACTION`.
 //!
 //! The server's or the exception's own words never reach the screen (`sala: …`, `429`): they go to the log
@@ -121,6 +123,60 @@ pub fn kind_of(raw: &str, answer: bool, conn_down: bool) -> Kind {
     }
 }
 
+/// The room's known refusals, each in the person's words (chat-ux `guia-texto-de-erro.md` "Recusas do servidor", the
+/// web's `features/snackbar/refusals.ts`): the server's text as a lower-case prefix (it may add detail after it), and
+/// one short sentence (an i18n.rs key). The server's text itself is never shown. A reason not here is "Não deu certo.".
+/// From decocms/chat: `Refused` in src/book.ts, `changeMessage`, `react`, `pinAdd`, shared/dm.ts, shared/roomArchive.ts
+/// and the content API's FORBIDDEN.
+pub const REFUSALS: &[(&str, &str)] = &[
+    ("this room is archived", "Esta sala está arquivada."),
+    ("this conversation is receive-only", "Esta conversa só recebe mensagens."),
+    ("not a member of this room", "Você não tem acesso a esta sala."),
+    ("forbidden", "Você não tem acesso a esta sala."),
+    ("unknown thread", "Esta thread não existe mais."),
+    ("unknown epic", "Esta thread não existe mais."),
+    ("thread_killed", "Esta thread não existe mais."),
+    ("empty message: to remove it", "Para tirar o texto, apague a mensagem."),
+    ("empty message", "A mensagem está vazia."),
+    ("blocked:", "Segredos não entram na sala."),
+    ("you can delete only", "Você só pode apagar suas mensagens e as dos seus agents."),
+    ("only its author can edit", "Você só pode editar suas próprias mensagens."),
+    ("no such message", "Essa mensagem não existe mais."),
+    ("this message was deleted", "Essa mensagem não existe mais."),
+    ("unknown message", "Essa mensagem não existe mais."),
+    ("a thread started from this message", "Apague antes a thread desta mensagem."),
+    ("this message already has a thread", "Esta mensagem já tem uma thread."),
+    ("other people wrote in this thread", "Só dá para apagar uma thread só com mensagens suas."),
+    ("only the person who started this thread (or whose message or agent did) can kill", "Só quem abriu a thread pode matá-la."),
+    ("only the person who started this thread (or whose message or agent did) can bring", "Só quem abriu a thread pode trazê-la de volta."),
+    ("a dm keeps its name", "Uma DM não muda de nome."),
+    ("a dm has no epics", "Uma DM não tem threads."),
+    ("too many different reactions", "Esta mensagem já tem reações demais."),
+    ("20 pins max", "Já são 20 fixados, o máximo."),
+    ("not a valid url", "Use um link http ou https válido."),
+    ("only http(s) links", "Use um link http ou https válido."),
+    ("not your open question", "Essa pergunta já foi fechada."),
+    ("only the room owner sees a message's history", "Só o dono da sala vê o histórico."),
+    ("suggestion changed", "A sugestão mudou."),
+];
+
+/// The known refusal's sentence (pt, an i18n.rs key: `tr` it), or None. A "sala: " or "room read: " the app put in
+/// front of the server's text is looked past.
+pub fn refusal_text(raw: &str) -> Option<&'static str> {
+    let low = raw.trim().to_lowercase();
+    let low = ["sala: ", "room read: ", "app: "].iter().find_map(|p| low.strip_prefix(p)).unwrap_or(&low);
+    REFUSALS.iter().find(|(server, _)| low.starts_with(server)).map(|(_, copy)| *copy)
+}
+
+/// A failure's words for a place of its own on screen (a dialog, the sidebar, the edit box): "Muitas tentativas.", a
+/// known refusal's sentence, else `fallback`. Never the server's text. Translated.
+pub fn failure_text(raw: &str, fallback: &'static str) -> &'static str {
+    if reason(raw) == Reason::Rate {
+        return Kind::Rate.text();
+    }
+    tr(refusal_text(raw).unwrap_or(fallback))
+}
+
 /// What "Tentar de novo" does.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Retry {
@@ -133,6 +189,8 @@ pub enum Retry {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Snack {
     pub kind: Kind,
+    /// A known refusal's sentence (`REFUSALS`, pt) in place of the kind's line.
+    pub text: Option<&'static str>,
     pub icon: Icon,
     pub retry: Option<Retry>,
     pub at: Instant,
@@ -157,7 +215,7 @@ impl Snackbar {
         if kind == Kind::Conn {
             self.announced = true;
         }
-        self.shown = Some(Snack { kind, icon, retry, at: now });
+        self.shown = Some(Snack { kind, text: None, icon, retry, at: now });
     }
 
     /// A failure's line (`kind_of`), with the icon for its reason.
@@ -165,7 +223,12 @@ impl Snackbar {
         let kind = kind_of(raw, answer, self.down_since.is_some());
         let icon = if kind == Kind::Conn || (kind == Kind::Answer && reason(raw) == Reason::Offline) { Icon::WifiOff } else { Icon::InfoCircle };
         let retry = if kind == Kind::Conn { Some(Retry::Reconnect) } else { retry };
-        self.show(kind, icon, retry, now);
+        // a known refusal says why, and has no "Tentar de novo": the room would refuse it again
+        let known = (kind != Kind::Rate && kind != Kind::Conn).then(|| refusal_text(raw)).flatten();
+        self.show(kind, icon, if known.is_some() { None } else { retry }, now);
+        if let Some(s) = self.shown.as_mut() {
+            s.text = known;
+        }
     }
 
     /// The connection's state this frame: down for `CONN_DELAY` shows "Sem conexão. Reconectando…" (until it is back);
@@ -193,7 +256,7 @@ impl Snackbar {
         }
         // the connection's line outlives a newer one that ran out: down still, it comes back
         if self.shown.is_none() && self.announced && !self.closed && self.down_since.is_some() {
-            self.shown = Some(Snack { kind: Kind::Conn, icon: Icon::WifiOff, retry: Some(Retry::Reconnect), at: now });
+            self.shown = Some(Snack { kind: Kind::Conn, text: None, icon: Icon::WifiOff, retry: Some(Retry::Reconnect), at: now });
         }
         self.shown.as_ref()
     }
@@ -285,7 +348,7 @@ pub fn paint(ctx: &Context, s: &Snack, composer: Option<Rect>, p: &Palette) -> (
     let fixed = PAD_L + ICON + GAP + if label.is_some() { GAP + button_w } else { 0.0 } + GAP + CLOSE + PAD_R;
     let screen = ctx.content_rect();
     let room = (MAX_W.min(screen.width() - 32.0) - fixed).max(40.0);
-    let mut job = egui::text::LayoutJob::simple_singleline(s.kind.text().into(), text_font, p.background);
+    let mut job = egui::text::LayoutJob::simple_singleline(s.text.map_or_else(|| s.kind.text(), tr).into(), text_font, p.background);
     job.wrap = egui::text::TextWrapping { max_width: room, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
     let text = ctx.fonts_mut(|f| f.layout_job(job));
     let rect = place(fixed + text.size().x, composer, screen);
@@ -418,6 +481,52 @@ mod tests {
         assert_eq!(kind_of("offline", false, true), Kind::Conn);
         assert_eq!(kind_of("offline", false, false), Kind::Generic);
         assert_eq!(kind_of("app: WebView2 not found", false, false), Kind::Generic);
+    }
+
+    #[test]
+    fn known_refusals_have_their_own_short_translated_sentence() {
+        for (server, copy) in REFUSALS {
+            assert_eq!(refusal_text(server), Some(*copy), "{server}");
+            // one short sentence: a capital first, a period last, no colon
+            for words in [*copy, crate::i18n::tr_in(true, copy)] {
+                assert!(words.chars().next().is_some_and(char::is_uppercase) && words.ends_with('.') && !words.contains(':'), "{words}");
+                assert!(words.split(' ').count() <= 11, "{words}");
+            }
+            assert_ne!(crate::i18n::tr_in(true, copy), *copy, "no English for {copy}");
+        }
+    }
+
+    #[test]
+    fn the_room_words_with_their_detail_map_to_the_sentence() {
+        assert_eq!(
+            refusal_text("you can delete only your own messages and the ones of your own agents"),
+            Some("Você só pode apagar suas mensagens e as dos seus agents.")
+        );
+        assert_eq!(refusal_text("only its author can edit a message"), Some("Você só pode editar suas próprias mensagens."));
+        assert_eq!(refusal_text("unknown thread t9; use \"main\""), Some("Esta thread não existe mais."));
+        assert_eq!(refusal_text("sala: this room is archived: restore it to write"), Some("Esta sala está arquivada."));
+        assert_eq!(refusal_text("empty message: to remove it, delete it"), Some("Para tirar o texto, apague a mensagem."));
+        assert_eq!(refusal_text("empty message"), Some("A mensagem está vazia."));
+        // an unknown reason: none, "Não deu certo." where it shows; the 429 is the rate's line
+        for raw in ["internal error", "server error", "x: unknown thread", ""] {
+            assert_eq!(refusal_text(raw), None, "{raw}");
+        }
+        assert_eq!(failure_text("internal error", "Não deu certo."), crate::i18n::tr("Não deu certo."));
+        assert_eq!(failure_text(crate::person::RATE_LIMITED, "Não deu certo."), Kind::Rate.text());
+    }
+
+    #[test]
+    fn a_known_refusal_on_the_snackbar_says_why_with_no_retry() {
+        let now = Instant::now();
+        let mut s = Snackbar::default();
+        let retry = Some(Retry::Command { room: "r".into(), cmd: serde_json::json!({"t": "msg"}) });
+        s.failure("no such message in this room", true, retry.clone(), now);
+        let shown = s.current(now, false).unwrap();
+        assert_eq!((shown.kind, shown.text, shown.retry.clone()), (Kind::Answer, Some("Essa mensagem não existe mais."), None));
+        // an unknown one keeps the kind's line and its button
+        s.failure("internal error", true, retry.clone(), now);
+        let shown = s.current(now, false).unwrap();
+        assert_eq!((shown.kind, shown.text, shown.retry.clone()), (Kind::Answer, None, retry));
     }
 
     #[test]

@@ -214,20 +214,6 @@ pub fn rpc_error(e: &anyhow::Error) -> Option<&RpcError> {
 /// "Muitas tentativas. Aguarde um pouco."), never shown as it is.
 pub const RATE_LIMITED: &str = "rate limited (429)";
 
-/// The room's answer to a message delete or edit, or a thread delete, it refused (chat#1446): FORBIDDEN (-32001) not
-/// yours, NOT_FOUND (-32002) no such message. The toast's words; None for any other error.
-pub fn refusal_text(method: &str, e: &anyhow::Error) -> Option<&'static str> {
-    use crate::i18n::tr;
-    let code = rpc_error(e)?.code;
-    Some(match (method, code) {
-        ("msg.delete", -32001) => tr("Você só pode apagar suas mensagens e as dos seus agents."),
-        ("msg.edit", -32001) => tr("Você só pode editar suas próprias mensagens."),
-        ("epic.del", -32001) => tr("Outras pessoas já escreveram nessa thread: ela não pode ser apagada."),
-        ("msg.delete" | "msg.edit", -32002) => tr("Essa mensagem não existe mais."),
-        _ => return None,
-    })
-}
-
 /// The only socket path the app opens: `/realtime`, with or without its query.
 fn realtime_path(path: &str) -> bool {
     path == "/realtime" || path.starts_with("/realtime?")

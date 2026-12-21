@@ -312,6 +312,8 @@ impl ThreadActs {
     pub fn answered(&mut self, room: &str, method: &str, id: &str, failed: Option<Failure>, error: &str, open: Option<&mut Room>, now: Instant) -> Option<&'static str> {
         let open = open.filter(|r| r.room_id == room);
         let refused = failed.is_some_and(|f| f != Failure::Lost);
+        // a known refusal says its own sentence (snackbar.rs REFUSALS: "Só quem abriu a thread pode matá-la.")
+        let known = refused.then(|| crate::snackbar::refusal_text(error)).flatten();
         let status = (method == STATUS).then(|| self.statuses.iter().position(|s| s.room == room && s.id == id && s.settled.is_none())).flatten();
         if refused && (matches!(method, "epic.kill" | "epic.rename") || status.is_some()) {
             self.refused = Some((room.to_string(), error.to_string()));
@@ -340,7 +342,7 @@ impl ThreadActs {
                     let at = k.at.min(r.epics.len());
                     r.epics.insert(at, k.epic);
                 }
-                Some("Não deu pra matar a thread. Tente de novo.")
+                Some(known.unwrap_or("Não deu pra matar a thread. Tente de novo."))
             }
             STATUS => {
                 let k = status?;
@@ -357,7 +359,7 @@ impl ThreadActs {
                 }
                 k.refused
             }
-            "epic.restore" => Some(if refused { "Não deu pra desfazer. Tente de novo." } else { "Thread de volta" }),
+            "epic.restore" => Some(if refused { known.unwrap_or("Não deu pra desfazer. Tente de novo.") } else { "Thread de volta" }),
             "epic.rename" => {
                 let k = self.renames.iter().position(|r| r.room == room && r.id == id);
                 if !refused {
@@ -372,21 +374,22 @@ impl ThreadActs {
                 {
                     e.title = k.was;
                 }
-                Some("Não deu pra renomear a thread. Tente de novo.")
+                Some(known.unwrap_or("Não deu pra renomear a thread. Tente de novo."))
             }
             _ => None,
         }
     }
 
     /// The sidebar's line under the threads (web room-sidebar/MutationStatus.svelte): a kill, rename or status of `room` the room
-    /// refused says "Não deu pra enviar agora. Tente de novo." and the refusal's words. Another room open: it is
-    /// forgotten (the web's RoomMutations belong to their room).
+    /// refused says why in the person's words: a known refusal's sentence (snackbar.rs REFUSALS), else "Não deu
+    /// certo."; never the room's own words (the warnings standard). Another room open: it is forgotten (the web's
+    /// RoomMutations belong to their room).
     pub fn status(&mut self, room: Option<&str>) -> Option<String> {
         if self.refused.as_ref().is_some_and(|(r, _)| Some(r.as_str()) != room) {
             self.refused = None;
         }
         let (_, error) = self.refused.as_ref()?;
-        Some(status_text(crate::i18n::tr("Não deu pra enviar agora. Tente de novo."), error))
+        Some(crate::snackbar::failure_text(error, "Não deu certo.").to_string())
     }
 
     /// A room's copy as it comes (live or read): the threads killed here stay gone and the titles renamed here stay
@@ -411,14 +414,6 @@ impl ThreadActs {
                 e.title = r.title.clone();
             }
         }
-    }
-}
-
-/// MutationStatus's words: the sentence, then the room's refusal (`{t(...)} {$status.error}`).
-fn status_text(sentence: &str, error: &str) -> String {
-    match error.trim() {
-        "" => sentence.to_string(),
-        e => format!("{sentence} {e}"),
     }
 }
 
@@ -461,11 +456,21 @@ mod tests {
         let said = acts.answered("r1", "epic.rename", "e1", Some(Failure::Refused), "not allowed", Some(&mut r), now);
         assert_eq!(said, Some("Não deu pra renomear a thread. Tente de novo."));
         assert_eq!(r.epics[0].title, "Velho", "the old title is back");
-        let line = crate::i18n::tr("Não deu pra enviar agora. Tente de novo.");
-        assert_eq!(acts.status(Some("r1")), Some(format!("{line} not allowed")));
+        // never the room's words: an unknown reason is "Não deu certo."
+        assert_eq!(acts.status(Some("r1")).as_deref(), Some(crate::i18n::tr("Não deu certo.")));
         // the next kill or rename clears it (web session.ts `send` sets idle)
         acts.kill(&mut r, "e1", Via::Menu, now).unwrap();
         assert_eq!(acts.status(Some("r1")), None);
+    }
+
+    #[test]
+    fn a_known_refusal_says_its_own_sentence() {
+        let (mut acts, mut r, now) = (ThreadActs::default(), room(), Instant::now());
+        acts.kill(&mut r, "e1", Via::Menu, now).unwrap();
+        let why = "only the person who started this thread (or whose message or agent did) can kill it";
+        let said = acts.answered("r1", "epic.kill", "e1", Some(Failure::Refused), why, Some(&mut r), now);
+        assert_eq!(said, Some("Só quem abriu a thread pode matá-la."));
+        assert_eq!(acts.status(Some("r1")).as_deref(), Some(crate::i18n::tr("Só quem abriu a thread pode matá-la.")));
     }
 
     #[test]
@@ -475,7 +480,7 @@ mod tests {
         acts.answered("r1", "epic.kill", "e1", Some(Failure::Lost), "timeout", Some(&mut r), now);
         assert_eq!(acts.status(Some("r1")), None, "lost may have landed: no error line");
         acts.answered("r1", "epic.kill", "e1", Some(Failure::Refused), "", Some(&mut r), now);
-        assert_eq!(acts.status(Some("r1")).as_deref(), Some(crate::i18n::tr("Não deu pra enviar agora. Tente de novo.")));
+        assert_eq!(acts.status(Some("r1")).as_deref(), Some(crate::i18n::tr("Não deu certo.")));
         assert_eq!(acts.status(Some("r2")), None, "another room open: forgotten");
         assert_eq!(acts.status(Some("r1")), None);
     }
@@ -495,11 +500,11 @@ mod tests {
         let mut old = copy("todo");
         acts.apply(&mut old, now);
         assert_eq!(old.epics[0].status, "done");
-        let said = acts.answered("r1", STATUS, "e1", Some(Failure::Refused), "not a member", Some(&mut old), now);
+        let said = acts.answered("r1", STATUS, "e1", Some(Failure::Refused), "not a member of this room", Some(&mut old), now);
         assert_eq!(said, Some("Não deu pra marcar como feita. Tente de novo."));
         assert_eq!(old.epics[0].status, "todo", "rolled back");
-        let line = crate::i18n::tr("Não deu pra enviar agora. Tente de novo.");
-        assert_eq!(acts.status(Some("r1")), Some(format!("{line} not a member")));
+        // a known refusal says its sentence, not the room's words
+        assert_eq!(acts.status(Some("r1")).as_deref(), Some(crate::i18n::tr("Você não tem acesso a esta sala.")));
         // the pill's change says nothing more than the line; the next change clears it
         acts.set_status(&mut old, "e1", "review", None).unwrap();
         assert_eq!(acts.status(Some("r1")), None);
