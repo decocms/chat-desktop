@@ -770,7 +770,7 @@ In this repo:
   recent rooms). A star right under the home cube (Gui, 2026-12-16) opens and closes their folder; it stays as you
   left it (eframe storage `pins_closed`, open when never set, `DECO_PINS=closed|open` for a run; opening it reads the
   threads ahead with `via=folder`). Open: the star and the tiles in one rounded block (an open folder's look: 48 wide,
-  rounded 16, sidebar-accent); closed: only the star (the selected bar on it when the room on screen is starred). One
+  rounded 17, sidebar-accent, tiles 6 apart); closed: only the star (the selected bar on it when the room on screen is starred). One
   tile per starred room, as many as you star (tiles past the window's height are not drawn; the
   room stays in its rail place), in the order of the stars (/api/me `favorite_at`; a star clicked and not confirmed yet,
   `room_menu.stars`, wins). The star: the room's name (`toggle_favorite`) or the room's menu. Never a DM. Each tile
@@ -816,9 +816,9 @@ In this repo:
   stands alone, an empty folder is not drawn), the moves (combine, place, take out, new folder, step), `drop_intent`
   (a tile's middle half = together, its quarters = before/after; inside an open folder's box = among its rooms) and the
   `POST /api/rail` body (the whole rail), `drop_folder` (Excluir: its rooms in its place and order), `next_tint`, `label`
-  (a folder's one name: its own, else its first room's). folders.rs draws it: closed, a 36 pt tile in sidebar-accent with the first four
-  rooms 2×2 (12 pt marks) and their signals summed (news pill, red number, call); open, a 48 pt block (rounded 16,
-  sidebar-accent) with the folder icon in its tint over its rooms, 200 ms open/close; open, the head shows no signals and
+  (a folder's one name: its own, else its first room's). folders.rs draws it: closed, a 36 pt tile (radius 11, as a room's) in sidebar-accent with the first four
+  rooms 2×2 (13 pt marks, radius 4, padding 4, gap 2) and their signals summed (news pill, red number, call); open, a 48 pt block (rounded 17 = 11 + its 6 of padding,
+  sidebar-accent, rooms 6 apart) with the folder icon in its tint over its rooms, 200 ms open/close; open, the head shows no signals and
   each room its own, as a loose room's (its pill on the rail's edge, outside the block: the block clips only above and
   below, `folder_clip`, as the web's list is `overflow-visible`). Click toggles (open ids per device:
   eframe storage `rail_open`, the web's localStorage); double click or F2 over it: its name field beside it
