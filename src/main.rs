@@ -5625,7 +5625,11 @@ impl App {
             self.hits.entry(format!("mention:{email}")).or_insert(rect); // a probe's hover target
         }
         if let Some(href) = md::take_click() {
-            match href.strip_prefix(md::DM_HREF) {
+            if href == md::MANAGE_BOT_HREF {
+                // a channel bot's "Gerenciar": the room's People pane (web agentLive.ts manageBot)
+                self.nav.side = Some(panels::Side::People);
+                self.show_doc = true;
+            } else { match href.strip_prefix(md::DM_HREF) {
                 // a mention card's "Mandar mensagem": your DM with them (not with yourself)
                 Some(email) => {
                     if email != self.me_email() {
@@ -5633,7 +5637,7 @@ impl App {
                     }
                 }
                 None => self.card_link(&href),
-            }
+            } }
         }
         if md::take_missing_file() {
             self.ask_file_index();
@@ -9594,6 +9598,16 @@ impl App {
                                 md::click(href);
                             }
                             self.hits.entry("author_avatar".into()).or_insert(rect);
+                        } else if m.bot.is_some() && mention::bot_owner(&email) {
+                            // a bot's picture opens its card (web Message.svelte CardPopover `agent`: its face, @name,
+                            // BOT, who made it and when, "Gerenciar" for a channel bot)
+                            let name = m.via.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| i18n::tr("Webhook").to_string());
+                            let r = ui.interact(rect, ui.id().with(("bot_card", m.id)), Sense::click());
+                            let clicked = r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+                            if let Some(href) = mention::card_on_click(ui, egui::Id::new(("bot_card", m.id)), rect, clicked, &mention::Who::Agent { owner: email.clone(), name }, false) {
+                                md::click(href);
+                            }
+                            self.hits.entry("bot_avatar".into()).or_insert(rect);
                         } else if agent && m.bot.is_none() {
                             // an agent's tile opens its own card (web Message.svelte CardPopover `agent={agentCard}`,
                             // ondm: its person's DM from the card); its @name: the room's tag, else its family
@@ -9631,7 +9645,15 @@ impl App {
                                     (name.clone(), p.foreground)
                                 };
                                 let label = egui::Label::new(RichText::new(label).font(semibold(14.0)).color(color));
-                                let name_r = if is_vibe && !official {
+                                let name_r = if m.bot.is_some() && !official && mention::bot_owner(&email) {
+                                    // a bot's name opens its card too, under the name
+                                    let name = m.via.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| i18n::tr("Webhook").to_string());
+                                    let r = ui.add(label.sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
+                                    if let Some(href) = mention::card_on_click(ui, egui::Id::new(("bot_card", m.id, 1)), r.rect, r.clicked(), &mention::Who::Agent { owner: email.clone(), name }, false) {
+                                        md::click(href);
+                                    }
+                                    r.rect
+                                } else if is_vibe && !official {
                                     // chat's name opens its official profile too (web Message.svelte CardPopover email="ai")
                                     let r = ui.add(label.sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
                                     mention::card_on_click(ui, egui::Id::new(("chat_card", m.id, 1)), r.rect, r.clicked(), &mention::Who::System, false);

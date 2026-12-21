@@ -434,6 +434,11 @@ mod holo {
     pub const SHADOW: Color32 = Color32::from_rgba_premultiplied(44, 22, 88, 140);
 }
 
+/// Whether `who`'s card has "Gerenciar" (CardPopover `botId`): a channel bot's, not a webhook's nor a person's agent.
+pub fn manages(who: &Who) -> bool {
+    matches!(who, Who::Agent { owner, .. } if channel_bot(owner))
+}
+
 /// The card for `who` (CardPopover's content); the href a click asks for.
 fn card(ui: &mut Ui, who: &Who, dm: bool) -> Option<String> {
     let (rect, _) = ui.allocate_exact_size(vec2(WIDTH, HEIGHT), Sense::hover());
@@ -451,6 +456,16 @@ fn card(ui: &mut Ui, who: &Who, dm: bool) -> Option<String> {
         Who::Agent { owner, name } if bot_owner(owner) => bot_card(ui, rect, owner, name),
         Who::Agent { owner, name } => agent_card(ui, rect, owner, name),
         Who::System => system_card(ui, rect),
+    }
+    // a channel bot's card: "Gerenciar" where a person's has "Mandar mensagem" (CardPopover `botId`): any member may
+    // manage a bot
+    if manages(who) {
+        ui.add_space(8.0);
+        let b = Button::new(tr("Gerenciar")).size(Size::Sm).full_width().show(ui);
+        ui.ctx().data_mut(|d| d.insert_temp(Id::new("bot_manage_rect"), b.rect));
+        if b.clicked() {
+            out = Some(crate::md::MANAGE_BOT_HREF.to_string());
+        }
     }
     if let (Who::Person(email), true) = (who, dm) {
         ui.add_space(8.0);
@@ -683,4 +698,18 @@ pub fn agent_card_with(ui: &mut Ui, rect: Rect, owner: &str, name: &str, full: O
     crate::avatar::paint(ui.ctx(), &painter, Rect::from_center_size(pos2(left + 10.0, cy), Vec2::splat(20.0)), owner);
     painter.galley(pos2(left + 26.0, cy - by.size().y / 2.0), by.clone(), holo::MUTED);
     (Rect::from_min_size(pos2(left, cy - 10.0), vec2(total, 20.0)), handle)
+}
+
+#[cfg(test)]
+mod bot_card_tests {
+    use super::*;
+
+    #[test]
+    fn a_channel_bots_card_has_gerenciar() {
+        let agent = |owner: &str| Who::Agent { owner: owner.into(), name: "x".into() };
+        assert!(manages(&agent("bot-0123456789abcdef@channel.invalid")));
+        assert!(!manages(&agent("hook-1@webhook.invalid")));
+        assert!(!manages(&agent("ana@example.test")));
+        assert!(!manages(&Who::Person("ana@example.test".into())));
+    }
 }

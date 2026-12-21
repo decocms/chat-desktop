@@ -93,6 +93,9 @@ pub const BRAND_PURPLE: Color32 = crate::ds::tokens::LIGHT.brand_purple;
 /// A mention card's "Mandar mensagem": the href main.rs reads as "your DM with <email>".
 pub const DM_HREF: &str = "\u{1}dm:";
 
+/// A channel bot's card's "Gerenciar" (web agentLive.ts `manageBot`): the room's People pane.
+pub const MANAGE_BOT_HREF: &str = "\u{1}manage-bot";
+
 /// The open room (`room`) and its threads, for `#e<id>` links.
 pub fn set_epics(room: &str, epics: impl Iterator<Item = (String, String)>) {
     EPICS_ROOM.with(|r| *r.borrow_mut() = room.to_string());
