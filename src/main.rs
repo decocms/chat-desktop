@@ -9484,7 +9484,16 @@ impl App {
                             rect
                         };
                         parity::mark(ui, "message.avatar", rect); // a photo or a tile: masked by the parity checks
-                        if dm_with {
+                        if dm_with && !agent {
+                            // a person's avatar opens their card (web Message.svelte CardPopover, ondm: the card's
+                            // "Mensagem" opens the DM); the name still opens the DM
+                            let r = ui.interact(rect, ui.id().with(("author_card", m.id)), Sense::click());
+                            let clicked = r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+                            if let Some(href) = mention::card_on_click(ui, egui::Id::new(("author_card", m.id)), rect, clicked, &mention::Who::Person(email.clone()), true) {
+                                md::click(href);
+                            }
+                            self.hits.entry("author_avatar".into()).or_insert(rect);
+                        } else if dm_with {
                             let r = ui.interact(rect, ui.id().with(("author_dm", m.id)), Sense::click());
                             open_dm |= r.on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(dm_tip.as_str()).clicked();
                             author = Some(rect);
@@ -9523,6 +9532,7 @@ impl App {
                                 } else if dm_with {
                                     let r = ui.add(label.sense(Sense::click()));
                                     let rect = r.rect;
+                                    author.get_or_insert(rect); // a person's: their avatar opens the card
                                     open_dm |= r.on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(dm_tip.as_str()).clicked();
                                     rect
                                 } else {
