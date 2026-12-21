@@ -14,9 +14,11 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# One run per ref: a newer push (to a PR or to main) cancels the older run, so a burst of merges doesn't queue a run
+# per commit on the org's runners.
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   gate:
     runs-on: ubuntu-latest
