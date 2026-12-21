@@ -50,6 +50,8 @@ pub enum Side {
     /// The search results (convo_search.rs, web RoomSearch): opened by a conversation's top bar field or a room's
     /// sidebar search.
     Search,
+    /// A screen shared in the app's call (call_ui.rs; the web's call stage with a screen on it).
+    Screen,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -360,6 +362,7 @@ impl App {
                     self.nav.notice = r.is_err().then(|| tr("Não foi possível concluir. Tente novamente.").into());
                 }
                 Job::AppShare(target, action) => self.app_share_answered(target, action, r),
+                Job::Write("wait_resolve" | "wait_command") => self.wait_wrote(r),
                 Job::Resolve(items) => {
                     if let Err(e) = &r {
                         eprintln!("error: resolve: {e}");
@@ -1823,6 +1826,13 @@ impl App {
     /// Quitting inside ✓'s Undo window: what it held goes to the server now, before the process ends (the web's
     /// Inbox sends it as it closes).
     pub(crate) fn resolve_on_exit(&mut self) {
+        // the room bar's ✓ Feito still in its Desfazer window (waitbar.rs) goes too
+        if let Some(u) = self.wbar.undo.take().filter(|_| self.probe.is_none()) {
+            let body = json!({"book_id": u.book_id, "ref": u.r#ref, "thread": u.thread});
+            if let Err(e) = crate::person::saved(&jobs::origin(), |pe| pe.api_post("/api/waits/resolve", body)) {
+                eprintln!("error: resolve on quit: {e:#}");
+            }
+        }
         let Some(items) = self.inbox.flush() else { return };
         if self.inbox.demo || self.probe.is_some() {
             return;
@@ -1847,6 +1857,10 @@ impl App {
             self.file_side(ui, f, p);
             return true;
         }
+        if side == Side::Screen {
+            self.call_screen_pane(ui, full.shrink2(vec2(16.0, 12.0)), p);
+            return true;
+        }
         // People: the web's p-2 member list; the others keep the pane's 16 × 12 margins
         // the scroll spans the pane's width, its side margins a content margin: the wheel scrolls it over them too
         let (mx, my) = match side {
@@ -1864,7 +1878,7 @@ impl App {
                 Side::Files => self.files_pane(ui, p),
                 Side::Apps => self.apps_pane(ui, p),
                 Side::Reminders => self.reminders_pane(ui, p),
-                Side::File(_) => {}
+                Side::File(_) | Side::Screen => {}
                 Side::Browser => self.browser_pane(ui, p),
                 Side::Search => self.convo_search_pane(ui, p),
             }

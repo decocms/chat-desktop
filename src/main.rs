@@ -117,6 +117,7 @@ mod rail;
 mod reaction_chips;
 mod room_for_you;
 mod recent;
+mod room_archived;
 mod room_menu;
 mod rooms;
 mod rows;
@@ -137,6 +138,7 @@ mod unconfirmed;
 mod updater;
 mod smart_inbox;
 mod viewer;
+mod waitbar;
 mod workspace;
 
 use api::{Client, Epic, Message, Room, RoomRef, display_text, split_from};
@@ -303,8 +305,8 @@ enum Ev {
     /// What waits on you in all rooms (/api/me waits): the cube's red number is how many.
     Waiting(Vec<api::Wait>),
     Counts(live::ThreadCounts),
-    /// Room invites waiting for your yes (/api/me invites): invites.rs, in the foot.
-    Invites(Vec<invites::Invite>),
+    /// Room invites and message requests waiting for your yes (/api/me invites, requests): invites.rs, in the foot.
+    Invites(Vec<invites::Invite>, Vec<invites::Request>),
     /// Something in a room you don't have open is for you (`/realtime` alert): notify.rs.
     Alert { book: String, title: String, thread: String, unread: bool },
     /// The home's Inbox (`GET /api/inbox` as the person), and why it could not be read.
@@ -326,8 +328,6 @@ enum Ev {
     Call { book: String, call: call::RoomCall },
     /// A DM's call rings you, or that ring stopped (live.rs `Out::Ring`).
     Ring(serde_json::Value),
-    /// /api/me's flags (who may use calls).
-    Flags(serde_json::Value),
     /// An /api/me answer as it came (live.rs `Out::MeCopy`): the account's copy on this device (`Cache`).
     MeCopy(serde_json::Value),
     /// Someone types in a room's thread, stopped, or wrote there (live.rs `Out::Typing`).
@@ -345,7 +345,7 @@ fn stale_after_sign_out(ev: &Ev, signed_out: bool, expired: bool) -> bool {
         && expired
         && matches!(
             ev,
-            Ev::Me(_) | Ev::Name(_) | Ev::Inbox(_) | Ev::Dms(..) | Ev::Presence(..) | Ev::Room(_) | Ev::Work(_) | Ev::Waiting(_) | Ev::Counts(_) | Ev::Invites(_)
+            Ev::Me(_) | Ev::Name(_) | Ev::Inbox(_) | Ev::Dms(..) | Ev::Presence(..) | Ev::Room(_) | Ev::Work(_) | Ev::Waiting(_) | Ev::Counts(_) | Ev::Invites(..)
                 | Ev::Alert { .. } | Ev::HomeInbox(_) | Ev::HomeInboxMore(_) | Ev::HomeInboxDone(_) | Ev::Pins(_) | Ev::RoomForYou(..) | Ev::Contacts(_) | Ev::Folders(_) | Ev::Agents(_) | Ev::Ring(_) | Ev::MeCopy(_)
         )
 }
@@ -374,7 +374,7 @@ fn ev_of(o: live::Out) -> Ev {
         live::Out::Unreachable(on) => Ev::Unreachable(on),
         live::Out::Waiting(w) => Ev::Waiting(w),
         live::Out::Counts(c) => Ev::Counts(c),
-        live::Out::Invites(l) => Ev::Invites(l),
+        live::Out::Invites(l, q) => Ev::Invites(l, q),
         live::Out::Alert { book, title, thread, unread } => Ev::Alert { book, title, thread, unread },
         live::Out::HomeInbox(Ok(r)) => Ev::HomeInbox(r),
         live::Out::HomeInbox(Err(e)) => Ev::HomeInboxFailed(e),
@@ -392,7 +392,6 @@ fn ev_of(o: live::Out) -> Ev {
         live::Out::Work(r) => Ev::Work(r),
         live::Out::Call { book, call } => Ev::Call { book, call },
         live::Out::Ring(v) => Ev::Ring(v),
-        live::Out::Flags(f) => Ev::Flags(f),
         live::Out::Typing { book, by, thread, start, message } => Ev::Typing { book, by, thread, start, message },
     }
 }
@@ -940,7 +939,7 @@ struct App {
     signed_out: bool,
     /// The rail's Salas da empresa (company.rs).
     company: company::Company,
-    /// Room invites waiting for your yes, in the foot (invites.rs).
+    /// Room invites and message requests waiting for your yes, in the foot (invites.rs).
     invites: invites::Invites,
     /// A refused room's access page (access.rs, web AccessPage).
     access: access::Access,
@@ -994,6 +993,8 @@ struct App {
     window_title: String,
     /// Those waits (/api/me): the menu bar panel's "Esperando você".
     waits: Vec<api::Wait>,
+    /// The open thread's wait over the composer (waitbar.rs): folded, open, done here, ✓ Feito's Desfazer.
+    wbar: waitbar::WaitBar,
     /// Who you can DM at once, from all your rooms and connections (/api/me): the new-message search.
     contacts: Vec<(String, String)>,
     /// The rail cube's turn (while an agent works in one of your rooms).
@@ -1041,6 +1042,10 @@ struct App {
     /// (room, app name) → the id of the room's newest `apps/<name>.json|html` when that app was loaded (pane or doc):
     /// a live state with another id (a re-upload) loads it again (`reload_changed_apps`).
     app_files: HashMap<(String, String), Option<String>>,
+    /// The file beside the chat: (its id, the newest id of its name then), for `viewer::follow_upload`.
+    side_seen: Option<(String, String)>,
+    /// The last `openSide` shown (live.rs `open_side`'s number).
+    open_side_done: u64,
     /// Message cards by message id, with the card they were built from (a rewritten card starts over): each keeps
     /// this viewer's own state (inputs, setState), like the web's CardView. Key `m:<id>` for their `$file` read.
     cards: HashMap<i64, (serde_json::Value, NativeApp)>,
@@ -1150,8 +1155,6 @@ struct App {
     switch: Option<(String, Instant)>,
     switch_step: u8,
     switch_due: Option<Instant>,
-    /// The doc's "nova task" field.
-    new_task: String,
     /// The message whose hover toolbar is up, and the toolbar's rect (the pointer may move onto it, above the row).
     toolbar: Option<(i64, egui::Rect)>,
     /// The sidebar inbox's chip: "you" (Pra você), "all" (Todas) or "done".
@@ -1270,6 +1273,8 @@ fn changed_apps(stamps: &mut HashMap<(String, String), Option<String>>, room: &s
         .collect()
 }
 
+/// An `openSide` older than this when its room's state is read is not shown (it came while that room was not open).
+const OPEN_SIDE_FRESH: Duration = Duration::from_secs(30);
 const DOC_MIN: f32 = 260.0;
 const CHAT_MIN: f32 = 320.0;
 /// The conversation's side gutters: inside its ScrollArea (a content margin), so the wheel scrolls it over them too.
@@ -1464,6 +1469,7 @@ impl App {
             thread_counts: Default::default(),
             thread_reads: Default::default(),
             waits: vec![],
+            wbar: Default::default(),
             contacts: vec![],
             spin: Default::default(),
             smart: smart_inbox::Smart {
@@ -1493,6 +1499,8 @@ impl App {
             bench: (0, Duration::ZERO),
             doc_apps: HashMap::new(),
             app_files: HashMap::new(),
+            side_seen: None,
+            open_side_done: 0,
             cards: HashMap::new(),
             stash: HashMap::new(),
             doc_bench: (0, Duration::ZERO),
@@ -1544,7 +1552,6 @@ impl App {
             switch: None,
             switch_step: 0,
             switch_due: None,
-            new_task: String::new(),
             toolbar: None,
             filter: "you",
             thread_hold: None,
@@ -2346,16 +2353,37 @@ impl App {
     }
 
     /// Room apps whose file was re-uploaded since they loaded load again: a doc's inline app is dropped (the doc asks
-    /// for it anew, its webview rebuilt), the pane's room app reopens. Runs on each room state, no request of its own.
+    /// for it anew, its webview rebuilt), the pane's room app reopens (expanded, it stays expanded). The file beside
+    /// the chat goes to its new version (`viewer::follow_upload`), and an agent's `open_file` (`openSide`) opens there.
+    /// Runs on each room state, no request of its own.
     fn reload_changed_apps(&mut self) {
         let (Some(room), Some(files)) = (self.room_id.clone(), self.live_files().map(<[_]>::to_vec)) else { return };
+        let open_side = self.room.as_ref().and_then(|r| r.live.as_ref()).and_then(|l| l.open_side.clone());
+        if let Some((seq, at, f)) = open_side
+            && seq > self.open_side_done
+        {
+            self.open_side_done = seq;
+            // one that waited (a room not shown when it came) is old news
+            if at.elapsed() < OPEN_SIDE_FRESH {
+                eprintln!("openSide {}: beside the chat", f["name"].as_str().unwrap_or(""));
+                self.view_file(&f, false);
+            }
+        }
+        if let Some(panels::Side::File(f)) = &self.nav.side
+            && let Some(next) = viewer::follow_upload(&mut self.side_seen, f, &files)
+        {
+            eprintln!("file {}: new version, showing it", next["name"].as_str().unwrap_or(""));
+            self.nav.side = Some(panels::Side::File(next));
+        }
         let pane = self.app.as_ref().filter(|a| a.bridge.conn.is_none()).map(|a| a.name.clone());
         let names: Vec<String> = self.doc_apps.keys().cloned().chain(pane.clone()).collect();
         for name in changed_apps(&mut self.app_files, &room, &files, names.into_iter()) {
             eprintln!("app {name}: new file, loading it again");
             self.doc_apps.remove(&name);
             if pane.as_ref() == Some(&name) {
+                let full = self.nav.full;
                 self.open_app(&name);
+                self.nav.full = full;
             }
         }
     }
@@ -2378,9 +2406,6 @@ impl App {
                 eprintln!("error: {e}");
             }
             if let Ev::Room(r) = &ev {
-                // your agents here, for a line that names one (read only for the open room)
-                let agents = self.nav.agents.as_ref().filter(|(id, _)| *id == r.room_id);
-                self.notify.agents = agents.map(|(_, v)| notify::my_agents(v, &self.me)).unwrap_or_default();
                 self.notify.room(r, here); // the open room's lines, a warm room's words for an alert
             }
             match ev {
@@ -2441,11 +2466,12 @@ impl App {
                 Ev::LoginFailed(e) => (self.login.waiting, self.login.error) = (false, Some(e)),
                 Ev::Waiting(w) => {
                     self.notify.waits(&w, here);
+                    self.wbar.keep_listed(&w);
                     self.waits = w;
                     self.recount();
                 }
                 Ev::Counts(c) => self.thread_counts = c,
-                Ev::Invites(l) => self.invites.set(l),
+                Ev::Invites(l, q) => self.invites.set(l, q),
                 Ev::Alert { book, title, thread, unread } => self.notify.alert(book, title, thread, unread, here),
                 Ev::HomeInbox(r) if !self.inbox.demo => {
                     self.smart.holding = false;
@@ -2513,7 +2539,6 @@ impl App {
                     };
                     self.typers.apply(&book, e, typing::now_ms());
                 }
-                Ev::Flags(f) => self.calls.allowed = call::allowed(&json!({"flags": f}), !cache_on()) || std::env::var_os("DECO_CALL_DEMO").is_some(),
                 #[cfg(feature = "calls")]
                 Ev::CallHub(h) => {
                     if !self.me.is_empty() {
@@ -3009,7 +3034,6 @@ impl App {
 
 enum TaskAct {
     Toggle(String, bool),
-    Add(String),
     Status(&'static str),
     Rename(String, String),
     /// (task, owner email; "" = nobody)
@@ -3168,6 +3192,20 @@ enum Pane {
     Reminders,
 }
 
+/// Whose card a message's avatar and name open (web Message.svelte): a person's agent's (its person and its @name
+/// here: `via_name`, else the room's tag in `via`, else its family), else the person's. Bots have their own (bot_card).
+fn author_card(email: &str, agent: bool, via_name: Option<&str>, via: &str) -> Option<mention::Who> {
+    if email.is_empty() {
+        return None;
+    }
+    Some(if agent {
+        let tag = || if !via.is_empty() && via.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') { via.to_string() } else { agent_base(via).to_string() };
+        mention::Who::Agent { owner: email.to_string(), name: via_name.filter(|n| !n.is_empty()).map_or_else(tag, String::from) }
+    } else {
+        mention::Who::Person(email.to_string())
+    })
+}
+
 /// The pencil after a title that renames (web `size-5`, after the title's `gap-1`): its place is always kept.
 const PENCIL_W: f32 = 24.0;
 
@@ -3206,7 +3244,7 @@ impl Pane {
             Some(panels::Side::Files) => Some(Pane::Files),
             Some(panels::Side::Apps) => Some(Pane::Apps),
             Some(panels::Side::Reminders) => Some(Pane::Reminders),
-            Some(panels::Side::File(_) | panels::Side::Browser | panels::Side::Search) => None,
+            Some(panels::Side::File(_) | panels::Side::Browser | panels::Side::Search | panels::Side::Screen) => None,
         }
     }
 
@@ -4980,6 +5018,7 @@ impl eframe::App for App {
         if self.outbox.waiting() {
             ctx.request_repaint_after(Duration::from_secs(1));
         }
+        self.wait_frame(ctx);
         self.notify_frame(ctx, &here);
         // a `decochat://` link the OS opened (this launch, a later one, an Apple Event): the window forward on it
         if let Some(l) = applinks::take_opened() {
@@ -5510,9 +5549,11 @@ impl App {
             let head = egui::Rect::from_min_size(doc.min, vec2(doc.width(), 52.0));
             self.column_header(ui, head, &p);
             doc.min.y = head.max.y;
-            // a file or an app expanded keeps the conversation's composer floating at its foot, centered (web paneFocus:
+            // a file, an app or the doc expanded keeps the conversation's composer floating at its foot, centered (web paneFocus:
             // max-w-3xl): a card with a border and a shadow; the pane ends above it (a webview can't be drawn over)
-            if (file_full || app_full) && (self.expired || !(self.no_access.is_some() && self.no_access == self.room_id)) {
+            // the doc expanded (⤢) hides the chat too: the same composer at its foot (decocms/chat#1199, web paneFocus)
+            let doc_full = self.doc.expanded && self.nav.side.is_none() && self.app.is_none() && !self.launcher && !self.nav.home;
+            if (file_full || app_full || doc_full) && (self.expired || !(self.no_access.is_some() && self.no_access == self.room_id)) {
                 let cw = (doc.width() - 64.0).min(768.0);
                 let slot = egui::Rect::from_min_max(pos2(doc.center().x - cw / 2.0, doc.min.y), pos2(doc.center().x + cw / 2.0, doc.max.y));
                 let mut under = ui.new_child(egui::UiBuilder::new().id_salt("full_composer").max_rect(slot));
@@ -5879,6 +5920,10 @@ impl App {
         let nav = nav_check.map(|n| self.nav_verdict(&n, ctx));
         // the call check (call_ui.rs) drives the call itself once its click is done
         let call_verdict = self.probe.as_ref().is_some_and(|p| p.name == "write_call_audio" && p.started() && p.left == 0).then(|| self.call_probe()).flatten();
+        // the waits bar's checks (waitbar.rs): judged the same way, None while a write or Desfazer's window is open
+        let late = self.frames_loaded > 1500;
+        let wait_check = self.probe.as_ref().filter(|p| p.started() && p.left == 0 && p.name.contains("waitbar")).map(|p| p.name.clone());
+        let waited = wait_check.map(|n| self.wait_verdict(&n, late));
         let thread = match &self.view {
             View::Main => "main".to_string(),
             View::Epic(id) => id.clone(),
@@ -6099,6 +6144,10 @@ impl App {
                 (pass, format!("trace {inbox_trace:?}, write {:?}", self.nav.swallowed))
             }
             "message_click_no_pin" => { let t = self.hits.contains_key("msg_toolbar"); (!t, if t { "the clicked message kept its toolbar" } else { "nothing held after the click" }.to_string()) }
+            n if n.contains("waitbar") => match waited.flatten() {
+                Some(v) => v,
+                None => return,
+            },
             "message_hover_toolbar" => { let t = self.hits.contains_key("msg_toolbar"); (t, if t { "toolbar drawn over the hovered message" } else { "no hover toolbar drawn" }.to_string()) }
             "write_open_org" => match people::org_verdict(&self.nav, self.frames_loaded > 1500) {
                 None => return,
@@ -7900,7 +7949,7 @@ impl App {
                     // the room's call: "Iniciar chamada", the green phone before it (CallControls)
                     let peer_name = peer.as_ref().map(|_| room_title.split_whitespace().next().unwrap_or("").to_string());
                     if !channel {
-                        self.call_start_button(ui, peer_name.as_deref(), p);
+                        self.call_start_button(ui, peer_name.as_deref(), compact, p);
                     }
                     // a room's actions, before the call (web RoomHeader, #1385: they left the sidebar's top row):
                     // ☆ (a room of yours), 🔗 "Copiar link da sala", ⚡ "Webhooks", then "Convidar pessoas"
@@ -8253,7 +8302,7 @@ impl App {
                                     ui.add_space(9.0);
                                     let owners = self.owners();
                                     let top = ui.cursor().top();
-                                    act = tasks_block(ui, e, &mut self.new_task, &mut self.acts, &owners, &mut self.hits, p);
+                                    act = tasks_block(ui, e, &mut self.acts, &owners, &mut self.hits, p);
                                     own_click.push(block(ui, top));
                                     ui.add_space(10.0);
                                     continue;
@@ -8654,6 +8703,14 @@ impl App {
         md::set_ids(room.live.as_ref().map_or(&no_uids, |l| &l.uids), self.live && !self.nav.busy);
         // whom a link to an agent (`/a/<id>`) names: the room's agents by id, as People reads them
         md::set_agents(self.nav.agents.as_ref().filter(|(r, _)| *r == room.room_id).map(|(_, v)| v));
+        // what an agent's card says of it here (web agentLive): the same read, its acks, the thread of each acked line
+        let acks: Vec<mention::AckSeen> = room
+            .live
+            .as_ref()
+            .map(|l| l.acks.iter().map(|a| mention::AckSeen { email: a.email.clone(), name: a.name.clone().or_else(|| a.agent.clone()).unwrap_or_default(), status: a.status.clone(), msg_id: a.msg_id, note: a.note.clone(), ts: a.ts }).collect())
+            .unwrap_or_default();
+        let threads = acks.iter().filter_map(|a| room.messages.iter().find(|m| m.id == a.msg_id).map(|m| (m.id, m.epic_id.clone().unwrap_or_else(|| "main".into())))).collect();
+        mention::set_room_agents(self.nav.agents.as_ref().filter(|(r, _)| *r == room.room_id).map(|(_, v)| v), &self.me_email(), acks, threads);
         md::set_epics(&room.room_id, room.epics.iter().map(|e| (e.id.clone(), e.title.clone()))); // `#e<id>` links
         // a link to one of the room's files is its chip with the file's name (web rich-text/links.ts `fileTarget`, over
         // roomFiles.ts `collectRoomFiles`: the room's list, then the messages'); read again when either changes
@@ -8753,6 +8810,8 @@ impl App {
         let unread_line = unread::line(&marks, self.unread.divider);
         let mention_ids: HashSet<i64> = self.unread.mentions(&marks).into_iter().collect();
         // a room's first moments (room_start.rs, web AgentBanners): the start card over the chat, the welcome dialog
+        // archived for everyone (room_archived.rs, web RoomScene): who and when on top, with Restaurar
+        self.archived_banner(ui, p);
         self.room_start_card(ui, &room, view_epic == "main", p);
         self.room_welcome(ui.ctx(), &room, p);
         let files = thread_files::list(&room, &view_epic);
@@ -8992,7 +9051,7 @@ impl App {
                                         ui.add_space(if new_day { ds::sp(3.0) } else { 0.0 });
                                         let lit = reader.lit(&room, m);
                                         self.forward_shift(ui, m, row_w, |a, ui, w| {
-                                            a.notice_row(ui, row, notices::kind(m), lit, w, p);
+                                            a.notice_row(ui, &room, row, notices::kind(m), lit, w, p);
                                             a.row_foot(ui, m.id, foot, Under::Text, w, p);
                                         });
                                     } else {
@@ -9308,6 +9367,9 @@ impl App {
         let (before, after) = text.split_once(mark).unwrap_or((text.as_str(), ""));
         let hhmm = local_time(&m.at).map(|t| t.format("%H:%M").to_string()).unwrap_or_default();
         let missed = line == notices::CallLine::Missed;
+        // CallLine.svelte: while the call is on and you are not in it, "Entrar na call" at the line's end
+        let join = (line == notices::CallLine::On && self.call_line_join(&room.room_id)).then(|| ds::button::Button::new(i18n::tr("Entrar na call")).variant(ds::button::Variant::Success).size(ds::button::Size::Sm).leading(icons::Icon::CallPhone).glyph(14.0));
+        let mut joined = false;
         Frame::new().inner_margin(Margin::symmetric(12, 4)).show(ui, |ui| {
             ui.set_width(row_w - 24.0);
             ui.horizontal(|ui| {
@@ -9325,13 +9387,22 @@ impl App {
                     job.append(&format!(" · {}", i18n::trf("Call de {n} min", &[("n", &n.to_string())])), 0.0, plain);
                 }
                 job.append(&hhmm, 4.0, egui::TextFormat { valign: egui::Align::Center, ..egui::TextFormat::simple(FontId::proportional(12.0), p.muted_fg) });
-                job.wrap.max_width = ui.available_width();
+                let bw = join.as_ref().map_or(0.0, |b| b.measure(ui).x + 12.0);
+                job.wrap.max_width = ui.available_width() - bw;
                 let g = ui.fonts_mut(|f| f.layout_job(job));
-                let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
+                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width() - bw, g.size().y), Sense::hover());
                 ui.painter().galley(r.min, g, p.muted_fg);
                 self.hits.insert(format!("call_line_{}", match line { notices::CallLine::On => "on", notices::CallLine::Missed => "missed", notices::CallLine::Ended(_) => "ended" }), disc.union(r));
+                if let Some(b) = join {
+                    let b = ui.add(b);
+                    self.hits.insert("call_line_join".into(), b.rect);
+                    joined = b.clicked();
+                }
             });
         });
+        if joined {
+            self.call_join(true);
+        }
     }
 
     /// The footer under a notice's or a call's line (acks, receipts, "Visto por"), in the message body's column: its own
@@ -9360,7 +9431,10 @@ impl App {
     /// A person's reminder or an issue as the web draws them (Message.svelte `compact`, Gui #6969): no avatar or name, its
     /// icon where the avatar goes, one muted 14 px line (its time at 12) cut with an ellipsis; a click opens what it says (`details`). A
     /// folded run says how many.
-    fn notice_row(&mut self, ui: &mut egui::Ui, row: &notices::Row, kind: notices::Kind, lit: rows::Lit, row_w: f32, p: &Palette) {
+    /// A reminder that started a thread (the smart Inbox's "Revisão do dia") has that thread's card under it, as the web's
+    /// ThreadCards, and its line opens the thread when there is nothing else to show (notices::notice_click).
+    #[allow(clippy::too_many_arguments)]
+    fn notice_row(&mut self, ui: &mut egui::Ui, room: &Room, row: &notices::Row, kind: notices::Kind, lit: rows::Lit, row_w: f32, p: &Palette) {
         let m = row.m();
         let n = row.group.len();
         let key = (self.room_id.clone().unwrap_or_default(), row.id());
@@ -9371,6 +9445,8 @@ impl App {
             notices::Kind::Reminder => {
                 let (name, head, _) = notices::reminder_parts(&m.text);
                 let runs = if n > 1 { format!("{} · ", i18n::trf("rodou {n}×", &[("n", &n.to_string())])) } else { String::new() };
+                // a mention link reads as its @name (Gui, Dec 18: "[@x-claude](https://…" was drawn as Markdown)
+                let head = md::plain_mentions(&head);
                 (name.unwrap_or_default(), format!("{}{head} · {runs}", if bold_gap(&m.text) { " " } else { "" }))
             }
             _ => {
@@ -9454,8 +9530,28 @@ impl App {
         if ui.rect_contains_pointer(rect) && lit.is_none_or(|a| a < 0.05) {
             ui.painter().set(hover_bg, egui::epaint::RectShape::filled(rect, radius::CONTROL, theme::mix(p.background, p.accent, 0.55)));
         }
-        if toggle && !self.open_notices.remove(&key) {
-            self.open_notices.insert(key);
+        // the thread a reminder started: its card, under the line and outside its hover (web Message.svelte ThreadCards)
+        if kind == notices::Kind::Reminder && row.group.iter().any(|g| room.epics.iter().any(|e| e.from_message_id == Some(g.id))) {
+            Frame::new().inner_margin(Margin { left: 12 + 40 + 16, right: 12, top: 0, bottom: 2 }).show(ui, |ui| {
+                ui.set_max_width(row_w - 24.0 - 56.0);
+                for g in &row.group {
+                    self.thread_cards(ui, room, g.id, p);
+                }
+            });
+        }
+        if toggle {
+            match notices::notice_click(row, &room.epics) {
+                notices::NoticeClick::Thread(id) => {
+                    // one left open before its thread existed closes as the thread opens
+                    self.open_notices.remove(&key);
+                    self.go(View::Epic(id));
+                }
+                notices::NoticeClick::Toggle => {
+                    if !self.open_notices.remove(&key) {
+                        self.open_notices.insert(key);
+                    }
+                }
+            }
         }
     }
 
@@ -9528,11 +9624,12 @@ impl App {
             }
         }
         let body_w = row_w - 24.0 - 56.0 - bar;
-        // An agent's message opens its person's DM. Only a member's: with someone who left, /api/friends would send a
-        // request instead (decocms/chat#878).
+        // The avatar and the name open the author's card (web Message.svelte CardPopover, "A click on the name opens
+        // the same card as one on the avatar"): its "Mandar mensagem" only for a member who is not you (with someone who
+        // left, /api/friends would send a request instead, decocms/chat#878).
         let dm_with = !cont && !is_vibe && !is_chat && m.bot.is_none() && self.live && !self.nav.busy && is_member(&room.members, &email) && email != self.me_email();
-        let dm_tip = i18n::trf("Abrir conversa com {name}", &[("name", &name)]);
-        let mut open_dm = false;
+        // whose card: a person's own, or a person's agent's (its @name: the room's tag, else its family)
+        let card_who = author_card(&email, agent, m.via.as_deref(), &via).filter(|_| !cont && !is_vibe && !is_chat && !official && m.bot.is_none());
         let mut author = None;
         let mut copy = None;
         let mut photo = None;
@@ -9570,15 +9667,17 @@ impl App {
                             rect
                         };
                         parity::mark(ui, "message.avatar", rect); // a photo or a tile: masked by the parity checks
-                        if dm_with && !agent {
+                        if let Some(who @ mention::Who::Person(_)) = &card_who {
                             // a person's avatar opens their card (web Message.svelte CardPopover, ondm: the card's
-                            // "Mensagem" opens the DM); the name still opens the DM
+                            // "Mandar mensagem" opens the DM)
                             let r = ui.interact(rect, ui.id().with(("author_card", m.id)), Sense::click());
                             let clicked = r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
-                            if let Some(href) = mention::card_on_click(ui, egui::Id::new(("author_card", m.id)), rect, clicked, &mention::Who::Person(email.clone()), true) {
+                            if let Some(href) = mention::card_on_click(ui, egui::Id::new(("author_card", m.id)), rect, clicked, who, dm_with) {
                                 md::click(href);
                             }
+                            author = Some(rect);
                             self.hits.entry("author_avatar".into()).or_insert(rect);
+                            self.hits.entry("author_avatar:person".into()).or_insert(rect);
                         } else if m.bot.is_some() && mention::bot_owner(&email) {
                             // a bot's picture opens its card (web Message.svelte CardPopover `agent`: its face, @name,
                             // BOT, who made it and when, "Gerenciar" for a channel bot)
@@ -9589,16 +9688,17 @@ impl App {
                                 md::click(href);
                             }
                             self.hits.entry("bot_avatar".into()).or_insert(rect);
-                        } else if agent && m.bot.is_none() {
-                            // an agent's tile opens its own card (web Message.svelte CardPopover `agent={agentCard}`,
-                            // ondm: its person's DM from the card); its @name: the room's tag, else its family
-                            let tag = if !via.is_empty() && via.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') { via.clone() } else { agent_base(&via).to_string() };
+                        } else if let Some(who @ mention::Who::Agent { .. }) = &card_who {
+                            // an agent's tile opens its own card (web Message.svelte CardPopover `agent={agentCard}`):
+                            // what the room knows of it, its person's face at the foot
                             let r = ui.interact(rect, ui.id().with(("agent_card", m.id)), Sense::click());
                             let clicked = r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
-                            if let Some(href) = mention::card_on_click(ui, egui::Id::new(("agent_card", m.id)), rect, clicked, &mention::Who::Agent { owner: email.clone(), name: tag }, dm_with) {
+                            if let Some(href) = mention::card_on_click(ui, egui::Id::new(("agent_card", m.id)), rect, clicked, who, dm_with) {
                                 md::click(href);
                             }
+                            author = Some(rect);
                             self.hits.entry("agent_avatar".into()).or_insert(rect);
+                            self.hits.entry("author_avatar:agent".into()).or_insert(rect);
                         }
                     }
                     ui.vertical(|ui| {
@@ -9639,12 +9739,15 @@ impl App {
                                     let r = ui.add(label.sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
                                     mention::card_on_click(ui, egui::Id::new(("chat_card", m.id, 1)), r.rect, r.clicked(), &mention::Who::System, false);
                                     r.rect
-                                } else if dm_with {
-                                    let r = ui.add(label.sense(Sense::click()));
-                                    let rect = r.rect;
-                                    author.get_or_insert(rect); // a person's: their avatar opens the card
-                                    open_dm |= r.on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(dm_tip.as_str()).clicked();
-                                    rect
+                                } else if let Some(who) = &card_who {
+                                    // the name opens the same card as the avatar, under the name (web Message.svelte)
+                                    let r = ui.add(label.sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
+                                    if let Some(href) = mention::card_on_click(ui, egui::Id::new(("author_card", m.id, 1)), r.rect, r.clicked(), who, dm_with) {
+                                        md::click(href);
+                                    }
+                                    let part = if matches!(who, mention::Who::Agent { .. }) { "author_name:agent" } else { "author_name:person" };
+                                    self.hits.entry(part.into()).or_insert(r.rect);
+                                    r.rect
                                 } else {
                                     ui.add(label).rect
                                 };
@@ -9780,8 +9883,11 @@ impl App {
         if let Some(rect) = author.filter(|_| self.probe.is_some() && std::env::var("DECO_PROBE_MSG").ok() == Some(email.clone())) {
             self.hits.insert("target_author".into(), rect);
         }
-        if open_dm {
-            self.open_dm(&email);
+        if let Some(foot) = mention::take_owner_foot() {
+            self.hits.insert("agent_card_owner".into(), foot);
+        }
+        if let Some(dm) = mention::take_card_dm() {
+            self.hits.insert("card_dm".into(), dm);
         }
         // the bar is its own layer on top: test the pointer itself (rect_contains_pointer is false under another layer)
         let pointer = ui.input(|i| i.pointer.hover_pos());
@@ -10247,10 +10353,14 @@ fn tasks_slot(doc: &str) -> String {
 }
 
 /// The web's tasks block (web/features/tasks/TaskList.svelte): "Tarefas  done/n" with a progress bar,
-/// one row per task (checkbox, title, owner), then the "nova task" field with a round `+`.
+/// one row per task (checkbox, title, owner). No field to add one (decocms/chat#1199: a person asks in the message box
+/// and the agent writes the tasks), and a thread with no task has no block (TaskList `{#if list.tasks.length}`).
 /// A title click renames the task in place (Enter or leaving saves, Esc cancels); the owner opens the room's members.
 #[allow(clippy::too_many_arguments)]
-fn tasks_block(ui: &mut egui::Ui, e: &Epic, new_task: &mut String, acts: &mut actions::Acts, owners: &[(String, String)], hits: &mut Hits, p: &Palette) -> Option<TaskAct> {
+fn tasks_block(ui: &mut egui::Ui, e: &Epic, acts: &mut actions::Acts, owners: &[(String, String)], hits: &mut Hits, p: &Palette) -> Option<TaskAct> {
+    if e.tasks.is_empty() {
+        return None;
+    }
     let mut act = None;
     let done = e.tasks.iter().filter(|t| t.done).count();
     ui.add_space(12.0);
@@ -10408,31 +10518,6 @@ fn tasks_block(ui: &mut egui::Ui, e: &Epic, new_task: &mut String, acts: &mut ac
                 acts.due = Some((id, draft));
             }
         }
-        ui.add_space(3.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 7.0;
-            let mut submit = false;
-            Frame::new().stroke(Stroke::new(1.0, p.input)).corner_radius(radius::CONTROL).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
-                ui.visuals_mut().weak_text_color = Some(p.subtle_fg);
-                let f = ui.add(
-                    egui::TextEdit::singleline(new_task)
-                        .hint_text(RichText::new(i18n::tr("nova task")).size(15.0))
-                        .font(FontId::proportional(15.0))
-                        .frame(Frame::NONE)
-                        .margin(Margin::ZERO)
-                        .desired_width(w - 33.0 - 7.0 - 26.0),
-                );
-                hits.insert("new_task".into(), f.rect);
-                submit = f.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-            });
-            let (rect, plus) = ui.allocate_exact_size(Vec2::splat(33.0), Sense::click());
-            ui.painter().circle_stroke(rect.center(), 16.0, Stroke::new(1.0, p.input));
-            icons::paint(ui.painter(), rect, Icon::Plus, 16.0, p.foreground);
-            submit |= plus.ds_tooltip(i18n::tr("Adicionar tarefa")).clicked();
-            if submit && !new_task.trim().is_empty() {
-                act = Some(TaskAct::Add(std::mem::take(new_task).trim().to_string()));
-            }
-        });
     });
     ui.add_space(12.0);
     act
@@ -10531,6 +10616,12 @@ fn quote_line(ui: &mut egui::Ui, room: &Room, q: Option<&serde_json::Value>, bar
             painter.text(tile.center(), egui::Align2::CENTER_CENTER, "✦", FontId::proportional(8.0), Color32::WHITE);
         }
         rows::Face::Bot(b) => paint_bot(ui, tile, &room.room_id, &b, p),
+        rows::Face::Agent(kind) => {
+            // the agent's own tile (web Avatar kind "agent", 2xs), as its row's: never its person's face
+            let (glyph, bg, fg) = theme::agent_glyph(&kind, p);
+            painter.rect_filled(tile, 4.0, bg);
+            painter.text(tile.center(), egui::Align2::CENTER_CENTER, glyph, FontId::proportional(9.0), fg);
+        }
         rows::Face::Person(email) => {
             avatar::paint(ui.ctx(), painter, tile, &email);
         }

@@ -70,8 +70,7 @@ standalone "deco.chat Desktop.app" (`v0.x` releases, `release.sh`, its self-upda
   permissions it granted (notifications are kept by bundle id; microphone etc. are asked again) and Keychain items
   made by the old signature would ask for access: so keep the session in its 0600 file (person.rs) until then.
 - By hand: Actions → Release → Run workflow. `dry_run` (default on) only builds: the files are in the run's artifacts
-  (`app-<system>`); `calls` on with it builds with `--features calls` (a private build to try calls, never a
-  release). Off, on `main`, it publishes the version if it is new. A pull request that changes the release
+  (`app-<system>`); every build has calls (`--features calls`, release.yml `CALLS`). Off, on `main`, it publishes the version if it is new. A pull request that changes the release
   files (release.yml, `scripts/bins.ts`, `scripts/plan.ts`, bundle.sh, package.sh, the .wxs) or
   `Cargo.toml` (a version bump) runs it as a dry run; its plan also prints what the schedule would do now.
 - How people get it: decocms/chat's `/api/tray/latest` (5-minute edge cache) answers the newest of this repo's
@@ -1316,21 +1315,27 @@ In this repo:
   changed, pane closed, editing, an app in the pane) drops the webview and keeps the HTML (`sweep_doc_apps`, `park`).
   Kept apps (doc's, the pane's room app; the room `stash` too) are stamped with the id of the room's newest
   `apps/<name>.json|html` when they load (`App::app_files`, from the live state's `files` + `fileAdd`: `Extra::files`);
-  a room state with another id (a re-upload) drops the doc's one (it loads anew, webview rebuilt) and reopens the pane's
-  (`reload_changed_apps`, no request of its own). Not live (/mcp polling): no file list, so no reload until reopened.
+  a room state with another id (a re-upload) drops the doc's one (it loads anew, webview rebuilt) and reopens the pane's,
+  expanded if it was (`reload_changed_apps`, no request of its own). The file beside the chat (`Side::File`, an HTML
+  page or any file) follows a newer upload of its name the same way (`viewer::follow_upload`, the web's
+  file-viewer/side.ts `follow`; an older version opened on purpose stays until the next upload). An agent's HTML upload
+  and its `open_file` send this person `openSide` (decocms/chat src/agent.ts `openMade`): the open room shows that file
+  beside the chat, once, if it came in the last 30 s (live.rs `open_side`). `filesPatch` (a deleted message's files)
+  takes them out of the list. Not live (/mcp polling): no file list, so no reload until reopened.
   "▶ Abrir" stays only when fetching or building the embed fails. Bench states `docapp-light`/`docapp-dark`. Every doc, with
   dashboards or embedded apps too, opens at half the room. Doc pane frame time: ~0.3 ms in release (`DECO_BENCH=1`).
-- Calls (phase 1: join and leave a room's call, two-way audio, mute), as the web's web/features/call against the same
+- Calls (join and leave a room's call, two-way audio, mute, shared screens: the others' and mine), as the web's web/features/call against the same
   server: decocms/chat's `/api/books/<id>/call/{join,tracks,answer,close,leave}` as the person (src/calls.ts: the Worker
   holds the Cloudflare Realtime SFU's secret), the room's `call` event (`/realtime` live, for the rooms shown and the
   call you are in), `call.get` (every 30 s and after a reconnect/resync while in a call) and the commands `call.mute`,
-  `call.beat` (every 30 s: the room drops a session silent for 150 s), `call.usage`, `call.leave`. Who: /api/me
-  `flags.calls` (decocms/chat `NATIVE_CALLS`, off by default; missing = off), or `DECO_CALLS=1` in a scripted run.
+  `call.beat` (every 30 s: the room drops a session silent for 150 s), `call.usage`, `call.leave`. Who: everyone, as
+  the web (RoomScene `callReady`: the room's state has a `call`, i.e. the server has calls on); /api/me `flags.calls`
+  is no longer read.
   `src/call/mod.rs` (always built): the event read leniently, the view, session.ts's `planTracks` and `withDtx`.
   `src/call/api.rs`: the routes (`Api` trait; `Http` over person.rs). `src/call/hub.rs`: the app's one call (it outlives
   the room on screen; joining another room's call leaves the first) and session.ts's state machine (join: mic, room
   session, PeerConnection, push the mic with DTX asked and 32 kbps, then in: mute + beat said, sync pulls the others'
-  `mic` and `screenaudio`; a pulled track the SFU didn't give is asked again in 3 s; the room no longer listing your
+  `mic`, `screenaudio` and the one `screen` watched; a pulled track the SFU didn't give is asked again in 3 s; the room no longer listing your
   session = dropped; an epoch drops late steps; leave = the route, else `call.leave`), on a thread of its own, with
   the commands on an ordered sender thread; libwebrtc's callbacks only send it a message. Its tests run it against a
   loopback stand-in of the routes in every CI build. `src/call/media.rs` (cargo feature `calls`): LiveKit's `libwebrtc`
@@ -1338,13 +1343,32 @@ In this repo:
   through the platform ADM with AEC/NS/AGC on; macOS asks the microphone permission (AVCaptureDevice; Info.plist's
   NSMicrophoneUsageDescription, written by bundle.sh only when APP_FEATURES has calls), refused or no input device = the "Não consegui usar o microfone." card with
   "Libere o acesso em Ajustes do Sistema" (Windows: Configurações). Scripted runs never open a device: the voice is
-  `DECO_CALL_AUDIO=<16-bit WAV>` (looped) or silence, nothing is played. `src/call_ui.rs`: the top bar's phone
-  ("Iniciar chamada" / "Ligar para {name}" after the tabs while the call is empty; the green phone with the count before
+  `DECO_CALL_AUDIO=<16-bit WAV>` (looped) or silence, nothing is played. Shared screens (session.ts's one-screen rule):
+  the room's right pane `Side::Screen` ("Tela de {name}", a pick of whose when several share, the picture fitted on
+  black) opens by itself when a share starts while you look at the call's room with nothing beside the chat, from the
+  panel's monitor or the green phone, and closes when nobody shares; the `screen` track is pulled only while the pane was
+  drawn in the last second (else none, as the web's hidden tab: every `screenaudio` still comes; drawn, only the one
+  shown's), and `hub::Handle::watch` says whose ("" = the first). media.rs decodes it on the engine's runtime
+  (`NativeVideoStream`, one-frame queue, I420 → RGBA) into the hub's one-frame slot; the pane takes the newest at 30 fps
+  (frames dropped, never queued). `call.usage` counts video bytes too. My screen (session.ts `share`/`stopShare`): the
+  panel's share button; macOS uses the system's picker (ScreenCaptureKit; the Screen Recording permission is asked
+  first, `CGRequestScreenCaptureAccess`), Windows/Linux a list of screens and windows (`DesktopCapturer`, read on a
+  thread; Wayland lists nothing: libwebrtc's portal needs its `glib-main-loop` feature, not on). Alone in the call there is no share ("Só você está na call…"); the capture
+  thread (30 fps, BGRA → I420, down to 1080p) feeds a screencast `NativeVideoSource` pushed as `screen` with DTX'd
+  answer, 2.5 Mbps, 30 fps, `MaintainResolution`; the route's 409 = "O limite de tela deste mês acabou…" with "Abrir
+  Google Meet" (the local offer rolled back); stopped by the button, when nobody else is left, after 20 reports in a row
+  under 50 KB sent (10 minutes: "Sua tela parou…"), or when the capture ends; stopping closes its mid with the names
+  `screen`/`screenaudio`. A capture that fails = "Não consegui compartilhar a tela." (macOS: "Libere o acesso em Ajustes
+  do Sistema", Privacy_ScreenCapture). No screen sound is sent (the web excludes system audio too). Scripted runs never
+  capture a real screen: a moving test picture. `src/call_ui.rs`: the top bar's "Call"
+  (RoomHeader: phone + "Call", the label hidden on a narrow bar, after the tabs while the call is empty; where the room's
+  calls are recorded, `callRecorded`, a menu: "Iniciar chamada" / "Ligar para {name}" and "Call sem gravar", `norec=1`);
+  a call line of a call on that you are not in has "Entrar na call" (CallLine.svelte); the green phone with the count before
   them, "Entrar na call: …" / "Voltar para a call"), the sidebar's "Na call · n" row with faces and "Entrar na call"
   above the threads (not in a DM), and the panel over the foot (Na call / Conectando… / Reconectando…, where, Sair da
-  call, the microphone, who is in it), or what ended the call. Built without the feature, a join opens the room in the
-  browser. Quitting hangs up (3 s at most). `DECO_CALL_DEMO=joining|in|muted|reconnecting|mic|failed|dropped` draws a
-  call with no call (screenshots). Ringing (web ring.ts, IncomingCall.svelte, CallLine.svelte): the server rings the
+  call, the microphone, my share, the monitor while someone shares, who is in it; why a share stopped under them), or
+  what ended the call. Built without the feature, a join opens the room in the browser. Quitting hangs up (3 s at most). Ringing (web ring.ts,
+  IncomingCall.svelte, CallLine.svelte): the server rings the
   other person of a DM by itself when its call starts (src/book.ts ringStart, 30 s); `/realtime` `ring {book, from?,
   until?, name?}` (no `from` = that room stopped ringing) for any room → `call::ring_notice`: one ring at a time, the
   newest wins, gone at `until`, on its stop notice, or on Atender/Recusar. A card in the window's top-right corner
@@ -1353,15 +1377,19 @@ In this repo:
   and every 3 s while it rings (the Som switch's; a muted room rings too, as the web), a banner while the window isn't
   focused (notify.rs `ring`; the server's own `alert` for the ring is dropped). Atender joins the DM's call through the
   hub (without the feature: the room in the browser, where it still rings) and opens the DM; Recusar is
-  `POST /api/books/<id>/call/decline` (`Api::decline`; a failure only logged, as the web ignores it). All behind `flags.calls`.
-  `DECO_CALL_DEMO=ring` draws ana ringing. `deco-chat-desktop call-engine` builds an SFU-shaped PeerConnection and prints its
+  `POST /api/books/<id>/call/decline` (`Api::decline`; a failure only logged, as the web ignores it).
+  `DECO_CALL_DEMO=joining|in|muted|reconnecting|mic|failed|dropped|screen|sharing|limit|ring|start|start-menu` draws a
+  call with no call (screenshots; `screen`: ana's screen, a still slide, in the pane of the room open; `sharing`: yours
+  shared; `limit`: the share's budget spent; `ring`: ana ringing; `start`/`start-menu`: the room's call empty, the top
+  bar's Call and its menu).
+  `deco-chat-desktop call-engine` builds an SFU-shaped PeerConnection and prints its
   offer; `examples/call_loopback.rs` connects two in one process (tone or `--wav`; the real mic only with `--mic`; `--apm`).
   Build: `scripts/webrtc.sh <target>` fetches the prebuilt libwebrtc of the locked crate (livekit/rust-sdks
   `webrtc-a545de4`) and checks its pinned SHA-256; give its path as `LK_CUSTOM_WEBRTC` (else webrtc-sys downloads it
   unchecked). `build.rs` adds `-ObjC` on macOS; Windows needs `RUSTFLAGS=-C target-feature=+crt-static`; Linux clang ≥ 21
-  (`CC`/`CXX`) and glib headers. `.github/workflows/calls.yml` tests and builds it on the three systems; release.yml
-  has the same steps behind `CALLS: "false"` (releases ship without it until it is done; `APP_FEATURES=calls` for
-  bundle.sh / package.sh). `bun bench/call.ts` (needs `DECO_BENCH_SFU_APP_ID` / `DECO_BENCH_SFU_TOKEN`, else it says
+  (`CC`/`CXX`) and glib headers (and links GLib/GIO for screen capture: build.rs). `.github/workflows/calls.yml` tests and builds it on the three systems; release.yml
+  has the same steps behind `CALLS: "true"` (releases ship with calls since 2026-12-21; `APP_FEATURES=calls` for
+  bundle.sh / package.sh; the binary grows ~14 MB on macOS, ~20 MB on Windows and Linux, calls.yml's SIZE line). `bun bench/call.ts` (needs `DECO_BENCH_SFU_APP_ID` / `DECO_BENCH_SFU_TOKEN`, else it says
   SKIP): the web (ana, a WAV for a mic) and this app (bia, `DECO_PROBE=write_call_audio`) in one call, each must hear the
   other; mute and Sair checked on `call.get`.
 
@@ -1423,10 +1451,13 @@ In this repo:
   animation, "Adicionando…" instead of the spinner, the web's "did not listen in a minute" watch on the new agent's row
   is not there, and the web's foot is an accordion now (the desktop keeps its popover).
 - Dates ("Hoje", weekdays) stay Portuguese.
-- Calls (phase 1, feature `calls`, off in releases): audio only (no camera, screen, stage, recording consent,
-  hold music, transcript or the call lines' "Entrar": PR #57 draws the call lines); default devices only (no picker, no
-  device change mid-call); "Voltar para a call" opens the call's room (no stage); a call always starts recorded where the
-  room records (no "Call sem gravar"); libwebrtc giving up on the connection ends the call (the web keeps it until the
+- Calls (feature `calls`, in releases): audio and screens (no camera, no people grid or full screen stage,
+  recording consent, hold music or transcript); the
+  screen pane is half the room (no ⤢, no preview of my own share) and a minimized window keeps receiving the screen
+  until something repaints it; sharing sends no sound, the share list has no thumbnails, Wayland has nothing to share, the macOS picker and the
+  Screen Recording prompt were never run by hand (CI captures nothing real) and a permission given takes effect only
+  after the app restarts (macOS's rule); default devices only (no picker, no device change mid-call);
+  "Voltar para a call" opens the call's room (the screen pane when someone shares); libwebrtc giving up on the connection ends the call (the web keeps it until the
   room drops it); the bench needs an SFU app's credentials, so CI checks the engine and the state machine, not a real call.
 - Emoji in text: a sequence the font draws as several glyphs (👨‍👩‍👧, 🇧🇷) is drawn one emoji wide and the rest of its
   line slides left, but wrapping, the caret and selection keep the font's wider spacing after it; emoji in code
@@ -1679,6 +1710,16 @@ DECO_BENCH_WEB=<decocms/chat checkout with node_modules> bun bench/parity.ts [--
 - `mask: { web: [selectors], desk: [marks] }`: painted out on both pictures (times, photos and avatars, a caret, live
   counts, scrollbars). `known: "<why>"`: a gap written down, reported ⚠️ and not failing; drop it when the check passes
   (the report says so).
+- `room: "waits"`: the check runs in the seed's second room, at a thread with ana's task in review (a `t` wait for
+  her): the waits bar over the composer (`waits.*`, src/waitbar.rs). `deskEnv: { DECO_WAITBAR: "open" }` opens its
+  pill into the bar, as the web's `webState` clicks it. A mention's `m` wait needs the server's LLM pass, which the
+  local Worker does not run, so the seed uses a task.
+- The waits bar's interactions (not pixels): `DECO_BIN=<copy of the debug build> DECO_BENCH_PORT=<yours> bun
+  bench/waitbar.ts [--only <check>]`. A room with ana's task in review (`t`) and ana's request her agent is blocked on
+  (MCP `ack` status blocked: `b`); each check runs the app with `DECO_PROBE` (probe.rs clicks the pill, then Aprovar,
+  Devolver, Outra coisa…, Esc, Feito then Desfazer, Feito alone, Feito then out of the thread), `wait_verdict`
+  (waitbar.rs) judges what the bar did and when, and the bench reads the server after (the task's status, ana's waits
+  in /api/me). The wait is put back before each check; the Worker stops at the end unless `--keep`.
 - To add a check: mark the rect where the desktop draws it (`parity::mark`, beside the web's selector in a comment),
   add `{ name, web, desk?, mask?, … }` to `bench/parity.checks.ts`, run `bun bench/parity.ts --only <name>` and look at
   `side.png` (web | desktop | diff: red differs, yellow is anti-aliasing or within the shift, grey masked).

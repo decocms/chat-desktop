@@ -1422,9 +1422,6 @@ impl App {
                 let mcp = ("set_task_status", json!({"task_id": id, "status": if done { "done" } else { "todo" }}));
                 self.act("task.toggle", json!({"id": id}), Some(mcp));
             }
-            Add(title) => {
-                self.act("task.add", json!({"epic": epic, "title": title}), Some(("add_task", json!({"epic_id": epic, "title": title}))));
-            }
             Status(status) => self.thread_status(epic, status, None),
             Rename(id, title) => {
                 self.act("task.rename", json!({"id": id, "title": title}), None);
@@ -1643,7 +1640,8 @@ pub fn probe_script(name: &str) -> Vec<Step> {
         "write_people_approve" => [at("people_button"), wait(3), at("target_approve"), wait(3)].concat(),
         "write_people_deny" => [at("people_button"), wait(3), at("target_deny"), wait(3), at("confirm_ok"), wait(3)].concat(),
         "write_people_dm" => [at("people_button"), wait(3), at("target_name"), wait(3)].concat(),
-        "write_author_dm" => [wait(3), at("target_author"), wait(3)].concat(),
+        // the author's card, then its "Mandar mensagem" (web Message.svelte CardPopover, data-card-dm)
+        "write_author_dm" => [wait(3), at("target_author"), wait(3), at("card_dm"), wait(3)].concat(),
         // the foot's agent picker: the first agent's switch for this room
         "write_agent_switch" => [at("agent_foot"), wait(3), at("agent_switch"), wait(3)].concat(),
         _ => vec![],

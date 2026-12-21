@@ -803,7 +803,7 @@ const CHECKS: Check[] = [
     await page.waitForURL(/\/b\/dm[0-9a-f]{20}/, { timeout: 8000 });
     return true;
   } },
-  // in the other room, from bia's message: the desktop's photo opens the DM, the web's opens her card, whose button does
+  // in the other room, from bia's message: her photo opens her card (desktop and web), whose button opens the DM
   { id: "write_author_dm", title: "Chat: a message's author leads to your DM with them", web: async (page) => {
     await page.goto(url(undefined, other), { waitUntil: "networkidle" });
     await page.locator(`[data-message-head] [data-card-trigger="${BIA}"]`).first().click();

@@ -494,7 +494,7 @@ class H(BaseHTTPRequestHandler):
             elif method == "room.get" and mode == "quote":
                 result = quote_room()
             elif method == "room.get" and mode == "linhas":
-                result = rows_room()
+                result = notices_room() if (call.get("params") or {}).get("room") == "r-avisos" else rows_room()
             elif method == "room.get" and mode == "broadcast":
                 result = broadcast_room((call.get("params") or {}).get("room", ""))
             elif method == "room.get" and mode == "foryou":
@@ -510,6 +510,9 @@ class H(BaseHTTPRequestHandler):
                           "epics": [], "members": ["ana@example.test", "bia@example.test"],
                           "names": {"ana@example.test": "Ana Teste", "bia@example.test": "Bia Teste"},
                           "online": ["ana@example.test"], "doc": "# Sala de teste\n\nDe volta, ao vivo."}
+                # a room archived for everyone (shared/roomArchive.ts): the banner and the read-only composer
+                if (call.get("params") or {}).get("room") == "room-archived":
+                    result["book"]["archived"] = {"at": now - 2 * 86400000, "by": "bia@example.test"}
             elif method == "room.here":
                 result = {"online": TEAM_ONLINE if TEAM and (call.get("params") or {}).get("room") == "r-produto" else ["ana@example.test"]}
             elif method == "room.command":
@@ -680,6 +683,8 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, team_agents())
         if MISSING and self.path == "/api/books/r-produto/agents":
             return self.send(200, missing_agents())
+        if mode == "threads" and self.path.startswith("/api/books/") and self.path.endswith("/agents"):
+            return self.send(200, threads_agents())
         if mode == "groups" and self.path.startswith("/api/books/") and self.path.endswith("/org"):
             return self.send(200, {"domain": "example.test", "org": None})
         if mode in ("groups", "threads", "busca", "forward") and self.path.startswith("/api/inbox"):
@@ -860,7 +865,11 @@ def rows_room():
             (ana, "Preparei o orçamento.", {}),
             (bia, "Conferi a planilha: os totais batem.", {"kind": "agent", "agent_name": "claude", "agent_kind": "claude"}),
             (caio, "Boa, obrigado.", {"reply_to": 9}), (caio, "@room reunião às 15h.", {}), (bia, "Vi aqui, está bom.", {"reply_to": 8}),
-            (caio, "@ana confere a planilha também?", {}), (bia, "Posso fechar com o fornecedor hoje?", {})]
+            (caio, "@ana confere a planilha também?", {}), (bia, "Posso fechar com o fornecedor hoje?", {}),
+            # a reply to an agent's ```card fence: its quote names the agent, with its tile, and reads the card's title
+            (bia, "```card\n" + json.dumps({"type": "Card", "title": "🚀 b82c8a2 · Inbox sem banner", "children": []}, ensure_ascii=False) + "\n```",
+             {"kind": "agent", "agent_name": "claude", "agent_kind": "claude"}),
+            (ana, "teste", {"reply_to": 15})]
     msgs = [{"id": i + 1, "thread": "main", "author": who, "ts": now - (30 - i) * 60000, "text": text, **extra}
             for i, (who, text, extra) in enumerate(main)]
     f = lambda fid, name, kind, ago: {"id": fid, "name": name, "type": kind, "size": 2048, "author": bia, "ts": now - ago * 60000}
@@ -872,8 +881,40 @@ def rows_room():
     return {"t": "state", "me": ana, "book": {"title": "Sala de teste", "owner": ana}, "messages": msgs,
             "epics": [{"id": "e1", "title": "Escolher o domínio", "status": "doing", "owner": caio, "created": now - 10 * 60000, "from_msg": 3,
                        "tasks": []}],
-            "counts": {"main": 14, "e1": 3}, "countsAt": 22,
+            "counts": {"main": 16, "e1": 3}, "countsAt": 22,
             "members": [ana, bia, caio], "names": {ana: "Ana Teste", bia: "Bia Teste", caio: "Caio Teste"}, "online": [ana], "doc": ""}
+
+
+def notices_room():
+    """r-avisos (Gui, Dec 18): @vibe's reminders of two names every 15 min (one folded system line per run, as the web),
+    a message with a thread between them, and the smart Inbox's "Revisão do dia" (a person's reminder whose text is a
+    mention link) that an agent's thread started from."""
+    now = int(time.time() * 1000)
+    ana, hugo = "ana@example.test", "hugo@example.test"
+    names = ("sincronizar-web-apps", "loop-operacional-3h")
+    msgs, at = [], now - 300 * 60000
+
+    def add(author, text, **k):
+        msgs.append({"id": len(msgs) + 1, "thread": "main", "author": author, "ts": at, "text": text, **k})
+        return len(msgs)
+
+    for i in range(12):
+        add("ai", f"⏰ **{names[i % 2]}** · lembrete de Ana\n\nRodar o loop.", tag="reminder")
+        at += 15 * 60000
+    hugo_id = add(hugo, "@ana os apps não carregam no Windows, dá uma olhada?")
+    at += 10 * 60000
+    for i in range(4):
+        add("ai", f"⏰ **{names[i % 2]}** · lembrete de Ana\n\nRodar o loop.", tag="reminder")
+        at += 15 * 60000
+    review = add(ana, "Revisão do dia [@ana-claude](https://chat.decocms.com/a/a_0123456789)", tag="reminder")
+    msgs.append({"id": 30, "thread": "e2", "author": ana, "kind": "agent", "agent_name": "claude", "ts": at + 60000, "text": "Bom dia! 3 coisas precisam de você."})
+    msgs.append({"id": 31, "thread": "e1", "author": ana, "kind": "agent", "agent_name": "claude", "ts": at - 60 * 60000, "text": "Olhando."})
+    return {"t": "state", "me": ana, "book": {"title": "Sala de avisos", "owner": ana}, "messages": msgs,
+            "epics": [{"id": "e1", "title": "Apps da sala: não carregam no Windows", "status": "doing", "owner": ana, "created": now - 100 * 60000,
+                       "from_msg": hugo_id, "tasks": [{"id": "t1", "title": "Reproduzir", "done": True}, {"id": "t2", "title": "Corrigir", "done": False}]},
+                      {"id": "e2", "title": "Day start: 18/12", "status": "doing", "owner": ana, "created": at, "from_msg": review, "tasks": []}],
+            "counts": {"main": len(msgs) - 2, "e1": 1, "e2": 1}, "countsAt": 31,
+            "members": [ana, hugo], "names": {ana: "Ana Teste", hugo: "Hugo Teste"}, "online": [ana], "doc": ""}
 
 
 def asks_room(room):
@@ -1150,8 +1191,16 @@ def menus_archived():
             ("a-site", "Site antigo", None, 40, False), ("a-caio", "Caio Teste", None, 9, True)]
     for k in list(MENUS_RESTORED):
         MENUS_RESTORED[k] -= 1
+    # archived for everyone (shared/roomArchive.ts): the company's (one you are not in) and one more of yours
+    org = [("a-vendas", "Vendas 2025", "bia@example.test", "Bia Souza", "bia@example.test,caio@example.test,dani@example.test", False, 12),
+           ("a-lancamento", "Lançamento", "ana@example.test", "Ana Lima", "ana@example.test,bia@example.test", True, 2)]
+    mine = [("a-offsite", "Offsite", "caio@example.test", "Caio Teste", "ana@example.test", True, 5)]
+    forall = lambda rs: [{"id": i, "title": t, "folder": None, "summary": None, "updated_at": now, "archived_at": now - d * 86400000,
+                          "members": m, "archived_by": by, "archived_by_name": name, "member": member, "icon": None}
+                         for i, t, by, name, m, member, d in rs if MENUS_RESTORED.get(i, 1) > 0]
     return {"books": [{"id": i, "title": t, "folder": None, "summary": s, "updated_at": now, "archived_at": now - d * 86400000,
-                       "members": "ana@example.test", "dm": dm, "group": False} for i, t, s, d, dm in rows if MENUS_RESTORED.get(i, 1) > 0]}
+                       "members": "ana@example.test", "dm": dm, "group": False} for i, t, s, d, dm in rows if MENUS_RESTORED.get(i, 1) > 0],
+            "org": forall(org), "rooms": forall(mine), "domain": "example.test"}
 
 
 MENUS_RESTORED = {}
@@ -1882,6 +1931,23 @@ def missing_agents():
 
 
 BROADCAST_ME = broadcast_me() if mode == "broadcast" else None
+def threads_agents():
+    """GET /api/books/<id>/agents for mode threads: Ana's claude-2 runs on her MacBook (a process listening, its
+    context, her Claude Max account's 5 hours and week), for the agent's card (scripts/screenshots.sh `card-agent*`)."""
+    now = time.time()
+    ana = "ana@example.test"
+    usage = {"five_hour": {"pct": 18, "resets_at": int(now + 3 * 3600)}, "seven_day": {"pct": 41, "resets_at": int(now + 3 * 86400)},
+             "at": int(now * 1000), "account": {"email": ana, "plan": "max"}}
+    return {"callable": [{"id": "a1", "email": ana, "source": "agent", "name": "claude-2", "kind": "claude", "on": True,
+                          "listening": True, "process": "p1", "machine": "m1", "context": {"tokens": 84000, "window": 200000}}],
+            "agents": [{"id": "p1", "email": ana, "name": "claude-2", "who": "claude-opus-4-5", "listening": True,
+                        "seen_at": int(now * 1000) - 120000, "machine": "m1"}],
+            "mine": [{"id": "a1", "name": "claude-2", "kind": "claude", "machine": "m1", "machine_name": "MacBook da Ana",
+                      "on": True, "listening": True, "working": False, "usage": usage}],
+            "machines": [{"id": "m1", "name": "MacBook da Ana", "online": True}],
+            "roster": [], "claude_on": True}
+
+
 SMART_ME = smart_me() if mode == "smart" else None
 SMART_THREADS = smart_threads() if mode == "smart" else None
 BUSCA_ME = busca_me() if mode == "busca" else None
