@@ -112,6 +112,8 @@ icons! {
     VideoRecorderOff,
     /// The web's app-laptop and untitled-ui cloud-01 (the agent picker's Computador / Nuvem).
     Laptop,
+    /// untitled-ui monitor-01: a shared screen in a call (CallPanel's "Ver a tela").
+    Monitor,
     Cloud,
     /// untitled-ui link-external-01 (a doc app's "Abrir no painel Apps").
     LinkExternal,
@@ -284,6 +286,7 @@ impl Icon {
             Icon::CallPhone => svg!("phone"),
             Icon::HangUp => svg!("phone-hang-up"),
             Icon::MicOff => svg!("microphone-off-01"),
+            Icon::Monitor => svg!("monitor-01"),
             Icon::VideoRecorderOff => svg!("video-recorder-off"),
             Icon::Laptop => svg!("app-laptop"),
             Icon::Cloud => svg!("cloud-01"),

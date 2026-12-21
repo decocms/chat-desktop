@@ -166,6 +166,7 @@ for theme in $THEMES; do
       call-menu) shot call-menu "$theme" rail DECO_ROOM=room-expiry DECO_CALL_DEMO=start-menu DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:call_start,wait:30 ;;
       call-in) shot call-in "$theme" rail DECO_ROOM=room-expiry DECO_CALL_DEMO=in ;;
       call-ring) shot call-ring "$theme" rail DECO_ROOM=room-expiry DECO_CALL_DEMO=ring ;;
+      call-screen) shot call-screen "$theme" rail DECO_ROOM=room-expiry DECO_CALL_DEMO=screen ;;
       agents) shot agents "$theme" agents DECO_ROOM=r-agents ;;
       room-start) shot room-start "$theme" agents DECO_ROOM=r-agents ;;
       welcome) shot welcome "$theme" agents DECO_ROOM=r-agents DECO_WELCOME=1 ;;

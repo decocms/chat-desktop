@@ -50,6 +50,8 @@ pub enum Side {
     /// The search results (convo_search.rs, web RoomSearch): opened by a conversation's top bar field or a room's
     /// sidebar search.
     Search,
+    /// A screen shared in the app's call (call_ui.rs; the web's call stage with a screen on it).
+    Screen,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -1854,6 +1856,10 @@ impl App {
             self.file_side(ui, f, p);
             return true;
         }
+        if side == Side::Screen {
+            self.call_screen_pane(ui, full.shrink2(vec2(16.0, 12.0)), p);
+            return true;
+        }
         // People: the web's p-2 member list; the others keep the pane's 16 × 12 margins
         // the scroll spans the pane's width, its side margins a content margin: the wheel scrolls it over them too
         let (mx, my) = match side {
@@ -1871,7 +1877,7 @@ impl App {
                 Side::Files => self.files_pane(ui, p),
                 Side::Apps => self.apps_pane(ui, p),
                 Side::Reminders => self.reminders_pane(ui, p),
-                Side::File(_) => {}
+                Side::File(_) | Side::Screen => {}
                 Side::Browser => self.browser_pane(ui, p),
                 Side::Search => self.convo_search_pane(ui, p),
             }
