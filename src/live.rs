@@ -1350,6 +1350,8 @@ enum In {
     Warm(Vec<String>),
     /// Read /api/me again now.
     Me,
+    /// Connect the socket again now when it is down (its backoff starts over).
+    Reconnect,
     /// The home opened (read the Inbox now, and again on each change) or closed (stop).
     Home(bool),
     /// The window is seen (focused, not minimized) or not: `room.here`'s `visible`, sent at once when it changes.
@@ -1420,6 +1422,11 @@ impl Live {
     /// Read /api/me again (the rail), as the web does when its tab comes back.
     pub fn me(&self) {
         let _ = self.tx.send(In::Me);
+    }
+
+    /// The snackbar's "Tentar de novo" on "Sem conexão": a socket that is down connects now, not at its backoff.
+    pub fn reconnect(&self) {
+        let _ = self.tx.send(In::Reconnect);
     }
 
     /// The home opened (its Inbox is read now and on each `me` change) or closed.
@@ -2023,8 +2030,9 @@ impl<F: Fn(Out)> Worker<F> {
                 None if composer_send(&cmd) => {
                     (self.on)(Out::Sent(cmd["client_id"].as_str().unwrap_or_default().into(), Err("offline".into())))
                 }
-                // ponytail: no queue while the room is not read yet (the web's also refuses); say so and let the person retry.
-                None => (self.on)(Out::Failed(room, "sem conexão com a sala agora: tente de novo".into())),
+                // no queue while the room is not read yet (the web's also refuses): "offline", the snackbar says it
+                // in the catalogue's words (snackbar.rs)
+                None => (self.on)(Out::Failed(room, "offline".into())),
             },
             In::WorkOlder { thread, before } => {
                 if let Some(v) = self.work.as_ref().filter(|v| v.thread == thread && !v.complete.contains(&thread)) {
@@ -2055,6 +2063,11 @@ impl<F: Fn(Out)> Worker<F> {
                 }
             }
             In::Me => self.me_due = Some(Instant::now()),
+            In::Reconnect => {
+                if self.rt.sock.is_none() {
+                    self.rt.retry_now();
+                }
+            }
             In::CallRoom(room) => {
                 self.call_due = room.as_ref().map(|_| Instant::now());
                 self.call_room = room;
@@ -2212,11 +2225,11 @@ impl<F: Fn(Out)> Worker<F> {
                     if !a.report {
                         trace(None, || format!("{} {}: {e:#}", a.method, a.room));
                     } else {
-                        (self.on)(Out::Failed(a.room.clone(), match (crate::person::refusal_text(&a.method, &e), crate::person::rpc_error(&e)) {
-                            // a delete or edit the room refused (not yours, gone): a clear line (chat#1446)
-                            (Some(t), _) => t.into(),
-                            (None, Some(r)) => format!("sala: {}", r.message),
-                            (None, None) => "sem conexão com a sala agora: tente de novo".into(),
+                        // the server's words and the network's: for the log; the snackbar says the catalogue's, a
+                        // known refusal (not yours, gone: chat#1446) in its own sentence (snackbar.rs REFUSALS)
+                        (self.on)(Out::Failed(a.room.clone(), match crate::person::rpc_error(&e) {
+                            Some(r) => r.message.clone(),
+                            None => format!("offline: {e:#}"),
                         }));
                     }
                 }
@@ -2520,13 +2533,10 @@ impl<F: Fn(Out)> Worker<F> {
                         (v.wire, v.base, v.saved) = (None, None, None);
                         (self.on)(Out::NoAccess(v.id.clone()));
                     } else if !v.peek && v.tries == 3 && !offline {
+                        // raw, for the log: the snackbar says "Não deu certo." (snackbar.rs), never the server's words
                         (self.on)(Out::Error(match crate::person::rpc_error(&e) {
-                            Some(r) => format!("sala: {}", r.message),
-                            // the network or the server: words, not reqwest's; cleared by the room's next state
-                            None => {
-                                eprintln!("room read: {e:#}");
-                                crate::i18n::tr("Não consegui abrir a sala. Tentando de novo…").to_string()
-                            }
+                            Some(r) => format!("room read: {}", r.message),
+                            None => format!("room read: {e:#}"),
                         }));
                     }
                 }

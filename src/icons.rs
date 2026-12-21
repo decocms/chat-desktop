@@ -188,6 +188,10 @@ icons! {
     /// (brief.rs).
     CornerDownRight,
     ChevronUp,
+    /// untitled-ui info-circle and wifi-off (wifi-off from @untitledui/icons 0.0.23, not in the web's set): the
+    /// snackbar's icon (snackbar.rs, web CallStage.svelte's toast).
+    InfoCircle,
+    WifiOff,
 }
 
 /// Where an icon's pixels come from.
@@ -334,6 +338,8 @@ impl Icon {
             Icon::Device => svg!("phone-01"),
             Icon::CornerDownRight => svg!("corner-down-right"),
             Icon::ChevronUp => svg!("chevron-up"),
+            Icon::InfoCircle => svg!("info-circle"),
+            Icon::WifiOff => svg!("wifi-off"),
         }
     }
 

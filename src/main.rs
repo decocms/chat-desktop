@@ -93,6 +93,7 @@ mod mute;
 mod mdkeys;
 mod native_app;
 mod notices;
+mod snackbar;
 mod notify;
 mod outbox;
 mod pane;
@@ -217,6 +218,8 @@ enum Cmd {
     Older { thread: String, before: Option<i64> },
     /// Live only: the thread on screen (the server reads it for you).
     Thread(String),
+    /// Live only: the snackbar's "Tentar de novo" on "Sem conexão": the socket now (no backoff) and /api/me.
+    Reconnect,
     /// A room command as the person (`{"t": …}`: doc, doc.versions, decision.del, reminder.*): over the live
     /// socket, else a one-off socket.
     RoomCmd { room: String, cmd: serde_json::Value },
@@ -531,6 +534,12 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Sender<Ev>, Receiver<Ev>) {
                     }
                     continue;
                 }
+                (Cmd::Reconnect, l) => {
+                    if let Some(l) = l {
+                        l.reconnect();
+                    }
+                    continue;
+                }
                 (Cmd::Home(open), l) => {
                     if let Some(l) = l {
                         l.home(open);
@@ -646,7 +655,6 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Sender<Ev>, Receiver<Ev>) {
                 // not live: `room.command` over /api/rpc on this thread
                 Cmd::RoomCmd { room, cmd } => {
                     let epic = live::epic_answer(&cmd).map(|id| (cmd["t"].as_str().unwrap_or("").to_string(), id));
-                    let method = cmd["t"].as_str().unwrap_or("").to_string();
                     let out = person::with(&origin, |p| p.command_revision(&room, cmd));
                     // a thread's delete, restore or rename: its own answer, never the "Failed" banner
                     if let Some((method, id)) = epic {
@@ -660,12 +668,13 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Sender<Ev>, Receiver<Ev>) {
                     }
                     Ok(match out {
                         Ok(_) => Ev::Posted(room),
-                        // a delete or edit the room refused (not yours, gone): a clear line, not the server's words
-                        Err(e) => Ev::Failed(room, person::refusal_text(&method, &e).map_or_else(|| format!("{e:#}"), String::from)),
+                        // a delete or edit the room refused (not yours, gone): the server's words, which the snackbar
+                        // says in the person's (snackbar.rs REFUSALS), else "Não deu certo."
+                        Err(e) => Ev::Failed(room, person::rpc_error(&e).map_or_else(|| format!("{e:#}"), |r| r.message.clone())),
                     })
                 }
                 // handled above (the fetches on their own thread)
-                Cmd::Older { .. } | Cmd::Thread(_) | Cmd::Warm(_) | Cmd::Saved(..) | Cmd::Me | Cmd::Home(_) | Cmd::Visible(_) | Cmd::InboxMore(_) | Cmd::InboxDone | Cmd::Pins(_) | Cmd::RoomForYou(_) | Cmd::Work(_) | Cmd::WorkOlder { .. } | Cmd::Forget | Cmd::CallRoom(_) | Cmd::Typing { .. } => continue,
+                Cmd::Older { .. } | Cmd::Thread(_) | Cmd::Warm(_) | Cmd::Saved(..) | Cmd::Me | Cmd::Reconnect | Cmd::Home(_) | Cmd::Visible(_) | Cmd::InboxMore(_) | Cmd::InboxDone | Cmd::Pins(_) | Cmd::RoomForYou(_) | Cmd::Work(_) | Cmd::WorkOlder { .. } | Cmd::Forget | Cmd::CallRoom(_) | Cmd::Typing { .. } => continue,
                 Cmd::App { .. } | Cmd::DocWeb { .. } | Cmd::Tool(..) | Cmd::Spec { .. } | Cmd::File { .. } | Cmd::Write { .. } => continue,
             };
             send(r.unwrap_or_else(|e| Ev::Error(format!("{e:#}"))));
@@ -957,7 +966,7 @@ struct App {
     cache: rooms::Rooms,
     /// The live channel can't connect (no network): the foot says "Offline" and the rest is the cache.
     offline: bool,
-    /// /api/me has failed for a while though the socket is not down: "Sem conexão com o servidor · Tentar de novo".
+    /// /api/me has failed for a while though the socket is not down: the snackbar's "Sem conexão. Reconectando…".
     unreachable: bool,
     /// The person's session can't be renewed (person::expired): the composer's bar offers "Entrar de novo", the rest
     /// is the cache. Not the network (`offline`).
@@ -1004,7 +1013,15 @@ struct App {
     /// A DM's or a group's search (convo_search.rs): the top bar's field and the Search pane.
     csearch: convo_search::Search,
     show_doc: bool,
+    /// The last background error, raw (the log and the bench's checks): never drawn. The screen has the snackbar.
     error: Option<String>,
+    /// Connection and background errors in the catalogue's words (snackbar.rs), over the composer.
+    snack: snackbar::Snackbar,
+    /// The composer's card this frame (rect, pass): where the snackbar sits.
+    snack_anchor: Option<(egui::Rect, u64)>,
+    /// A card's or a permission's answer on its way, by client_id (actions.rs `answer`): "Tentar de novo" on
+    /// "Resposta não enviada." sends it again.
+    answers: HashMap<String, (String, serde_json::Value)>,
     /// The room that refused you (`Ev::NoAccess`), until it opens or another room does.
     no_access: Option<String>,
     /// That room was yours until it refused you (web RoomStatus `removed`): "Você foi removido desta sala.", not the
@@ -1469,6 +1486,9 @@ impl App {
             csearch: Default::default(),
             show_doc: std::env::var("DECO_DOC").as_deref() != Ok("0") && !doc_closed,
             error: None,
+            snack: snackbar::Snackbar::default(),
+            snack_anchor: None,
+            answers: HashMap::new(),
             no_access: None,
             no_access_removed: false,
             sending: false,
@@ -1686,7 +1706,7 @@ impl App {
                 Some(room) => {
                     self.tx.send(Cmd::Spec { room, name: name.into(), key: None }).ok();
                 }
-                None => self.error = Some(format!("app nativo desconhecido: {name}")),
+                None => self.warn(format!("app nativo desconhecido: {name}")),
             },
         }
     }
@@ -2603,13 +2623,14 @@ impl App {
                 }
                 Ev::Left(client) => self.outbox.left(&client, Instant::now()),
                 // an edit's or a delete's answer, by its message: the box or the dialog that asked hears it
-                Ev::Epic { room, method, id, failed, .. } if actions::WAITED.contains(&method.as_str()) => {
+                Ev::Epic { room, method, id, failed, error, .. } if actions::WAITED.contains(&method.as_str()) => {
                     let id = id.parse().unwrap_or_default();
-                    // a room you left meanwhile keeps no box: the failure is said all the same
-                    let mut said = actions::Acts::default().answered(&method, id, failed);
-                    self.in_room(&room, false, |a| said = a.acts.answered(&method, id, failed));
-                    if let Some(text) = said {
-                        self.error = Some(i18n::tr(text).into());
+                    // a room you left meanwhile keeps no box: the failure is said all the same, on the snackbar, from
+                    // the room's words (a known refusal in its own sentence, else "Não deu certo.")
+                    let mut said = actions::Acts::default().answered(&method, id, failed, &error);
+                    self.in_room(&room, false, |a| said = a.acts.answered(&method, id, failed, &error));
+                    if said.is_some() {
+                        self.warn(if error.is_empty() { method.clone() } else { error.clone() });
                     }
                 }
                 // a reaction's answer, by its chip: refused rolls back (and shakes), ok / lost wait for the room's copy
@@ -2659,7 +2680,7 @@ impl App {
                         (Some(k), None) => {
                             self.doc_apps.insert(k, DocApp::Missing);
                         }
-                        (None, _) => self.error = Some(e),
+                        (None, _) => self.warn(e),
                     },
                 },
                 Ev::DocWeb { room, name, r } => {
@@ -2712,7 +2733,7 @@ impl App {
                 }
                 Ev::Failed(room, e) => {
                     self.in_room(&room, true, |a| a.sending = false);
-                    self.error = Some(outbox::readable(e));
+                    self.warn(e);
                 }
                 // the session is over: the composer's bar says so, not the error of each call that met it
                 Ev::Error(e) if person::expired() && e.ends_with(&person::Expired.to_string()) => self.outbox.offline(),
@@ -2736,7 +2757,7 @@ impl App {
                     if self.app.as_ref().is_some_and(|a| a.html.is_none()) {
                         self.app = None; // the app failed to load: back to the doc
                     }
-                    self.error = Some(outbox::readable(e));
+                    self.warn(e);
                 }
             }
         }
@@ -2828,30 +2849,31 @@ impl App {
         if r.is_ok() {
             self.acts.done += 1;
         }
-        // a `msg` that is not the composer's (a card's answer, a permission's): its answer as any other command's
+        // a `msg` that is not the composer's (a card's answer, a permission's): "Resposta não enviada." with "Tentar de
+        // novo" (that same answer again), never under the composer
         if !self.outbox.has(client) {
             self.sending = false;
+            let sent = self.answers.remove(client);
             if let Err(e) = r {
                 // an expired session already says so in the composer's bar ("Entrar de novo")
                 if e == "offline" && self.expired {
                     return;
                 }
-                self.error = Some(if e == "offline" { "sem conexão com a sala agora: tente de novo".into() } else { format!("sala: {e}") });
+                eprintln!("answer {client}: {e}");
+                self.error = Some(e.clone());
+                let retry = sent.map(|(room, cmd)| snackbar::Retry::Command { room, cmd });
+                self.snack.failure(&e, true, retry, Instant::now());
             }
             return;
         }
         if let (Err(e), true) = (&r, self.probe.is_some()) {
             self.error = Some(e.clone());
         }
-        // a refusal goes back to its own thread's composer, only when that one holds nothing: the open one, or the
-        // draft kept for it; otherwise it stays in the thread as failed
-        let open = self.comp.open_key().to_string();
-        let open_empty = self.draft.trim().is_empty() && self.comp.files.is_empty() && self.comp.quotes.is_empty() && self.acts.reply.is_none();
-        let comp = &self.comp;
-        let empty = |room: &str, thread: &str| {
-            let key = format!("{room}:{thread}");
-            if key == open { open_empty } else { comp.draft_empty(&key) }
-        };
+        // a refusal stays in its thread as "Não enviada · Tentar de novo · Apagar", whatever the reason and even with
+        // the composer empty: never back in the composer, which stays as it is (the warnings standard, Pamela #4624)
+        if let Err(e) = &r {
+            eprintln!("send {client} refused: {e}");
+        }
         // without the live channel (DECO_LIVE=0, or before it is up) the re-read has no client_id to settle on: the
         // room's ok is the settle
         let live = |room: &str| self.room.as_ref().filter(|x| x.room_id == room).is_some_and(|x| x.live.is_some());
@@ -2860,23 +2882,7 @@ impl App {
             self.outbox.discard_sent(client);
             return;
         }
-        if let outbox::Answered::PutBack(room, item, e) = self.outbox.answer(client, r, empty, Instant::now()) {
-            self.put_back(&room, item, &e);
-        }
-    }
-
-    /// A refused send back in its thread's composer (the web's putBack): the open one with the reason under it, or
-    /// that thread's kept draft.
-    fn put_back(&mut self, room: &str, item: outbox::Item, error: &str) {
-        let key = format!("{room}:{}", item.thread);
-        if key == self.comp.open_key() {
-            self.draft = item.text;
-            self.acts.reply = item.reply_to;
-            self.comp.restore(&item.files);
-            self.comp.error = Some(outbox::error_text(error));
-        } else {
-            self.comp.keep_draft(&key, item.text, item.reply_to, &item.files);
-        }
+        self.outbox.answer(client, r, Instant::now());
     }
 
     /// The thread's unsent messages as chat rows (outbox.ts outboxMessage): yours, with a negative id.
@@ -2930,16 +2936,11 @@ impl App {
         let at = egui::Rect::from_min_size(pos2(x - g.size().x, cy - g.size().y / 2.0), g.size());
         ui.painter().galley(at.min, g, p.destructive);
         x += 4.0;
-        // why (the web says only "Não enviada"): on hover, and in the line when the room refused it for good, since
-        // trying again would fail the same way
+        // the row says only "Não enviada" (web Message.svelte); a known refusal's sentence is its hint (snackbar.rs
+        // REFUSALS), never the room's words
         let error = item.error.as_deref().unwrap_or("failed");
-        let reason = outbox::error_text(error);
-        ui.interact(at, egui::Id::new(("outbox_reason", &item.client_id)), Sense::hover()).on_hover_text(&reason);
-        let retryable = outbox::retryable(error);
-        if !retryable {
-            let g = ui.painter().layout_no_wrap(reason, font.clone(), p.muted_fg);
-            ui.painter().galley(pos2(x, cy - g.size().y / 2.0), g.clone(), p.muted_fg);
-            x += g.size().x + 4.0;
+        if let Some(why) = crate::snackbar::refusal_text(error) {
+            ui.interact(at, egui::Id::new(("outbox_reason", &item.client_id)), Sense::hover()).on_hover_text(i18n::tr(why));
         }
         // Button variant link, size sm, h-auto px-1, at 14 px: foreground/80, hover foreground; Apagar muted
         let mut link = |ui: &mut egui::Ui, x: &mut f32, text: &str, color: Color32, key: &str| {
@@ -2953,18 +2954,11 @@ impl App {
             *x = r.right() + 4.0;
             resp.clicked()
         };
-        let (retry, edit) = if retryable {
-            (link(ui, &mut x, i18n::tr("Tentar de novo"), p.foreground.gamma_multiply(0.8), "outbox_retry"), false)
-        } else {
-            (false, link(ui, &mut x, i18n::tr("Editar"), p.foreground.gamma_multiply(0.8), "outbox_edit"))
-        };
+        // always "Tentar de novo" and "Apagar" (the warnings standard: the same row for every failed send)
+        let retry = link(ui, &mut x, i18n::tr("Tentar de novo"), p.foreground.gamma_multiply(0.8), "outbox_retry");
         let discard = link(ui, &mut x, i18n::tr("Apagar"), p.muted_fg, "outbox_discard");
         if retry {
             self.outbox_retry(&item.client_id);
-        }
-        if edit {
-            self.outbox_edit(item);
-            ui.memory_mut(|mem| mem.request_focus(egui::Id::from("composer")));
         }
         if discard {
             self.outbox.discard(&item.client_id);
@@ -3006,27 +3000,13 @@ impl App {
             let id = item.client_id.clone();
             self.outbox.push(&room, item);
             if demo == "failed" {
-                self.outbox.answer(&id, Err("offline".into()), |_, _| false, Instant::now());
+                self.outbox.answer(&id, Err("offline".into()), Instant::now());
             }
             self.to_bottom = true; // as a real send: the new row in view
         }
     }
 
     /// "Tentar de novo" on an unsent message.
-    /// A refused message back in the composer to fix: its text after what is there, its files, its reply when the
-    /// composer has none; the failed row goes.
-    fn outbox_edit(&mut self, item: &outbox::Item) {
-        if self.draft.trim().is_empty() {
-            self.draft = item.text.clone();
-        } else {
-            self.draft = format!("{}\n\n{}", self.draft.trim_end(), item.text);
-        }
-        self.acts.reply = self.acts.reply.or(item.reply_to);
-        self.comp.restore(&item.files);
-        self.comp.error = None;
-        self.outbox.discard(&item.client_id);
-    }
-
     pub(crate) fn outbox_retry(&mut self, client: &str) {
         if let Some((room, cmd)) = self.outbox.retry(client) {
             // a retry moves the row up again (web drafts.ts `retry` → `sent`)
@@ -8665,7 +8645,7 @@ impl App {
                             a.since = Instant::now();
                         }
                         Err(e) => {
-                            self.error = Some(format!("app: {e}"));
+                            self.warn(format!("app: {e}"));
                             self.app = None;
                         }
                     },

@@ -548,6 +548,7 @@ impl App {
         self.add_wizard(ctx, p);
         self.smart_agents_modal(ctx, p);
         self.room_overlays(ctx, p);
+        self.snackbar(ctx, p);
     }
 
     /// The core (the bundled CLI's `watch` and its herdr-core `hc`) ended right after it started (tray.rs `core_end`):

@@ -1,11 +1,12 @@
 //! The messages you sent that the room did not echo yet (web features/composer/outbox.ts + drafts.ts `deliver`): the
 //! send is optimistic, the composer empties at once and the message shows at the end of its thread with "enviando…"
 //! until the room's copy (same `client_id`) takes its place. A send that failed stays there as "Não enviada" with
-//! "Tentar de novo" (the same client_id: the room never stores it twice) and "Apagar"; one the room refused for good
-//! goes back to an empty composer with the reason. Kept across launches (the web keeps them in localStorage).
+//! "Tentar de novo" (the same client_id: the room never stores it twice) and "Apagar", whatever the reason: a refusal
+//! never goes back to the composer (the warnings standard, Pamela #4624). Kept across launches (the web keeps them in
+//! localStorage).
 
 use crate::api::Message;
-use crate::i18n::{tr, trf};
+use crate::i18n::tr;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -104,7 +105,8 @@ fn lost(error: &str) -> bool {
 }
 
 /// outbox.ts `retryable`: a failure that stays in the thread to send again (it never left, or its answer was lost, or
-/// a conflict that a new client_id fixes). Anything else the room refused goes back to the composer.
+/// a conflict that a new client_id fixes). Anything else the room refused stays failed in the thread too, for
+/// "Tentar de novo" or "Apagar".
 pub fn retryable(error: &str) -> bool {
     error == "offline" || error == "idempotency conflict" || lost(error)
 }
@@ -116,21 +118,16 @@ pub fn error_text(error: &str) -> String {
         // the web's composerError "timeout" is about uploads; here it is a message the room never confirmed
         "timeout" | "unconfirmed" => t("A sala não confirmou o envio."),
         "forbidden" => t("Você não tem acesso a esta sala."),
-        "offline" => t("Sem conexão. Seu rascunho foi mantido."),
         "text-limit" => t("A mensagem pode ter no máximo 4000 caracteres."),
         "attachments-limit" => t("Anexe no máximo 10 arquivos por mensagem."),
         "attachments-pending" => t("Espere os anexos terminarem ou remova-os."),
         "reply-missing" => t("A mensagem não está mais disponível. Cancele a resposta para continuar."),
-        "invalid command" | "Invalid room command" => t("A sala recusou esta mensagem. Seu rascunho foi mantido."),
         "empty message" => t("A mensagem está vazia."),
-        "unknown thread" => t("O tópico não está mais disponível. Seu rascunho foi mantido."),
-        e if e.starts_with("blocked:") => trf(
-            "Não enviei: parece {reason}. Segredo não entra na sala, nem pra você nem pros agents. Manda por um canal seguro.",
-            &[("reason", e[8..].trim())],
-        ),
         e if e.starts_with("file-size:") => format!("{}: {}", e[10..].trim(), tr("Arquivo maior que o limite: 10MB, ou 50MB para áudio.")),
         e if e.starts_with("file-empty:") => format!("{}: {}", e[11..].trim(), tr("Arquivo vazio.")),
-        e => e.to_string(),
+        // never the room's or the exception's words (the warnings standard): a known refusal's sentence, else "Não
+        // deu certo." (snackbar.rs)
+        e => crate::snackbar::failure_text(e, "Não deu certo.").to_string(),
     }
 }
 
@@ -157,14 +154,6 @@ fn author_email(from: &str) -> &str {
         (name, "") => name,
         (_, email) => email,
     }
-}
-
-/// What an answer did to an unsent message.
-#[derive(Debug, PartialEq)]
-pub enum Answered {
-    Nothing,
-    /// The room refused it for good and its thread's composer is empty: it goes back there (room, item, error).
-    PutBack(String, Item, String),
 }
 
 /// Every room's unsent messages, by room id.
@@ -222,27 +211,14 @@ impl Outbox {
         self.0.values().flatten().any(|i| i.client_id == client_id)
     }
 
-    /// The room's answer to a send. `empty(room, thread)`: whether that thread's composer holds nothing, so a refusal
-    /// may go back there.
-    pub fn answer(&mut self, client_id: &str, r: Result<(), String>, empty: impl Fn(&str, &str) -> bool, now: Instant) -> Answered {
-        let Some((room, list, at)) = self.find(client_id) else { return Answered::Nothing };
-        let room = room.clone();
-        list[at].in_flight = false;
+    /// The room's answer to a send: ok waits for the room's copy; a failure stays in the thread as failed.
+    pub fn answer(&mut self, client_id: &str, r: Result<(), String>, now: Instant) {
+        let Some((_, list, at)) = self.find(client_id) else { return };
+        let i = &mut list[at];
+        i.in_flight = false;
         match r {
-            Ok(()) => {
-                let i = &mut list[at];
-                (i.status, i.error, i.acked) = (Status::Sending, None, Some(now));
-                Answered::Nothing
-            }
-            Err(e) if !retryable(&e) && empty(&room, &list[at].thread) => {
-                let item = list.remove(at);
-                Answered::PutBack(room, item, e)
-            }
-            Err(e) => {
-                let i = &mut list[at];
-                (i.status, i.error, i.acked) = (Status::Failed, Some(e), None);
-                Answered::Nothing
-            }
+            Ok(()) => (i.status, i.error, i.acked) = (Status::Sending, None, Some(now)),
+            Err(e) => (i.status, i.error, i.acked) = (Status::Failed, Some(e), None),
         }
     }
 
@@ -348,5 +324,36 @@ impl Outbox {
         }
         self.0.retain(|_, l| !l.is_empty());
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refused_send_stays_in_the_thread_as_failed_whatever_the_reason() {
+        // the warnings standard (Pamela #4624): never back in the composer, even when it is empty; the row is
+        // "Não enviada · Tentar de novo · Apagar"
+        for error in ["blocked: looks like a secret (API key)", "this room is archived: restore it to write", "invalid command", "internal error", "offline"] {
+            let mut o = Outbox::default();
+            let item = Item::new("main", "olá", vec![], None);
+            let id = item.client_id.clone();
+            o.push("r1", item);
+            o.answer(&id, Err(error.into()), Instant::now());
+            let kept = o.items("r1");
+            assert_eq!(kept.len(), 1, "{error}");
+            assert_eq!((kept[0].status, kept[0].error.as_deref(), kept[0].text.as_str()), (Status::Failed, Some(error), "olá"));
+            // "Tentar de novo" sends it again, with the same client_id
+            let (room, cmd) = o.retry(&id).expect("retry");
+            assert_eq!((room.as_str(), cmd["client_id"].as_str()), ("r1", Some(id.as_str())));
+        }
+    }
+
+    #[test]
+    fn the_composer_line_never_says_the_room_words() {
+        assert_eq!(error_text("only its author can edit a message"), tr("Você só pode editar suas próprias mensagens."));
+        assert_eq!(error_text("weird new reason"), tr("Não deu certo."));
+        assert_eq!(error_text("attachments-limit"), tr("Anexe no máximo 10 arquivos por mensagem."));
     }
 }
