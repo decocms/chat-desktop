@@ -390,6 +390,27 @@ pub fn open(parent: &impl HasWindowHandle, html: String, r: Rect, ipc: Sender<St
         .build_as_child(parent)
 }
 
+/// A live pin's site (web LiveFrame's `<iframe sandbox="allow-scripts allow-forms allow-same-origin allow-popups"
+/// referrerpolicy="no-referrer">`): its own origin and navigation, nothing kept (incognito), no bridge; a new window it
+/// opens goes to the browser.
+#[cfg(not(target_os = "linux"))]
+pub fn open_site(parent: &impl HasWindowHandle, url: &str, r: Rect) -> wry::Result<WebView> {
+    let mut web = web_context();
+    WebViewBuilder::new_with_web_context(&mut web)
+        .with_url(url)
+        .with_bounds(r)
+        .with_incognito(true)
+        .with_devtools(false)
+        .with_navigation_handler(|url| url.starts_with("https://") || url.starts_with("http://") || url.starts_with("about:"))
+        .with_new_window_req_handler(|url, _| {
+            if url.starts_with("https://") || url.starts_with("http://") {
+                let _ = crate::open_url(&url);
+            }
+            NewWindowResponse::Deny
+        })
+        .build_as_child(parent)
+}
+
 /// The scheme a message file is served from in its webview (`open_file`): its own origin, never deco.chat's.
 #[cfg(not(target_os = "linux"))]
 const FILE_SCHEME: &str = "decofile";

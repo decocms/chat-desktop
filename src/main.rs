@@ -84,6 +84,7 @@ mod suggestion;
 mod profile;
 mod cloud;
 mod connections;
+mod live_frame;
 mod mention;
 mod mute;
 mod mdkeys;
@@ -1624,6 +1625,10 @@ impl App {
         // DECO_PROFILE=<who>: a person's profile page (the web's /u/<who>), for screenshots
         if let Ok(who) = std::env::var("DECO_PROFILE") {
             app.open_profile(&who, Some("ana@example.test".into()).filter(|_| who == "ana"));
+        }
+        // DECO_LIVE=<url>: a live pin's window open on that site, for screenshots
+        if let Ok(url) = std::env::var("DECO_LIVE") {
+            app.nav.live_frame = Some(live_frame::LiveFrame::new(url.clone(), live_frame::host_of(&url), "Ana".into()));
         }
         // DECO_SUGGESTION=<n>: the open room's suggested thread n (the web's `?t=pre:<n>`), for screenshots: the mock's
         // room ids are not link-shaped
@@ -3650,12 +3655,13 @@ fn pin_view(pin: &serde_json::Value) -> PinView {
 }
 
 /// What a click on a pin opens (web pins/model.ts `pinTarget`): an app in the pane, a file in the viewer (one of the
-/// room's files), a link or a live site in the browser; nothing for anything else.
+/// room's files), a link in the browser, a live site in its window (live_frame.rs); nothing for anything else.
 #[derive(Debug, PartialEq)]
 enum PinTarget {
     App(Option<String>, String),
     File(serde_json::Value),
     Link(String),
+    Live(String),
     None,
 }
 
@@ -3664,7 +3670,8 @@ fn pin_target(pin: &serde_json::Value, room: &Room) -> PinTarget {
     match pin["kind"].as_str().unwrap_or("") {
         "app" => apps::pin_app(r).map_or(PinTarget::None, |(conn, tool)| PinTarget::App(conn, tool)),
         "file" => panels::room_files(room).into_iter().find(|f| f["id"] == pin["ref"]).map_or(PinTarget::None, PinTarget::File),
-        "link" | "live" if r.starts_with("https://") || r.starts_with("http://") => PinTarget::Link(r.to_string()),
+        "link" if r.starts_with("https://") || r.starts_with("http://") => PinTarget::Link(r.to_string()),
+        "live" if r.starts_with("https://") || r.starts_with("http://") => PinTarget::Live(r.to_string()),
         _ => PinTarget::None,
     }
 }
@@ -5481,11 +5488,13 @@ impl App {
         self.home_over(&ctx, surface, &p);
         self.settings_over(&ctx, surface, &p);
         self.profile_over(&ctx, surface, &p);
+        self.live_frame_over(&ctx, surface, &p);
         self.overlays(&ctx, &p);
         self.ring_card(&ctx, &p);
         // the large file viewer / image stage, then every file webview where this frame drew it
         self.file_dialog(&ctx, &p);
         self.place_file_webs(&ctx, frame);
+        self.place_live_web(&ctx, frame);
         // the onboarding over all of it (its tour reads the areas' rects drawn above)
         self.onboarding_frame(&ctx, &p);
         // a link in a message, the inbox or a doc: `#e<id>` goes to that thread, a URL to the browser
@@ -6630,11 +6639,11 @@ impl App {
                         // a right click: the web's row menu (open, copy the link, Desafixar)
                         let open_label = match &target {
                             PinTarget::Link(_) => Some(i18n::tr("Abrir no navegador")),
-                            PinTarget::App(..) | PinTarget::File(_) => Some(i18n::tr("Abrir ao lado")),
+                            PinTarget::App(..) | PinTarget::File(_) | PinTarget::Live(_) => Some(i18n::tr("Abrir ao lado")),
                             PinTarget::None => None,
                         };
                         let link = match &target {
-                            PinTarget::Link(_) => Some("Copiar link"),
+                            PinTarget::Link(_) | PinTarget::Live(_) => Some("Copiar link"),
                             PinTarget::App(..) => Some("Copiar link do app"),
                             _ => None,
                         };
@@ -6656,7 +6665,7 @@ impl App {
                             }
                         });
                         match &target {
-                            PinTarget::Link(url) if copy => _ = self.copy_url(url.clone()),
+                            PinTarget::Link(url) | PinTarget::Live(url) if copy => _ = self.copy_url(url.clone()),
                             PinTarget::App(conn, tool) if copy => _ = self.copy_app_link(&room.room_id, conn.as_deref(), tool),
                             _ => {}
                         }
@@ -6666,6 +6675,12 @@ impl App {
                                 PinTarget::File(f) => open_file = Some(f),
                                 PinTarget::Link(url) => {
                                     let _ = open_url(&url);
+                                }
+                                PinTarget::Live(url) => {
+                                    // who pinned it, by their name in the room (web PinnedItems `by`)
+                                    let author = pin["author"].as_str().unwrap_or("");
+                                    let by = panels::names(&room).get(author).cloned().unwrap_or_else(|| author.split('@').next().unwrap_or("").to_string());
+                                    self.nav.live_frame = Some(live_frame::LiveFrame::new(url.clone(), live_frame::host_of(&url), by));
                                 }
                                 PinTarget::None => {}
                             }
