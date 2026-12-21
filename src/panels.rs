@@ -1414,7 +1414,8 @@ impl App {
         if i < 8 && !leaving && lit_by_briefing {
             self.hits.insert("home_lit".into(), row);
         }
-        if let Some((r, words)) = card_lines(ui, painter, c, req.map(|r| r.verb), row, fresh, checking, who, now, p) {
+        let bold = c.item.as_ref().map(|t| self.thread_bold(t));
+        if let Some((r, words)) = card_lines(ui, painter, c, req.map(|r| r.verb), row, fresh, bold, checking, who, now, p) {
             if i < 8 && !leaving {
                 self.hits.insert(format!("home_badge_{i}"), r);
             }
@@ -2734,7 +2735,7 @@ impl App {
 /// second number by the time (the web draws two: data-inbox-count by the time, StateBadge on the second line). The
 /// badge's rect and its tooltip's words, when it has one. Every For you row is drawn here (inbox_card).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn card_lines(ui: &egui::Ui, painter: &egui::Painter, c: &inbox::Card, verb: Option<&'static str>, row: egui::Rect, fresh: bool, checking: bool, who: &inbox::Who, now: f64, p: &Palette) -> Option<(egui::Rect, String)> {
+pub(crate) fn card_lines(ui: &egui::Ui, painter: &egui::Painter, c: &inbox::Card, verb: Option<&'static str>, row: egui::Rect, fresh: bool, bold: Option<bool>, checking: bool, who: &inbox::Who, now: f64, p: &Palette) -> Option<(egui::Rect, String)> {
     let (l1, l2) = (row.top() + 20.0, row.top() + 42.0);
     let x = row.left() + 52.0;
     let right = row.right() - 12.0;
@@ -2775,8 +2776,9 @@ pub(crate) fn card_lines(ui: &egui::Ui, painter: &egui::Painter, c: &inbox::Card
         painter.galley(pos2(right - tw - pg.size().x, l1 - pg.size().y / 2.0), pg.clone(), p.muted_fg);
         tw += pg.size().x + 6.0;
     }
-    // unread for you: bold (web InboxRow `strong`)
-    let strong = fresh || (c.item.is_some() && c.needs_you() > 0);
+    // a thread: new since you read it (App::thread_bold, the one rule of every list, decocms/chat#1535); else new since
+    // your last visit
+    let strong = bold.unwrap_or(fresh);
     let tfont = if strong { semibold(14.0) } else { FontId::proportional(14.0) };
     let ng = line(title, tfont, p.foreground, right - x - tw - 6.0);
     painter.galley(pos2(x, l1 - ng.size().y / 2.0), ng, p.foreground);

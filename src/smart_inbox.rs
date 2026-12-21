@@ -564,6 +564,19 @@ fn row_fit(row: f32, text: f32, end: f32, gap: f32) -> RowFit {
 }
 
 impl App {
+    /// A thread row's bold in a list across rooms (`inbox::thread_bold`, the one rule, decocms/chat#1535): the open room
+    /// is newer than the page, and its unread says whether you saw the newest line (web shared/state/facts.ts); else
+    /// the page's `read_id`, raised by a read here (`thread_reads`) until the page catches up.
+    pub(crate) fn thread_bold(&self, t: &InboxThread) -> bool {
+        let red = thread_unread(&self.thread_counts, t);
+        if let Some(room) = self.room.as_ref().filter(|r| r.room_id == t.book_id) {
+            let unread = room.live.as_ref().is_some_and(|l| l.unread.contains(&t.thread));
+            return crate::inbox::thread_bold(red, 1, i64::from(!unread), room.dismissed(&t.thread));
+        }
+        let read = t.read_point(&self.me).max(self.thread_reads.get(&format!("{}/{}", t.book_id, t.thread)).copied().unwrap_or(0));
+        crate::inbox::thread_bold(red, t.last.as_ref().map_or(0, |l| l.id), read, false)
+    }
+
     /// The Inbox is the open room.
     pub(crate) fn in_smart(&self) -> bool {
         self.room_id.as_deref().is_some_and(is_id)
@@ -894,7 +907,7 @@ impl App {
                         let it = Item {
                             title,
                             time: Some(crate::inbox::since(c.at_sent(&sent) as f64, now as f64)),
-                            strong: n > 0,
+                            strong: self.thread_bold(t),
                             muted: false,
                             done: false,
                             preview: Some(match (&reason, &drafts[i]) {
