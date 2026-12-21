@@ -172,6 +172,9 @@ pub struct Extra {
     /// The room's members (emails) and its owner: task owners to pick, who may close a poll.
     pub members: Vec<String>,
     pub owner: String,
+    /// Archived for everyone (shared/room.ts BookMetaSchema `archived`, the `meta` event): when (ms) and the email of
+    /// the member who did it. The room is read-only: the banner and the composer's place say so (web RoomScene).
+    pub archived: Option<(i64, String)>,
     /// The room's decision log and reminders (shared/room.ts DecisionSchema, ReminderSchema), as sent.
     pub decisions: Vec<Value>,
     pub reminders: Vec<Value>,
@@ -371,6 +374,17 @@ struct Book {
     title: String,
     #[serde(default)]
     owner: String,
+    #[serde(default)]
+    archived: Option<BookArchived>,
+}
+
+/// The room's `archived` (shared/roomArchive.ts RoomArchived).
+#[derive(Deserialize, Serialize, Clone, Default, Debug, PartialEq)]
+struct BookArchived {
+    #[serde(default)]
+    at: f64,
+    #[serde(default)]
+    by: String,
 }
 
 #[derive(Deserialize, Serialize, Clone)]
@@ -628,6 +642,7 @@ impl Wire {
                 polls: self.polls.clone(),
                 members: self.members.clone(),
                 owner: self.book.owner.clone(),
+                archived: self.book.archived.as_ref().map(|a| (a.at as i64, a.by.clone())),
                 decisions: self.decisions.clone(),
                 reminders: self.reminders.clone(),
                 suggestions: self.suggestions.clone(),
@@ -717,10 +732,20 @@ impl Wire {
                     }
                 }
             }
-            "meta" => match p["title"].as_str() {
-                Some(t) => self.book.title = t.into(),
-                None => return false,
-            },
+            "meta" => {
+                // the room archived for everyone, or restored (null): the banner and the composer follow
+                let archived = p.get("archived").map(|a| serde_json::from_value::<BookArchived>(a.clone()).ok());
+                match (p["title"].as_str(), archived) {
+                    (Some(t), a) => {
+                        self.book.title = t.into();
+                        if let Some(a) = a {
+                            self.book.archived = a;
+                        }
+                    }
+                    (None, Some(a)) => self.book.archived = a,
+                    (None, None) => return false,
+                }
+            }
             "poll" => {
                 let id = p["poll"]["id"].as_str().unwrap_or("").to_string();
                 self.polls.insert(id, p["poll"].clone());

@@ -116,6 +116,7 @@ mod rail;
 mod reaction_chips;
 mod room_for_you;
 mod recent;
+mod room_archived;
 mod room_menu;
 mod rooms;
 mod rows;
@@ -8829,6 +8830,8 @@ impl App {
         let unread_line = unread::line(&marks, self.unread.divider);
         let mention_ids: HashSet<i64> = self.unread.mentions(&marks).into_iter().collect();
         // a room's first moments (room_start.rs, web AgentBanners): the start card over the chat, the welcome dialog
+        // archived for everyone (room_archived.rs, web RoomScene): who and when on top, with Restaurar
+        self.archived_banner(ui, p);
         self.room_start_card(ui, &room, view_epic == "main", p);
         self.room_welcome(ui.ctx(), &room, p);
         let files = thread_files::list(&room, &view_epic);

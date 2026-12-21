@@ -510,6 +510,9 @@ class H(BaseHTTPRequestHandler):
                           "epics": [], "members": ["ana@example.test", "bia@example.test"],
                           "names": {"ana@example.test": "Ana Teste", "bia@example.test": "Bia Teste"},
                           "online": ["ana@example.test"], "doc": "# Sala de teste\n\nDe volta, ao vivo."}
+                # a room archived for everyone (shared/roomArchive.ts): the banner and the read-only composer
+                if (call.get("params") or {}).get("room") == "room-archived":
+                    result["book"]["archived"] = {"at": now - 2 * 86400000, "by": "bia@example.test"}
             elif method == "room.here":
                 result = {"online": TEAM_ONLINE if TEAM and (call.get("params") or {}).get("room") == "r-produto" else ["ana@example.test"]}
             elif method == "room.command":
@@ -1188,8 +1191,16 @@ def menus_archived():
             ("a-site", "Site antigo", None, 40, False), ("a-caio", "Caio Teste", None, 9, True)]
     for k in list(MENUS_RESTORED):
         MENUS_RESTORED[k] -= 1
+    # archived for everyone (shared/roomArchive.ts): the company's (one you are not in) and one more of yours
+    org = [("a-vendas", "Vendas 2025", "bia@example.test", "Bia Souza", "bia@example.test,caio@example.test,dani@example.test", False, 12),
+           ("a-lancamento", "Lançamento", "ana@example.test", "Ana Lima", "ana@example.test,bia@example.test", True, 2)]
+    mine = [("a-offsite", "Offsite", "caio@example.test", "Caio Teste", "ana@example.test", True, 5)]
+    forall = lambda rs: [{"id": i, "title": t, "folder": None, "summary": None, "updated_at": now, "archived_at": now - d * 86400000,
+                          "members": m, "archived_by": by, "archived_by_name": name, "member": member, "icon": None}
+                         for i, t, by, name, m, member, d in rs if MENUS_RESTORED.get(i, 1) > 0]
     return {"books": [{"id": i, "title": t, "folder": None, "summary": s, "updated_at": now, "archived_at": now - d * 86400000,
-                       "members": "ana@example.test", "dm": dm, "group": False} for i, t, s, d, dm in rows if MENUS_RESTORED.get(i, 1) > 0]}
+                       "members": "ana@example.test", "dm": dm, "group": False} for i, t, s, d, dm in rows if MENUS_RESTORED.get(i, 1) > 0],
+            "org": forall(org), "rooms": forall(mine), "domain": "example.test"}
 
 
 MENUS_RESTORED = {}
