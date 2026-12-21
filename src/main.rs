@@ -81,6 +81,9 @@ mod live_ui;
 mod md;
 mod mermaid;
 mod suggestion;
+mod profile;
+mod cloud;
+mod connections;
 mod mention;
 mod mute;
 mod mdkeys;
@@ -1026,6 +1029,8 @@ struct App {
     link_file: Option<(String, Instant)>,
     /// The web's `pre:<n>` open: a suggested thread's preview in the chat's place (suggestion.rs).
     suggestion: Option<suggestion::Open>,
+    /// A person's profile page open (profile.rs, the web's /u/<who>).
+    profile_page: Option<profile::Page>,
     /// The one `files.get` a missing file chip or `link_file` sends per partial read of the room (links.rs FileIndex).
     file_index: links::FileIndex,
     /// A message to bring into view and highlight (a clicked banner, a `#m<id>` link, a quote), and the search for it.
@@ -1455,6 +1460,7 @@ impl App {
             history: Default::default(),
             link_file: None,
             suggestion: None,
+            profile_page: None,
             file_index: Default::default(),
             jump: None,
             flash: None,
@@ -1615,6 +1621,10 @@ impl App {
         if std::env::var("DECO_SIDE").as_deref() == Ok("decisions") {
             app.doc.decisions = true; // the doc's ⋯ → Decisões, for screenshots
         }
+        // DECO_PROFILE=<who>: a person's profile page (the web's /u/<who>), for screenshots
+        if let Ok(who) = std::env::var("DECO_PROFILE") {
+            app.open_profile(&who, Some("ana@example.test".into()).filter(|_| who == "ana"));
+        }
         // DECO_SUGGESTION=<n>: the open room's suggested thread n (the web's `?t=pre:<n>`), for screenshots: the mock's
         // room ids are not link-shaped
         if let (Some(index), Some(room)) = (std::env::var("DECO_SUGGESTION").ok().and_then(|n| n.parse().ok()), app.room_id.clone()) {
@@ -1707,6 +1717,7 @@ impl App {
         }
         self.nav.home = false;
         self.settings.open = false; // a room or a DM from the rail: off the settings page, as a web link
+        self.profile_page = None;
         if self.room_id.as_deref() != Some(id) {
             if let Some(old) = self.room_id.take() {
                 let docs = std::mem::take(&mut self.doc_apps).into_iter().map(|(k, d)| (k, d.park())).collect();
@@ -1874,6 +1885,8 @@ impl App {
             Some(links::Route::Home { inbox }) => self.go_home(inbox),
             // the Archive is the app's own page (archived.rs), as the web's /archived
             Some(links::Route::Archived) => self.open_archived(),
+            // a person's profile is the app's own page too (profile.rs, as the web's /u/<who>)
+            Some(links::Route::Profile(who)) => self.open_profile(&who, None),
             Some(links::Route::Web(web)) => {
                 let _ = open_url(&web);
             }
@@ -2007,12 +2020,14 @@ impl App {
         }
         self.nav.home = true;
         self.settings.open = false;
+        self.profile_page = None;
         self.tx.send(Cmd::Home(true)).ok();
     }
 
     /// Off the home, back to the room under it: a step back can undo.
     pub(crate) fn leave_home(&mut self) {
         self.settings.open = false;
+        self.profile_page = None;
         if self.nav.home {
             self.visit(None);
             self.nav.home = false;
@@ -5462,8 +5477,10 @@ impl App {
         ui.painter().rect_stroke(surface, radius::SURFACE, Stroke::new(1.0, p.edge), egui::StrokeKind::Inside);
         self.confirms(&ctx, &p);
         self.history_dialog(&ctx, &p);
+        self.connection_remove_confirm(&ctx);
         self.home_over(&ctx, surface, &p);
         self.settings_over(&ctx, surface, &p);
+        self.profile_over(&ctx, surface, &p);
         self.overlays(&ctx, &p);
         self.ring_card(&ctx, &p);
         // the large file viewer / image stage, then every file webview where this frame drew it
@@ -8498,7 +8515,7 @@ impl App {
                         }
                         Some(AccessAct::Home) => self.go_home(false),
                         Some(AccessAct::Browser) => {
-                            let _ = open_url(&format!("{}/b/{id}", jobs::origin()));
+                            let _ = open_url(&thread_menu::in_browser(&thread_menu::thread_link(&jobs::origin(), id, "")));
                         }
                         None => {}
                     },

@@ -697,10 +697,26 @@ class H(BaseHTTPRequestHandler):
         if self.path == "/api/archived" and mode == "menus":
             with lock:
                 return self.send(200, menus_archived())
+        if mode == "boards" and self.path.startswith("/api/books/") and self.path.endswith(("/org", "/agents")):
+            return self.send(200, {} if self.path.endswith("/org") else {"agents": []})
+        if self.path.startswith("/api/books/") and self.path.endswith("/connections"):
+            return self.send(200, {"connections": [
+                {"id": "a1b2c3d4e5f6", "title": "Rituals", "host": "rituals.example.com", "scope": "room", "owner": "ana@example.com",
+                 "mine": True, "signed_in": True, "tools": [{"name": "board"}, {"name": "list"}],
+                 "apps": [{"tool": "board", "title": "Quadro", "description": "O quadro de rituais da semana", "screen": True}]}]})
+        if self.path.startswith("/api/books/") and self.path.endswith("/sandboxes"):
+            return self.send(200, {"connected": True, "claude": False, "sandboxes": [
+                {"id": "sb1", "name": "api", "vm_id": "vm1", "ready": True, "state": "running", "created_at": now - day, "rate": 0.13, "cost": 2.47},
+                {"id": "sb2", "name": None, "vm_id": "vm2", "ready": False, "state": "paused", "created_at": now - 2 * day, "rate": 0.0, "cost": 0.0,
+                 "cost_unknown": True, "error": "setup: npm install falhou", "log": "$ npm install\nnpm ERR! network"}]})
         if self.path.startswith("/auth/profile/"):
             return self.send(200, {"handle": "ana", "name": "Ana Teste", "avatar": None, "public": True, "self": True,
                                    "since": now - 90 * day,
-                                   "totals": {"tokens": 48_000_000, "messages": 1200, "deploys": 30, "limits": 4}})
+                                   "totals": {"tokens": 48_000_000, "messages": 1200, "deploys": 30, "limits": 4},
+                                   "days": [{"day": time.strftime("%Y-%m-%d", time.gmtime((now - (29 - i) * day) / 1000)),
+                                             "tokens": [0, 2, 5, 1, 0, 8, 3][i % 7] * 300_000} for i in range(30)],
+                                   "limits": {"five_hour": {"p": 42, "r": int(now / 1000) + 7200}, "seven_day": {"p": 86, "r": int(now / 1000) + 3 * 86400}},
+                                   "hits": [{"kind": "five_hour", "at": now - 5 * day}]})
         if self.path.startswith("/api/me"):
             if mode == "chat-channel":
                 return self.send(200, channel_me())
