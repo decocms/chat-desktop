@@ -574,8 +574,33 @@ fn opts() -> TextureOptions {
 
 const UV: Rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
 
-/// Paints the emoji in `rect` (colour when Twemoji has it, else the font's glyph).
+/// A company's custom emoji reaction `:<domain>/<name>:` (decocms/chat shared/customEmoji.ts `parseCustomEmoji`):
+/// (domain, name), or None for any other text.
+pub fn custom(key: &str) -> Option<(&str, &str)> {
+    let (org, name) = key.strip_prefix(':')?.strip_suffix(':')?.split_once('/')?;
+    let label = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    let ok = key.len() <= 3 + 253 + 32
+        && org.split('.').count() > 1
+        && org.split('.').all(label)
+        && (1..=32).contains(&name.len())
+        && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_+-".contains(&b));
+    ok.then_some((org, name))
+}
+
+/// What a reaction is called in a tip: `:name:` for a custom emoji (web `reactionLabel`), else the emoji.
+pub fn label(key: &str) -> String {
+    custom(key).map_or_else(|| key.to_string(), |(_, name)| format!(":{name}:"))
+}
+
+/// Paints the emoji in `rect` (colour when Twemoji has it, else the font's glyph). A custom emoji is its picture
+/// (`/api/emoji/<domain>/<name>`), a faint square while it loads or when it is gone.
 pub fn paint(ui: &Ui, rect: Rect, emoji: &str) {
+    if let Some((org, name)) = custom(emoji) {
+        if !crate::avatar::paint_emoji(ui.ctx(), ui.painter(), rect, &format!("/api/emoji/{org}/{name}")) {
+            ui.painter().rect_filled(rect.shrink(1.0), 3.0, ui.visuals().faint_bg_color);
+        }
+        return;
+    }
     let px = rect.width() * ui.ctx().pixels_per_point();
     match whole(emoji).and_then(|id| texture(ui.ctx(), id, px)) {
         Some(t) => {
