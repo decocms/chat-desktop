@@ -9,6 +9,7 @@ mod focus_peek;
 mod tweets;
 mod fold;
 mod room_start;
+mod landing;
 mod actions;
 mod agent_browser;
 mod agents;
@@ -960,6 +961,8 @@ struct App {
     local: local_agents::Check,
     /// A room's first moments (room_start.rs): "Começando a sala" and the welcome.
     room_start: room_start::RoomStart,
+    /// The welcome's end over the room it landed in (landing.rs): "Sua sala está pronta", once.
+    welcome_landing: Option<landing::Landing>,
     room_menu: room_menu::RoomMenuUi,
     /// "Matar thread" and "Renomear thread" (thread_actions.rs): what is drawn before the room takes it, the
     /// notice's Desfazer, the title being edited.
@@ -1466,6 +1469,7 @@ impl App {
                 cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, welcome::DM_KEY)).unwrap_or_default(),
             ),
             room_start: room_start::RoomStart { seen: room_start::seen_on_start(cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, room_start::KEY)), &me_before), ..Default::default() },
+            welcome_landing: None,
             signed_out,
             rail_ui: folders::RailUi::new(
                 kept().and_then(|s| eframe::get_value(s, folders::OPEN_KEY)).unwrap_or_default(),
@@ -8927,11 +8931,13 @@ impl App {
         }
         let unread_line = unread::line(&marks, self.unread.divider);
         let mention_ids: HashSet<i64> = self.unread.mentions(&marks).into_iter().collect();
-        // a room's first moments (room_start.rs, web AgentBanners): the start card over the chat, the welcome dialog
+        // a room's first moments (room_start.rs, web AgentBanners): the start card over the chat, the welcome dialog;
+        // the welcome's end (landing.rs): "Sua sala está pronta"
         // archived for everyone (room_archived.rs, web RoomScene): who and when on top, with Restaurar
         self.archived_banner(ui, p);
         self.room_start_card(ui, &room, view_epic == "main", p);
         self.room_welcome(ui.ctx(), &room, p);
+        self.landing_dialog(ui.ctx(), &room, p);
         let files = thread_files::list(&room, &view_epic);
         if !files.is_empty() {
             let strip = Frame::new().fill(p.background).inner_margin(Margin::symmetric(16, 0));

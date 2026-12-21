@@ -140,6 +140,8 @@ icons! {
     /// untitled-ui link-01, archive, log-out-01, switch-vertical-01, camera-01 (the room menu, the edit dialog's
     /// icon badge).
     Link,
+    /// untitled-ui mail-01: the welcome's end, "Convidar por e-mail" (web WelcomeLanding.svelte).
+    Mail,
     /// untitled-ui star-01: a room out of / in your Favoritos (web FavoriteStar, `fill` currentColor when on).
     Star,
     StarFilled,
@@ -309,6 +311,7 @@ impl Icon {
             Icon::Lock => svg!("lock-01"),
             Icon::Poll => svg!("bar-chart-square-02"),
             Icon::Link => svg!("link-01"),
+            Icon::Mail => svg!("mail-01"),
             Icon::Star => svg!("star-01"),
             Icon::StarFilled => filled!("star-01"),
             Icon::Archive => svg!("archive"),
