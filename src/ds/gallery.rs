@@ -432,6 +432,22 @@ fn components(ui: &mut Ui, p: &Palette, dark: bool) {
         }
     }
 
+    // Slider (right of the menu): live, at 40 and 75, and disabled
+    {
+        let sx = right - 176.0;
+        let sy = top + 236.0;
+        painter.text(pos2(sx, sy), Align2::LEFT_TOP, "Slider · track 4 · thumb 16 edge", font(text::XS.size, weight::MEDIUM), p.muted_fg);
+        for (i, (v, on)) in [(40.0, true), (75.0, true), (20.0, false)].into_iter().enumerate() {
+            let key = egui::Id::new(("gallery_slider", i));
+            let mut value: f64 = ctx.data(|d| d.get_temp(key)).unwrap_or(v);
+            let r = Rect::from_min_size(pos2(sx, sy + 24.0 + i as f32 * 40.0), vec2(176.0, super::slider::HEIGHT));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| {
+                super::slider::slider(ui, &mut value, 0.0, 100.0, 1.0, on, "Volume");
+            });
+            ctx.data_mut(|d| d.insert_temp(key, value));
+        }
+    }
+
     // dialog over a scrim box (bottom right)
     let dbox = Rect::from_min_max(pos2(mx - 20.0, py + 250.0), pos2(right, full.bottom() - sp(4.0)));
     painter.text(pos2(dbox.left(), dbox.top() - 20.0), Align2::LEFT_TOP, "Dialog · glass · r 18 · p 24 · title 22/500", font(text::XS.size, weight::MEDIUM), p.muted_fg);
