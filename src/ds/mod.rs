@@ -5,6 +5,7 @@
 pub mod avatar;
 pub mod badge;
 pub mod button;
+pub mod card;
 pub mod checkbox;
 pub mod chip;
 pub mod collapsible;

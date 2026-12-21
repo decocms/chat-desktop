@@ -408,7 +408,7 @@ for theme in $THEMES; do
         DECO_PROBE_STEPS=wait:90,tap:emoji_button,wait:20,text:tada,wait:5,key:Enter,wait:20,tap:emoji_button,wait:40 ;;
       composer-attach) shot composer-attach "$theme" groups DECO_ROOM=r-produto DECO_COMPOSER_DEMO=attach-failed ;;
       # the boards and the doc (session-mock.py `boards`)
-      reminders) shot reminders "$theme" boards DECO_ROOM=r-quadros DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:reminders_button,wait:40 ;;
+      reminders) shot reminders "$theme" boards DECO_ROOM=r-quadros DECO_SIDE=reminders DECO_PROBE=steps DECO_PROBE_STEPS=wait:130 ;;
       reminders-form) shot reminders-form "$theme" boards DECO_ROOM=r-quadros DECO_PROBE=steps \
         DECO_PROBE_STEPS=wait:90,tap:reminders_button,wait:40,tap:rem_new,wait:30 ;;
       reminders-refused) shot reminders-refused "$theme" boards-refuse DECO_ROOM=r-quadros DECO_PROBE=steps \
