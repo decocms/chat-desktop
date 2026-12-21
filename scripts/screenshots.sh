@@ -189,6 +189,7 @@ for theme in $THEMES; do
       live-frame) shot live-frame "$theme" rail DECO_ROOM=room-expiry DECO_LIVE=about:blank DECO_PROBE=steps DECO_PROBE_STEPS=wait:90 ;;
       device-lock) shot device-lock "$theme" rail DECO_ROOM=room-expiry DECO_LOCK=1 ;;
       author-card) shot author-card "$theme" rail DECO_ROOM=room-expiry DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:author_avatar,wait:40 ;;
+      agent-card) shot agent-card "$theme" agents DECO_ROOM=r-agents DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:agent_avatar,wait:40 ;;
       apps-list) shot apps-list "$theme" boards DECO_ROOM=r-quadros DECO_SIDE=apps DECO_PROBE=steps DECO_PROBE_STEPS=wait:130 ;;
       apps-connect) shot apps-connect "$theme" rail DECO_ROOM=room-expiry DECO_SIDE=apps DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:apps_connect,wait:40 ;;
       apps-remove) shot apps-remove "$theme" boards DECO_ROOM=r-quadros DECO_SIDE=apps DECO_PROBE=steps DECO_PROBE_STEPS=wait:130,tap:apps_remove,wait:40 ;;
