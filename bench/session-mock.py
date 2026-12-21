@@ -593,6 +593,8 @@ class H(BaseHTTPRequestHandler):
                                    "author": {"name": "deco.cx", "handle": "deco_cx", "avatar": f"{base}/tweet-pic/avatar"},
                                    "media": [{"kind": "photo", "url": f"{base}/tweet-pic/a", "width": 960, "height": 540},
                                              {"kind": "photo", "url": f"{base}/tweet-pic/b", "width": 960, "height": 540}]})
+        if mode == "midia" and self.path.startswith("/api/books/") and self.path.endswith("/bots"):
+            return self.send(200, {"bots": [{"id": "0123456789abcdef", "name": "deploys", "created_by_name": "Ana Teste", "created_at": int(time.time() * 1000) - 30 * 86_400_000}]})
         if mode == "midia" and self.path.startswith("/api/books/") and "/files/" in self.path:
             size = {"f-larga": (960, 540), "f-alta": (300, 600), "f-pequena": (120, 80)}.get(self.path.rsplit("/", 1)[-1])
             raw, ctype = (png(*size), "image/png") if size else (b"nota de teste", "text/plain")
@@ -1043,6 +1045,10 @@ def midia_room(room):
         said = [{**at(1), "author": bia, "text": "Uma larga", "files": [f("f-larga", "larga.png")]},
                 {**at(2), "author": ana, "text": "Uma alta e uma pequena", "files": [f("f-alta", "alta.png"), f("f-pequena", "pequena.png")]},
                 {**at(3), "author": bia, "text": "E um arquivo", "files": [f("f-nota", "relatorio-de-teste.pdf", "application/pdf")]}]
+    elif room == "r-bot":
+        # a channel bot's line (profile.bot-card: its picture and name open its card, "Gerenciar")
+        said = [{**at(1), "author": "bot-0123456789abcdef@channel.invalid", "kind": "agent", "agent_name": "deploys", "agent_kind": "channel",
+                 "text": "Deploy de produção concluído."}, {**at(2), "author": bia, "text": "Valeu, bot!"}]
     elif room == "r-video":
         said = [{**at(1), "author": bia, "text": "O vídeo da demo", "files": [{"id": "f-video", "name": "demo.mp4", "type": "video/mp4", "size": 18_000}]},
                 {**at(2), "author": ana, "text": "Ficou ótimo! E a capa em AVIF:", "files": [{"id": "f-avif", "name": "capa.avif", "type": "image/avif", "size": 2_000}]}]

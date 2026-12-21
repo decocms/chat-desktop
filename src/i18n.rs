@@ -230,6 +230,7 @@ const TABLE: &[(&str, &str)] = &[
     ("no deco.chat desde {date}", "on deco.chat since {date}"),
     ("Perfil não encontrado", "Profile not found"),
     ("Agent não encontrado", "Agent not found"),
+    ("Gerenciar", "Manage"),
     // an app whose server wants you signed in (main.rs app_pane; web AppFrame)
     ("Entre pra abrir este app", "Sign in to open this app"),
     ("{conn} pede que você entre com a sua conta do {host}. Depois o app abre aqui.", "{conn} asks you to sign in with your {host} account. Then the app opens here."),
