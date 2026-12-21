@@ -14,6 +14,8 @@ pub enum Route {
     Archived,
     /// `/settings`: a page the desktop doesn't draw (it opens in the browser).
     Web(String),
+    /// `/u/<who>`: a person's profile (profile.rs, web ProfilePage).
+    Profile(String),
     Room(Target),
 }
 
@@ -98,6 +100,7 @@ pub fn route(href: &str, origin: &str, here: Option<&str>) -> Option<Route> {
         "/" => Some(Route::Home { inbox: url.query_pairs().any(|(k, _)| k == "inbox") }),
         "/archived" => Some(Route::Archived),
         "/settings" => Some(Route::Web(url.to_string())),
+        _ if path.starts_with("/u/") => Some(path[3..].trim_end_matches('/')).filter(|w| !w.is_empty() && !w.contains('/')).map(|w| Route::Profile(w.to_string())),
         _ => {
             let room = room_of(path)?;
             let mut t = target(room, param("t"), &hash);
@@ -331,6 +334,8 @@ mod tests {
     #[test]
     fn archived_opens_in_the_app() {
         assert_eq!(route("/archived", SERVER, None), Some(Route::Archived));
+        assert_eq!(route("/u/ana", SERVER, None), Some(Route::Profile("ana".into())));
+        assert_eq!(route("/u/", SERVER, None), None);
         assert_eq!(route("https://chat.example.com/archived", SERVER, None), Some(Route::Archived));
         assert_eq!(route("/settings", SERVER, None), Some(Route::Web("https://chat.example.com/settings".into())));
     }
