@@ -164,11 +164,13 @@ icons! {
     /// untitled-ui alert-triangle, rocket-01 and phone: a notice row's issue and deploy, a call line.
     AlertTriangle,
     Rocket,
+    /// untitled-ui help-circle: your Claude's answered question in a row of system lines (web SystemLine.svelte).
+    HelpCircle,
     Phone,
     Upload,
     /// untitled-ui share-06 (the web's "Encaminhar").
     Forward,
-    /// untitled-ui folder-plus and settings-01 (Nova pasta, Configurações da pasta…).
+    /// untitled-ui folder-plus and settings-01 (Nova pasta…, Configurações).
     FolderPlus,
     Settings,
     /// untitled-ui home-02, stars-01 and phone-01 (the settings' menu: Início, Agents, Este aparelho).
@@ -312,6 +314,7 @@ impl Icon {
             Icon::AlertTriangle => svg!("alert-triangle"),
             Icon::Upload => svg!("upload-01"),
             Icon::Rocket => svg!("rocket-01"),
+            Icon::HelpCircle => svg!("help-circle"),
             Icon::Phone => svg!("phone"),
             Icon::Forward => svg!("share-06"),
             Icon::FolderPlus => svg!("folder-plus"),

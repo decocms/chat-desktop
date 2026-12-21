@@ -284,7 +284,8 @@ pub fn spin_mark(painter: &egui::Painter, c: egui::Pos2, size: f32, glyph: &str,
 /// photo in a corner, ringed in `ring` (the page or the popover).
 fn agent_face(ui: &egui::Ui, painter: &egui::Painter, tile: Rect, kind: &str, email: &str, ring: Color32, corner: egui::Pos2, photo: f32, ring_w: f32) {
     let (glyph, bg, fg) = theme::agent_glyph(kind, theme::of(ui.ctx()));
-    painter.rect_filled(tile, 4.0, bg);
+    // Avatar.svelte's square is `rounded-lg` whatever its size: at 16 and 20 px that is a disc
+    painter.rect_filled(tile, radius::LG.min(tile.width() / 2.0), bg);
     painter.text(tile.center(), egui::Align2::CENTER_CENTER, glyph, FontId::proportional(tile.width() / 2.0), fg);
     painter.circle_filled(corner, photo / 2.0 + ring_w, ring);
     crate::avatar::paint(ui.ctx(), painter, Rect::from_center_size(corner, Vec2::splat(photo)), email);
@@ -306,7 +307,7 @@ pub fn stack(ui: &egui::Ui, at: egui::Pos2, faces: &[(String, Option<String>)], 
                 crate::avatar::paint(ui.ctx(), painter, face, email);
             }
             Some(k) => {
-                painter.rect_filled(face.expand(1.5), 5.5, ring);
+                painter.circle_filled(face.center(), 9.5, ring);
                 agent_face(ui, painter, face, k, email, ring, face.left_bottom() + vec2(2.0, -2.0), 8.0, 1.0);
             }
         }

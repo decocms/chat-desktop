@@ -10,13 +10,15 @@ use crate::ds::button::{Button, Variant};
 use crate::ds::dialog::{self, Dialog};
 use crate::ds::float::Align;
 use crate::ds::menu::{Item, Menu};
-use crate::ds::{motion, radius};
+use crate::ds::{elevation, motion, radius};
 use crate::icons::{self, Icon};
 use crate::inbox::Choices;
 use crate::md::semibold;
+use crate::reaction_chips::Add;
 use crate::probe::{Step, key, steps, text, wait};
 use crate::theme::Palette;
 use crate::i18n::{tr, trf};
+use crate::thread_actions::Failure;
 use crate::{App, Cmd, View, live, live_ui, person};
 use crate::ds::tooltip::{DsTooltip, Side, Tip};
 use egui::{Color32, FontId, Frame, Key, Margin, Modifiers, Rect, RichText, Sense, Stroke, Vec2, pos2, vec2};
@@ -26,7 +28,10 @@ use std::time::{Duration, Instant};
 
 /// The web's quick reactions (reactions.ts QUICK_REACTIONS); the hover toolbar keeps the first three.
 pub const QUICK: [&str; 8] = ["👍", "❤️", "😂", "🎉", "👀", "✅", "🙏", "🔥"];
-const PURPLE: Color32 = Color32::from_rgb(0xa5, 0x95, 0xff);
+const PURPLE: Color32 = crate::md::BRAND_PURPLE;
+
+/// Between a question's pills and the small text under them.
+const CHOICES_GAP: f32 = 12.0;
 
 /// The hover toolbar's height.
 const TOOLBAR_H: f32 = 36.0;
@@ -41,6 +46,39 @@ pub fn toolbar_place(row: Rect, list: Rect, anchor: egui::Pos2) -> Option<egui::
 
 /// The room commands this module sends (an answer to one of them counts as done).
 pub const WRITES: [&str; 17] = ["msg", "react", "msg.edit", "msg.delete", "epic", "epic.del", "task.toggle", "task.add", "task.rename", "task.assign", "epic.status", "vote", "poll.close", "poll.create", "epic.kill", "epic.restore", "epic.rename"];
+
+/// The writes on one message that wait for the room's own answer (`Ev::Epic`, by the message's id), as the web's editor
+/// and delete dialog do: what was typed stays until the room took it.
+pub const WAITED: [&str; 2] = ["msg.edit", "msg.delete"];
+
+/// Your message being edited in place.
+#[derive(Debug, Default, PartialEq)]
+struct Edit {
+    id: i64,
+    text: String,
+    focus: Focus,
+    /// Sent, its answer not here yet: the box takes no typing.
+    saving: bool,
+    /// Why the last save didn't go.
+    error: Option<&'static str>,
+}
+
+/// The focus the edit box takes the next time it is drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Focus {
+    #[default]
+    Keep,
+    /// It just opened: the cursor at the text's end.
+    End,
+    /// A save failed: back in the box, the cursor where it was.
+    Back,
+}
+
+impl Edit {
+    fn open(id: i64, text: &str) -> Option<Edit> {
+        Some(Edit { id, text: text.into(), focus: Focus::End, ..Default::default() })
+    }
+}
 
 /// The open "Histórico da mensagem": its message, the last `history` answer when it asked (it shows only a newer one,
 /// never a list cached from before an edit) and when it asked (no answer in `HISTORY_WAIT`: the failure text).
@@ -61,8 +99,8 @@ pub struct Acts {
     pub history: Option<HistoryAsk>,
     /// The message the composer answers (its quote card above the field); the next send carries `reply_to`.
     pub reply: Option<i64>,
-    /// Your message being edited in place, and its text.
-    editing: Option<(i64, String, bool)>,
+    /// Your message being edited in place.
+    editing: Option<Edit>,
     /// The edit was opened with ↑ from the composer: closing it gives the composer its focus back (web editing.ts returnTo).
     return_to_composer: bool,
     /// The edit box's emoji picker, open with its search.
@@ -76,12 +114,84 @@ pub struct Acts {
     /// says "Copiado" with a check for 1.5 s (web MessageActions `copied`).
     copied: Option<(i64, bool, f64)>,
     pub(crate) confirm: Option<Confirm>,
+    /// The delete dialog's message: sent and waiting (`Ok`), or why it didn't go.
+    deleting: Option<Result<(), &'static str>>,
+    /// The message whose toolbar has the keyboard's focus, and the pass it was last seen in.
+    bar_focus: Option<(i64, u64)>,
+    /// The toolbar button to focus once its popup closes (the popup was opened from the keyboard).
+    back_to: Option<egui::Id>,
+    /// The emoji picker open from the 🙂 beside a message's reactions, and its search.
+    chip_picker: Option<(i64, String)>,
     /// Picked options of a multi-choice question, by message.
     picks: HashMap<i64, Vec<i32>>,
     /// Task being renamed (id, text).
     pub renaming: Option<(String, String)>,
     /// Writes the room took (the bench waits on it).
     pub done: u32,
+    /// Reactions of yours on their way, by (room, message), since when: the row counts as answered at once, its purple
+    /// mention and its orange wait go before the room's copy comes back (web optimisticReactions in answeredByReader).
+    pub reacting: HashMap<(String, i64), Instant>,
+    /// Each poll card's vote or close, by (room, poll id) (web chat-interactive/session.ts: one per card, with its phase).
+    polls: HashMap<(String, String), PollAct>,
+}
+
+/// The poll writes: their answers come back as `Ev::Epic` by the poll's id (live.rs `epic_answer`).
+pub const POLL_WRITES: [&str; 2] = ["vote", "poll.close"];
+
+/// A poll card's write and its phase (web chat-interactive/session.ts `Operation` + `createAction`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct PollAct {
+    action: crate::unconfirmed::Action,
+    /// The vote that went (its option and whether you wanted to be on it); None: closing it.
+    vote: Option<(usize, bool)>,
+}
+
+impl PollAct {
+    /// The room's copy shows it (web session.ts `settled`): the poll gone or closed, or your vote where you wanted it.
+    fn settled(&self, poll: Option<&Value>, me: &str) -> bool {
+        let Some(poll) = poll.filter(|p| !p["closed"].as_bool().unwrap_or(false)) else { return true };
+        self.vote.is_some_and(|(i, want)| poll["votes"][i].as_array().is_some_and(|v| v.iter().any(|x| x == me)) == want)
+    }
+}
+
+/// How long a reaction on its way counts on its own; by then the room's copy has it (or refused it) and decides.
+pub const REACTING: Duration = Duration::from_secs(10);
+
+impl Acts {
+    /// The messages of `room` with a reaction of yours on its way (rows.rs Reader: answered).
+    pub fn reacting_in(&self, room: &str) -> std::collections::HashSet<i64> {
+        self.reacting.iter().filter(|((r, _), at)| r == room && at.elapsed() < REACTING).map(|((_, id), _)| *id).collect()
+    }
+
+    /// The room's answer to a WAITED write on message `id`: the edit box closes, or keeps its text and says why; the
+    /// delete dialog too. What to say elsewhere when what asked is no longer on screen.
+    pub fn answered(&mut self, method: &str, id: i64, failed: Option<Failure>) -> Option<&'static str> {
+        let lost = failed == Some(Failure::Lost);
+        if method == "msg.edit" {
+            let why = if lost { "A sala não respondeu. Confira a mensagem antes de salvar de novo." } else { "Não deu pra salvar a edição. Tente de novo." };
+            return match self.editing.as_mut().filter(|e| e.id == id && e.saving) {
+                Some(e) if failed.is_some() => {
+                    (e.saving, e.error, e.focus) = (false, Some(why), Focus::Back);
+                    None
+                }
+                Some(_) => {
+                    (self.editing, self.edit_emoji) = (None, None);
+                    None
+                }
+                None => failed.map(|_| why),
+            };
+        }
+        let why = if lost { "A sala não respondeu. Confira a mensagem antes de apagar de novo." } else { "Não deu pra apagar a mensagem. Tente de novo." };
+        if matches!(self.confirm, Some(Confirm::Delete(x)) if x == id) && self.deleting == Some(Ok(())) {
+            if failed.is_some() {
+                self.deleting = Some(Err(why));
+            } else {
+                (self.confirm, self.deleting) = (None, None);
+            }
+            return None;
+        }
+        failed.map(|_| why)
+    }
 }
 
 pub(crate) enum Confirm {
@@ -89,6 +199,11 @@ pub(crate) enum Confirm {
     /// People: remove someone (or cancel their invite: `invited`), or decline an access request (`deny`).
     People { email: String, deny: bool, invited: bool },
     ClosePoll(String),
+}
+
+/// Whether `me` is on `m`'s `emoji` in the room's copy.
+fn has_reaction(m: &Message, emoji: &str, me: &str) -> bool {
+    m.reactions.as_ref().and_then(|r| r.get(emoji)).and_then(Value::as_array).is_some_and(|who| who.iter().any(|w| w == me))
 }
 
 /// A message's link, as the web's MessageActions copies it: `<origin>/b/<room>[?t=<thread>]#m<id>`.
@@ -147,6 +262,12 @@ pub fn author(m: &Message) -> String {
     person(&m.from).1
 }
 
+/// Who deletes a message (chat#1446, web Message.svelte `canDelete`): its author, and your own agents' messages are
+/// stored with your email as author, so the same check covers them. The room owner deletes no one else's.
+pub fn can_delete_message(channel: bool, author: &str, me: &str) -> bool {
+    !channel && !me.is_empty() && author == me
+}
+
 /// The web's threadTitle: the first line, no Markdown, at most 60 characters cut at a word.
 fn thread_title(text: &str) -> String {
     let line = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
@@ -165,6 +286,77 @@ pub fn answer_of<'a>(room: &'a Room, m: &Message) -> Option<&'a Message> {
     room.messages.iter().filter(|a| a.reply_to == Some(m.id) && author(a) == author(m) && !a.by_agent).min_by_key(|a| a.id)
 }
 
+/// Who the composer answers, as its preview names them (web ComposerForm.svelte): the room itself, a bot by its name, an
+/// agent as "Agent de <its person>", anyone by their name, you too.
+fn reply_who(m: &Message, name: impl Fn(&str) -> String) -> String {
+    let (said, email) = person(&m.from);
+    if m.from == "@vibe" {
+        crate::api::CHAT_NAME.into()
+    } else if m.bot.is_some() || email.is_empty() {
+        said
+    } else if m.by_agent {
+        trf("{via} de {who}", &[("via", "Agent"), ("who", &name(&email))])
+    } else {
+        name(&email)
+    }
+}
+
+/// Where the keyboard goes when it reaches message `id`: its toolbar's first button, the last one when it came backwards.
+fn bar_button(id: i64, i: usize) -> egui::Id {
+    egui::Id::new(("tb", id, i))
+}
+
+/// The keyboard's way to a message's toolbar (web Message.svelte `data-message-toolbar-entry`, "Ações desta
+/// mensagem"): one stop after the message, nothing drawn, only while its toolbar is not up. Reaching it brings the
+/// row into view, and the toolbar takes the focus: Some(backwards).
+pub fn toolbar_entry(ui: &mut egui::Ui, id: i64, row: Rect) -> Option<bool> {
+    let at = Rect::from_min_size(row.left_top(), Vec2::splat(1.0));
+    let stop = ui.interact(at, egui::Id::new(("tb_entry", id)), Sense::focusable_noninteractive());
+    stop.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tr("Ações desta mensagem")));
+    if !stop.has_focus() || !elevation::keyboard_focus(ui.ctx()) {
+        return None;
+    }
+    if stop.gained_focus() {
+        ui.scroll_to_rect(Rect::from_x_y_ranges(row.x_range(), row.top() - TOOLBAR_H..=row.top() + TOOLBAR_H), None);
+        ui.ctx().request_repaint();
+    }
+    Some(ui.input(|i| i.modifiers.shift))
+}
+
+/// The keyboard in the toolbar of message `id`, its `n` buttons drawn: `enter` (`toolbar_entry`) puts it on the first, or
+/// on the last when it came backwards. Whether it is in there.
+fn bar_keyboard(ui: &egui::Ui, id: i64, n: usize, enter: Option<bool>) -> bool {
+    if let Some(backwards) = enter {
+        ui.memory_mut(|mem| mem.request_focus(bar_button(id, if backwards { n - 1 } else { 0 })));
+    }
+    let focused = ui.memory(|mem| mem.focused());
+    elevation::keyboard_focus(ui.ctx()) && focused.is_some_and(|f| (0..n).any(|i| f == bar_button(id, i)))
+}
+
+/// What can be done with a message.
+#[derive(Clone, Copy, Default)]
+struct Can {
+    /// Not in the official channel, which only receives (chat_channel.rs).
+    reply: bool,
+    edit: bool,
+    forward: bool,
+    thread: bool,
+    history: bool,
+    delete: bool,
+}
+
+/// A message's actions (web MessageActions `BAR_KEYS`, `menuGroups`): the bar's, then the rest in the ⋯ menu, delete last.
+/// `yours` is also what your agent wrote.
+fn places(yours: bool, can: Can) -> (Vec<Bar>, Vec<&'static str>) {
+    let bar = if yours {
+        [can.reply.then_some(Bar::Reply), can.edit.then_some(Bar::Edit), can.forward.then_some(Bar::Forward), can.thread.then_some(Bar::Thread)]
+    } else {
+        [can.reply.then_some(Bar::Reply), can.forward.then_some(Bar::Forward), Some(Bar::Copy), None]
+    };
+    let menu = [(!yours && can.thread, "thread"), (yours, "copy"), (true, "link"), (can.history, "history"), (can.delete, "delete")];
+    (bar.into_iter().flatten().collect(), menu.into_iter().filter(|x| x.0).map(|x| x.1).collect())
+}
+
 /// Emoji in a tooltip line: without the presentation selector (the font draws the bare glyph).
 fn glyph(e: &str) -> String {
     e.replace('\u{fe0f}', "")
@@ -181,6 +373,7 @@ fn toolbar_reactions(m: &Message, me: &str) -> Vec<String> {
     out
 }
 
+#[derive(Debug, PartialEq)]
 enum Bar {
     React(String),
     Picker,
@@ -213,18 +406,21 @@ impl App {
 
     /// A room write as the person: a room command on the live socket (`Cmd::RoomCmd`); with no live session, `mcp`
     /// (the old tool) when the write has one, else a socket of its own. The bench's probe records it, and only its
-    /// `write_*` checks really send it (to a loopback server).
-    pub fn act(&mut self, method: &str, params: Value, mcp: Option<(&'static str, Value)>) {
+    /// `write_*` checks really send it (to a loopback server). Whether it was sent.
+    pub fn act(&mut self, method: &str, params: Value, mcp: Option<(&'static str, Value)>) -> bool {
         if self.room_id.as_deref().is_some_and(|room| !crate::chat_channel::allows_command(room, method)) {
-            return;
+            return false;
         }
         if let Some(p) = self.probe.as_mut() {
             p.sent = Some(format!("{method} {params}"));
             if !probe_writes(&p.name) {
-                return;
+                return false;
             }
         }
-        let Some(room) = self.room_id.clone() else { return };
+        let Some(room) = self.room_id.clone() else { return false };
+        if method == "react" {
+            self.note_reacting(&room, &params);
+        }
         let live = self.room.as_ref().is_some_and(|r| r.live.is_some());
         let cmd = match (live, mcp) {
             (false, Some((tool, mut args))) => {
@@ -237,7 +433,80 @@ impl App {
                 Cmd::RoomCmd { room, cmd }
             }
         };
-        self.tx.send(cmd).ok();
+        self.tx.send(cmd).is_ok()
+    }
+
+    /// A click on your `emoji` of message `m` (web optimisticReactions.ts `toggle`): the chip changes at once; one toggle
+    /// per chip goes at a time, and a click while it goes is folded into it (the last click wins).
+    pub(crate) fn react(&mut self, m: &Message, emoji: &str) {
+        let me = self.me_email();
+        let Some(room) = self.room_id.clone().filter(|_| m.id > 0 && !me.is_empty()) else {
+            self.act("react", json!({"id": m.id, "emoji": emoji}), None);
+            return;
+        };
+        let key = (room, m.id, emoji.to_string());
+        let has = self.reacts.drawn(&key, has_reaction(m, emoji, &me), Instant::now());
+        if self.reacts.toggle(key.clone(), has) && !self.act("react", json!({"id": m.id, "emoji": emoji}), None) {
+            // it never left: refused at once
+            self.reacts.answered(&key, crate::unconfirmed::Outcome::Refused, Instant::now());
+        }
+    }
+
+    /// A `react`'s answer (live.rs `epic_answer`: "<message id> <emoji>"). The room said ok, or it was lost: the chip
+    /// stays until the room's copy agrees (unconfirmed::CONFIRM at most); refused: back at once, shaking. Ok while you
+    /// changed your mind: one more toggle.
+    pub(crate) fn react_answered(&mut self, room: &str, chip: &str, failed: Option<Failure>) {
+        let Some((id, emoji)) = chip.split_once(' ').and_then(|(id, e)| Some((id.parse::<i64>().ok()?, e.to_string()))) else { return };
+        let outcome = match failed {
+            None => crate::unconfirmed::Outcome::Ok,
+            Some(Failure::Lost) => crate::unconfirmed::Outcome::Lost,
+            Some(_) => crate::unconfirmed::Outcome::Refused,
+        };
+        let key = (room.to_string(), id, emoji.clone());
+        if self.reacts.answered(&key, outcome, Instant::now()) {
+            let _ = self.tx.send(Cmd::RoomCmd { room: room.to_string(), cmd: json!({"t": "react", "id": id, "emoji": emoji}) });
+        }
+    }
+
+    /// `m` with your reactions on their way drawn over the room's copy (web optimisticReactions.ts `apply`); None when
+    /// there are none.
+    pub(crate) fn reactions_over(&mut self, m: &Message) -> Option<Message> {
+        let room = self.room_id.clone()?;
+        let chips = self.reacts.over(&room, m.id);
+        if chips.is_empty() {
+            return None;
+        }
+        let me = self.me_email();
+        let mut out = m.clone();
+        let rx = out.reactions.get_or_insert_with(Default::default);
+        for e in chips {
+            let has = has_reaction(m, &e, &me);
+            if self.reacts.drawn(&(room.clone(), m.id, e.clone()), has, Instant::now()) == has {
+                continue;
+            }
+            let mut who: Vec<Value> = rx.get(&e).and_then(Value::as_array).cloned().unwrap_or_default();
+            if has {
+                who.retain(|w| w != me.as_str());
+            } else {
+                who.push(json!(me));
+            }
+            rx.insert(e, Value::Array(who));
+        }
+        Some(out)
+    }
+
+    /// A reaction of yours leaves: adding one answers its row at once; taking yours off leaves it to the room's copy.
+    fn note_reacting(&mut self, room: &str, params: &Value) {
+        let (Some(id), Some(emoji)) = (params["id"].as_i64(), params["emoji"].as_str()) else { return };
+        let me = self.me_email();
+        let m = self.room.as_ref().and_then(|r| r.messages.iter().find(|m| m.id == id));
+        let mine = m.and_then(|m| m.reactions.as_ref()).and_then(|r| r.get(emoji)).and_then(Value::as_array).is_some_and(|who| who.iter().any(|w| w == me.as_str()));
+        self.acts.reacting.retain(|_, at| at.elapsed() < REACTING);
+        if mine {
+            self.acts.reacting.remove(&(room.to_string(), id));
+        } else {
+            self.acts.reacting.insert((room.to_string(), id), Instant::now());
+        }
     }
 
     /// Posts `text` as the answer to message `m` (a card button, a permission ask): one click, one answer.
@@ -256,15 +525,21 @@ impl App {
 
     /// The floating toolbar over a hovered message: reactions, 🙂, a rule, then reply / edit / forward / thread on yours,
     /// reply / forward / copy on someone else's, and ⋯ with the rest (copy, thread, delete). Returns the rect it (and its popup) covers.
-    pub fn message_toolbar(&mut self, ui: &mut egui::Ui, room: &Room, m: &Message, anchor: egui::Pos2, copy: &str, p: &Palette) -> Rect {
+    /// `enter`: the keyboard just reached the message (Some(true): backwards, from the one after it).
+    #[allow(clippy::too_many_arguments)]
+    pub fn message_toolbar(&mut self, ui: &mut egui::Ui, room: &Room, m: &Message, anchor: egui::Pos2, copy: &str, enter: Option<bool>, p: &Palette) -> Rect {
         let me = self.me_email();
         let channel = crate::chat_channel::is_id(&room.room_id);
-        let mine = !channel && author(m) == me && !m.by_agent;
+        // what your agent wrote has your bar too (web: `message.author === me`); only what you wrote is yours to edit
+        let yours = !channel && author(m) == me;
+        let mine = yours && !m.by_agent;
         let thread = room.epics.iter().find(|e| e.from_message_id == Some(m.id)).map(|e| e.id.clone());
         let can_thread = !channel && (thread.is_some() || (m.tag.is_none() && m.from != "@vibe"));
         let can_edit = mine && !m.deleted && !m.text.is_empty();
         let owner = !channel && room.live.as_ref().is_some_and(|l| !l.owner.is_empty() && l.owner == me);
-        let can_delete = !m.deleted && thread.is_none() && (mine || owner);
+        // yours or one of your agents' (stored with your email as author): never another person's, owner or not
+        // (web Message.svelte canDelete, chat#1446)
+        let can_delete = !m.deleted && thread.is_none() && can_delete_message(channel, &author(m), &me);
         let can_react = !m.deleted && (channel || m.from != "@vibe") && m.tag.as_deref() != Some("reminder");
         let can_forward = crate::forward::pickable(room, m, &me);
         let mut items: Vec<(Bar, String)> = vec![];
@@ -283,39 +558,32 @@ impl App {
         }
         let split = items.len();
         let thread_tip = tr(if thread.is_some() { "Abrir thread" } else { "Criar thread" });
-        if !channel {
-            items.push((Bar::Reply, tr("Responder").into()));
+        let (bar, menu) = places(yours, Can { reply: !channel, edit: can_edit, forward: can_forward, thread: can_thread, history: owner && (m.edited || m.deleted), delete: can_delete });
+        for b in bar {
+            let tip = match b {
+                Bar::Edit => tr("Editar mensagem"),
+                Bar::Forward => tr("Encaminhar"),
+                Bar::Thread => thread_tip,
+                Bar::Copy => tr(if copied == Some(true) { "Copiado" } else { "Copiar texto" }),
+                _ => tr("Responder"),
+            };
+            items.push((b, tip.into()));
         }
-        if mine {
-            if can_edit {
-                items.push((Bar::Edit, tr("Editar mensagem").into()));
-            }
-            if can_forward {
-                items.push((Bar::Forward, tr("Encaminhar").into()));
-            }
-            if can_thread {
-                items.push((Bar::Thread, thread_tip.into()));
-            }
-        } else {
-            if can_forward {
-                items.push((Bar::Forward, tr("Encaminhar").into()));
-            }
-            items.push((Bar::Copy, tr(if copied == Some(true) { "Copiado" } else { "Copiar texto" }).into()));
-        }
-        // the ⋯ menu: what the bar left out (web menuGroups), delete last
-        let menu: Vec<(&str, &str)> = [
-            (mine, "copy", tr("Copiar texto")),
-            (!mine && can_thread, "thread", thread_tip),
-            (!mine && can_edit, "edit", tr("Editar mensagem")),
-            (true, "link", tr("Copiar link")),
-            // the room owner's, on a message edited or deleted (web Message.svelte `history`)
-            (owner && (m.edited || m.deleted), "history", tr("Ver histórico da mensagem")),
-            (can_delete, "delete", tr("Apagar mensagem")),
-        ]
-        .into_iter()
-        .filter(|x| x.0)
-        .map(|x| (x.1, x.2))
-        .collect();
+        // the ⋯ menu: what the bar left out, delete last
+        let menu: Vec<(&str, &str)> = menu
+            .into_iter()
+            .map(|k| {
+                let label = match k {
+                    "thread" => thread_tip,
+                    "copy" => tr("Copiar texto"),
+                    "link" => tr("Copiar link"),
+                    // the room owner's, on a message edited or deleted (web Message.svelte `history`)
+                    "history" => tr("Ver histórico da mensagem"),
+                    _ => tr("Apagar mensagem"),
+                };
+                (k, label)
+            })
+            .collect();
         if !menu.is_empty() {
             items.push((Bar::More, tr(if copied == Some(false) { "Copiado" } else { "Mais ações" }).into()));
         }
@@ -328,6 +596,7 @@ impl App {
             return rect;
         }
         let mut act = None;
+        let more_open = self.acts.more.is_some_and(|x| x.0 == m.id);
         // Middle: over the list, under every popover and menu (Foreground: "Visto por", the picker, ⋯, cards)
         egui::Area::new(egui::Id::new(("toolbar", m.id))).order(egui::Order::Middle).fixed_pos(rect.min).show(ui.ctx(), |ui| {
             ui.set_min_size(rect.size()); // the layer takes the pointer only over what it holds
@@ -342,7 +611,9 @@ impl App {
                 }
                 let r = Rect::from_min_size(pos2(x, rect.top() + 4.0), Vec2::splat(28.0));
                 x += 30.0;
-                let resp = ui.interact(r, egui::Id::new(("tb", m.id, i)), Sense::click()).ds_tip(Tip::new(tip.as_str()).group("message_actions").keep_on_click());
+                let resp = ui.interact(r, bar_button(m.id, i), Sense::click());
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tip));
+                let resp = resp.ds_tip(Tip::new(tip.as_str()).group("message_actions").keep_on_click());
                 let open = matches!(item, Bar::Picker) && self.acts.picker.is_some_and(|x| x.0 == m.id)
                     || matches!(item, Bar::More) && self.acts.more.is_some_and(|x| x.0 == m.id);
                 let yours = match item {
@@ -390,23 +661,30 @@ impl App {
                     }
                 };
                 self.hits.insert(name, r);
+                if resp.has_focus() && elevation::keyboard_focus(ui.ctx()) {
+                    elevation::focus_ring(ui.painter(), r, 14.0, crate::ds::colors(ui.ctx()).ring);
+                }
                 if resp.clicked() {
                     act = Some(i);
                 }
             }
         });
+        // the bar stays while the keyboard is in it
+        if bar_keyboard(ui, m.id, n, enter) {
+            self.acts.bar_focus = Some((m.id, ui.ctx().cumulative_pass_nr()));
+        }
         let mut covered = rect;
         // the emoji picker: every emoji, as the web's (MessageActions' EmojiPicker over its 🙂, side top, align end)
         if let Some((id, _)) = self.acts.picker.filter(|x| x.0 == m.id) {
             let anchor = self.hits.get("tb_picker").copied().unwrap_or(rect);
             let mut q = std::mem::take(&mut self.acts.picker_query);
-            let (picked, dismissed) = crate::composer::emoji_popover(ui.ctx(), "react_picker", anchor, &mut q, p, &mut self.hits);
+            let (picked, dismissed) = crate::composer::emoji_popover(ui.ctx(), "react_picker", anchor, Align::End, &mut q, p, &mut self.hits);
             let pr = self.hits.get("react_picker_popover").copied().unwrap_or(Rect::NOTHING);
             self.acts.picker = Some((id, pr));
             covered = covered.union(pr);
             if let Some(e) = picked {
                 self.acts.picker = None;
-                self.act("react", json!({"id": m.id, "emoji": e}), None);
+                self.react(m, &e);
             } else if dismissed {
                 self.acts.picker = None;
             } else {
@@ -415,10 +693,10 @@ impl App {
         }
         // the ⋯ menu, under the bar's right end
         if let Some((id, _)) = self.acts.more.filter(|x| x.0 == m.id) {
-            // MessageActions: a DropdownMenu at the bar's end (align end, 6 below)
-            let anchor = rect;
+            // MessageActions: a DropdownMenu under its ⋯ (w-56, align end, 6 below)
+            let anchor = self.hits.get("tb_more").copied().unwrap_or(rect);
             let mut chosen = None;
-            let shown = Menu::new(egui::Id::new(("more", id)), anchor).align(Align::End).side(Side::Bottom, 6.0).min_width(200.0).show(ui.ctx(), |mm| {
+            let shown = Menu::new(egui::Id::new(("more", id)), anchor).align(Align::End).side(Side::Bottom, 6.0).width(224.0).show(ui.ctx(), |mm| {
                 for (k, label) in &menu {
                     if *k == "delete" && menu.len() > 1 {
                         mm.separator();
@@ -426,8 +704,7 @@ impl App {
                     let icon = match *k {
                         "copy" => Icon::Copy,
                         "thread" => Icon::Branch,
-                        "edit" => Icon::Pencil,
-                        "link" => Icon::LinkExternal,
+                        "link" => Icon::Link,
                         "history" => Icon::Clock,
                         _ => Icon::Trash,
                     };
@@ -448,12 +725,8 @@ impl App {
             if let Some(k) = chosen {
                 self.acts.more = None;
                 match k {
-                    "copy" => {
-                        ui.ctx().copy_text(copy.to_string());
-                        self.acts.copied = Some((m.id, false, now));
-                    }
+                    "copy" => self.copy_message(ui.ctx(), m, copy, false),
                     "thread" => self.thread_from(m, thread.clone()),
-                    "edit" => (self.acts.editing, self.acts.return_to_composer) = (Some((m.id, m.text.clone(), true)), false),
                     "link" => {
                         ui.ctx().copy_text(message_link(&crate::jobs::origin(), &room.room_id, m.epic_id.as_deref(), m.id));
                         self.acts.copied = Some((m.id, false, now));
@@ -472,10 +745,27 @@ impl App {
             self.acts.picker = None;
             self.acts.more = None;
         }
+        // a popup opened from the keyboard: its button lets go of the focus meanwhile (the arrows and Enter are the
+        // popup's), and has it back when it closes
+        let popup = self.acts.more.is_some_and(|x| x.0 == m.id) || self.acts.picker.is_some_and(|x| x.0 == m.id);
+        if let Some(b) = self.acts.back_to.filter(|_| !popup && act.is_none()) {
+            self.acts.back_to = None;
+            if more_open || ui.memory(|mem| mem.focused()).is_none() {
+                ui.memory_mut(|mem| mem.request_focus(b));
+                self.acts.bar_focus = Some((m.id, ui.ctx().cumulative_pass_nr()));
+            }
+        }
+        if let Some(i) = act.filter(|i| matches!(items[*i].0, Bar::Picker | Bar::More)) {
+            let b = bar_button(m.id, i);
+            if elevation::keyboard_focus(ui.ctx()) && ui.memory(|mem| mem.has_focus(b)) {
+                ui.memory_mut(|mem| mem.surrender_focus(b));
+                self.acts.back_to = Some(b);
+            }
+        }
         match act.map(|i| &items[i].0) {
             Some(Bar::React(e)) => {
                 let e = e.clone();
-                self.act("react", json!({"id": m.id, "emoji": e}), None);
+                self.react(m, &e);
             }
             Some(Bar::Picker) => {
                 self.acts.picker = if self.acts.picker.is_some() { None } else { Some((m.id, Rect::NOTHING)) };
@@ -486,29 +776,39 @@ impl App {
                 self.acts.reply = Some(m.id);
                 ui.memory_mut(|mem| mem.request_focus(egui::Id::from("composer")));
             }
-            Some(Bar::Edit) => (self.acts.editing, self.acts.return_to_composer) = (Some((m.id, m.text.clone(), true)), false),
+            Some(Bar::Edit) => (self.acts.editing, self.acts.return_to_composer) = (Edit::open(m.id, &m.text), false),
             Some(Bar::Forward) => self.forward_start(ui.ctx(), room, m),
             Some(Bar::Thread) => self.thread_from(m, thread),
-            Some(Bar::Copy) => {
-                ui.ctx().copy_text(copy.to_string());
-                self.acts.copied = Some((m.id, true, now));
-            }
+            Some(Bar::Copy) => self.copy_message(ui.ctx(), m, copy, true),
             None => {}
         }
         covered
     }
 
-    /// Whether this message keeps its toolbar up without the pointer (a popup of it is open). A click on the message
-    /// holds nothing: it would stay tinted as if selected (Rafael, Dec 2026: a click on the window clears, as on any
-    /// desktop app).
-    pub fn toolbar_held(&self, id: i64) -> bool {
-        self.acts.picker.is_some_and(|x| x.0 == id) || self.acts.more.is_some_and(|x| x.0 == id)
+    /// "Copiar texto": its text, else the names of its files; with neither it says so (web MessageActions `copy`).
+    fn copy_message(&mut self, ctx: &egui::Context, m: &Message, text: &str, bar: bool) {
+        let files = || m.files.iter().filter_map(|f| f["name"].as_str()).collect::<Vec<_>>().join("\n");
+        let text = if text.is_empty() { files() } else { text.to_string() };
+        if text.is_empty() {
+            return self.say(tr("Essa mensagem não tem texto pra copiar."));
+        }
+        ctx.copy_text(text);
+        self.acts.copied = Some((m.id, bar, ctx.input(|i| i.time)));
+    }
+
+    /// Whether this message keeps its toolbar up without the pointer (a popup of it is open, or the keyboard is in it). A
+    /// click on the message holds nothing: it would stay tinted as if selected (Rafael, Dec 2026: a click on the window
+    /// clears, as on any desktop app).
+    pub fn toolbar_held(&self, ctx: &egui::Context, id: i64) -> bool {
+        // a pass of slack: going back, egui gives the focus one frame after the key
+        let keyboard = self.acts.bar_focus.is_some_and(|(m, pass)| m == id && pass + 2 >= ctx.cumulative_pass_nr());
+        keyboard || self.acts.picker.is_some_and(|x| x.0 == id) || self.acts.more.is_some_and(|x| x.0 == id)
     }
 
     /// The toolbar's popups (🙂 picker, ⋯ menu) let go of this message: its bar is gone (scrolled out of view).
     pub fn drop_toolbar_popups(&mut self, id: i64) {
-        if self.toolbar_held(id) {
-            (self.acts.picker, self.acts.more) = (None, None);
+        if self.acts.picker.is_some_and(|x| x.0 == id) || self.acts.more.is_some_and(|x| x.0 == id) {
+            (self.acts.picker, self.acts.more, self.acts.back_to) = (None, None, None);
         }
     }
 
@@ -517,7 +817,11 @@ impl App {
     pub fn forget_room_messages(&mut self) {
         (self.acts.picker, self.acts.more, self.acts.reply) = (None, None, None);
         (self.acts.editing, self.acts.edit_emoji, self.acts.return_to_composer) = (None, None, false);
-        self.acts.history = None;
+        (self.acts.history, self.acts.chip_picker, self.acts.back_to, self.acts.bar_focus) = (None, None, None, None);
+        // a dialog about a message of the room you left
+        if matches!(self.acts.confirm, Some(Confirm::Delete(_))) {
+            (self.acts.confirm, self.acts.deleting) = (None, None);
+        }
     }
 
     /// "Criar thread" (Message.svelte startThread): the thread's id picked here, its title the message's start; then
@@ -539,55 +843,62 @@ impl App {
 
     // ---- reactions under a message (chat/MessageReactions.svelte) ----
 
-    /// The chips: emoji and count, yours in purple; a click toggles yours, hovering says who reacted.
-    pub fn reactions(&mut self, ui: &mut egui::Ui, m: &Message, p: &Palette) {
-        let Some(rx) = &m.reactions else { return };
+    /// The chips and the 🙂 beside them (reaction_chips.rs): a click toggles yours, hovering says who reacted. `hovered`:
+    /// the 🙂 shows; `can_react`: the message takes reactions, and the 🙂 its place.
+    pub fn reactions(&mut self, ui: &mut egui::Ui, m: &Message, can_react: bool, hovered: bool, p: &Palette) {
         let me = self.me_email();
-        let all: Vec<(String, Vec<String>)> = rx
-            .iter()
-            .map(|(e, w)| (e.clone(), w.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default()))
-            .filter(|(_, w): &(String, Vec<String>)| !w.is_empty())
-            .collect();
-        if all.is_empty() {
-            return;
+        let chips = crate::reaction_chips::chips(m.reactions.as_ref());
+        let open = self.acts.chip_picker.as_ref().is_some_and(|x| x.0 == m.id);
+        // a chip whose toggle the room refused shakes (web MessageReactions.svelte `animate-reaction-shake`)
+        let room = self.room_id.clone().unwrap_or_default();
+        let now = Instant::now();
+        let shakes: Vec<(String, f32)> = if motion::reduce_motion() {
+            vec![]
+        } else {
+            chips.iter().filter_map(|(e, _)| Some((e.clone(), self.reacts.shaking(&(room.clone(), m.id, e.clone()), now)?.elapsed().as_secs_f32()))).collect()
+        };
+        crate::reaction_chips::shake(ui.ctx(), m.id, &shakes);
+        if self.reacts.busy() {
+            ui.ctx().request_repaint_after(Duration::from_millis(if shakes.is_empty() { 500 } else { 16 }));
         }
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-            for (e, who) in &all {
-                let yours = who.iter().any(|w| w == &me);
-                let count_color = if yours { if p.background.r() < 128 { PURPLE } else { Color32::from_rgb(0x6a, 0x58, 0xd6) } } else { p.muted_fg };
-                let c = ui.painter().layout_no_wrap(who.len().to_string(), if yours { semibold(12.0) } else { FontId::proportional(12.0) }, count_color);
-                let w = 8.0 + 16.0 + 6.0 + c.size().x + 8.0;
-                let (r, resp) = ui.allocate_exact_size(vec2(w, 24.0), Sense::click());
-                let (fill, edge) = if yours {
-                    (PURPLE.gamma_multiply(if resp.hovered() { 0.25 } else { 0.15 }), PURPLE.gamma_multiply(0.6))
-                } else {
-                    (p.muted, if resp.hovered() { p.border } else { Color32::TRANSPARENT })
-                };
-                ui.painter().rect(r, 12.0, fill, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
-                crate::emoji::paint(ui, Rect::from_min_size(pos2(r.left() + 8.0, r.center().y - 8.0), Vec2::splat(16.0)), e);
-                ui.painter().galley(pos2(r.left() + 8.0 + 16.0 + 6.0, r.center().y - c.size().y / 2.0), c, count_color);
-                self.hits.insert("reaction_chip".into(), r); // the newest message's (a write check's target)
-                let names: Vec<String> = who.iter().map(|w| self.name_of(w)).collect();
-                let people = match names.len() {
-                    0 => String::new(),
-                    1 => names[0].clone(),
-                    n if n > 6 => trf("{names} e mais {n}", &[("names", &names[..6].join(", ")), ("n", &(n - 6).to_string())]),
-                    n => trf("{names} e {last}", &[("names", &names[..n - 1].join(", ")), ("last", &names[n - 1])]),
-                };
-                let line = format!("{people} {}", tr(if names.len() > 1 { "reagiram" } else { "reagiu" }));
-                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).ds_tip(Tip::new(line).lead(glyph(e)).side(Side::Top, 6.0)).clicked() {
-                    self.act("react", json!({"id": m.id, "emoji": e}), None);
+        let out = crate::reaction_chips::show(ui, m.id, &chips, &me, can_react.then_some(Add { shown: hovered, open }), motion::reduce_motion(), |(e, who)| {
+            let names: Vec<String> = who.iter().map(|w| self.name_of(w)).collect();
+            let people = match names.len() {
+                0 => String::new(),
+                1 => names[0].clone(),
+                n if n > 6 => trf("{names} e mais {n}", &[("names", &names[..6].join(", ")), ("n", &(n - 6).to_string())]),
+                n => trf("{names} e {last}", &[("names", &names[..n - 1].join(", ")), ("last", &names[n - 1])]),
+            };
+            Tip::new(format!("{people} {}", tr(if names.len() > 1 { "reagiram" } else { "reagiu" }))).lead(glyph(e)).side(Side::Top, 6.0)
+        }, p);
+        if let Some((_, r)) = out.rects.last() {
+            self.hits.insert("reaction_chip".into(), *r); // the newest message's (a write check's target)
+        }
+        let mut picked = out.toggled;
+        if let Some(add) = out.add {
+            self.hits.insert(format!("reaction_add_{}", m.id), add.rect);
+            if add.clicked() {
+                self.acts.chip_picker = if open { None } else { Some((m.id, String::new())) };
+            } else if let Some((id, mut q)) = self.acts.chip_picker.take_if(|x| x.0 == m.id) {
+                let (e, dismissed) = crate::composer::emoji_popover(ui.ctx(), "chip_picker", add.rect, Align::Start, &mut q, p, &mut self.hits);
+                if e.is_none() && !dismissed {
+                    self.acts.chip_picker = Some((id, q));
+                } else if !ui.input(|i| i.pointer.any_pressed()) {
+                    add.request_focus(); // closed from the keyboard: back where it opened from
                 }
+                picked = picked.or(e.map(String::from));
             }
-        });
+        }
+        if let Some(e) = picked {
+            self.react(m, &e);
+        }
     }
 
     // ---- edit in place (chat/MessageEditor.svelte) ----
 
     /// True when this message is being edited: its text is a box (Enter saves, Shift+Enter breaks the line, Esc cancels).
     pub fn editing(&self, id: i64) -> bool {
-        self.acts.editing.as_ref().is_some_and(|e| e.0 == id)
+        self.acts.editing.as_ref().is_some_and(|e| e.id == id)
     }
 
     /// A message's edit box is open (its Esc cancels the edit).
@@ -617,13 +928,37 @@ impl App {
         });
         let Some((id, text)) = last else { return false };
         self.jump_to(id, None); // brought into view (the edit box: nearest, no highlight)
-        self.acts.editing = Some((id, text, true));
+        self.acts.editing = Edit::open(id, &text);
         self.acts.return_to_composer = true;
         true
     }
 
     pub fn edit_box(&mut self, ui: &mut egui::Ui, m: &Message, w: f32, p: &Palette) {
-        let Some((id, mut text, first)) = self.acts.editing.take() else { return };
+        let Some(edit) = self.acts.editing.take() else { return };
+        let (after, act) = self.edit_ui(ui, edit, m, w, p);
+        self.acts.editing = after;
+        if let Some(text) = act {
+            // the box stays, with no typing, until the room answers (`Acts::answered`)
+            let sent = self.act("msg.edit", json!({"id": m.id, "text": text}), None);
+            if let Some(e) = self.acts.editing.as_mut() {
+                e.saving = sent;
+            }
+            if !sent {
+                self.acts.editing = None; // a probe that only records
+            }
+        }
+        if self.acts.editing.is_none() && std::mem::take(&mut self.acts.return_to_composer) {
+            ui.memory_mut(|mem| mem.request_focus(egui::Id::from("composer")));
+        }
+    }
+
+    /// The box, its error and its hint: what is left of the edit (None: closed) and the text to save.
+    fn edit_ui(&mut self, ui: &mut egui::Ui, edit: Edit, m: &Message, w: f32, p: &Palette) -> (Option<Edit>, Option<String>) {
+        let Edit { id, mut text, focus, saving, error } = edit;
+        // an answer that got lost, and then the room's copy says the text we sent: it was saved
+        if error.is_some() && text == m.text {
+            return (None, None);
+        }
         let box_id = egui::Id::new(("edit", id));
         let focused = ui.memory(|mem| mem.has_focus(box_id));
         let (mut save, mut cancel) = (false, false);
@@ -660,6 +995,7 @@ impl App {
                     let pad_y = ((32.0 - row_h) / 2.0).round().max(0.0) as i8;
                     let te = egui::TextEdit::multiline(&mut text)
                         .id(box_id)
+                        .interactive(!saving)
                         .frame(Frame::NONE.inner_margin(Margin::symmetric(0, pad_y)))
                         .font(font)
                         .min_size(vec2(0.0, 32.0))
@@ -685,7 +1021,7 @@ impl App {
         let r = out.response.clone();
         self.hits.insert("edit_box".into(), shown.response.rect);
         if let Some(mut q) = self.acts.edit_emoji.take() {
-            let (pick, dismissed) = crate::composer::emoji_popover(ui.ctx(), "edit_emoji", emoji_rect, &mut q, p, &mut self.hits);
+            let (pick, dismissed) = crate::composer::emoji_popover(ui.ctx(), "edit_emoji", emoji_rect, Align::End, &mut q, p, &mut self.hits);
             match pick {
                 Some(e) => {
                     let at = out.cursor_range.map_or(text.chars().count(), |c| c.primary.index.0);
@@ -700,13 +1036,21 @@ impl App {
                 None => {}
             }
         }
-        if first {
+        if focus == Focus::Back {
+            r.request_focus();
+        }
+        if focus == Focus::End {
             r.request_focus();
             if let Some(mut s) = egui::TextEdit::load_state(ui.ctx(), box_id) {
                 let end = egui::text::CCursor::new(text.chars().count());
                 s.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
                 s.store(ui.ctx(), box_id);
             }
+        }
+        if let Some(why) = error {
+            ui.add_space(4.0);
+            let e = ui.add(egui::Label::new(RichText::new(tr(why)).font(crate::ds::meta()).color(crate::ds::colors(ui.ctx()).destructive)).wrap());
+            self.hits.insert("edit_error".into(), e.rect);
         }
         // "esc para cancelar • enter para salvar": text-xs muted, cancelar and salvar text-link buttons (underline on hover)
         ui.add_space(4.0);
@@ -732,24 +1076,15 @@ impl App {
             plain(ui, &format!(" • {} ", tr("enter para")));
             save |= link(ui, tr("salvar"), "edit_save", &mut self.hits);
         });
-        // ponytail: act() is fire-and-forget, so a failed save can't keep the box open with its error as the web does
-        let closed = cancel || save && !text.trim().is_empty();
-        if save {
-            // an empty text does not delete the message (that is delete, which asks first)
-            if text.trim().is_empty() {
-                self.acts.editing = Some((id, text, false));
-                return;
-            } else if text != m.text {
-                self.act("msg.edit", json!({"id": id, "text": text}), None);
-            }
+        // an empty text does not delete the message (that is delete, which asks first); the same text closes the box
+        if cancel || save && !saving && text == m.text {
+            self.acts.edit_emoji = None;
+            return (None, None);
         }
-        if closed {
-            if std::mem::take(&mut self.acts.return_to_composer) {
-                ui.memory_mut(|mem| mem.request_focus(egui::Id::from("composer")));
-            }
-            return;
-        }
-        self.acts.editing = Some((id, text, false));
+        let send = (save && !saving && !text.trim().is_empty()).then(|| text.clone());
+        // what was typed since a failure takes its message away, as the next save does
+        let error = error.filter(|_| send.is_none());
+        (Some(Edit { id, text, focus: Focus::Keep, saving, error }), send)
     }
 
     // ---- reply (ComposerForm's data-composer-reply) ----
@@ -773,12 +1108,11 @@ impl App {
         let plain = egui::TextFormat::simple(FontId::proportional(12.0), p.muted_fg);
         match &m {
             Some(m) => {
-                let (name, email) = person(&m.from);
-                let who = if m.from == "@vibe" { crate::api::CHAT_NAME.into() } else if m.by_agent { trf("{via} de {who}", &[("via", "Agent"), ("who", &self.name_of(&email))]) } else if email.is_empty() { name } else { self.name_of(&email) };
+                let who = reply_who(m, |e| self.name_of(e));
                 job.append(tr("Respondendo a "), 0.0, plain.clone());
                 job.append(&who, 0.0, egui::TextFormat::simple(semibold(12.0), p.foreground));
-                let snippet: String = display_text(&m.text).split_whitespace().collect::<Vec<_>>().join(" ");
-                job.append(&format!(" · {}", if snippet.is_empty() && m.poll.is_some() { tr("votação").into() } else { snippet }), 0.0, plain);
+                // what a quote of it says (rows.rs): no Markdown marks, its files' names, "votação"
+                job.append(&format!(" · {}", crate::rows::Quote::read(&crate::rows::quote_of(m, &m.from)).snippet()), 0.0, plain);
             }
             None => job.append(tr("A mensagem não está mais disponível."), 0.0, plain),
         }
@@ -867,11 +1201,14 @@ impl App {
             self.acts.reply = Some(m.id);
             ui.memory_mut(|mem| mem.request_focus(egui::Id::from("composer")));
         }
+        // the small text under the pills has 12 px over it (web `space-y-2` and its 20 px line)
         if answer.is_none() && actionable {
             if selected.contains(&-1) {
+                ui.add_space(CHOICES_GAP);
                 ui.label(RichText::new(tr("Escreva sua resposta na caixa de mensagem e envie. Seu Claude espera por ela.")).size(12.0).font(semibold(12.0)));
             }
         } else if answer.is_none() {
+            ui.add_space(CHOICES_GAP);
             ui.label(RichText::new(if closed { tr(if ch.dismissed { "Fechado sem resposta" } else { "foi pro terminal" }).to_string() } else { trf("esperando {who}", &[("who", &who)]) }).size(12.0).color(p.muted_fg));
         }
     }
@@ -917,83 +1254,94 @@ impl App {
 
     // ---- polls (chat-interactive/PollView.svelte) ----
 
-    pub fn poll(&mut self, ui: &mut egui::Ui, room: &Room, id: &str, p: &Palette) {
+    /// `first`: nothing of the message is above it.
+    pub fn poll(&mut self, ui: &mut egui::Ui, room: &Room, id: &str, first: bool, p: &Palette) {
         let Some(poll) = room.live.as_ref().and_then(|l| l.polls.get(id)).cloned() else { return };
         let me = self.me_email();
-        let options: Vec<String> = poll["options"].as_array().map(|a| a.iter().filter_map(|o| o.as_str().map(String::from)).collect()).unwrap_or_default();
-        let votes: Vec<Vec<String>> = (0..options.len())
-            .map(|i| poll["votes"][i].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default())
-            .collect();
-        let closed = poll["closed"].as_bool().unwrap_or(false);
-        let author_ = poll["author"].as_str().unwrap_or("");
-        let can_vote = !closed && room.live.as_ref().is_some_and(|l| l.members.iter().any(|x| x == &me));
-        let can_close = can_vote && (author_ == me || author_ == "ai");
-        let counts: Vec<usize> = votes.iter().map(|v| v.len()).collect();
-        let sum: usize = counts.iter().sum();
-        let max = counts.iter().copied().max().unwrap_or(0);
-        let voters = votes.iter().flatten().collect::<std::collections::HashSet<_>>().len();
-        let n = |c: usize| if c == 1 { tr("1 voto").to_string() } else { trf("{n} votos", &[("n", &c.to_string())]) };
-        ui.add_space(8.0);
-        Frame::new().fill(p.card).stroke(Stroke::new(1.0, p.border)).corner_radius(12.0).inner_margin(Margin::same(14)).show(ui, |ui| {
-            ui.set_max_width(448.0);
-            let w = ui.available_width().min(420.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(poll["question"].as_str().unwrap_or("")).font(semibold(14.0)));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(RichText::new(n(voters)).size(12.0).color(p.muted_fg)));
-            });
-            ui.add_space(6.0);
-            for (i, label) in options.iter().enumerate() {
-                let mine = votes[i].iter().any(|x| x == &me);
-                let pct = if sum > 0 { (100 * counts[i] + sum / 2) / sum } else { 0 };
-                let (r, resp) = ui.allocate_exact_size(vec2(w, 36.0), if can_vote { Sense::click() } else { Sense::hover() });
-                // smooth, never moving the layout: the hover's fill in 150 ms, your pick's colour and check fading in,
-                // the bar growing to its share in 220 ms ease-out (still with reduced motion)
-                let ctx = ui.ctx().clone();
-                let key = egui::Id::new(("poll_opt", id, i));
-                let hover = motion::tween(&ctx, key.with("hover"), if resp.hovered() && can_vote { 1.0 } else { 0.0 }, motion::COLOR_SECS, motion::EASE);
-                let picked = motion::tween(&ctx, key.with("mine"), if mine { 1.0 } else { 0.0 }, 0.2, motion::EASE_OUT_CUBIC);
-                let share = motion::tween(&ctx, key.with("bar"), pct as f32 / 100.0, 0.22, motion::EASE_OUT_CUBIC);
-                let checked = (closed && counts[i] > 0 && counts[i] == max) || mine;
-                let check = motion::tween(&ctx, key.with("check"), if checked { 1.0 } else { 0.0 }, 0.15, motion::EASE);
-                let hover_bg = crate::ds::colors(&ctx).secondary_hover;
-                let rest = p.muted.lerp_to_gamma(hover_bg, hover);
-                let chosen = PURPLE.gamma_multiply(0.15 + 0.05 * hover);
-                let bg = rest.lerp_to_gamma(chosen, picked);
-                let bar = p.input.lerp_to_gamma(PURPLE.gamma_multiply(0.25), picked);
-                ui.painter().rect(r, radius::MD, bg, Stroke::new(1.0, PURPLE.gamma_multiply(0.6 * picked)), egui::StrokeKind::Inside);
-                if share > 0.0 {
-                    let mut fill = r;
-                    fill.set_width(r.width() * share);
-                    ui.painter().rect_filled(fill, radius::MD, bar);
-                }
-                let x = r.left() + 12.0 + 22.0 * check;
-                if check > 0.0 {
-                    icons::paint(ui.painter(), Rect::from_center_size(pos2(r.left() + 20.0, r.center().y), Vec2::splat(16.0)), Icon::Check, 14.0, p.foreground.gamma_multiply(check));
-                }
-                ui.painter().text(pos2(x, r.center().y), egui::Align2::LEFT_CENTER, label, if mine { semibold(14.0) } else { FontId::proportional(14.0) }, p.foreground);
-                ui.painter().text(pos2(r.right() - 12.0, r.center().y), egui::Align2::RIGHT_CENTER, format!("{pct}%"), FontId::proportional(12.0), p.muted_fg);
-                if can_vote {
-                    resp.clone().on_hover_cursor(egui::CursorIcon::PointingHand);
-                }
-                self.hits.insert(format!("vote_{i}"), r);
-                let names: Vec<String> = votes[i].iter().map(|v| self.name_of(v)).collect();
-                // the voters: a HoverCard on the web (PollView), not a tooltip, so egui's hover stays here
-                let resp = if names.is_empty() { resp } else { resp.on_hover_text(format!("{label} · {}\n{}", n(counts[i]), names.join("\n"))) };
-                if resp.clicked() && can_vote {
-                    self.act("vote", json!({"id": id, "opt": i}), None);
-                }
-                ui.add_space(6.0);
+        let v = crate::poll_card::Poll::read(&poll, &me);
+        let can_vote = !v.closed && room.live.as_ref().is_some_and(|l| l.members.iter().any(|x| x == &me));
+        let can_close = can_vote && (v.author == me || v.author == "ai");
+        // while its write goes or is unconfirmed the card takes no other (web PollView.svelte `waiting`)
+        let phase = self.poll_phase(ui.ctx(), room, id);
+        let waiting = matches!(phase, crate::unconfirmed::Phase::Pending | crate::unconfirmed::Phase::Unconfirmed);
+        let (can_vote, can_close) = (can_vote && !waiting, can_close && !waiting);
+        ui.add_space(if first { 8.0 } else { 8.0 - 4.0 }); // mt-2 (under something, the body's 4 px spacing is in it)
+        let out = crate::poll_card::show(ui, id, &v, can_vote, can_close, |e| room.live.as_ref().map_or_else(|| e.to_string(), |l| l.name(e)), p);
+        for (i, r) in out.rows.iter().enumerate() {
+            self.hits.insert(format!("vote_{i}"), *r);
+        }
+        for (i, r) in &out.faces {
+            self.hits.insert(format!("poll_faces_{i}"), *r);
+        }
+        if let Some(r) = out.close_rect {
+            self.hits.insert("poll_close".into(), r);
+        }
+        if let Some(i) = out.vote {
+            let want = !v.rows.get(i).is_some_and(|r| r.mine);
+            self.poll_write(id, Some((i, want)), json!({"id": id, "opt": i}));
+        }
+        if out.close {
+            self.acts.confirm = Some(Confirm::ClosePoll(id.to_string()));
+        }
+        if let Some(text) = crate::unconfirmed::poll_text(phase) {
+            // web PollView.svelte: under the card, text-xs muted
+            ui.add_space(4.0);
+            let l = ui.label(RichText::new(tr(text)).size(12.0).color(p.muted_fg));
+            self.hits.insert("poll_status".into(), l.rect);
+        }
+    }
+
+    /// The phase of poll `id`'s write in `room` as the room's copy has it now: settled ones go, an ok answer the copy
+    /// never shows turns unconfirmed after CONFIRM (web session.ts `sync` + createAction's timer). A card in another
+    /// room is gone, as the web's unmounted card's session.
+    fn poll_phase(&mut self, ctx: &egui::Context, room: &Room, id: &str) -> crate::unconfirmed::Phase {
+        use crate::unconfirmed::Phase;
+        let me = self.me_email();
+        self.acts.polls.retain(|(r, _), _| *r == room.room_id);
+        let poll = room.live.as_ref().and_then(|l| l.polls.get(id));
+        let Some(pa) = self.acts.polls.get_mut(&(room.room_id.clone(), id.to_string())) else { return Phase::Idle };
+        pa.action.tick(std::time::Instant::now());
+        if pa.settled(poll, &me) {
+            pa.action.confirm();
+        }
+        if pa.action.waiting() {
+            ctx.request_repaint_after(Duration::from_secs(1));
+        }
+        pa.action.phase()
+    }
+
+    /// A vote (`vote`: its option and whether you want to be on it) or closing the poll `id`: one at a time per card;
+    /// while one goes or is unconfirmed the card takes no other (web session.ts `run`).
+    fn poll_write(&mut self, id: &str, vote: Option<(usize, bool)>, params: Value) {
+        let Some(room) = self.room_id.clone() else { return };
+        let key = (room, id.to_string());
+        let pa = self.acts.polls.entry(key.clone()).or_default();
+        if !pa.action.start() {
+            return;
+        }
+        pa.vote = vote;
+        let method = if vote.is_some() { "vote" } else { "poll.close" };
+        if !self.act(method, params, None) {
+            // it never left: refused at once
+            if let Some(pa) = self.acts.polls.get_mut(&key) {
+                pa.action.answered(crate::unconfirmed::Outcome::Refused, false, Instant::now());
             }
-            if closed {
-                ui.label(RichText::new(tr("Votação encerrada")).size(12.0).color(p.muted_fg));
-            } else if can_close {
-                let r = ui.add(egui::Button::new(RichText::new(tr("Encerrar votação")).size(12.0).color(p.muted_fg)).frame(false));
-                self.hits.insert("poll_close".into(), r.rect);
-                if r.clicked() {
-                    self.acts.confirm = Some(Confirm::ClosePoll(id.to_string()));
-                }
-            }
-        });
+        }
+    }
+
+    /// A poll write's answer (live.rs `epic_answer`: the poll's id): refused an error, lost unconfirmed, ok waits for
+    /// the room's copy (CONFIRM at most).
+    pub(crate) fn poll_answered(&mut self, room: &str, id: &str, failed: Option<Failure>) {
+        let me = self.me_email();
+        let poll = self.room.as_ref().filter(|r| r.room_id == room).and_then(|r| r.live.as_ref()).and_then(|l| l.polls.get(id)).cloned();
+        let Some(pa) = self.acts.polls.get_mut(&(room.to_string(), id.to_string())) else { return };
+        let outcome = match failed {
+            None => crate::unconfirmed::Outcome::Ok,
+            Some(Failure::Lost) => crate::unconfirmed::Outcome::Lost,
+            Some(_) => crate::unconfirmed::Outcome::Refused,
+        };
+        let settled = pa.settled(poll.as_ref(), &me);
+        pa.action.answered(outcome, settled, Instant::now());
     }
 
     // ---- tasks and the thread status (tasks/TaskList.svelte, room-sidebar/EpicActions.svelte) ----
@@ -1009,15 +1357,16 @@ impl App {
                 let mcp = ("set_task_status", json!({"task_id": id, "status": if done { "done" } else { "todo" }}));
                 self.act("task.toggle", json!({"id": id}), Some(mcp));
             }
-            Add(title) => self.act("task.add", json!({"epic": epic, "title": title}), Some(("add_task", json!({"epic_id": epic, "title": title})))),
-            Status(status) => {
-                if let Some(e) = self.room.as_mut().and_then(|r| r.epics.iter_mut().find(|e| e.id == epic)) {
-                    e.status = status.into();
-                }
-                self.act("epic.status", json!({"id": epic, "status": status}), Some(("update_thread", json!({"epic_id": epic, "status": status}))));
+            Add(title) => {
+                self.act("task.add", json!({"epic": epic, "title": title}), Some(("add_task", json!({"epic_id": epic, "title": title}))));
             }
-            Rename(id, title) => self.act("task.rename", json!({"id": id, "title": title}), None),
-            Assign(id, owner) => self.act("task.assign", json!({"id": id, "owner": owner}), None),
+            Status(status) => self.thread_status(epic, status, None),
+            Rename(id, title) => {
+                self.act("task.rename", json!({"id": id, "title": title}), None);
+            }
+            Assign(id, owner) => {
+                self.act("task.assign", json!({"id": id, "owner": owner}), None);
+            }
         }
     }
 
@@ -1117,20 +1466,30 @@ impl App {
                 (people_title.as_str(), email.as_str(), if *deny { tr("Recusar") } else { tr("Remover da sala") })
             }
         };
+        let (busy, error) = (self.acts.deleting == Some(Ok(())), self.acts.deleting.and_then(|d| d.err()));
         let (mut yes, mut no) = (false, false);
         // the web's ConfirmDialog (AlertDialog): title, the body as its description, Cancelar (outline) and the
         // destructive action; no ✕, the overlay doesn't close it, Esc does
-        let modal = Dialog::new("confirm").alert().title(title).description(body).show(ctx, |ui| {
-            let a = dialog::confirm_footer(ui, ok, Variant::Destructive, false);
+        let modal = Dialog::new("confirm").alert().busy(busy).title(title).description(body).show(ctx, |ui| {
+            if let Some(why) = error {
+                let e = ui.add(egui::Label::new(RichText::new(tr(why)).font(crate::ds::body(crate::ds::weight::REGULAR)).color(crate::ds::colors(ctx).destructive)).wrap());
+                self.hits.insert("confirm_error".into(), e.rect);
+            }
+            let a = dialog::confirm_footer(ui, ok, Variant::Destructive, busy);
             self.hits.insert("confirm_ok".into(), a.action);
             (yes, no) = (a.yes, a.no);
         });
         if no || modal.close && !yes {
-            self.acts.confirm = None;
+            (self.acts.confirm, self.acts.deleting) = (None, None);
         } else if yes {
             match self.acts.confirm.take() {
-                Some(Confirm::Delete(id)) => self.act("msg.delete", json!({"id": id}), None),
-                Some(Confirm::ClosePoll(id)) => self.act("poll.close", json!({"id": id}), None),
+                Some(Confirm::Delete(id)) => {
+                    // the dialog stays until the room answers (`Acts::answered`)
+                    if self.act("msg.delete", json!({"id": id}), None) {
+                        (self.acts.confirm, self.acts.deleting) = (Some(Confirm::Delete(id)), Some(Ok(())));
+                    }
+                }
+                Some(Confirm::ClosePoll(id)) => self.poll_write(&id, None, json!({"id": id})),
                 Some(Confirm::People { email, deny, .. }) => self.people_write(if deny { "deny" } else { "remove" }, &email),
                 None => {}
             }

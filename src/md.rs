@@ -54,8 +54,12 @@ thread_local! {
     static UNDERLINES: std::cell::RefCell<Vec<(std::ops::Range<usize>, Color32)>> = Default::default();
     /// GitHub chips laid out in the job being built, taken by `label`, which draws their pill, mark and underline.
     static GITHUB: std::cell::RefCell<Vec<GhChip>> = Default::default();
+    /// The open room's files a file link names (`set_files`), with the key they were read for.
+    static FILES: std::cell::RefCell<(u64, Vec<crate::links::RoomFile>)> = Default::default();
     /// A link clicked this frame (`#e<id>`, a URL): main.rs takes it (`take_click`) and goes there.
     static CLICKED: std::cell::RefCell<Option<String>> = Default::default();
+    /// A file chip laid out this frame names a file the room's list does not have (`take_missing_file`).
+    static MISSING_FILE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// An app link's chip in a job: its byte range, its mark's slot, the mark, and whether it is "Sala privada".
@@ -67,7 +71,8 @@ pub struct AppChip {
     private: bool,
 }
 
-/// A GitHub link's chip in a job: its byte range, its mark's slot, its words' range (underlined), and its colours.
+/// A GitHub link's chip in a job (or a room file's, `file`: the file icon for GitHub's mark, its name as the title):
+/// its byte range, its mark's slot, its words' range (underlined), and its colours.
 #[derive(Clone)]
 pub struct GhChip {
     range: std::ops::Range<usize>,
@@ -76,10 +81,11 @@ pub struct GhChip {
     fill: Color32,
     border: Color32,
     ink: Color32,
+    file: Option<String>,
 }
 
 /// The web's `bg-brand-purple` (#a595ff in both themes).
-const BRAND_PURPLE: Color32 = Color32::from_rgb(0xa5, 0x95, 0xff);
+pub const BRAND_PURPLE: Color32 = Color32::from_rgb(0xa5, 0x95, 0xff);
 
 /// A mention card's "Mandar mensagem": the href main.rs reads as "your DM with <email>".
 pub const DM_HREF: &str = "\u{1}dm:";
@@ -90,9 +96,26 @@ pub fn set_epics(room: &str, epics: impl Iterator<Item = (String, String)>) {
     EPICS.with(|e| *e.borrow_mut() = epics.collect());
 }
 
+/// The open room's files, for its file links' chips (`file_chip`): `read` runs only when `key` changed (the room, its
+/// messages or its file list did).
+pub fn set_files(key: u64, read: impl FnOnce() -> Vec<crate::links::RoomFile>) {
+    FILES.with(|f| {
+        let mut f = f.borrow_mut();
+        if f.0 != key || key == 0 {
+            *f = (key, read());
+        }
+    });
+}
+
 /// The open room's id (set_epics): where a bot's picture is asked (its card, the @ list).
 pub fn open_room() -> String {
     EPICS_ROOM.with(|r| r.borrow().clone())
+}
+
+/// A file chip drawn since the last call names a file the open room's list lacks: main.rs then asks for the whole
+/// list (web rich-text/RichNodes.svelte `missingFile` → `ensureFileIndex`).
+pub fn take_missing_file() -> bool {
+    MISSING_FILE.with(|m| m.replace(false))
 }
 
 /// A link clicked elsewhere (a card's button): taken like a message's (`take_click`).
@@ -212,7 +235,11 @@ pub fn label(ui: &mut Ui, job: LayoutJob) -> egui::Response {
     // a GitHub chip: its mark, and its words underlined (decoration-current/35, the whole colour under the pointer)
     for gh in &github {
         if let Some(rect) = chip_rects(&galley, gh.slot.clone(), r.rect.min).first() {
-            github::paint_mark(ui.ctx(), ui.painter(), egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(16.0)), gh.ink);
+            let r16 = egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(16.0));
+            match gh.file {
+                Some(_) => crate::icons::paint(ui.painter(), r16, crate::icons::Icon::File, 16.0, gh.ink),
+                None => github::paint_mark(ui.ctx(), ui.painter(), r16, gh.ink),
+            }
         }
         let hovered = hit.as_ref().is_some_and(|(h, ..)| **h == gh.range);
         let ink = if hovered { gh.ink } else { gh.ink.gamma_multiply(0.35) };
@@ -236,7 +263,9 @@ pub fn label(ui: &mut Ui, job: LayoutJob) -> egui::Response {
     // a thread's title, or where a URL really goes (`[deco.cx](https://elsewhere)` shows elsewhere)
     let title = EPICS.with(|e| href.strip_prefix("#e").and_then(|id| e.borrow().get(id).cloned())).filter(|t| !t.is_empty());
     let shown = href.strip_prefix(applinks::HREF).or_else(|| href.strip_prefix(PRIVATE_HREF)).unwrap_or(href);
-    let title = title.or_else(|| (!href.starts_with('#')).then(|| shown.to_string()));
+    // a file's chip: its name (web RichNodes `title={file.name}`)
+    let file = github.iter().find(|g| g.range == *range).and_then(|g| g.file.clone());
+    let title = file.or(title).or_else(|| (!href.starts_with('#')).then(|| shown.to_string()));
     if private {
         // the web's private chip is a span: its link as the title, nothing to open
         return r.ds_tooltip(shown);
@@ -310,6 +339,18 @@ fn chip(job: &mut LayoutJob, text: &str, fmt: &TextFormat, pad: &TextFormat, fil
     job.append(text, 0.0, fmt.clone());
     job.append("\u{a0}", 0.0, pad.clone());
     CHIPS.with(|c| c.borrow_mut().push((start..job.text.len(), fill)));
+}
+
+/// Inter's and CommitMono's ascents (hhea), in em.
+const INTER_ASCENT: f32 = 0.96875;
+const MONO_ASCENT: f32 = 0.9;
+
+/// Mono text of `size` inside a line of `fmt`, on the line's baseline as in a browser. egui hangs each font's ascent
+/// from the top of its own line height, so the shorter mono sat up to 3 px high; a line height shorter by the
+/// difference moves it down by as much (a section shorter than its row goes to the row's bottom).
+fn mono_in(fmt: &TextFormat, size: f32) -> TextFormat {
+    let drop = (fmt.font_id.size * INTER_ASCENT - size * MONO_ASCENT).max(0.0);
+    TextFormat { font_id: FontId::monospace(size), line_height: fmt.line_height.map(|h| h - drop), ..fmt.clone() }
 }
 
 /// An @mention as the web's chip (rich-text/RichNodes.svelte): `rounded-sm bg-brand-purple/12 px-1 font-medium
@@ -510,9 +551,10 @@ fn chip_url(label: &str, href: &str) -> Option<String> {
 }
 
 /// `[label](href)`: its chip when it names one (`chip_url`) and the answer is known, a GitHub link's chip, else the
-/// link.
+/// link. A room file's link is its file chip first (web rich-text/links.ts `linkTarget` reads `fileTarget` before
+/// `appLink`: `/b/<room>#f<id>` is a file, not the room).
 fn labeled_link(job: &mut LayoutJob, label: &str, href: &str, fmt: &TextFormat, p: &Palette) {
-    if chip_url(label, href).is_some_and(|url| app_chip(job, &url, fmt, p)) || github_chip(job, label, href, fmt, p) {
+    if file_chip(job, label, href, fmt, p) || chip_url(label, href).is_some_and(|url| app_chip(job, &url, fmt, p)) || github_chip(job, label, href, fmt, p) {
         return;
     }
     link(job, label, href, fmt, p);
@@ -542,8 +584,49 @@ fn github_chip(job: &mut LayoutJob, label: &str, href: &str, fmt: &TextFormat, p
     let to = job.text.len();
     job.append("\u{a0}", 0.0, space(5.0));
     let range = start..job.text.len();
-    GITHUB.with(|g| g.borrow_mut().push(GhChip { range: range.clone(), slot, words: from..to, fill: p.muted, border: p.border, ink: p.foreground }));
+    GITHUB.with(|g| g.borrow_mut().push(GhChip { range: range.clone(), slot, words: from..to, fill: p.muted, border: p.border, ink: p.foreground, file: None }));
     LINKS.with(|l| l.borrow_mut().push((range, href.to_string())));
+    true
+}
+
+/// A link to a file of the open room as the web's file chip (rich-text/RichNodes.svelte, links.ts `fileTarget`): the
+/// GitHub chip's pill (`rounded-full border bg-muted px-2 py-0.5 text-xs font-medium`) with the 16 px `file-02` icon,
+/// the file's name and, when the room has other files of that name, its muted `v2`. A click opens it in the viewer
+/// (`/b/<room>#f<id>`, links.rs `route`); the pointer on it shows the name. Not such a link: false.
+fn file_chip(job: &mut LayoutJob, label: &str, href: &str, fmt: &TextFormat, p: &Palette) -> bool {
+    let room = EPICS_ROOM.with(|r| r.borrow().clone());
+    if room.is_empty() {
+        return false;
+    }
+    let Some(f) = FILES.with(|f| {
+        let files = &f.borrow().1;
+        let f = crate::links::file_ref(href, label, &room, files, applinks::own_origin())?;
+        if crate::links::missing_file(&f.href, files).is_some() {
+            MISSING_FILE.with(|m| m.set(true));
+        }
+        Some(f)
+    }) else {
+        return false;
+    };
+    let words = TextFormat { font_id: semibold(12.0), color: p.foreground, valign: egui::Align::Center, ..fmt.clone() };
+    let space = |spacing: f32| TextFormat { extra_letter_spacing: spacing, ..words.clone() };
+    let start = job.text.len();
+    job.append("\u{a0}", 0.0, space(5.0));
+    let slot = job.text.len();
+    job.append("\u{a0}\u{a0}", 0.0, space(5.0));
+    let slot = slot..job.text.len();
+    job.append("\u{a0}", 0.0, space(1.0));
+    let from = job.text.len();
+    job.append(&f.name.replace(' ', "\u{a0}"), 0.0, words.clone());
+    let to = job.text.len();
+    if let Some(v) = f.version {
+        // <small class="text-muted-foreground">v2</small>
+        job.append(&format!("\u{a0}v{v}"), 0.0, TextFormat { font_id: ds::font(10.0, weight::MEDIUM), color: p.muted_fg, ..words.clone() });
+    }
+    job.append("\u{a0}", 0.0, space(5.0));
+    let range = start..job.text.len();
+    GITHUB.with(|g| g.borrow_mut().push(GhChip { range: range.clone(), slot, words: from..to, fill: p.muted, border: p.border, ink: p.foreground, file: Some(f.name) }));
+    LINKS.with(|l| l.borrow_mut().push((range, f.href)));
     true
 }
 
@@ -780,7 +863,7 @@ fn plain(job: &mut LayoutJob, text: &str, fmt: &TextFormat, p: &Palette, www: bo
             let end = i + url_len(&text[i..]);
             if !text[i..end].trim_end_matches('/').ends_with(':') {
                 job.append(&text[at..i], 0.0, fmt.clone());
-                if !app_chip(job, &text[i..end], fmt, p) && !github_chip(job, "", &text[i..end], fmt, p) {
+                if !file_chip(job, &text[i..end], &text[i..end], fmt, p) && !app_chip(job, &text[i..end], fmt, p) && !github_chip(job, "", &text[i..end], fmt, p) {
                     link(job, &text[i..end], &text[i..end], fmt, p);
                 }
                 at = end;
@@ -956,7 +1039,7 @@ fn person_line(job: &mut LayoutJob, line: &str, fmt: &TextFormat, p: &Palette) {
         match mark {
             // rounded-sm bg-muted px-1 font-mono, at the app's 14 px (the web's text-xs)
             Mark::Code(code) => {
-                let mono = TextFormat { font_id: FontId::monospace(14.0), ..fmt.clone() };
+                let mono = mono_in(fmt, 14.0);
                 chip(job, code, &mono, fmt, p.muted);
             }
             Mark::Link { label, href } => {
@@ -1064,7 +1147,8 @@ fn field_line(line: &str, base: usize, out: &mut Vec<(std::ops::Range<usize>, Fi
 
 /// A person's message as the web's `human` blocks: its text (person_text), a ``` block up to a ``` line
 /// (`rounded-control bg-muted p-3 font-mono leading-5`, at the app's 14 px), and lines that start with `> ` as a quote
-/// (`my-3 border-l-2 border-border pl-3 text-muted-foreground`). Blank lines around a block are dropped.
+/// (`my-3 border-l-2 border-border pl-3 text-muted-foreground`). Blank lines around a block are dropped. A ``` block
+/// that starts the message keeps its 12 px from the name.
 /// Returns where it drew (the text's own box, as wide as its longest line).
 pub fn person(ui: &mut Ui, text: &str, p: &Palette) -> egui::Rect {
     // its blocks touch (the gaps are added here); the caller's spacing stays as it was
@@ -1102,7 +1186,7 @@ fn person_blocks(ui: &mut Ui, text: &str, p: &Palette) {
             plain_lines.pop();
         }
         flush(ui, &mut plain_lines, &mut gap, &mut started);
-        if started {
+        if started || close.is_some() {
             ui.add_space(gap.max(12.0));
         }
         if let Some(close) = close {
@@ -1265,7 +1349,7 @@ fn spans(job: &mut LayoutJob, line: &str, fmt: &TextFormat, p: &Palette) {
             }
             // the web's `rounded-sm bg-muted px-1 py-0.5 font-mono text-xs`: 12 px mono in a muted chip
             Span::Code => {
-                let mono = TextFormat { font_id: FontId::monospace(12.0), color: fmt.color, line_height: fmt.line_height, ..Default::default() };
+                let mono = TextFormat { font_id: FontId::monospace(12.0), color: fmt.color, line_height: mono_in(fmt, 12.0).line_height, ..Default::default() };
                 chip(job, body, &mono, fmt, p.muted);
             }
             Span::Link => {
@@ -1364,7 +1448,7 @@ fn ordered(t: &str) -> Option<(&str, &str)> {
 /// The widest run of `glyphs` (char, x, advance width) that egui never breaks inside: the text between whitespace (a
 /// no-break space joins, as a chip's padding does), with the space after it (egui wraps a row its trailing space does
 /// not fit in, at the last punctuation: `"` alone above `Indústrias`). A cell narrower than that cuts its word.
-fn longest_word(glyphs: impl IntoIterator<Item = (char, f32, f32)>) -> f32 {
+pub(crate) fn longest_word(glyphs: impl IntoIterator<Item = (char, f32, f32)>) -> f32 {
     let mut longest: f32 = 0.0;
     let mut word: Option<(f32, f32)> = None;
     for (c, x, w) in glyphs {
@@ -1385,7 +1469,7 @@ fn longest_word(glyphs: impl IntoIterator<Item = (char, f32, f32)>) -> f32 {
 /// goes to each column in proportion to what it still wants. When even the minimums do not fit, the table is wider
 /// than `avail` and scrolls sideways (never a word cut in letters); then each column is as wide as its text up to
 /// `CELL_READ` (a long text reads in lines of a few words, not one per line), or its minimum when that is more.
-fn column_widths(mins: &[f32], maxs: &[f32], avail: f32) -> Vec<f32> {
+pub(crate) fn column_widths(mins: &[f32], maxs: &[f32], avail: f32) -> Vec<f32> {
     let maxs: Vec<f32> = maxs.iter().zip(mins).map(|(m, n)| m.max(*n)).collect();
     let (sum_min, sum_max): (f32, f32) = (mins.iter().sum(), maxs.iter().sum());
     if sum_max <= avail {
@@ -1401,18 +1485,19 @@ fn column_widths(mins: &[f32], maxs: &[f32], avail: f32) -> Vec<f32> {
 /// A column's width (padding included) in a table that scrolls sideways, when its text is longer.
 const CELL_READ: f32 = 200.0;
 /// A cell's text never makes its column wider than this to keep a word whole (a long URL wraps inside it instead).
-const CELL_WORD_MAX: f32 = 280.0;
+pub(crate) const CELL_WORD_MAX: f32 = 280.0;
 /// A column with more than a word or two is at least this wide (its text), so it never shrinks to a sliver of
 /// one-letter-wide words while another column takes the room.
-const CELL_MIN: f32 = 48.0;
+pub(crate) const CELL_MIN: f32 = 48.0;
 
 /// The web's table (RichNodes: `my-3 w-full border-collapse text-sm`, cells `border px-3 py-2 align-top`, `th`
 /// font-semibold): full width, columns sized as the browser's auto layout does (`column_widths`), text wrapped
 /// between words in its cell, top-aligned; a table whose words do not fit scrolls sideways, as the web's doc does.
 fn table(ui: &mut Ui, id: egui::Id, rows: &[Vec<String>], aligns: &[egui::Align], p: &Palette) {
     let cols = aligns.len();
-    let (pad_x, pad_y, lh) = (12.0, 8.0, 20.0);
-    let avail = ui.available_width();
+    // border-collapse: neighbours share a 1 px line, half of it inside each cell, so a one-line row takes 37 px
+    let (pad_x, pad_y, lh) = (12.5, 8.5, 20.0);
+    let avail = ui.available_width() - 1.0;
     // each cell's job, with the links and chips it laid out (handed back to `label` when it is drawn)
     type Cell = (LayoutJob, Vec<(std::ops::Range<usize>, String)>, Vec<(std::ops::Range<usize>, Color32)>, Vec<AppChip>, Vec<(std::ops::Range<usize>, Who)>);
     let cells: Vec<Vec<Cell>> = rows
@@ -1465,11 +1550,11 @@ fn table(ui: &mut Ui, id: egui::Id, rows: &[Vec<String>], aligns: &[egui::Align]
         })
         .collect();
     let draw = |ui: &mut Ui| {
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(total, heights.iter().sum()), egui::Sense::hover());
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(total + 1.0, heights.iter().sum::<f32>() + 1.0), egui::Sense::hover());
         let stroke = egui::Stroke::new(1.0, p.border);
-        let mut y = rect.top();
+        let mut y = rect.top() + 0.5;
         for (row, h) in cells.into_iter().zip(&heights) {
-            let mut x = rect.left();
+            let mut x = rect.left() + 0.5;
             for (((mut job, links, chips, marks, mentions), w), align) in row.into_iter().zip(&widths).zip(aligns) {
                 let cell = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(*w, *h));
                 ui.painter().rect_stroke(cell, 0.0, stroke, egui::StrokeKind::Middle);
@@ -1618,6 +1703,7 @@ fn render_with(ui: &mut Ui, text: &str, p: &Palette, chat: bool, doc: bool) {
     let mut tables = 0usize;
     // the indents of the open lists, outermost first
     let mut lists: Vec<usize> = vec![];
+    let mut prev_depth = 0;
     while n < lines.len() {
         let line = lines[n];
         n += 1;
@@ -1720,21 +1806,6 @@ fn render_with(ui: &mut Ui, text: &str, p: &Palette, chat: bool, doc: bool) {
         let item = !prefix.is_empty();
         // a heading (web RichNodes: my-3, Inter 500): a doc's and, since the web draws them there too, a chat's
         let head = (doc || chat) && size > 14.0;
-        if chat {
-            if head {
-                gap = gap.max(ds::sp(3.0));
-            } else if started && item != prev_item {
-                gap = gap.max(ds::sp(2.0)); // a list's my-2 against a paragraph's
-            }
-            if started {
-                ui.add_space(if item && prev_item && gap == 0.0 { 4.0 } else { gap });
-            }
-            started = true;
-            gap = if head { 12.0 } else { 0.0 };
-        }
-        // a doc's list items sit on 20 px lines (the web's prose there), headings on 28/24
-        let lh = if head { Some(if size >= 20.0 { 28.0 } else { 24.0 }) } else if doc && item { Some(20.0) } else { lh };
-        prev_item = item;
         let lead = leading_width(line);
         // the list an item sits in: one level deeper for each indent past its parent's (a line at the margin that is
         // no item ends the list)
@@ -1752,6 +1823,21 @@ fn render_with(ui: &mut Ui, text: &str, p: &Palette, chat: bool, doc: bool) {
             }
             0
         };
+        if chat {
+            if head {
+                gap = gap.max(ds::sp(3.0));
+            } else if started && (item != prev_item || (item && depth != prev_depth)) {
+                gap = gap.max(ds::sp(2.0)); // a list's my-2 against a paragraph's, or against the item it is nested in
+            }
+            if started {
+                ui.add_space(if item && prev_item && gap == 0.0 { 4.0 } else { gap });
+            }
+            started = true;
+            gap = if head { 12.0 } else { 0.0 };
+        }
+        // a doc's list items sit on 20 px lines (the web's prose there), headings on 28/24
+        let lh = if head { Some(if size >= 20.0 { 28.0 } else { 24.0 }) } else if doc && item { Some(20.0) } else { lh };
+        (prev_item, prev_depth) = (item, depth);
         let f = TextFormat { font_id: FontId::proportional(size), color: p.foreground, line_height: lh, ..Default::default() };
         if chat && item {
             // the web's list-disc / list-decimal with pl-5, nested lists pl-5 more: the marker in a 20 px gutter (a

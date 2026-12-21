@@ -564,10 +564,9 @@ fn review_ui(ui: &mut egui::Ui, bar: &Bar, open: &[Ask], hits: &mut Hits, p: &Pa
 }
 
 /// The request on screen (web ComposerAsk: COMPOSER_BOX p-3 gap-3); what the person did on it. `keys`: nothing else has
-/// the keyboard.
-fn bar_ui(ui: &mut egui::Ui, bar: &mut Bar, open: &[Ask], keys: bool, hits: &mut Hits, p: &Palette) -> Option<Did> {
+/// the keyboard. `now`: the guard's clock.
+fn bar_ui(ui: &mut egui::Ui, bar: &mut Bar, open: &[Ask], keys: bool, now: Instant, hits: &mut Hits, p: &Palette) -> Option<Did> {
     let ctx = ui.ctx().clone();
-    let now = Instant::now();
     bar.keep(open);
     let alone = (open.len() == 1).then(|| open[0].id);
     let pass = ctx.cumulative_pass_nr();
@@ -712,6 +711,11 @@ impl App {
         let scope = self.thread_key();
         let open = self.open_asks();
         let ctx = ui.ctx().clone();
+        if !open.is_empty() {
+            // one too old to answer leaves by itself (web Composer.svelte's 30 s `now`), also while the composer answers
+            // it ("Outra coisa…": its pill and the held message go with it)
+            ctx.request_repaint_after(Duration::from_secs(30));
+        }
         if open.is_empty() || self.expired || open.iter().any(|a| Some(a.id) == self.acts.reply) {
             if open.is_empty() && self.asks.bars.get_mut(&scope).is_some_and(|b| std::mem::take(&mut b.had_focus)) {
                 self.focus_composer = true;
@@ -719,7 +723,6 @@ impl App {
             self.asks.shown = self.asks.shown.take().filter(|s| *s != scope);
             return false;
         }
-        ctx.request_repaint_after(Duration::from_secs(30)); // one too old to answer leaves by itself
         // its keys, when nothing else has them (over the home, the home itself does not count: panels.rs leaves them)
         let keys = !if self.elsewhere { self.keys_taken(&ctx) } else { self.keys_elsewhere(&ctx) };
         let composer = egui::Id::from("composer");
@@ -733,7 +736,7 @@ impl App {
         let did = egui::Panel::bottom("composer_ask")
             .frame(Frame::new().fill(p.background).inner_margin(margin))
             .show_separator_line(false)
-            .show(ui, |ui| bar_ui(ui, &mut bar, &open, keys, &mut self.hits, p))
+            .show(ui, |ui| bar_ui(ui, &mut bar, &open, keys, Instant::now(), &mut self.hits, p))
             .inner;
         let effect = did.and_then(|d| bar.apply(&open, d));
         self.asks.bars.insert(scope.clone(), bar);
@@ -1013,5 +1016,140 @@ impl App {
             self.cube_click();
         }
         h
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::asks::{Kind, Target, View};
+    use crate::inbox::Choices;
+
+    fn ask(id: i64, options: &[&str], multi: bool, rule: Option<Rule>) -> Ask {
+        let choices = Choices { options: options.iter().map(|o| o.to_string()).collect(), multi, closed: false, auto: false, dismissed: false, target: None::<Target> };
+        Ask { id, thread: "main".into(), view: View { kind: Kind::Permission, header: "Bash".into(), body: String::new() }, choices, rule }
+    }
+
+    fn sent(e: Option<Effect>) -> Vec<(i64, String)> {
+        match e {
+            Some(Effect::Send(Plan::Answers(list))) => list.into_iter().map(|a| (a.id, a.text)).collect(),
+            other => panic!("not answers: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn one_ask_alone_is_sent_on_the_pick() {
+        let open = [ask(3, &["Aprovar", "Negar"], false, None)];
+        let mut bar = Bar::default();
+        assert_eq!(sent(bar.apply(&open, Did::Choose(1))), vec![(3, "Negar".into())]);
+    }
+
+    #[test]
+    fn several_asks_keep_their_answers_until_enviar_tudo_in_thread_order() {
+        let open = [ask(3, &["Aprovar", "Negar"], false, None), ask(5, &["Aprovar", "Negar"], false, None), ask(7, &["Aprovar", "Negar"], false, None)];
+        let mut bar = Bar::default();
+        // the slider: → to the second, answered, on to the next one without an answer
+        assert_eq!(bar.apply(&open, Did::Step(1)), None);
+        assert_eq!(bar.current(&open).map(|a| a.id), Some(5));
+        assert_eq!(bar.apply(&open, Did::Choose(1)), None, "nothing goes before Enviar tudo");
+        assert_eq!(bar.current(&open).map(|a| a.id), Some(7));
+        assert_eq!(bar.apply(&open, Did::Choose(0)), None);
+        assert_eq!(bar.current(&open).map(|a| a.id), Some(3));
+        // ← from the first goes round to Revisar
+        bar.apply(&open, Did::Step(-1));
+        assert_eq!(bar.tab, Some(Tab::Review));
+        assert!(bar.current(&open).is_none());
+        // only the answered ones, in thread order
+        assert_eq!(sent(bar.apply(&open, Did::SendAll)), vec![(5, "Negar".into()), (7, "Aprovar".into())]);
+    }
+
+    #[test]
+    fn the_last_answer_of_a_slider_opens_revisar() {
+        let open = [ask(3, &["a", "b"], false, None), ask(5, &["a", "b"], false, None)];
+        let mut bar = Bar::default();
+        bar.apply(&open, Did::Choose(0));
+        bar.apply(&open, Did::Choose(1));
+        assert_eq!(bar.tab, Some(Tab::Review));
+    }
+
+    #[test]
+    fn a_multi_select_toggles_and_sends_its_picks_joined() {
+        let open = [ask(3, &["a", "b", "c"], true, None)];
+        let mut bar = Bar::default();
+        for i in [2, 0, 1, 1] {
+            assert_eq!(bar.apply(&open, Did::Choose(i)), None);
+        }
+        assert_eq!(sent(bar.apply(&open, Did::Confirm)), vec![(3, "a · c".into())]);
+        // "Outra coisa…" (the last row) hands the composer the picks
+        assert_eq!(bar.apply(&open, Did::Choose(3)), Some(Effect::Type(3, "a · c".into())));
+    }
+
+    #[test]
+    fn outra_coisa_hands_over_to_the_composer() {
+        let open = [ask(3, &["Aprovar", "Negar"], false, None)];
+        assert_eq!(Bar::default().apply(&open, Did::Choose(2)), Some(Effect::Type(3, String::new())));
+    }
+
+    #[test]
+    fn aprovar_sempre_comes_right_after_aprovar_and_makes_the_rule_first() {
+        let rule = Rule { tool: "navigate".into(), host: Some("studio.decocms.com".into()) };
+        let a = ask(3, &["Aprovar", "Negar"], false, Some(rule.clone()));
+        assert_eq!(rows(&a), vec![Row::Option(0), Row::Always, Row::Option(1), Row::Other]);
+        match Bar::default().apply(std::slice::from_ref(&a), Did::Choose(1)) {
+            Some(Effect::Send(Plan::Always(3, r, Some(answer)))) => assert_eq!((r, answer.text.as_str()), (rule, "Aprovar")),
+            other => panic!("{other:?}"),
+        }
+        // no rule on a multi-select
+        assert_eq!(rows(&ask(3, &["Aprovar", "Negar"], true, Some(Rule { tool: "x".into(), host: None }))).len(), 3);
+    }
+
+    #[test]
+    fn esc_or_x_closes_every_ask_on_screen_but_not_while_sending() {
+        let open = [ask(3, &["a", "b"], false, None), ask(5, &["a", "b"], false, None)];
+        let mut bar = Bar::default();
+        assert_eq!(bar.apply(&open, Did::Dismiss), Some(Effect::Send(Plan::Dismiss(vec![3, 5]))));
+        bar.sending = true;
+        assert_eq!(bar.apply(&open, Did::Dismiss), None);
+        assert_eq!(bar.apply(&open, Did::Choose(0)), None);
+    }
+
+    #[test]
+    fn a_plan_sends_its_commands_in_order() {
+        let mut cmds = vec![];
+        let out = Plan::Dismiss(vec![3, 5]).run(|c| {
+            cmds.push(c);
+            true
+        });
+        assert_eq!(cmds, vec![json!({"t": "ask.dismiss", "id": 3}), json!({"t": "ask.dismiss", "id": 5})]);
+        assert_eq!(out.done, vec![3, 5]);
+        let a = |id| Answer { id, thread: "main".into(), text: "Aprovar".into(), client_id: format!("c{id}") };
+        let mut n = 0;
+        let out = Plan::Answers(vec![a(3), a(5), a(7)]).run(|c| {
+            n += 1;
+            assert_eq!((c["t"].as_str(), c["reply_to"].as_i64()), (Some("msg"), Some([3, 5, 7][n - 1])));
+            n == 1
+        });
+        assert_eq!((out.done, out.failed, n), (vec![3], Some(NOT_SENT), 2), "the first failure stops the rest");
+        // a rule that failed approves nothing
+        let mut cmds = vec![];
+        let out = Plan::Always(3, Rule { tool: "navigate".into(), host: None }, Some(a(3))).run(|c| {
+            cmds.push(c);
+            false
+        });
+        assert_eq!((cmds.len(), out.failed), (1, Some(NO_RULE)));
+    }
+
+    #[test]
+    fn an_answer_elsewhere_drops_what_was_kept_for_it() {
+        let open = [ask(3, &["a", "b"], false, None), ask(5, &["a", "b"], false, None)];
+        let mut bar = Bar::default();
+        bar.apply(&open, Did::Choose(0));
+        assert!(bar.answers.contains_key(&3));
+        bar.keep(&open[1..]);
+        assert!(bar.answers.is_empty());
+        assert_eq!(bar.tab, Some(Tab::Ask(5)));
+        // the one on screen gone, back to the first
+        bar.keep(&open[..1]);
+        assert_eq!(bar.tab, None);
     }
 }

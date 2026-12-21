@@ -43,10 +43,15 @@ pub struct Reader {
 }
 
 impl Reader {
-    /// `sending`: a message of yours is on its way in this thread (a failed one answers nothing).
-    pub fn new(room: &Room, thread: &str, me: &str, waits: &[Wait], sending: bool) -> Reader {
+    /// `sending`: a message of yours is on its way in this thread (a failed one answers nothing). `reacting`: messages
+    /// with a reaction of yours on its way (actions.rs Acts::reacting_in), answered already.
+    pub fn new(room: &Room, thread: &str, me: &str, waits: &[Wait], sending: bool, reacting: HashSet<i64>) -> Reader {
         let waiting = waits.iter().filter(|w| w.book_id == room.room_id).filter_map(|w| w.r#ref.strip_prefix('m')?.parse().ok()).collect();
-        Reader { me: me.to_string(), waiting, answered: answered(room, thread, me, sending) }
+        let mut answered = answered(room, thread, me, sending);
+        if !me.is_empty() {
+            answered.extend(reacting);
+        }
+        Reader { me: me.to_string(), waiting, answered }
     }
 
     pub fn lit(&self, room: &Room, m: &Message) -> Lit {
@@ -240,7 +245,13 @@ pub fn card_line(room: &Room, e: &Epic) -> String {
         let done = e.tasks.iter().filter(|t| t.done).count();
         out += &trf("{done}/{n} tarefas · ", &[("done", &done.to_string()), ("n", &e.tasks.len().to_string())]);
     }
-    out += &replies(message_count(room, &e.id));
+    out + &replies_line(room, e)
+}
+
+/// The card line's replies and last time ("2 respostas · última há 5 min"): all of it for a broadcast's thread, whose
+/// state is on its own line (web ThreadCards: no "concluído" nor tasks there).
+pub fn replies_line(room: &Room, e: &Epic) -> String {
+    let mut out = replies(message_count(room, &e.id));
     let last = room.messages.iter().filter(|m| m.epic_id.as_deref() == Some(&e.id)).filter_map(|m| chrono::DateTime::parse_from_rfc3339(&m.at).ok()).next_back();
     if let Some(t) = last {
         let ago = live_ui::ago(t.timestamp_millis());
@@ -258,7 +269,9 @@ pub fn replies(n: u64) -> String {
 /// The origin card's way back (Chat.svelte `data-origin-id`): the thread the message is in, and the button's text.
 pub fn origin_link(room: &Room, m: &Message) -> (String, String) {
     let title = m.epic_id.as_ref().and_then(|t| room.epics.iter().find(|e| e.id == *t)).map(|e| e.title.as_str());
-    let text = title.map_or_else(|| tr("ver na sala principal").to_string(), |t| trf("ver em “{thread}”", &[("thread", t)]));
+    // a DM has no "sala principal": its main is the conversation (web Chat.svelte, decocms/chat#1381)
+    let main = if crate::live::is_dm_id(&room.room_id) { tr("ver na conversa") } else { tr("ver na sala principal") };
+    let text = title.map_or_else(|| main.to_string(), |t| trf("ver em “{thread}”", &[("thread", t)]));
     (m.epic_id.clone().unwrap_or_else(|| "main".into()), format!("{text} ↩"))
 }
 

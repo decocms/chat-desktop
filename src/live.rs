@@ -10,9 +10,10 @@
 
 use crate::api::{Epic, Message, Prod, Room, RoomRef, Task};
 use crate::person::{Person, Socket};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant};
 use tungstenite::Message as Frame;
@@ -30,6 +31,8 @@ const REREAD_AFTER: Duration = Duration::from_millis(500);
 /// look (`room.here` with `peek`: the room's live events come, but looking is not reading and not being online), so
 /// the next switch draws them at once.
 pub const PEEKS: usize = 3;
+/// The newest messages a room's saved copy keeps (shared/replica/storage.ts REPLICA_MAX_MESSAGES).
+const SAVED_MESSAGES: usize = crate::rooms::MAX_MESSAGES;
 /// How long warm rooms wait to be read while the room just opened has no state yet.
 const PEEK_HOLD: Duration = Duration::from_secs(3);
 /// The home's Inbox (`/api/inbox`, a fan-out over your 30 newest rooms): read again on a `me` change at most this
@@ -166,7 +169,7 @@ impl Extra {
 }
 
 /// An agent's read cursor in the room ("visto por"): `who` is the agent (model or client), `email` its person.
-#[derive(Deserialize, Clone, Debug, Default)]
+#[derive(Deserialize, Serialize, Clone, Debug, Default)]
 pub struct Receipt {
     #[serde(default)]
     pub email: String,
@@ -187,7 +190,7 @@ pub struct Receipt {
 }
 
 /// An agent on a message: doing / done / idle / blocked / dismissed.
-#[derive(Deserialize, Clone, Debug, Default)]
+#[derive(Deserialize, Serialize, Clone, Debug, Default)]
 pub struct Ack {
     pub msg_id: i64,
     #[serde(default)]
@@ -215,7 +218,7 @@ pub fn agent_of(name: &Option<String>, who: &str) -> String {
 
 // ---- the socket's shapes (shared/room.ts), only the fields drawn ----
 
-#[derive(Deserialize, Clone, Default)]
+#[derive(Deserialize, Serialize, Clone, Default)]
 struct Wire {
     /// Which room state this is for the open room (a reconnect's state is a new one): the UI's "older page asked"
     /// marks are for one state, as the worker's `asked`.
@@ -292,6 +295,14 @@ struct Wire {
     counts: HashMap<String, f64>,
     #[serde(default, rename = "countsAt")]
     counts_at: Option<f64>,
+    /// The resume point (docs/replica.md, "The Room shape"): when the server built this state, the hash of its
+    /// threads and its change-log position. A read again sends them back (`resume_of`) and gets only what changed.
+    #[serde(default)]
+    at: Option<f64>,
+    #[serde(default)]
+    eh: Option<String>,
+    #[serde(default)]
+    rev: Option<f64>,
     #[serde(default)]
     unread: Vec<String>,
     #[serde(default, rename = "dismissedThreads")]
@@ -308,7 +319,7 @@ struct Wire {
     approve_rules: Option<Vec<Value>>,
 }
 
-#[derive(Deserialize, Clone, Default)]
+#[derive(Deserialize, Serialize, Clone, Default)]
 struct Book {
     #[serde(default)]
     title: String,
@@ -316,7 +327,7 @@ struct Book {
     owner: String,
 }
 
-#[derive(Deserialize, Clone)]
+#[derive(Deserialize, Serialize, Clone)]
 struct WMsg {
     id: i64,
     #[serde(default)]
@@ -372,7 +383,7 @@ struct WMsg {
     answers_ask: Option<bool>,
 }
 
-#[derive(Deserialize, Clone)]
+#[derive(Deserialize, Serialize, Clone)]
 struct WEpic {
     id: String,
     #[serde(default)]
@@ -402,9 +413,17 @@ struct WEpic {
     /// Who may delete it (shared/threadKill.ts `wireKillers`): absent when only its owner may.
     #[serde(default)]
     can_kill: Option<Vec<String>>,
+    /// A broadcast's thread in a DM (shared/room.ts `broadcast`); a wrong shape reads as none.
+    #[serde(default, deserialize_with = "lenient")]
+    broadcast: Option<crate::api::Broadcast>,
 }
 
-#[derive(Deserialize, Clone)]
+/// An optional field that never fails the whole state: a value of the wrong shape is None.
+fn lenient<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(d: D) -> Result<Option<T>, D::Error> {
+    Ok(serde_json::from_value(Value::deserialize(d)?).ok())
+}
+
+#[derive(Deserialize, Serialize, Clone)]
 struct WTask {
     #[serde(default)]
     id: String,
@@ -517,6 +536,7 @@ impl Wire {
                     done: e.done.unwrap_or(false),
                     prod: e.prod.clone(),
                     can_kill: e.can_kill.clone(),
+                    broadcast: e.broadcast.clone(),
                 })
                 .collect(),
             messages: self.messages.iter().filter(shown).map(|m| self.message(m, &by_id)).collect(),
@@ -577,6 +597,7 @@ impl Wire {
                 files_all: self.files_all,
                 approve_rules: self.approve_rules.clone(),
             }),
+            state: None,
         }
     }
 
@@ -756,6 +777,116 @@ impl Wire {
         true
     }
 
+    /// The copy as this device keeps it between runs (shared/replica/storage.ts savedRoom, docs/replica.md "What is
+    /// saved"): the server's state with its resume point (at/eh/rev), its newest `SAVED_MESSAGES` messages, and `full`
+    /// without a thread that lost a message to the cut (its first open reads it again). `history` is not saved.
+    fn saved(&self) -> Value {
+        let mut w = self.clone();
+        w.history.clear();
+        w.messages.sort_by_key(|m| m.id);
+        let n = w.messages.len();
+        if n > SAVED_MESSAGES {
+            let cut: HashSet<String> = w.messages.drain(..n - SAVED_MESSAGES).map(|m| m.thread).collect();
+            w.full.retain(|t| !cut.contains(t));
+        }
+        serde_json::to_value(&w).unwrap_or(Value::Null)
+    }
+
+    /// A copy `saved` wrote (rooms.rs keeps it in the room's file): None when it isn't one (an older file, another
+    /// shape), and the room reads whole.
+    fn from_saved(v: &Value) -> Option<Wire> {
+        let mut w: Wire = serde_json::from_value(v.clone()).ok()?;
+        w.epics_live = v.get("epics").is_some();
+        Some(w)
+    }
+
+    /// room.get's `resume` for this copy (shared/replica/sync.ts resumeOf): its newest message id, the state's clock,
+    /// its threads' hash and its change-log position. None without a rev, a clock or a message: the room reads whole.
+    fn resume_of(&self) -> Option<Value> {
+        let since = self.messages.iter().map(|m| m.id).max()?;
+        let (at, rev) = (self.at.filter(|a| *a != 0.0)?, self.rev?);
+        let mut r = json!({"since": since, "at": at, "rev": rev});
+        if let Some(eh) = self.eh.as_ref().filter(|e| !e.is_empty()) {
+            r["eh"] = json!(eh);
+        }
+        Some(r)
+    }
+
+    /// A resumed read (`state` with `resume: true`) merged into the copy it resumed from (shared/replica/reduce.ts
+    /// reduceRoom): messages and acks upserted by id, `epicsSame` keeps the threads, `epicsOrder` merges the changed
+    /// ones in that order, `filesPatch` merges the changed and removed files, and a list the answer left out did not
+    /// change (the copy keeps its own). `full` keeps only the threads this copy holds whole (`whole_threads`). `keys`:
+    /// the answer's fields (`self` was read from them, each left out as its default).
+    fn resumed(mut self, old: Wire, keys: &Map<String, Value>) -> Wire {
+        let has = |k: &str| keys.contains_key(k);
+        macro_rules! keep {
+            ($($f:ident: $k:literal),* $(,)?) => {$(if !has($k) { self.$f = old.$f.clone(); })*};
+        }
+        keep!(me: "me", book: "book", origins: "origins", doc: "doc", online: "online", names: "names",
+            handles: "handles", uids: "uids", members: "members", avatars: "avatars", pending: "pending",
+            invited: "invited", declined: "declined", requests: "requests", receipts: "receipts", pins: "pins",
+            files_n: "filesN", decisions: "decisions", reminders: "reminders", counts: "counts", counts_at: "countsAt",
+            at: "at", eh: "eh", rev: "rev", unread: "unread", dismissed: "dismissedThreads", for_you: "forYou",
+            polls: "polls", approve_rules: "approveRules", full: "full");
+        // messages and acks: upserted by id
+        let mut msgs: HashMap<i64, WMsg> = old.messages.iter().map(|m| (m.id, m.clone())).collect();
+        msgs.extend(std::mem::take(&mut self.messages).into_iter().map(|m| (m.id, m)));
+        self.messages = msgs.into_values().collect();
+        self.messages.sort_by_key(|m| m.id);
+        let fresh: HashSet<i64> = self.acks.iter().map(|a| a.msg_id).collect();
+        let mut acks: Vec<Ack> = old.acks.iter().filter(|a| !fresh.contains(&a.msg_id)).cloned().collect();
+        acks.append(&mut self.acks);
+        self.acks = acks;
+        // threads: the same, only the changed ones in the Book's order, or (a thread we lack) ours and no hash
+        let order: Option<Vec<String>> = keys.get("epicsOrder").and_then(|o| serde_json::from_value(o.clone()).ok());
+        if keys.get("epicsSame").is_some_and(|v| v == true) || !has("epics") {
+            (self.epics, self.epics_live) = (old.epics.clone(), old.epics_live);
+        } else if let Some(order) = order {
+            let mut by_id: HashMap<String, WEpic> = old.epics.iter().map(|e| (e.id.clone(), e.clone())).collect();
+            by_id.extend(std::mem::take(&mut self.epics).into_iter().map(|e| (e.id.clone(), e)));
+            if order.iter().all(|id| by_id.contains_key(id)) {
+                self.epics = order.iter().filter_map(|id| by_id.remove(id)).collect();
+            } else {
+                (self.epics, self.eh) = (old.epics.clone(), None);
+            }
+        }
+        // files: a list that came is the short list again; else ours, with the patch merged in
+        if has("files") {
+            self.files_all = false;
+        } else {
+            (self.files, self.files_all) = (old.files.clone(), old.files_all);
+            if let Some(patch) = keys.get("filesPatch") {
+                let mut changed: Vec<Value> = patch["changed"].as_array().cloned().unwrap_or_default();
+                let gone: Vec<Value> = patch["removed"].as_array().cloned().unwrap_or_default();
+                self.files.retain(|f| !gone.contains(&f["id"]) && !changed.iter().any(|c| c["id"] == f["id"]));
+                self.files.append(&mut changed);
+                self.files.sort_by(|a, b| b["ts"].as_f64().unwrap_or(0.0).total_cmp(&a["ts"].as_f64().unwrap_or(0.0)));
+            }
+        }
+        // what only this app had (as `merged`): other threads' docs, the doc bar's versions, the history
+        for (k, v) in old.docs {
+            self.docs.entry(k).or_insert(v);
+        }
+        self.doc_versions = self.doc_versions.or(old.doc_versions);
+        self.doc_version = self.doc_version.or(old.doc_version);
+        for (k, v) in old.history {
+            self.history.entry(k).or_insert(v);
+        }
+        self.full = self.whole_threads();
+        self
+    }
+
+    /// The threads of `full` this copy really holds whole (shared/replica/reduce.ts wholeThreads): at least `counts`
+    /// of its messages up to `countsAt`. A thread with no count is not whole (its first open reads it once).
+    fn whole_threads(&self) -> Vec<String> {
+        let at = self.counts_at.unwrap_or(f64::INFINITY);
+        let mut held: HashMap<&str, f64> = HashMap::new();
+        for m in self.messages.iter().filter(|m| m.id as f64 <= at) {
+            *held.entry(m.thread.as_str()).or_default() += 1.0;
+        }
+        self.full.iter().filter(|t| self.counts.get(*t).is_some_and(|c| held.get(t.as_str()).copied().unwrap_or(0.0) >= *c)).cloned().collect()
+    }
+
     /// The room read again (a gap, a reconnect): the new state, plus what only this app had: older pages scrolled to,
     /// other threads' docs, the doc bar's versions.
     fn merged(mut self, old: Wire) -> Wire {
@@ -823,7 +954,8 @@ fn dms(me: &Value, seen: &HashMap<String, i64>, needs: &HashMap<String, u32>) ->
         .iter()
         .filter_map(|b| {
             let id = b["id"].as_str()?;
-            if crate::chat_channel::is_id(id) {
+            // the Inbox's row (decocms/chat#1460: a DM with chat once it has a line) and a legacy channel's: chat's
+            if crate::inbox_chat::is_owner_only(id) {
                 let mut r = room_ref(b, seen, needs);
                 r.title = crate::chat_channel::NAME.into();
                 return Some((r, "ai".into()));
@@ -846,38 +978,83 @@ fn groups(me: &Value, seen: &HashMap<String, i64>, needs: &HashMap<String, u32>)
     crate::groups::of_me(me, |b| room_ref(b, seen, needs), |e| who.person_name(e))
 }
 
-/// The DMs the rail shows under Home (web home/model.ts unreadDms, AppNavigation `freshDms`): the ones you talked in
-/// (not "Você") with something you haven't read, not the one open (`current`), newest first as `dms` orders them. Each
-/// one's number is its `new_messages` (the web's `count`: the id gap since you read it, at least 1).
-pub fn unread_dms<'a>(talked: &'a [(RoomRef, String)], current: Option<&str>) -> Vec<&'a (RoomRef, String)> {
-    talked.iter().filter(|(r, _)| r.unread.is_some() && Some(r.room_id.as_str()) != current).collect()
+/// Your own DM ("Você", web shared/state/facts.ts `ownDm`): a DM with you alone in it.
+pub fn own_dm(b: &Value) -> bool {
+    crate::api::is_flag(&b["dm"]) && crate::groups::members(b).iter().collect::<HashSet<_>>().len() <= 1
 }
 
-/// "Precisa de você" per room (web shared/needsYou.ts, waits/model.ts countsOf): the number on a rail tile and, summed,
-/// on a closed folder. /api/me's `counts` ({room: {thread: n}}, never capped) when the server sends them; else, from an
-/// older server, one per conversation unread for you: each thread with a `u<thread>` wait counts 1 (needsYouCounts).
+/// A DM's or room's row is unread (web shared/state/select.ts RoomRow `unread`, decocms/chat#1517): its red number
+/// (`waits`), or news in its main, but in the one on screen (`here`). Its bold everywhere; a wait alone (a task, an ask)
+/// is not: that shows only in its mark.
+pub fn row_unread(r: &RoomRef, here: bool) -> bool {
+    r.waits > 0 || (!here && r.unread.is_some())
+}
+
+/// The DMs the rail shows under Home (web AppNavigation `freshDms`, decocms/chat#1517): the DM list's unread rows
+/// (`row_unread`), "Você" too (`own`: its news are your agents'), not the one open (`current`) nor the smart Inbox (the
+/// cube, web `rowKind`), newest first. Each one's number is its row's red number (`waits`), none without one.
+pub fn unread_dms(talked: &[(RoomRef, String)], own: Option<&RoomRef>, me: &str, current: Option<&str>) -> Vec<(RoomRef, String)> {
+    let own = own.filter(|_| !me.is_empty()).map(|r| (RoomRef { title: crate::i18n::tr("Você").to_string(), ..r.clone() }, me.to_string()));
+    let mut out: Vec<(RoomRef, String)> = own
+        .into_iter()
+        .chain(talked.iter().cloned())
+        .filter(|(r, _)| row_unread(r, false) && Some(r.room_id.as_str()) != current && !crate::smart_inbox::is_id(&r.room_id))
+        .collect();
+    out.sort_by_key(|(r, _)| std::cmp::Reverse(r.last_activity.parse::<i64>().unwrap_or(0)));
+    out
+}
+
+/// "Precisa de você" per room (web shared/needsYou.ts, waits/model.ts countsOf): the room's threads summed
+/// (`thread_counts`), every thread. The app takes out the done and dismissed ones (`room_badge`, App::recount).
 /// Asks (m), tasks (t), your Claude (a, b) and threads (e) are "Pra fazer" in the Inbox, not this number.
-pub fn needs_you(counts: &Value, waits: &[Value]) -> HashMap<String, u32> {
-    if let Some(rooms) = counts.as_object() {
-        return rooms
-            .iter()
-            .map(|(room, threads)| (room.clone(), threads.as_object().into_iter().flatten().filter_map(|(_, n)| n.as_u64()).sum::<u64>() as u32))
-            .filter(|(_, n)| *n > 0)
-            .collect();
-    }
-    let mut threads: HashSet<(&str, &str)> = HashSet::new();
-    for w in waits {
-        if let (Some(room), Some(r)) = (w["book_id"].as_str(), w["ref"].as_str())
-            && r.starts_with('u')
-        {
-            threads.insert((room, w["thread"].as_str().unwrap_or("main")));
+/// What an /api/me answer draws (the rail, the DMs and groups, the waits, the red numbers, the folders…): the network's
+/// answer and the account's saved copy (`copy_outs`) draw through this one path.
+fn me_outs(me: &Value, seen: &HashMap<String, i64>) -> Vec<Out> {
+    let books = me["books"].as_array().cloned().unwrap_or_default();
+    let waits = me["waits"].as_array().cloned().unwrap_or_default();
+    let needs = needs_you(&me["counts"], &waits);
+    let (own, own_ref, talked) = dms(me, seen, &needs);
+    vec![
+        Out::Waiting(waits.iter().filter_map(|w| serde_json::from_value(w.clone()).ok()).collect()),
+        Out::Counts(thread_counts(&me["counts"], &waits)),
+        Out::Invites(crate::invites::parse(me)),
+        Out::Folders(me["folders"].as_array().map(|l| l.iter().filter_map(|f| serde_json::from_value(f.clone()).ok()).collect()).unwrap_or_default()),
+        Out::Rooms(rooms(&books, seen, &needs)),
+        Out::Contacts(contacts(me)),
+        Out::Flags(me["flags"].clone()),
+        Out::Dms { own, own_ref, talked, groups: groups(me, seen, &needs), archived: me["archived_dms"].as_u64().unwrap_or(0) as u32 },
+    ]
+}
+
+/// The account's copy saved on this device (main.rs `Cache`, web state/accountCache.ts, decocms/chat#1538), drawn
+/// before the first /api/me answer: what that /api/me drew, and its Inbox threads as the list's first page, held in
+/// that order until the network's page comes (`HomeInboxLoading`, decocms/chat#1516). No read point comes from it:
+/// a saved /api/me has older read points than the room (web `openedReadPoint`), so its rooms have none
+/// (`room_read_point` waits for the real answer).
+pub fn copy_outs(me: &Value, threads: Option<&[crate::inbox::InboxThread]>) -> Vec<Out> {
+    let unread = |r: &mut RoomRef| r.read_id = None;
+    let mut outs = me_outs(me, &HashMap::new());
+    for o in &mut outs {
+        match o {
+            Out::Rooms(rooms) => rooms.iter_mut().for_each(unread),
+            Out::Dms { own_ref, talked, groups, .. } => {
+                own_ref.iter_mut().for_each(unread);
+                talked.iter_mut().for_each(|(r, _)| unread(r));
+                groups.iter_mut().for_each(|g| unread(&mut g.room));
+            }
+            _ => {}
         }
     }
-    let mut out: HashMap<String, u32> = HashMap::new();
-    for (room, _) in threads {
-        *out.entry(room.to_string()).or_default() += 1;
+    // an Inbox not read yet (None) stays unknown: its first page draws when it comes
+    if let Some(Ok(r)) = threads.map(|t| crate::inbox::parse_threads(json!({ "threads": t }), me)) {
+        outs.push(Out::HomeInbox(Ok(r)));
+        outs.push(Out::HomeInboxLoading);
     }
-    out
+    outs
+}
+
+pub fn needs_you(counts: &Value, waits: &[Value]) -> HashMap<String, u32> {
+    thread_counts(counts, waits).into_iter().map(|(room, threads)| (room, threads.values().sum::<u32>())).filter(|(_, n)| *n > 0).collect()
 }
 
 /// Room → thread → the conversations unread for you there (1 each, never capped).
@@ -908,19 +1085,66 @@ pub fn thread_counts(counts: &Value, waits: &[Value]) -> ThreadCounts {
     out
 }
 
+/// A conversation's red number counts while a list shows it (web shared/state/select.ts `counted`, decocms/chat#1509):
+/// a room's main always; a thread only when it is not done nor dismissed (`hidden`: "room/thread", App::hidden_threads).
+/// A done or dismissed thread is in no number, not even its room's.
+pub fn counted(room: &str, thread: &str, hidden: &HashSet<String>) -> bool {
+    thread == "main" || !hidden.contains(&format!("{room}/{thread}"))
+}
+
+/// The one count (web `badge(facts, {room})`): a room's red number as (its main, its counted threads). The room's
+/// tile, row, link and closed folder show the two summed; the cube (web `"threads"`) sums the threads part, the Dock
+/// and the window's title (web `"all"`) both.
+pub fn room_badge(counts: &ThreadCounts, room: &str, hidden: &HashSet<String>) -> (u32, u32) {
+    let Some(threads) = counts.get(room) else { return (0, 0) };
+    let main = threads.get("main").copied().unwrap_or(0);
+    let rest = threads.iter().filter(|(t, _)| t.as_str() != "main" && counted(room, t, hidden)).map(|(_, n)| *n).sum();
+    (main, rest)
+}
+
+/// The conversation (room, thread) is read now (web root-room/session.ts `readNow`, waits/optimistic.ts `hideUnread`):
+/// the socket's open, or a thread picked in the open room, reads it on the server, so its number and its `u<thread>`
+/// wait go at once, before /api/me says so, and so do its mentions and asks of you (`m<id>`): the room's thread read
+/// takes them (web intents.ts `read`, decocms/chat#1515). A suggestion ("pre:") is no thread. Returns how much the
+/// room's number drops; the next /api/me read replaces all of it.
+pub fn read_now(counts: &mut ThreadCounts, waits: &mut Vec<crate::api::Wait>, room: &str, thread: &str) -> u32 {
+    if thread.starts_with("pre:") {
+        return 0;
+    }
+    let unread = format!("u{thread}");
+    waits.retain(|w| !(w.book_id == room && (w.r#ref == unread || (w.r#ref.starts_with('m') && w.thread == thread))));
+    let Some(threads) = counts.get_mut(room) else { return 0 };
+    let n = threads.remove(thread).unwrap_or(0);
+    if threads.is_empty() {
+        counts.remove(room);
+    }
+    n
+}
+
 /// One /api/me book as a list row: its unread state, waits (`needs`, needs_you), busy_until and call.
 fn room_ref(b: &Value, seen: &HashMap<String, i64>, needs: &HashMap<String, u32>) -> RoomRef {
     let n = |k: &str| b[k].as_f64().unwrap_or(0.0) as i64;
     let id = b["id"].as_str().unwrap_or("").to_string();
     let read = n("read_id").max(seen.get(&id).copied().unwrap_or(0));
     let (human, agent) = (n("last_human_id"), n("last_agent_id"));
-    let unread = if human > read { Some("human") } else if agent > read { Some("agent") } else { None };
+    // your own DM ("Você", web shared/state/facts.ts `ownDm`): only your agents write there, so only their news (a done
+    // post, a reply to your message: `last_news_id`) is new for you, not every routine line of theirs (decocms/chat#1517)
+    let unread = if own_dm(b) {
+        (n("last_news_id") > read).then_some("agent")
+    } else if human > read {
+        Some("human")
+    } else if agent > read {
+        Some("agent")
+    } else {
+        None
+    };
     RoomRef {
         title: b["title"].as_str().unwrap_or("").to_string(),
         last_activity: n("updated_at").to_string(),
         opened_at: b["opened_at"].as_f64().map(|t| t as i64),
         unread: unread.map(Into::into),
         fresh: if unread == Some("human") { (human.max(agent) - read).max(1) as u32 } else { 0 },
+        read_id: b["read_id"].as_f64().map(|r| r as i64).or(seen.get(&id).copied()).map(|r| r.max(seen.get(&id).copied().unwrap_or(0))),
         new_messages: if unread.is_some() { (human.max(agent) - read).max(1) as u64 } else { 0 },
         icon: b["icon"].as_f64().filter(|v| *v > 0.0).map(|v| v as u64),
         waits: needs.get(&id).copied().unwrap_or(0),
@@ -952,6 +1176,8 @@ fn room_ref(b: &Value, seen: &HashMap<String, i64>, needs: &HashMap<String, u32>
 pub enum Out {
     Room(Room),
     Rooms(Vec<RoomRef>),
+    /// An /api/me answer as it came, for the account's copy on this device (main.rs `Cache`).
+    MeCopy(Value),
     /// /api/me's DMs, for the home sidebar (`dms`): your own DM's id, and the ones you have talked in.
     /// Also your group conversations (`groups`, listed with them) and how many of both you archived (`archived_dms`).
     Dms { own: String, own_ref: Option<RoomRef>, talked: Vec<(RoomRef, String)>, groups: Vec<crate::groups::Group>, archived: u32 },
@@ -977,7 +1203,9 @@ pub enum Out {
     Failed(String, String),
     /// The answer to one of thread_actions.rs METHODS, by its thread: `failed` says why it didn't go (None: it did).
     /// These never come as `Failed`: the app says it in the words of the web, not as a banner.
-    Epic { room: String, method: String, id: String, failed: Option<crate::thread_actions::Failure> },
+    /// `revision`: a `thread.dismiss`'s `dismiss_revision`; `error`: the refusal's words (thread_actions.rs
+    /// `error_text`, empty when it never left).
+    Epic { room: String, method: String, id: String, failed: Option<crate::thread_actions::Failure>, revision: Option<i64>, error: String },
     /// `/realtime` `agents {book}`: that room's agents changed ("*" = all your rooms); People refetches them.
     Agents(String),
     /// /api/me's waits, all rooms: the cube's red number (AppNavigation `waiting`) is how many; notify.rs banners
@@ -1001,12 +1229,17 @@ pub enum Out {
     /// `/api/inbox/threads`' first page (the home is open), with the /api/me it was read after; or why it could not be
     /// read.
     HomeInbox(Result<crate::inbox::InboxResult, String>),
+    /// The server's waits changed with the home open: its Inbox is read at once (right after), and the list keeps the
+    /// order it drew until that page comes (web inbox.ts `phase` "loading", ThreadInbox `holding`, decocms/chat#1516).
+    HomeInboxLoading,
     /// The Inbox's next page (`inbox_more`), or why it could not be read.
     HomeInboxMore(Result<crate::inbox::ThreadsPage, String>),
     /// The done threads for you (`inbox_done`), or why they could not be read.
     HomeInboxDone(Result<Vec<crate::inbox::InboxThread>, String>),
     /// Your open threads of every room, for the pinned rooms' hover list (`pins`, convos.rs), or why they could not be read.
     Pins(Result<Vec<crate::inbox::InboxThread>, String>),
+    /// A room's Pra você from the server (`room_for_you`, room_for_you.rs), or why it could not be read.
+    RoomForYou(crate::room_for_you::Read, Result<crate::inbox::ThreadsPage, String>),
     /// The home's open item: its room at its thread, a look of its own (`In::Work`).
     Work(Room),
     /// A room's call (call/mod.rs): its `call` event (`/realtime` live, for the rooms shown and the call you are in),
@@ -1024,6 +1257,8 @@ pub enum Out {
 
 enum In {
     Open(String),
+    /// The room's copy kept on this device (`Room::state`), sent before its `Open`: the first read resumes from it.
+    Saved(String, Arc<Value>),
     /// The thread on screen: `thread.open` (the server reads it for you; it leaves the unread ones).
     Thread(String),
     Older { thread: String, before: Option<i64> },
@@ -1038,12 +1273,16 @@ enum In {
     Me,
     /// The home opened (read the Inbox now, and again on each change) or closed (stop).
     Home(bool),
+    /// The window is seen (focused, not minimized) or not: `room.here`'s `visible`, sent at once when it changes.
+    Visible(bool),
     /// The Inbox's next page, from this cursor (its list's foot came into view).
     InboxMore(String),
     /// The done threads (the Inbox's filter on Concluídas).
     InboxDone,
     /// The pinned rooms' hover list opened (convos.rs): your threads, once.
     Pins(&'static str),
+    /// A room's Pra você: this page of `/api/inbox/threads?room=` (room_for_you.rs).
+    RoomForYou(crate::room_for_you::Read),
     /// The home's open item: look at this room on this thread (None: stop).
     Work(Option<(String, String)>),
     /// "Sair da conta": the open, warm and home rooms go (the session is over: nothing to tell the server), so a next
@@ -1064,6 +1303,11 @@ impl Live {
     /// Show this room (reads it, or hands back what is already here).
     pub fn open(&self, room: &str) {
         let _ = self.tx.send(In::Open(room.into()));
+    }
+
+    /// The room's copy this device kept (rooms.rs, `Room::state`), before its `open`: its first read resumes from it.
+    pub fn saved(&self, room: &str, state: Arc<Value>) {
+        let _ = self.tx.send(In::Saved(room.into(), state));
     }
 
     pub fn thread(&self, thread: &str) {
@@ -1104,6 +1348,13 @@ impl Live {
         let _ = self.tx.send(In::Home(open));
     }
 
+    /// The window is seen (focused, not minimized) or not (web application/seen.ts `pageSeen`): not seen, the shown
+    /// rooms say `room.here {visible: false}` (online, but nothing is read for you); seen again, they say it at once,
+    /// and the room counts it as an open (decocms/chat#1502, Gimenes df22340d msg 3748).
+    pub fn visible(&self, seen: bool) {
+        let _ = self.tx.send(In::Visible(seen));
+    }
+
     /// The Inbox's next page after `cursor` (web inbox.ts loadMore).
     pub fn inbox_more(&self, cursor: String) {
         let _ = self.tx.send(In::InboxMore(cursor));
@@ -1117,6 +1368,11 @@ impl Live {
     /// Your threads of every room, for the pinned rooms' hover list (convos.rs throttles it).
     pub fn pins(&self, via: &'static str) {
         let _ = self.tx.send(In::Pins(via));
+    }
+
+    /// A room's Pra você: a page of its threads for you (room_for_you.rs).
+    pub fn room_for_you(&self, read: crate::room_for_you::Read) {
+        let _ = self.tx.send(In::RoomForYou(read));
     }
 
     /// The home's open item (room, thread), looked at as a peek of its own (web TaskWorkspace's `peekRoom`: live
@@ -1158,15 +1414,34 @@ pub fn spawn(person: Person, on: impl Fn(Out) + Send + 'static) -> Live {
 /// What goes out over `POST /api/rpc` without an answer the live thread waits on.
 enum Job {
     /// `room.here`: this app shows the room (on `thread`), or left it; `peek`: only a look (a warm room); `reads`: a
-    /// look that reads its thread (the Inbox's open thread, web `?peek=1&reads=1`: opening it reads it).
-    Here { room: String, thread: String, here: bool, peek: bool, reads: bool },
+    /// look that reads its thread (the Inbox's open thread, web `?peek=1&reads=1`: opening it reads it); `visible`
+    /// false: the window is not seen (unfocused, minimized), so the room keeps you online and reads nothing.
+    Here { room: String, thread: String, here: bool, peek: bool, reads: bool, visible: bool },
     /// `room.command`; `report`: the UI hears it was taken (`Out::Done`).
     Command { room: String, cmd: Value, report: bool },
 }
 
-/// The thread a command's answer goes back to, for one of thread_actions.rs METHODS.
+/// What a command's answer goes back to, for one of thread_actions.rs METHODS (its thread), actions.rs WAITED (its
+/// message's id) or a `react` (its chip, "<message id> <emoji>": unconfirmed.rs Reactions).
 pub fn epic_answer(cmd: &Value) -> Option<String> {
     let method = cmd["t"].as_str()?;
+    if method == "react" {
+        return Some(format!("{} {}", cmd["id"].as_i64()?, cmd["emoji"].as_str()?));
+    }
+    if crate::actions::WAITED.contains(&method) {
+        return cmd["id"].as_i64().map(|id| id.to_string());
+    }
+    if crate::actions::POLL_WRITES.contains(&method) {
+        return cmd["id"].as_str().map(String::from);
+    }
+    // a new poll: by its thread (composer.rs `poll_create_answered`)
+    if method == "poll.create" {
+        return cmd["thread"].as_str().map(String::from);
+    }
+    // a broadcast's "done" is not the sidebar's: its refusal keeps the banner
+    if method == crate::thread_actions::STATUS && cmd["via"] == "broadcast" {
+        return None;
+    }
     crate::thread_actions::METHODS.contains(&method).then(|| cmd["id"].as_str().map(String::from)).flatten()
 }
 
@@ -1180,6 +1455,8 @@ struct Answer {
     /// One of thread_actions.rs METHODS: its thread; the UI hears it as `Out::Epic`.
     epic: Option<String>,
     out: anyhow::Result<Vec<Value>>,
+    /// A `thread.dismiss`'s `dismiss_revision`.
+    revision: Option<i64>,
 }
 
 /// Where commands and heartbeats go: three threads, each sending one after the other in the order asked (the web's
@@ -1221,7 +1498,10 @@ fn lane(rx: Receiver<Job>, mut p: Person, tx: Sender<Answer>, left: Sender<Strin
                 let _ = left.send(c.clone());
             }
             let t = Instant::now();
-            let out = p.command(&room, cmd);
+            let (out, revision) = match p.command_revision(&room, cmd) {
+                Ok((events, revision)) => (Ok(events), revision),
+                Err(e) => (Err(e), None),
+            };
             if let Some(c) = &client_id {
                 let ms = t.elapsed().as_millis();
                 match &out {
@@ -1230,7 +1510,7 @@ fn lane(rx: Receiver<Job>, mut p: Person, tx: Sender<Answer>, left: Sender<Strin
                     Ok(_) => {}
                 }
             }
-            if tx.send(Answer { room, method, report, client_id, epic, out }).is_err() {
+            if tx.send(Answer { room, method, report, client_id, epic, out, revision }).is_err() {
                 return;
             }
         }
@@ -1246,7 +1526,7 @@ fn sender(person: Person) -> (Jobs, Receiver<Answer>, Receiver<String>) {
     let mut p = person.clone();
     std::thread::spawn(move || {
         for job in beat_rx {
-            let Job::Here { room, thread, here, peek, reads } = job else { continue };
+            let Job::Here { room, thread, here, peek, reads, visible } = job else { continue };
             if p.expired() {
                 continue;
             }
@@ -1256,6 +1536,10 @@ fn sender(person: Person) -> (Jobs, Receiver<Answer>, Receiver<String>) {
                 if reads {
                     params["reads"] = json!(true);
                 }
+            }
+            // only when false, as the web's dataflow.ts: an old server ignores it, no field means seen
+            if !visible {
+                params["visible"] = json!(false);
             }
             // best effort, as the web's: the next beat says it again
             if let Err(e) = p.rpc("room.here", params) {
@@ -1268,6 +1552,13 @@ fn sender(person: Person) -> (Jobs, Receiver<Answer>, Receiver<String>) {
     (Jobs { commands, sends, beats }, answers, left)
 }
 
+/// web shared/sessionEnd.ts `SESSION_ENDED`: the server closes the app's socket with it once the session is past its end.
+const SESSION_ENDED: u16 = 4401;
+
+fn session_end_close(code: u16) -> bool {
+    code == SESSION_ENDED
+}
+
 /// `/realtime` and its reconnect schedule: backoff 1 s doubling to 30 s, reset by any frame.
 struct Link {
     sock: Option<Socket>,
@@ -1275,11 +1566,13 @@ struct Link {
     backoff: Duration,
     fails: u32,
     pinged: Instant,
+    /// The server closed it with 4401 (shared/sessionEnd.ts `SESSION_ENDED`): the session's 401 gate runs once.
+    ended: bool,
 }
 
 impl Link {
     fn new() -> Self {
-        Self { sock: None, retry_at: Instant::now(), backoff: Duration::from_secs(1), fails: 0, pinged: Instant::now() }
+        Self { sock: None, retry_at: Instant::now(), backoff: Duration::from_secs(1), fails: 0, pinged: Instant::now(), ended: false }
     }
 
     /// Connects to `path` when it is time; Some(error) on the 3rd failure in a row (said once, then it keeps trying).
@@ -1332,7 +1625,10 @@ impl Link {
         while !closed && out.len() < 256 {
             match s.read() {
                 Ok(Frame::Text(t)) => out.extend(serde_json::from_str::<Value>(&t).ok()),
-                Ok(Frame::Close(_)) => closed = true,
+                Ok(Frame::Close(c)) => {
+                    self.ended |= c.is_some_and(|c| session_end_close(u16::from(c.code)));
+                    closed = true;
+                }
                 Ok(_) => {}
                 Err(tungstenite::Error::Io(e)) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => break,
                 Err(_) => closed = true,
@@ -1369,6 +1665,11 @@ struct View {
     /// The thread on screen (`room.get`'s and `room.here`'s), "main" for a peek.
     thread: String,
     wire: Option<Wire>,
+    /// The copy this device kept of it (a room opened from rooms.rs's disk, `In::Saved`): the first read resumes from
+    /// it, and only a resumed answer is merged into it (a whole one replaces it).
+    base: Option<Wire>,
+    /// `wire` as the last read left it, ready for the disk (`Wire::saved`): each `Room` carries it (`Room::state`).
+    saved: Option<Arc<Value>>,
     complete: HashSet<String>,
     /// When `room.get` runs (None: not due).
     read_at: Option<Instant>,
@@ -1386,11 +1687,11 @@ struct View {
 
 impl View {
     fn new(id: String, peek: bool) -> Self {
-        Self { id, peek, thread: "main".into(), wire: None, complete: HashSet::new(), read_at: Some(Instant::now()), tries: 0, here_at: Instant::now(), work: false, pending: HashSet::new(), reads: 0 }
+        Self { id, peek, thread: "main".into(), wire: None, base: None, saved: None, complete: HashSet::new(), read_at: Some(Instant::now()), tries: 0, here_at: Instant::now(), work: false, pending: HashSet::new(), reads: 0 }
     }
 
     fn room(&self, online: bool) -> Option<Room> {
-        self.wire.as_ref().map(|w| w.room(&self.id, &self.complete, online, &self.thread))
+        self.wire.as_ref().map(|w| Room { state: self.saved.clone(), ..w.room(&self.id, &self.complete, online, &self.thread) })
     }
 
     /// Read it again from now (a reconnect, a new login, a resync): the backoff starts over.
@@ -1403,18 +1704,31 @@ impl View {
     /// `room.get`'s answer: the room's `state`, merged with what only this app had when it is a read again.
     fn read(&mut self, state: Value) -> anyhow::Result<()> {
         let epics = state.get("epics").is_some();
+        let resumed = state.get("resume").is_some_and(|r| r == true);
+        let keys = if resumed { state.as_object().cloned() } else { None };
         let mut w: Wire = serde_json::from_value(state)?;
         w.epics_live = epics;
-        self.complete.extend(w.full.iter().cloned());
-        if self.wire.is_none() {
-            self.complete = w.full.iter().cloned().collect();
-        }
-        let mut w = match self.wire.take() {
-            Some(old) => w.merged(old),
-            None => w,
+        let base = self.base.take();
+        let mut w = match (self.wire.take(), keys) {
+            // only what changed since `resume_of` (docs/replica.md, "How the replica stays fresh", step 2), also from
+            // the copy kept on disk
+            (Some(old), Some(keys)) => w.resumed(old, &keys),
+            (None, Some(keys)) if base.is_some() => w.resumed(base.unwrap_or_default(), &keys),
+            (Some(old), None) => {
+                self.complete.extend(w.full.iter().cloned());
+                w.merged(old)
+            }
+            (None, _) => {
+                self.complete = w.full.iter().cloned().collect();
+                w
+            }
         };
+        if resumed {
+            self.complete.extend(w.full.iter().cloned());
+        }
         self.reads += 1;
         w.state_no = self.reads;
+        self.saved = Some(Arc::new(w.saved()));
         self.wire = Some(w);
         self.read_shown();
         (self.read_at, self.tries) = (None, 0);
@@ -1446,8 +1760,21 @@ impl View {
     }
 }
 
+/// A copy from disk to the shown room `id` (the open one or a warm one) as its `base`, when nothing is read into it yet;
+/// the copy back when no shown room is `id`.
+fn give_base<'a>(views: impl IntoIterator<Item = &'a mut View>, id: &str, w: Wire) -> Option<Wire> {
+    match views.into_iter().find(|v| v.id == id) {
+        Some(v) if v.wire.is_none() && v.base.is_none() => v.base = Some(w),
+        Some(_) => {}
+        None => return Some(w),
+    }
+    None
+}
+
 struct Worker<F> {
     person: Person,
+    /// A room's copy from disk waiting for its `In::Open` (`In::Saved`).
+    saved: Option<(String, Wire)>,
     /// `person.logins()` last seen: when it moves (Entrar de novo), everything connects and reads again at once.
     logins: u64,
     /// The session can't be renewed (told to the UI as `Out::Expired`): nothing connects or reads until a login.
@@ -1490,6 +1817,8 @@ struct Worker<F> {
     inbox_done: bool,
     /// A pins read is asked for, with its `via` ("pins" or "folder").
     pins: Option<&'static str>,
+    /// The room Pra você reads asked for (room_for_you.rs).
+    room_for_you: Vec<crate::room_for_you::Read>,
     inbox_at: Option<Instant>,
     /// When the open room was opened: warm rooms wait for its state, at most PEEK_HOLD after this.
     opened: Instant,
@@ -1499,6 +1828,8 @@ struct Worker<F> {
     /// The call this app is in, and when its `call.get` is due.
     call_room: Option<String>,
     call_due: Option<Instant>,
+    /// The window is seen (`In::Visible`): the beats' `visible`.
+    visible: bool,
 }
 
 /// The web's CALL_SYNC_MS: the call you are in is read again this often (the room's events may have been missed).
@@ -1507,7 +1838,7 @@ const CALL_EVERY: Duration = Duration::from_secs(30);
 impl<F: Fn(Out)> Worker<F> {
     fn new(person: Person, on: F, jobs: Jobs, answers: Receiver<Answer>, left: Receiver<String>) -> Self {
         let logins = person.logins();
-        Self { person, logins, expired: false, renew_at: Instant::now() + RENEW_EVERY, on, rt: Link::new(), seq: None, jobs, answers, left, room: None, books: vec![], seen: HashMap::new(), waits: vec![], needs: HashMap::new(), me_due: Some(Instant::now()), me_retry: Retry::default(), asked: HashSet::new(), peeks: vec![], online: None, me_raw: Value::Null, home: false, inbox_due: None, inbox_more: None, inbox_done: false, pins: None, inbox_at: None, opened: Instant::now(), work: None, call_room: None, call_due: None }
+        Self { person, saved: None, logins, expired: false, renew_at: Instant::now() + RENEW_EVERY, on, rt: Link::new(), seq: None, jobs, answers, left, room: None, books: vec![], seen: HashMap::new(), waits: vec![], needs: HashMap::new(), me_due: Some(Instant::now()), me_retry: Retry::default(), asked: HashSet::new(), peeks: vec![], online: None, me_raw: Value::Null, home: false, inbox_due: None, inbox_more: None, inbox_done: false, pins: None, room_for_you: vec![], inbox_at: None, opened: Instant::now(), work: None, call_room: None, call_due: None, visible: true }
     }
 
     fn job(&self, j: Job) {
@@ -1550,18 +1881,23 @@ impl<F: Fn(Out)> Worker<F> {
                     Some(i) => {
                         // a look is not an open: it goes first, so this open reads the room for you
                         let mut v = self.peeks.remove(i);
-                        self.job(Job::Here { room: id.clone(), thread: "main".into(), here: false, peek: true, reads: false });
+                        self.job(Job::Here { room: id.clone(), thread: "main".into(), here: false, peek: true, reads: false, visible: true });
                         // read again (what only came live while it was warm: acks, receipts, who is online); its copy
                         // draws meanwhile
                         v.peek = false;
                         v.reread();
                         v
                     }
-                    None => View::new(id, false),
+                    None => {
+                        let mut v = View::new(id.clone(), false);
+                        v.base = self.saved.take().filter(|(s, _)| *s == id).map(|(_, w)| w);
+                        v
+                    }
                 };
+                self.saved = None;
                 if let Some(mut old) = self.room.replace(view) {
                     // the room you leave stays warm: left, then looked at
-                    self.job(Job::Here { room: old.id.clone(), thread: old.thread.clone(), here: false, peek: false, reads: false });
+                    self.job(Job::Here { room: old.id.clone(), thread: old.thread.clone(), here: false, peek: false, reads: false, visible: true });
                     (old.peek, old.thread, old.here_at) = (true, "main".into(), Instant::now());
                     self.peeks.insert(0, old);
                     self.trim_peeks();
@@ -1571,6 +1907,9 @@ impl<F: Fn(Out)> Worker<F> {
                     (self.on)(Out::Rooms(rooms(&self.books, &self.seen, &self.needs)));
                 }
             }
+            // a copy from disk: for the room about to open, the open one or a warm one not read yet (its account came
+            // later; warm rooms at launch, sent after `In::Warm`)
+            In::Saved(id, state) => self.saved(id, &state),
             In::Thread(t) if self.room.as_ref().is_none_or(|v| v.thread == t) => self.emit_room(),
             In::Thread(t) => {
                 // room.here's beat carries the thread from now on; thread.open reads it for you now
@@ -1594,7 +1933,7 @@ impl<F: Fn(Out)> Worker<F> {
                         (self.on)(Out::Expired(true));
                     }
                     let (method, id) = (cmd["t"].as_str().unwrap_or("").to_string(), epic_answer(&cmd).unwrap_or_default());
-                    (self.on)(Out::Epic { room, method, id, failed: Some(crate::thread_actions::Failure::Refused) });
+                    (self.on)(Out::Epic { room, method, id, failed: Some(crate::thread_actions::Failure::Refused), revision: None, error: String::new() });
                 }
                 None if self.person.expired() => (self.on)(Out::Expired(true)), // the composer's bar asks to log in
                 // a composer send that never left: the unsent row says "Não enviada" (the web's "offline")
@@ -1617,14 +1956,14 @@ impl<F: Fn(Out)> Worker<F> {
             In::Typing(..) => {}
             In::Warm(ids) => self.warm(ids),
             In::Forget => {
-                (self.room, self.work) = (None, None);
+                (self.room, self.work, self.saved) = (None, None, None);
                 self.peeks.clear();
                 (self.books, self.waits, self.needs) = (vec![], vec![], HashMap::new());
             }
             In::Work(at) if at.as_ref().is_some_and(|(id, t)| self.work.as_ref().is_some_and(|v| &v.id == id && &v.thread == t)) => self.emit_work(),
             In::Work(at) => {
                 if let Some(old) = self.work.take() {
-                    self.job(Job::Here { room: old.id, thread: old.thread, here: false, peek: true, reads: false });
+                    self.job(Job::Here { room: old.id, thread: old.thread, here: false, peek: true, reads: false, visible: true });
                 }
                 if let Some((id, thread)) = at {
                     let mut v = View::new(id, true);
@@ -1640,9 +1979,19 @@ impl<F: Fn(Out)> Worker<F> {
             In::InboxMore(cursor) => self.inbox_more = Some(cursor),
             In::InboxDone => self.inbox_done = true,
             In::Pins(via) => self.pins = Some(via),
+            In::RoomForYou(read) => self.room_for_you.push(read),
             In::Home(open) => {
                 self.home = open;
                 self.inbox_due = open.then(Instant::now);
+            }
+            In::Visible(seen) => {
+                if self.visible != seen {
+                    self.visible = seen;
+                    // at once, not on the next beat: seen again is an open (the room reads then)
+                    for v in self.shown() {
+                        v.here_at = Instant::now();
+                    }
+                }
             }
             In::Older { thread, before } => {
                 let key = (thread.clone(), before.unwrap_or(0));
@@ -1655,6 +2004,15 @@ impl<F: Fn(Out)> Worker<F> {
                 }
                 self.quiet(cmd);
             }
+        }
+    }
+
+    /// A room's copy from disk (`In::Saved`): the base its first `room.get` resumes from (shared/replica/sync.ts
+    /// resumeOf on storage.ts savedRoom), for the open room or a warm one not read yet; else kept for its `In::Open`.
+    fn saved(&mut self, id: String, state: &Value) {
+        let Some(w) = Wire::from_saved(state) else { return };
+        if let Some(w) = give_base(self.room.iter_mut().chain(self.peeks.iter_mut()), &id, w) {
+            self.saved = Some((id, w));
         }
     }
 
@@ -1676,7 +2034,7 @@ impl<F: Fn(Out)> Worker<F> {
     /// At most PEEKS warm rooms: the others stop being looked at.
     fn trim_peeks(&mut self) {
         for p in self.peeks.split_off(PEEKS.min(self.peeks.len())) {
-            self.job(Job::Here { room: p.id, thread: "main".into(), here: false, peek: true, reads: false });
+            self.job(Job::Here { room: p.id, thread: "main".into(), here: false, peek: true, reads: false, visible: true });
         }
     }
 
@@ -1741,7 +2099,8 @@ impl<F: Fn(Out)> Worker<F> {
             // one of thread_actions.rs METHODS: its own answer, never the "Failed" banner
             if let Some(id) = a.epic.clone().filter(|_| a.report) {
                 let failed = a.out.as_ref().err().map(crate::thread_actions::failure);
-                (self.on)(Out::Epic { room: a.room.clone(), method: a.method.clone(), id, failed });
+                let error = a.out.as_ref().err().map(crate::thread_actions::error_text).unwrap_or_default();
+                (self.on)(Out::Epic { room: a.room.clone(), method: a.method.clone(), id, failed, revision: a.revision, error });
                 if a.out.is_err() {
                     continue;
                 }
@@ -1770,9 +2129,11 @@ impl<F: Fn(Out)> Worker<F> {
                     if !a.report {
                         trace(None, || format!("{} {}: {e:#}", a.method, a.room));
                     } else {
-                        (self.on)(Out::Failed(a.room.clone(), match crate::person::rpc_error(&e) {
-                            Some(r) => format!("sala: {}", r.message),
-                            None => "sem conexão com a sala agora: tente de novo".into(),
+                        (self.on)(Out::Failed(a.room.clone(), match (crate::person::refusal_text(&a.method, &e), crate::person::rpc_error(&e)) {
+                            // a delete or edit the room refused (not yours, gone): a clear line (chat#1446)
+                            (Some(t), _) => t.into(),
+                            (None, Some(r)) => format!("sala: {}", r.message),
+                            (None, None) => "sem conexão com a sala agora: tente de novo".into(),
                         }));
                     }
                 }
@@ -1939,7 +2300,14 @@ impl<F: Fn(Out)> Worker<F> {
             changed = true; // connected again
         }
         let mut ids = vec![];
-        for f in self.rt.read() {
+        let frames = self.rt.read();
+        if std::mem::take(&mut self.rt.ended) {
+            // web's checkSession on a 4401 close: a refresh, then /api/me; off this loop (it waits on the network).
+            // A refused upgrade (401 at the handshake) already goes through the same gate (person.rs Store::call).
+            let p = self.person.clone();
+            std::thread::spawn(move || p.session_ended());
+        }
+        for f in frames {
             let p = &f["params"];
             match f["method"].as_str().unwrap_or("") {
                 "room" => self.notice(p, &mut ids),
@@ -2014,20 +2382,26 @@ impl<F: Fn(Out)> Worker<F> {
         let now = Instant::now();
         let loading = self.room.as_ref().is_some_and(|v| v.wire.is_none()) && self.opened.elapsed() < PEEK_HOLD;
         let offline = self.online == Some(false);
+        let visible = self.visible;
         let mut changed = false;
         let mut shown: Vec<&mut View> = self.room.iter_mut().chain(self.peeks.iter_mut()).chain(self.work.iter_mut()).collect();
         for v in shown.iter_mut() {
             // offline, no beats piling up: the socket coming back beats again (reread)
             if now >= v.here_at && !offline {
                 v.here_at = now + HERE_EVERY;
-                let _ = self.jobs.send(Job::Here { room: v.id.clone(), thread: v.thread.clone(), here: true, peek: v.peek, reads: v.work });
+                let _ = self.jobs.send(Job::Here { room: v.id.clone(), thread: v.thread.clone(), here: true, peek: v.peek, reads: v.work, visible });
             }
             // warm rooms wait for the open room's first state, and for the network
             if v.read_at.is_none_or(|at| now < at) || (v.peek && (loading || offline)) {
                 continue;
             }
             let t = Instant::now();
-            let got = self.person.rpc("room.get", json!({"room": v.id, "thread": v.thread}));
+            // a read again resumes from the copy here: only what changed comes (shared/replica/sync.ts readRoomState)
+            let mut params = json!({"room": v.id, "thread": v.thread});
+            if let Some(r) = v.wire.as_ref().or(v.base.as_ref()).and_then(Wire::resume_of) {
+                params["resume"] = r;
+            }
+            let got = self.person.rpc("room.get", params);
             trace(Some(t), || format!("room.get {}", v.id));
             // the room's call (only a server with calls on has the field)
             let call = got.as_ref().ok().and_then(crate::call::from_state);
@@ -2054,7 +2428,7 @@ impl<F: Fn(Out)> Worker<F> {
                     // failed on the network must not leave the skeleton up for good
                     if !v.peek && refused {
                         // its last state goes here too, or a reopen, a post or a reconnect hands the stale room back
-                        v.wire = None;
+                        (v.wire, v.base, v.saved) = (None, None, None);
                         (self.on)(Out::NoAccess(v.id.clone()));
                     } else if !v.peek && v.tries == 3 && !offline {
                         (self.on)(Out::Error(match crate::person::rpc_error(&e) {
@@ -2101,6 +2475,13 @@ impl<F: Fn(Out)> Worker<F> {
                         (self.on)(Out::Unreachable(u));
                     }
                     crate::avatar::learn_me(&me);
+                    // what waits on you changed: the open home's Inbox reads at once (below, in this pass: the same
+                    // conditions), said before the waits draw
+                    let reread = self.home && self.online != Some(false) && !self.expired && me["waits"].as_array().map_or(&[][..], Vec::as_slice) != self.waits.as_slice();
+                    if reread {
+                        self.inbox_due = Some(Instant::now());
+                        (self.on)(Out::HomeInboxLoading);
+                    }
                     if let Some(e) = me["email"].as_str() {
                         (self.on)(Out::Me(e.to_string()));
                     }
@@ -2110,17 +2491,11 @@ impl<F: Fn(Out)> Worker<F> {
                     self.books = me["books"].as_array().cloned().unwrap_or_default();
                     self.waits = me["waits"].as_array().cloned().unwrap_or_default();
                     self.needs = needs_you(&me["counts"], &self.waits);
-                    (self.on)(Out::Waiting(self.waits.iter().filter_map(|w| serde_json::from_value(w.clone()).ok()).collect()));
-                    (self.on)(Out::Counts(thread_counts(&me["counts"], &self.waits)));
-                    (self.on)(Out::Invites(crate::invites::parse(&me)));
-                    (self.on)(Out::Folders(me["folders"].as_array().map(|l| l.iter().filter_map(|f| serde_json::from_value(f.clone()).ok()).collect()).unwrap_or_default()));
-                    (self.on)(Out::Rooms(rooms(&self.books, &self.seen, &self.needs)));
-                    (self.on)(Out::Contacts(contacts(&me)));
-                    (self.on)(Out::Flags(me["flags"].clone()));
-                    let (own, own_ref, talked) = dms(&me, &self.seen, &self.needs);
-                    let groups = groups(&me, &self.seen, &self.needs);
-                    let archived = me["archived_dms"].as_u64().unwrap_or(0) as u32;
-                    (self.on)(Out::Dms { own, own_ref, talked, groups, archived });
+                    for o in me_outs(&me, &self.seen) {
+                        (self.on)(o);
+                    }
+                    // the account's copy on this device (main.rs `Cache`): /api/me as it came
+                    (self.on)(Out::MeCopy(me.clone()));
                     self.me_raw = me;
                     // what you see changed: the open home's Inbox too (the same trigger), not more often than INBOX_GAP
                     if self.home && self.inbox_due.is_none() {
@@ -2187,6 +2562,23 @@ impl<F: Fn(Out)> Worker<F> {
             let r = self.person.get(&format!("/api/inbox/threads?via={via}")).and_then(|v| Ok(serde_json::from_value::<crate::inbox::ThreadsPage>(v)?.threads.into_iter().filter(|t| !crate::inbox::is_done(t)).collect()));
             (self.on)(Out::Pins(r.map_err(|e| format!("/api/inbox/threads (pins): {e:#}"))));
         }
+        // a room's Pra você (web application/inbox.ts with a room): its page of the threads for you there (the cursor
+        // is base64url: nothing to escape)
+        for read in std::mem::take(&mut self.room_for_you) {
+            let cursor = read.cursor.as_deref().filter(|c| c.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'));
+            let r = if self.expired {
+                Err("session expired".to_string())
+            } else if read.cursor.is_some() && cursor.is_none() {
+                Err("bad cursor".to_string())
+            } else {
+                let mut path = format!("/api/inbox/threads?limit={}&room={}", read.limit, crate::person::url_encode(&read.room));
+                if let Some(c) = cursor {
+                    path.push_str(&format!("&cursor={c}"));
+                }
+                self.person.get(&path).and_then(|v| Ok(serde_json::from_value::<crate::inbox::ThreadsPage>(v)?)).map_err(|e| format!("/api/inbox/threads (room): {e:#}"))
+            };
+            (self.on)(Out::RoomForYou(read, r));
+        }
         if self.rt.sock.is_none() {
             std::thread::sleep(Duration::from_millis(50)); // the socket's read timeout paces the loop; without it, don't spin
         }
@@ -2231,4 +2623,249 @@ fn read_ids(person: &mut Person, room: &str, ids: &[i64]) -> anyhow::Result<(Vec
         msgs.extend(r["items"].as_array().into_iter().flatten().filter_map(|m| serde_json::from_value::<WMsg>(m.clone()).ok()));
     }
     Ok((acks, msgs))
+}
+
+#[cfg(test)]
+mod tests {
+
+    /// decocms/chat#1517, the DM rule (Gimenes's A): a DM is bold for its red number or news, never for a wait alone;
+    /// "Você" is new only for your agents' news; the rail lists the unread rows, "Você" too, by their time.
+    #[test]
+    fn the_dm_rule_one_row_for_every_list() {
+        let (none, nothing): (HashMap<String, i64>, HashMap<String, u32>) = Default::default();
+        let needs: HashMap<String, u32> = [("bruno".to_string(), 1)].into();
+        // your own DM: an agent's routine line is no news, its done post (last_news_id) is
+        let own = |news: i64| room_ref(&json!({"id": "me", "dm": 1, "members": "eu@x", "read_id": 5, "last_agent_id": 9, "last_news_id": news}), &none, &nothing);
+        assert_eq!(own(3).unread, None);
+        assert_eq!(own(7).unread.as_deref(), Some("agent"));
+        // another person's DM keeps every line
+        let carla = room_ref(&json!({"id": "carla", "dm": 1, "members": "eu@x,carla@x", "read_id": 5, "last_agent_id": 9}), &none, &nothing);
+        assert_eq!(carla.unread.as_deref(), Some("agent"));
+        // bold: the red number, or news but in the open one; a task waiting alone (no number, read) is plain
+        let bruno = room_ref(&json!({"id": "bruno", "dm": 1, "members": "eu@x,bruno@x", "read_id": 5, "last_human_id": 5}), &none, &needs);
+        let read = room_ref(&json!({"id": "dani", "dm": 1, "members": "eu@x,dani@x", "read_id": 5, "last_human_id": 5}), &none, &nothing);
+        assert!(row_unread(&bruno, true) && row_unread(&carla, false) && !row_unread(&carla, true) && !row_unread(&read, false));
+        // the rail: the unread rows, "Você" (named so) with its news, not the open one, newest first
+        let (mut you, mut b) = (own(7), bruno.clone());
+        (you.last_activity, b.last_activity) = ("20".into(), "10".into());
+        let talked = vec![(b, "bruno@x".to_string()), (carla.clone(), "carla@x".into()), (read, "dani@x".into())];
+        let rail: Vec<(String, String)> = unread_dms(&talked, Some(&you), "eu@x", Some("carla")).into_iter().map(|(r, e)| (r.title, e)).collect();
+        assert_eq!(rail, [(crate::i18n::tr("Você").to_string(), "eu@x".to_string()), (String::new(), "bruno@x".into())]);
+        assert!(unread_dms(&talked, Some(&own(3)), "eu@x", Some("carla")).iter().all(|(r, _)| r.room_id != "me"));
+    }
+
+    /// decocms/chat#1509, one count: a dismissed or done thread is in no number, not even its room's, so the room's
+    /// "Marcar como lido" is off with only such a thread unread; on with a number or news in the main.
+    #[test]
+    fn a_done_or_dismissed_thread_counts_in_no_number() {
+        let counts = thread_counts(&json!({"r1": {"main": 1, "t1": 2, "gone": 3, "done": 4}, "r2": {"gone": 5}}), &[]);
+        let hidden: HashSet<String> = ["r1/gone", "r1/done", "r2/gone", "r1/main"].map(String::from).into();
+        // the main always counts (a main is never done nor dismissed); the other two threads count in nothing
+        assert_eq!(room_badge(&counts, "r1", &hidden), (1, 2));
+        assert_eq!(room_badge(&counts, "r2", &hidden), (0, 0));
+        assert_eq!(room_badge(&counts, "r9", &hidden), (0, 0));
+        assert!(counted("r1", "t1", &hidden) && counted("r1", "main", &hidden) && !counted("r1", "done", &hidden));
+        // nothing hidden: every thread, as /api/me sums them
+        assert_eq!(room_badge(&counts, "r1", &HashSet::new()), (1, 9));
+        // mark-read follows the room's number: a room with only a dismissed thread unread has nothing to read
+        let shown = |waits: u32, unread: Option<&str>| {
+            let r = RoomRef { room_id: "r2".into(), waits, unread: unread.map(Into::into), ..Default::default() };
+            crate::room_menu::shown(&r, false, false, "me@x").read
+        };
+        let (main, threads) = room_badge(&counts, "r2", &hidden);
+        assert!(!shown(main + threads, None));
+        assert!(shown(main + threads, Some("human")));
+        let (main, threads) = room_badge(&counts, "r1", &hidden);
+        assert!(shown(main + threads, None));
+    }
+
+    #[test]
+    fn read_now_hides_only_the_opened_conversation() {
+        let wait = |room: &str, r: &str, thread: &str| crate::api::Wait { book_id: room.into(), r#ref: r.into(), thread: thread.into(), ..Default::default() };
+        let mut counts = thread_counts(&json!({"r1": {"t1": 2, "main": 1}, "r2": {"t1": 1}}), &[]);
+        let mut waits = vec![wait("r1", "ut1", "t1"), wait("r1", "m5", "t1"), wait("r1", "m7", "t2"), wait("r1", "umain", "main"), wait("r2", "ut1", "t1")];
+        assert_eq!(read_now(&mut counts, &mut waits, "r1", "t1"), 2);
+        assert_eq!(counts.get("r1").and_then(|t| t.get("t1")), None);
+        assert_eq!(counts["r1"]["main"], 1);
+        assert_eq!(counts["r2"]["t1"], 1);
+        // its news and its mentions (m) go (decocms/chat#1515); other conversations' stay
+        assert_eq!(waits.iter().map(|w| format!("{}/{}", w.book_id, w.r#ref)).collect::<Vec<_>>(), ["r1/m7", "r1/umain", "r2/ut1"]);
+        // a room's or a DM's main the same way; the room's last count takes the room out
+        assert_eq!(read_now(&mut counts, &mut waits, "r1", "main"), 1);
+        assert!(!counts.contains_key("r1"));
+        // a suggestion is no thread; nothing counted is nothing to hide
+        assert_eq!(read_now(&mut counts, &mut waits, "r2", "pre:x"), 0);
+        assert_eq!(read_now(&mut counts, &mut waits, "r3", "t1"), 0);
+        assert_eq!(counts["r2"]["t1"], 1);
+    }
+    use super::*;
+
+    fn wire(v: Value) -> Wire {
+        serde_json::from_value(v).unwrap()
+    }
+
+    fn msg(id: i64, thread: &str, text: &str) -> Value {
+        json!({"id": id, "thread": thread, "author": "a@x", "ts": id, "text": text})
+    }
+
+    fn resumed(old: Value, state: Value) -> Wire {
+        let mut v = View::new("r".into(), false);
+        v.wire = Some(wire(old));
+        v.read(state).unwrap();
+        v.wire.unwrap()
+    }
+
+    #[test]
+    fn resume_of_needs_rev_clock_and_a_message() {
+        // shared/replica/sync.ts resumeOf
+        let w = wire(json!({"messages": [msg(3, "main", "a"), msg(9, "main", "b")], "at": 100, "eh": "h", "rev": 7}));
+        assert_eq!(w.resume_of(), Some(json!({"since": 9, "at": 100.0, "eh": "h", "rev": 7.0})));
+        assert_eq!(wire(json!({"messages": [msg(3, "main", "a")], "at": 100})).resume_of(), None);
+        assert_eq!(wire(json!({"messages": [], "at": 100, "rev": 1})).resume_of(), None);
+        assert_eq!(wire(json!({"messages": [msg(3, "main", "a")], "rev": 1})).resume_of(), None);
+        let no_eh = wire(json!({"messages": [msg(3, "main", "a")], "at": 5, "rev": 0}));
+        assert_eq!(no_eh.resume_of(), Some(json!({"since": 3, "at": 5.0, "rev": 0.0})));
+    }
+
+    #[test]
+    fn a_resume_upserts_messages_and_acks_and_keeps_lists_left_out() {
+        // shared/replica/reduce.ts reduceRoom, `state` with `resume`
+        let old = json!({
+            "messages": [msg(1, "main", "um"), msg(2, "main", "dois")],
+            "epics": [{"id": "e1", "title": "Uma"}],
+            "members": ["a@x", "b@x"],
+            "pins": [{"id": 1}],
+            "acks": [{"msg_id": 1, "email": "a@x", "kind": "done"}, {"msg_id": 2, "email": "a@x"}],
+            "at": 1, "eh": "h1", "rev": 3,
+        });
+        let state = json!({
+            "t": "state", "resume": true, "epicsSame": true,
+            "messages": [msg(2, "main", "dois editada"), msg(4, "main", "quatro")],
+            "acks": [{"msg_id": 2, "email": "b@x"}],
+            "at": 2, "rev": 5,
+        });
+        let w = resumed(old, state);
+        let texts: Vec<(i64, &str)> = w.messages.iter().map(|m| (m.id, m.text.as_str())).collect();
+        assert_eq!(texts, vec![(1, "um"), (2, "dois editada"), (4, "quatro")]);
+        let acks: Vec<(i64, &str)> = w.acks.iter().map(|a| (a.msg_id, a.email.as_str())).collect();
+        assert_eq!(acks, vec![(1, "a@x"), (2, "b@x")]);
+        assert_eq!(w.epics.len(), 1);
+        assert_eq!(w.members, vec!["a@x", "b@x"]);
+        assert_eq!(w.pins.len(), 1);
+        assert_eq!((w.at, w.eh.as_deref(), w.rev), (Some(2.0), Some("h1"), Some(5.0)));
+    }
+
+    #[test]
+    fn a_resume_merges_changed_threads_in_order_and_patches_files() {
+        let old = json!({
+            "messages": [msg(1, "main", "um")],
+            "epics": [{"id": "a", "title": "A"}, {"id": "b", "title": "B"}, {"id": "c", "title": "C"}],
+            "files": [{"id": "f1", "ts": 1}, {"id": "f2", "ts": 2}],
+            "at": 1, "eh": "h", "rev": 1,
+        });
+        let state = json!({
+            "t": "state", "resume": true, "messages": [],
+            "epics": [{"id": "b", "title": "B2"}], "epicsOrder": ["b", "a"],
+            "filesPatch": {"changed": [{"id": "f3", "ts": 3}], "removed": ["f1"]},
+            "eh": "h2",
+        });
+        let w = resumed(old.clone(), state);
+        let epics: Vec<(&str, &str)> = w.epics.iter().map(|e| (e.id.as_str(), e.title.as_str())).collect();
+        assert_eq!(epics, vec![("b", "B2"), ("a", "A")]);
+        assert_eq!(w.eh.as_deref(), Some("h2"));
+        let files: Vec<&str> = w.files.iter().filter_map(|f| f["id"].as_str()).collect();
+        assert_eq!(files, vec!["f3", "f2"]);
+        // an order naming a thread this copy lacks: ours, and no hash (the next open reads them whole)
+        let state = json!({"t": "state", "resume": true, "messages": [], "epics": [], "epicsOrder": ["z", "a"], "eh": "h3"});
+        let w = resumed(old, state);
+        assert_eq!(w.epics.len(), 3);
+        assert_eq!(w.eh, None);
+    }
+
+    #[test]
+    fn a_resume_keeps_full_only_for_threads_held_whole() {
+        // shared/replica/reduce.ts wholeThreads
+        let old = json!({"messages": [msg(1, "t1", "a"), msg(2, "t1", "b"), msg(3, "t2", "c")], "at": 1, "rev": 1});
+        let state = json!({
+            "t": "state", "resume": true, "messages": [msg(5, "t3", "d")],
+            "full": ["t1", "t2", "t3"], "counts": {"t1": 2, "t2": 4}, "countsAt": 4,
+        });
+        let w = resumed(old, state);
+        assert_eq!(w.full, vec!["t1"]);
+    }
+
+    #[test]
+    fn a_saved_copy_keeps_the_resume_point_and_the_newest_messages() {
+        // shared/replica/storage.ts savedRoom: the newest 400, `full` without a thread cut, no history
+        let mut msgs: Vec<Value> = (1..=SAVED_MESSAGES as i64 + 2).map(|i| msg(i, if i <= 2 { "old" } else { "main" }, "x")).collect();
+        msgs.reverse();
+        let mut w = wire(json!({"me": "a@x", "messages": msgs, "epics": [{"id": "e1", "title": "Uma"}], "full": ["old", "main"],
+            "forYou": {"e1": ["wrote"]}, "at": 100, "eh": "h", "rev": 7}));
+        w.history.insert(1, (1, vec![json!("v0")]));
+        let saved = w.saved();
+        assert!(saved.get("history").is_none());
+        let back = Wire::from_saved(&saved).unwrap();
+        assert_eq!(back.messages.len(), SAVED_MESSAGES);
+        assert_eq!(back.messages.first().map(|m| m.id), Some(3));
+        assert_eq!(back.full, vec!["main"]);
+        assert_eq!((back.me.as_str(), back.epics.len(), back.for_you.len()), ("a@x", 1, 1));
+        assert!(back.epics_live);
+        // the same resume as the copy it was saved from
+        assert_eq!(back.resume_of(), w.resume_of());
+        assert_eq!(back.resume_of(), Some(json!({"since": SAVED_MESSAGES as i64 + 2, "at": 100.0, "eh": "h", "rev": 7.0})));
+        // an older file's shape, or none: no copy (the room reads whole)
+        assert!(Wire::from_saved(&json!("x")).is_none());
+        assert!(Wire::from_saved(&json!({"messages": [msg(1, "main", "a")]})).unwrap().resume_of().is_none());
+    }
+
+    #[test]
+    fn a_room_opened_from_disk_resumes_from_its_saved_copy() {
+        let old = wire(json!({"messages": [msg(1, "main", "um"), msg(2, "main", "dois")], "members": ["a@x"], "at": 1, "eh": "h", "rev": 3}));
+        let mut v = View::new("r".into(), false);
+        v.base = Wire::from_saved(&old.saved());
+        // the read it sends resumes from the copy
+        let resume = v.wire.as_ref().or(v.base.as_ref()).and_then(Wire::resume_of);
+        assert_eq!(resume, Some(json!({"since": 2, "at": 1.0, "eh": "h", "rev": 3.0})));
+        // a resumed answer is merged into it
+        v.read(json!({"t": "state", "resume": true, "epicsSame": true, "messages": [msg(3, "main", "três")], "at": 2, "rev": 4})).unwrap();
+        let w = v.wire.as_ref().unwrap();
+        assert_eq!(w.messages.iter().map(|m| m.id).collect::<Vec<_>>(), vec![1, 2, 3]);
+        assert_eq!(w.members, vec!["a@x"]);
+        assert!(v.base.is_none());
+        // and the room it draws carries the copy to save next
+        let saved = v.room(true).unwrap().state.unwrap();
+        assert_eq!(saved["rev"], json!(4.0));
+        assert_eq!(saved["messages"].as_array().map(Vec::len), Some(3));
+        // a whole answer (the server could not resume) replaces the copy
+        let mut v = View::new("r".into(), false);
+        v.base = Wire::from_saved(&old.saved());
+        v.read(json!({"t": "state", "messages": [msg(5, "main", "cinco")], "at": 9, "rev": 9})).unwrap();
+        assert_eq!(v.wire.as_ref().unwrap().messages.iter().map(|m| m.id).collect::<Vec<_>>(), vec![5]);
+    }
+
+    #[test]
+    fn a_warm_room_at_launch_resumes_from_its_saved_copy() {
+        let old = wire(json!({"messages": [msg(1, "main", "um"), msg(2, "main", "dois")], "at": 1, "eh": "h", "rev": 3}));
+        let (mut open, mut peeks) = (View::new("a".into(), false), vec![View::new("w1".into(), true), View::new("w2".into(), true)]);
+        // the copy goes to its warm room, not the open one
+        assert!(give_base(std::iter::once(&mut open).chain(peeks.iter_mut()), "w2", Wire::from_saved(&old.saved()).unwrap()).is_none());
+        assert!(open.base.is_none() && peeks[0].base.is_none());
+        let resume = peeks[1].wire.as_ref().or(peeks[1].base.as_ref()).and_then(Wire::resume_of);
+        assert_eq!(resume, Some(json!({"since": 2, "at": 1.0, "eh": "h", "rev": 3.0})));
+        peeks[1].read(json!({"t": "state", "resume": true, "epicsSame": true, "messages": [msg(3, "main", "três")], "at": 2, "rev": 4})).unwrap();
+        assert_eq!(peeks[1].wire.as_ref().unwrap().messages.iter().map(|m| m.id).collect::<Vec<_>>(), vec![1, 2, 3]);
+        // a room already read keeps its own copy; one not shown gets it back (kept for its open)
+        assert!(give_base(peeks.iter_mut(), "w2", Wire::from_saved(&old.saved()).unwrap()).is_none());
+        assert!(peeks[1].base.is_none());
+        assert!(give_base(peeks.iter_mut(), "x", Wire::from_saved(&old.saved()).unwrap()).is_some());
+    }
+
+    #[test]
+    fn a_state_without_resume_replaces_lists_as_before() {
+        let old = json!({"messages": [msg(1, "main", "um")], "members": ["a@x"], "at": 1, "rev": 1});
+        let w = resumed(old, json!({"t": "state", "messages": [msg(2, "main", "dois")]}));
+        assert!(w.members.is_empty());
+        // older lines this app had stay (merged)
+        assert_eq!(w.messages.len(), 2);
+    }
 }

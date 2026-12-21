@@ -1,6 +1,6 @@
-//! UI text in one table, pt-BR or English by the system locale (`LC_ALL`, `LC_MESSAGES`, `LANG`), like the web's
-//! `t("Fechar")`: the Portuguese text is the key, `tr` gives it back or its English. Words from the web's copy
-//! (web/features/home/copy.ts, composer, people, files).
+//! UI text in one table, pt-BR or English by the system's language (`LC_ALL`, `LC_MESSAGES`, `LANG`, else the OS's
+//! preferred languages: `pick`), like the web's `t("Fechar")`: the Portuguese text is the key, `tr` gives it back or
+//! its English. Words from the web's copy (web/features/home/copy.ts, composer, people, files).
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -8,6 +8,14 @@ use std::sync::atomic::{AtomicU8, Ordering};
 /// (pt-BR, English)
 const TABLE: &[(&str, &str)] = &[
     // picking messages, copying and forwarding them (forward.rs, forward_ui.rs; web application/copy.ts)
+    // new messages (unread.rs; web application/copy.ts, decocms/chat#1498)
+    ("1 mensagem nova. Ir para a mais recente", "1 new message. Go to the latest"),
+    ("{n} mensagens novas. Ir para a mais recente", "{n} new messages. Go to the latest"),
+    ("Ir para a mensagem mais recente", "Go to the latest message"),
+    ("1 menção a você. Ir para ela", "1 mention of you. Go to it"),
+    ("{n} menções a você. Ir para a próxima", "{n} mentions of you. Go to the next"),
+    ("1 mensagem não lida", "1 unread message"),
+    ("{n} mensagens não lidas", "{n} unread messages"),
     ("Encaminhar", "Forward"),
     ("Selecionar mensagem", "Select message"),
     ("1 mensagem selecionada", "1 message selected"),
@@ -127,8 +135,14 @@ const TABLE: &[(&str, &str)] = &[
     ("A sala não confirmou o envio.", "The room didn't confirm the message."),
     ("Você não tem acesso a esta sala.", "You don't have access to this room."),
     ("Sem conexão. Seu rascunho foi mantido.", "No connection. Your draft was kept."),
+    ("Não deu pra atualizar os fixados. Tente de novo.", "Couldn't update the pinned items. Try again."),
+    ("Ainda não recebi confirmação. Confira os fixados antes de tentar de novo.", "No confirmation yet. Check the pinned items before trying again."),
     ("Sem conexão com o servidor. Tente de novo.", "Can't reach the server. Try again."),
     ("Sem conexão com o servidor", "Can't reach the server"),
+    ("Você só pode apagar suas mensagens e as dos seus agents.", "You can only delete your messages and your agents' messages."),
+    ("Você só pode editar suas próprias mensagens.", "You can only edit your own messages."),
+    ("Outras pessoas já escreveram nessa thread: ela não pode ser apagada.", "Other people already wrote in this thread: it can't be deleted."),
+    ("Essa mensagem não existe mais.", "This message no longer exists."),
     ("Não consegui abrir a sala. Tentando de novo…", "Couldn't open the room. Trying again…"),
     ("A mensagem pode ter no máximo 4000 caracteres.", "A message can have at most 4000 characters."),
     // a text over 4000 characters goes as a file (composer::long_text_file): the hint under the box, the file's name
@@ -148,23 +162,34 @@ const TABLE: &[(&str, &str)] = &[
     ("A conversa original não está disponível. Copie ou descarte este rascunho local. Nada será enviado ou movido. Descartar não desfaz um upload ou uma mensagem já enviada.", "The original conversation is not available. Copy or discard this local draft. Nothing will be sent or moved. Discarding does not undo an upload or a message already sent."),
     ("Copiar", "Copy"),
     ("Descartar rascunho", "Discard draft"),
-    // rail folders (web app-navigation/RailFolder, FolderMenu, FolderSettings, RoomMenu's Mover)
+    // rail folders (web app-navigation/RailFolder, FolderMenu, RoomMenu's "Mover para pasta")
     ("Pasta", "Folder"),
     ("{n} sala", "{n} room"),
     ("{n} salas", "{n} rooms"),
     ("Marcar pasta como lida", "Mark folder as read"),
-    ("Configurações da pasta…", "Folder settings…"),
-    ("Configurações da pasta", "Folder settings"),
-    ("Mover", "Move"),
+    ("Renomear pasta", "Rename folder"),
+    ("Cor da pasta", "Folder color"),
+    ("Reordenar", "Reorder"),
+    ("Excluir pasta", "Delete folder"),
+    ("{name} excluída · 1 sala voltou pro rail", "{name} deleted · 1 room went back to the rail"),
+    ("{name} excluída · {n} salas voltaram pro rail", "{name} deleted · {n} rooms went back to the rail"),
+    ("Mover para pasta", "Move to folder"),
+    ("Pastas", "Folders"),
+    ("Você ainda não tem pastas", "You have no folders yet"),
+    ("Nova pasta…", "New folder…"),
+    ("Remover da pasta", "Remove from folder"),
+    ("Nome da pasta", "Folder name"),
+    ("criar", "create"),
+    ("desfazer", "undo"),
+    ("Solte para criar uma pasta", "Drop to make a folder"),
+    ("Solte para mover para {name}", "Drop to move to {name}"),
+    ("Solte para tirar de {name}", "Drop to take out of {name}"),
     ("Para cima", "Up"),
     ("Para baixo", "Down"),
     ("Fechar todas as pastas", "Close all folders"),
-    ("Nova pasta", "New folder"),
-    ("Dispensar notificações", "Dismiss notification"),
     ("Notificações dispensadas", "Notifications dismissed"),
     ("A thread tem mensagens novas. Abra a thread e tente de novo.", "There are new messages. Open the thread and try again."),
     ("Não deu pra dispensar as notificações. Tente de novo.", "Couldn't dismiss notifications. Try again."),
-    ("Tirar da pasta", "Remove from folder"),
     ("Cor", "Color"),
     ("Sem cor", "No color"),
     ("Azul", "Blue"),
@@ -322,6 +347,8 @@ const TABLE: &[(&str, &str)] = &[
     ("Fixar um link", "Pin a link"),
     ("Ao vivo", "Live"),
     ("Arquivo", "File"),
+    // a file link's chip with no name to show (web Message.svelte `fileLabel`)
+    ("arquivo", "file"),
     ("Nenhuma conversa ainda", "No conversations yet"),
     // the empty "Pra você" of a room (main.rs for_you_empty)
     ("1 thread aberta", "1 open thread"),
@@ -365,7 +392,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Thread", "Thread"),
     ("Banners", "Banners"),
     ("Som", "Sound"),
-    ("Número no Dock", "Number on the Dock"),
+    ("Número no ícone do app", "Number on the app icon"),
     ("Bloqueadas no macOS. Permita as notificações do deco.chat nos Ajustes do Sistema.", "Blocked in macOS. Allow deco.chat's notifications in System Settings."),
     ("Como permitir", "How to allow"),
     ("Notificações silenciadas", "Notifications muted"),
@@ -413,7 +440,7 @@ const TABLE: &[(&str, &str)] = &[
     ("desligado", "off"),
     ("Fechar {pane}", "Close {pane}"),
     ("Fechar painel", "Close panel"),
-    ("Abrir painel", "Open panel"),
+    ("Painel", "Panel"),
     ("Adicionar painel", "Add a pane"),
     ("Abrir nesta sala", "Open in this room"),
     ("Abrir nesta conversa", "Open in this conversation"),
@@ -467,6 +494,8 @@ const TABLE: &[(&str, &str)] = &[
     ("Nenhum resultado", "No results"),
     ("THREADS", "THREADS"),
     ("MENSAGENS", "MESSAGES"),
+    ("mensagem em", "message in"),
+    ("Não foi possível buscar no histórico.", "Could not search message history."),
     ("Doc", "Doc"),
     ("A fazer", "To do"),
     ("Fazendo", "Doing"),
@@ -506,6 +535,26 @@ const TABLE: &[(&str, &str)] = &[
     ("está trabalhando em", "is working on"),
     ("estão trabalhando em", "are working on"),
     ("Agent fez", "Agent did it"),
+    // a broadcast's thread (broadcast.rs; web application/copy.ts, broadcasts/model.ts)
+    ("{who} fez isso", "{who} did it"),
+    ("{who} está ciente", "{who} got it"),
+    ("Comunicado", "Announcement"),
+    ("Comunicado de {name}", "Announcement from {name}"),
+    ("prazo {date}", "due {date}"),
+    ("Marcar como feito", "Mark as done"),
+    ("Marcar como ciente", "Confirm you read it"),
+    ("ciente", "got it"),
+    ("feito", "done"),
+    ("pendente", "pending"),
+    ("confirme que leu", "confirm you read it"),
+    ("marque quando terminar", "mark it when you finish"),
+    ("Para você", "For you"),
+    ("Para {name}", "For {name}"),
+    ("ver na conversa", "see in the conversation"),
+    ("{name} mandou um comunicado em {thread}", "{name} sent an announcement in {thread}"),
+    ("{name} mandou um comunicado", "{name} sent an announcement"),
+    ("chegou um comunicado em {thread}", "an announcement came in {thread}"),
+    ("chegou um comunicado", "an announcement came"),
     ("Escreva aqui pra continuar: ele reabre.", "Write here to keep going: it reopens."),
     ("No ar", "Live"),
     ("Verificado em prod", "Verified in prod"),
@@ -514,6 +563,14 @@ const TABLE: &[(&str, &str)] = &[
     ("Você pediu mudanças depois desse deploy; a próxima versão ainda não subiu.", "You asked for changes after this deploy; the next version isn’t out yet."),
     ("Falta o agent verificar em prod.", "Agent hasn't verified it in prod yet."),
     ("Mais reações", "More reactions"),
+    ("Ações desta mensagem", "Actions for this message"),
+    ("Reagir a esta mensagem", "React to this message"),
+    ("Essa mensagem não tem texto pra copiar.", "This message has no text to copy."),
+    ("Quem votou em {label}", "Who voted for {label}"),
+    ("Não deu pra salvar a edição. Tente de novo.", "Couldn't save the edit. Try again."),
+    ("A sala não respondeu. Confira a mensagem antes de salvar de novo.", "The room didn't answer. Check the message before you save again."),
+    ("Não deu pra apagar a mensagem. Tente de novo.", "Couldn't delete the message. Try again."),
+    ("A sala não respondeu. Confira a mensagem antes de apagar de novo.", "The room didn't answer. Check the message before you delete it again."),
     ("Reagir com {emoji}", "React with {emoji}"),
     ("Sala privada", "Private room"),
     // a room that refused you (main.rs no_access_ui, the web's auth/copy.ts access page)
@@ -530,6 +587,20 @@ const TABLE: &[(&str, &str)] = &[
     ("Média", "Medium"),
     ("Responder ao agent no terminal", "Answer your agent in the terminal"),
     ("Responder", "Reply"),
+    // a Pra você row that waits on you (web ThreadInbox askView, inbox_ask.rs) and its menu (web ThreadMenu)
+    ("Seu agent está parado no terminal", "Your agent is stopped in the terminal"),
+    ("Seu agent pergunta", "Your agent asks"),
+    ("Responder ao agent", "Answer your agent"),
+    ("{name} pede algo a você", "{name} asks you for something"),
+    ("Responder a {name}", "Reply to {name}"),
+    ("Pedem algo a você", "Someone asks you for something"),
+    ("Sua tarefa está em revisão", "Your task is in review"),
+    ("Revisar a tarefa", "Review the task"),
+    ("Decidir o próximo passo", "Decide the next step"),
+    ("Próxima ação", "Next step"),
+    ("e mais {n}", "and {n} more"),
+    ("Não tenho interesse", "Not interested"),
+    ("Não deu pra marcar como feita. Tente de novo.", "Couldn't mark it as done. Try again."),
     ("Editar mensagem", "Edit message"),
     ("Criar thread", "Create thread"),
     ("Mais ações", "More actions"),
@@ -662,6 +733,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Apagada por {who}", "Deleted by {who}"),
     ("Enviar", "Send"),
     ("Enviando…", "Sending…"),
+    ("Ainda sem confirmação. Confira a sala antes de enviar novamente.", "Not confirmed yet. Check the room before sending again."),
     ("Remover anexo", "Remove attachment"),
     ("Remover trecho", "Remove passage"),
     ("Pronto", "Ready"),
@@ -917,6 +989,7 @@ const TABLE: &[(&str, &str)] = &[
     // doc pane (web/features/documents)
     ("Editar", "Edit"),
     ("Expandir", "Expand"),
+    ("Tabela", "Table"),
     ("Sair da tela cheia", "Exit full screen"),
     ("Voltar para o chat", "Back to the chat"),
     ("Mais abas", "More tabs"),
@@ -1002,6 +1075,7 @@ const TABLE: &[(&str, &str)] = &[
     // the chat's rows: system lines, quotes, thread cards (web SystemLine.svelte, ThreadCards.svelte, ThreadFiles.svelte)
     ("lembretes", "reminders"),
     ("no ar", "live"),
+    ("perguntas", "questions"),
     ("começaram a ouvir", "started listening"),
     ("pararam de ouvir", "stopped listening"),
     ("entraram na sala", "joined the room"),
@@ -1031,14 +1105,21 @@ const TABLE: &[(&str, &str)] = &[
     ("Webhooks abrem no navegador", "Webhooks open in the browser"),
     ("Não deu pra abrir o navegador.", "Couldn't open the browser."),
     ("Não consegui copiar o link.", "Couldn't copy the link."),
-    // "Deletar thread" and "Renomear thread" (thread_actions.rs, web application/copy.ts)
-    ("Deletar thread", "Delete thread"),
-    ("Thread deletada", "Thread deleted"),
+    // "Matar thread" and "Renomear thread" (thread_actions.rs, web application/copy.ts)
+    ("Matar thread", "Kill thread"),
+    ("Thread morta", "Thread killed"),
     ("Thread de volta", "Thread restored"),
     ("Não deu pra desfazer. Tente de novo.", "Couldn't undo. Try again."),
-    ("Não deu pra deletar a thread. Tente de novo.", "Couldn't delete the thread. Try again."),
+    ("Não deu pra matar a thread. Tente de novo.", "Couldn't kill the thread. Try again."),
     ("Renomear thread", "Rename thread"),
     ("Não deu pra renomear a thread. Tente de novo.", "Couldn't rename the thread. Try again."),
+    ("Não deu pra marcar como feita. Tente de novo.", "Couldn't mark it as done. Try again."),
+    ("Não deu pra reabrir a thread. Tente de novo.", "Couldn't reopen the thread. Try again."),
+    // web room-sidebar/MutationStatus.svelte
+    ("Não deu pra enviar agora. Tente de novo.", "Couldn't send it now. Try again."),
+    // web composer/PollCreateDialog.svelte: an unconfirmed poll and its review
+    ("Confira a votação na sala antes de tentar novamente.", "Check the poll in the room before trying again."),
+    ("Conferi a sala; manter rascunho", "I reviewed the room; keep draft"),
     ("1 pedido resolvido", "1 ask resolved"),
     ("{n} pedidos resolvidos", "{n} asks resolved"),
     ("Nada esperando você.", "Nothing waiting on you."),
@@ -1049,6 +1130,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Não foi possível carregar a caixa de entrada.", "Could not load your inbox."),
     ("Não deu pra resolver agora. Tente de novo.", "Could not resolve it now. Try again."),
     ("Tentar de novo", "Try again"),
+    ("Não deu para carregar as threads.", "Couldn’t load threads."),
     ("Entrar para ver sua Inbox", "Sign in to see your Inbox"),
     ("Você pediu", "You asked"),
     ("Na tarefa", "In the task"),
@@ -1321,18 +1403,68 @@ pub fn english() -> bool {
     match CHOSEN.load(Ordering::Relaxed) {
         1 => false,
         2 => true,
-        _ => *EN.get_or_init(|| is_english(&locale())),
+        _ => *EN.get_or_init(|| pick(locale().as_deref(), &system_languages())),
     }
 }
 
 /// The first of LC_ALL, LC_MESSAGES, LANG that is set (POSIX order).
-fn locale() -> String {
-    ["LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty())).unwrap_or_default()
+fn locale() -> Option<String> {
+    ["LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()))
 }
 
-/// pt-BR only when the locale says Portuguese; English otherwise, also unset (an app opened from Finder has no LANG).
+/// The system's language for Idioma "do sistema" (true = English). A locale in the environment wins (POSIX order: a
+/// terminal's `LANG`); an app opened from Finder or the LaunchAgent has none, so then the OS's preferred UI languages
+/// (`system`, in the person's order) decide: the first that is Portuguese or English, as macOS picks a bundle's
+/// localization. English when nothing says (Linux with no locale, or no Portuguese or English in the list).
+fn pick(env: Option<&str>, system: &[String]) -> bool {
+    if let Some(env) = env {
+        return is_english(env);
+    }
+    system
+        .iter()
+        .find_map(|l| match l.split(['-', '_']).next().map(str::to_ascii_lowercase).as_deref() {
+            Some("pt") => Some(false),
+            Some("en") => Some(true),
+            _ => None,
+        })
+        .unwrap_or(true)
+}
+
+/// pt-BR only when the locale says Portuguese; English otherwise.
 fn is_english(locale: &str) -> bool {
     !locale.starts_with("pt")
+}
+
+/// The person's preferred UI languages, most wanted first ("pt-BR", "en-US"): System Settings → General → Language &
+/// Region (NSLocale.preferredLanguages, the AppleLanguages default).
+#[cfg(target_os = "macos")]
+fn system_languages() -> Vec<String> {
+    objc2_foundation::NSLocale::preferredLanguages().to_vec().iter().map(|l| l.to_string()).collect()
+}
+
+/// The person's Windows display languages, most wanted first ("pt-BR"): GetUserPreferredUILanguages, a list of names
+/// each ended by a NUL and the list by another.
+#[cfg(windows)]
+fn system_languages() -> Vec<String> {
+    use windows_sys::Win32::Globalization::{GetUserPreferredUILanguages, MUI_LANGUAGE_NAME};
+    let (mut n, mut len) = (0u32, 0u32);
+    // SAFETY: the first call only writes the two counts; the second writes at most `len` u16s into a buffer of `len`.
+    unsafe {
+        if GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut n, std::ptr::null_mut(), &mut len) == 0 || len == 0 {
+            return Vec::new();
+        }
+        let mut buf = vec![0u16; len as usize];
+        if GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut n, buf.as_mut_ptr(), &mut len) == 0 {
+            return Vec::new();
+        }
+        buf.split(|&c| c == 0).filter(|l| !l.is_empty()).map(String::from_utf16_lossy).collect()
+    }
+}
+
+/// Linux: the environment's locale is the system's language; nothing else to ask.
+#[cfg(not(any(target_os = "macos", windows)))]
+fn system_languages() -> Vec<String> {
+    Vec::new()
 }
 
 /// The UI text for this pt-BR key.

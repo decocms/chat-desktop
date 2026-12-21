@@ -29,26 +29,17 @@ use egui::{Align2, Color32, FontId, Rect, Sense, Stroke, Vec2, pos2, vec2};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
-/// Equipe at a wide column, a design question for the team (Rafael, Dec 2026), behind `DECO_TEAM_WIDE`: `a` snaps
-/// the column to 360 while Equipe is on screen (main.rs), `b` keeps the width and draws the people as a grid of cards
-/// when the column is wide. Unset: today's behaviour (the column at most 330 while Equipe is on screen). For scripted
-/// runs only (the screenshots that compare them), as AGENTS.md has every `DECO_*` but the tray's escape hatch.
+/// Equipe at a wide column (Rafael, Dec 2026), behind `DECO_TEAM_WIDE`: `b` draws the people as a grid of cards when
+/// the column is wide. Unset: the list. The column has one width for every pane (web #1455, Gimenes msg 3035): the old
+/// option A, which narrowed it for Equipe, and the 330 limit are gone. For scripted runs only (the screenshots), as
+/// AGENTS.md has every `DECO_*` but the tray's escape hatch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TeamWide {
-    Snap,
     Grid,
 }
 
 pub fn team_wide() -> Option<TeamWide> {
-    team_wide_of(std::env::var("DECO_TEAM_WIDE").ok().as_deref())
-}
-
-fn team_wide_of(v: Option<&str>) -> Option<TeamWide> {
-    match v {
-        Some("a") => Some(TeamWide::Snap),
-        Some("b") => Some(TeamWide::Grid),
-        _ => None,
-    }
+    (std::env::var("DECO_TEAM_WIDE").ok().as_deref() == Some("b")).then_some(TeamWide::Grid)
 }
 
 /// Option B's grid: how many card columns fit `w` (cards at least 200 wide, 8 apart); 1 = the list.
@@ -663,13 +654,22 @@ impl App {
     }
 
     /// The reads People needs for the open room, once per room (live only: they go as the person).
+    /// Called every frame (the sidebar's foot, People): a read goes only when its room changed, after a debounced
+    /// `agents` notice, or after an own agent write (`agents_for` cleared); one agents read at a time.
     pub(crate) fn people_reads(&mut self, room: &str) {
-        if !self.live || self.nav.read_after.is_some_and(|t| std::time::Instant::now() < t) {
+        let now = std::time::Instant::now();
+        if self.nav.agents_reads.take_due(now) {
+            self.nav.agents_for = None;
+        }
+        if !self.live || self.nav.read_after.is_some_and(|t| now < t) {
             return;
         }
         for (kind, asked) in [("org", self.nav.org_for.clone()), ("agents", self.nav.agents_for.clone())] {
-            if asked.as_deref() == Some(room) {
+            if asked.as_deref() == Some(room) || (kind == "agents" && self.nav.agents_reads.flight) {
                 continue;
+            }
+            if kind == "agents" {
+                self.nav.agents_reads.flight = true;
             }
             let id = room.to_string();
             if kind == "org" {
@@ -1304,5 +1304,103 @@ impl App {
             });
         });
         self.hits.insert("agent_card".into(), area.response.rect);
+    }
+}
+
+/// How long after an `agents` notice its read goes (web personal-channel.ts onAgents's 600 ms).
+pub(crate) const AGENTS_NOTICE_WAIT: std::time::Duration = std::time::Duration::from_millis(600);
+
+/// When the room's agents (`GET /api/books/<id>/agents`) are read again, as the web: once per room opening
+/// (agents/room.ts sync's first attach), on the `agents` notice for this room or "*" after 600 ms, a later one
+/// restarting the wait (application/personal-channel.ts onAgents), and never twice at once (room.ts refresh shares
+/// `readPromise`). A failed read goes again after 10, 20, 40 s, then waits for a notice or the next opening (it went
+/// every 10 s for as long as it failed).
+#[derive(Debug, Default)]
+pub(crate) struct AgentsReads {
+    /// The notice's read is due at this time.
+    pub due: Option<std::time::Instant>,
+    /// A read is out.
+    pub flight: bool,
+    /// The room whose reads failed, and how many times in a row.
+    pub fails: Option<(String, u32)>,
+}
+
+impl AgentsReads {
+    /// An `agents` notice for `book` ("*": every room) with `open` the room read: true when it schedules a read.
+    pub fn notice(&mut self, book: &str, open: Option<&str>, now: std::time::Instant) -> bool {
+        if book != "*" && open != Some(book) {
+            return false;
+        }
+        self.due = Some(now + AGENTS_NOTICE_WAIT);
+        true
+    }
+
+    /// The notice's wait is over and no read is out (one that is out waits for it): read again.
+    pub fn take_due(&mut self, now: std::time::Instant) -> bool {
+        if self.flight || self.due.is_none_or(|t| now < t) {
+            return false;
+        }
+        self.due = None;
+        true
+    }
+
+    /// `room`'s read failed: the wait before the next one, None for no more retries.
+    pub fn failed(&mut self, room: &str) -> Option<std::time::Duration> {
+        let n = match &mut self.fails {
+            Some((r, n)) if r == room => {
+                *n += 1;
+                *n
+            }
+            _ => {
+                self.fails = Some((room.to_string(), 1));
+                1
+            }
+        };
+        (n <= 3).then(|| std::time::Duration::from_secs(10 << (n - 1)))
+    }
+}
+
+#[cfg(test)]
+mod agents_reads_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_burst_of_notices_is_one_read_600ms_after_the_last() {
+        let (mut r, t0) = (AgentsReads::default(), Instant::now());
+        for i in 0..20 {
+            assert!(r.notice("*", Some("a"), t0 + Duration::from_millis(100 * i)));
+        }
+        let last = t0 + Duration::from_millis(1900);
+        assert!(!r.take_due(last + Duration::from_millis(599)));
+        assert!(r.take_due(last + AGENTS_NOTICE_WAIT));
+        assert!(!r.take_due(last + Duration::from_secs(5)), "one read per burst");
+    }
+
+    #[test]
+    fn another_rooms_notice_reads_nothing() {
+        let (mut r, t0) = (AgentsReads::default(), Instant::now());
+        assert!(!r.notice("b", Some("a"), t0));
+        assert!(!r.take_due(t0 + Duration::from_secs(1)));
+        assert!(r.notice("a", Some("a"), t0));
+    }
+
+    #[test]
+    fn a_read_out_is_shared_then_the_notice_reads_once() {
+        let (mut r, t0) = (AgentsReads::default(), Instant::now());
+        r.flight = true;
+        r.notice("a", Some("a"), t0);
+        assert!(!r.take_due(t0 + Duration::from_secs(1)), "waits for the read that is out");
+        r.flight = false;
+        assert!(r.take_due(t0 + Duration::from_secs(1)));
+        assert!(!r.take_due(t0 + Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn failed_reads_back_off_then_stop() {
+        let mut r = AgentsReads::default();
+        let waits: Vec<_> = (0..5).map(|_| r.failed("a")).collect();
+        assert_eq!(waits, [Some(Duration::from_secs(10)), Some(Duration::from_secs(20)), Some(Duration::from_secs(40)), None, None]);
+        assert_eq!(r.failed("b"), Some(Duration::from_secs(10)), "another room starts over");
     }
 }

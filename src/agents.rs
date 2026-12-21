@@ -68,7 +68,7 @@ pub struct Why {
 }
 
 /// The reasons the server sends in `off_reason` (decocms/chat shared/agentStage.ts AGENT_STAGE_REASONS). `missing`: the
-/// computer does not have the agent's client (CLI 1.10.172). A reason this app does not know shows nothing.
+/// computer does not have the agent's client (CLI 1.10.180). A reason this app does not know shows nothing.
 const REASONS: [&str; 8] = ["offline", "cli", "runner", "bind", "listen", "ended", "session", "missing"];
 
 /// The message and the fix of one reason (decocms/chat shared/agentStageText.ts `agentStageText`, ported): `agent` is
@@ -313,7 +313,7 @@ pub fn foot(v: Option<&Value>, me: &str, busy: bool, p: &Palette) -> (String, Op
     let live: Vec<&&Value> = rows.iter().filter(|r| r["listening"] == true && r["process"].is_string()).collect();
     let missing = |kind: &str| (crate::i18n::trf("{agent} não está instalado", &[("agent", kind_name(kind))]), Some(p.destructive));
     if on.is_empty() {
-        // its switch went off because its computer does not have its client (CLI 1.10.172): say so, not just "off"
+        // its switch went off because its computer does not have its client (CLI 1.10.180): say so, not just "off"
         if let Some(kind) = personas.iter().find(|p| p["on"] != true && p["off_reason"] == "missing").and_then(|p| p["kind"].as_str()) {
             return missing(kind);
         }

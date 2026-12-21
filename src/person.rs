@@ -5,6 +5,9 @@
 //! (src/live.rs: `/realtime` and the content API, docs/realtime.md).
 //! One session per process (`Store`): renewed before it runs out and after a 401, one refresh at a time; a refresh the
 //! server refuses makes it `Expired` (the UI's "Entrar de novo"), a network failure leaves it as it is.
+//! Every 401 goes through one gate (`Gate`, web/features/application/signedOut.ts `checkSession`, decocms/chat#1495):
+//! one refresh at most every 30 s, and when the refreshed token is refused too, `/api/me` decides: only its 401 ends
+//! the session. A single transient 401 or a network failure never does.
 
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;
@@ -69,6 +72,65 @@ const RETRY_REFRESH_MS: u64 = 5_000;
 
 fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64
+}
+
+/// web/features/application/signedOut.ts `SESSION_CHECK_GAP_MS`: a 401 spends the refresh token, or reads `/api/me`,
+/// at most once in this long; the 401s between them only fail their own call.
+const SESSION_CHECK_GAP_MS: u64 = 30_000;
+
+/// What a 401 does next (`Gate::on_401`).
+#[derive(Debug, PartialEq, Eq)]
+enum Step {
+    /// Spend the refresh token (none spent for a 401 in the last 30 s).
+    Refresh,
+    /// A refresh was just spent and a token is refused again: ask `/api/me` (web's `checkSession`).
+    Check,
+    /// Both were done in the last 30 s: this call fails alone; the session stays.
+    Wait,
+}
+
+/// The 401 gate, pure (the clock is passed in): web's `checkSession` throttle, plus the native refresh before it.
+#[derive(Default)]
+struct Gate {
+    /// The last refresh a 401 spent (unix ms).
+    refreshed_at: Option<u64>,
+    /// The last `/api/me` check (unix ms).
+    checked_at: Option<u64>,
+}
+
+impl Gate {
+    fn on_401(&mut self, now: u64) -> Step {
+        if self.refreshed_at.is_none_or(|t| now >= t + SESSION_CHECK_GAP_MS) {
+            self.refreshed_at = Some(now);
+            return Step::Refresh;
+        }
+        self.check(now)
+    }
+
+    /// A refreshed token was refused too (or the socket closed with 4401): `/api/me`, unless it was read just now.
+    fn check(&mut self, now: u64) -> Step {
+        if self.checked_at.is_none_or(|t| now >= t + SESSION_CHECK_GAP_MS) {
+            self.checked_at = Some(now);
+            return Step::Check;
+        }
+        Step::Wait
+    }
+}
+
+/// What `/api/me` said to a token.
+#[derive(Debug, PartialEq, Eq)]
+enum Me {
+    /// 401: the session is over (web's `denySession`).
+    Ended,
+    /// Anything else (an answer, a 5xx, no network): the session stays.
+    Unknown,
+}
+
+fn me_http(origin: &str, token: &str) -> Me {
+    match http().and_then(|h| Ok(h.get(format!("{origin}/api/me")).bearer_auth(token).timeout(Duration::from_secs(15)).send()?)) {
+        Ok(r) if r.status() == reqwest::StatusCode::UNAUTHORIZED => Me::Ended,
+        _ => Me::Unknown,
+    }
 }
 
 /// The person's OAuth session, as its file keeps it.
@@ -148,6 +210,20 @@ pub fn rpc_error(e: &anyhow::Error) -> Option<&RpcError> {
     e.chain().find_map(|c| c.downcast_ref::<RpcError>())
 }
 
+/// The room's answer to a message delete or edit, or a thread delete, it refused (chat#1446): FORBIDDEN (-32001) not
+/// yours, NOT_FOUND (-32002) no such message. The toast's words; None for any other error.
+pub fn refusal_text(method: &str, e: &anyhow::Error) -> Option<&'static str> {
+    use crate::i18n::tr;
+    let code = rpc_error(e)?.code;
+    Some(match (method, code) {
+        ("msg.delete", -32001) => tr("Você só pode apagar suas mensagens e as dos seus agents."),
+        ("msg.edit", -32001) => tr("Você só pode editar suas próprias mensagens."),
+        ("epic.del", -32001) => tr("Outras pessoas já escreveram nessa thread: ela não pode ser apagada."),
+        ("msg.delete" | "msg.edit", -32002) => tr("Essa mensagem não existe mais."),
+        _ => return None,
+    })
+}
+
 /// The only socket path the app opens: `/realtime`, with or without its query.
 fn realtime_path(path: &str) -> bool {
     path == "/realtime" || path.starts_with("/realtime?")
@@ -218,6 +294,7 @@ fn revoke_http(s: &Session) -> Result<()> {
 
 type FileOf = Box<dyn Fn(&str) -> Option<std::path::PathBuf> + Send + Sync>;
 type Refresher = Box<dyn Fn(&Session) -> Refresh + Send + Sync>;
+type MeCheck = Box<dyn Fn(&str, &str) -> Me + Send + Sync>;
 
 /// The one session of the process, shared by everything that acts as the person (the live sockets, /api/me, writes,
 /// uploads, avatars), so there is one refresh token in use. The server (workers-oauth-provider) rotates it on every
@@ -233,9 +310,12 @@ pub struct Store {
     refresh_after: AtomicU64,
     file_of: FileOf,
     refresh: Refresher,
+    /// Every 401 passes here (`Gate`): one refresh, then `/api/me`, each at most once in 30 s.
+    gate: Mutex<Gate>,
+    me: MeCheck,
 }
 
-static STORE: LazyLock<Store> = LazyLock::new(|| Store::new(Box::new(Session::file), Box::new(refresh_http)));
+static STORE: LazyLock<Store> = LazyLock::new(|| Store::new(Box::new(Session::file), Box::new(refresh_http), Box::new(me_http)));
 
 /// The person's session can't be renewed: the UI shows "Entrar de novo" (reads keep the cache).
 pub fn expired() -> bool {
@@ -243,8 +323,21 @@ pub fn expired() -> bool {
 }
 
 impl Store {
-    fn new(file_of: FileOf, refresh: Refresher) -> Self {
-        Self { slot: Mutex::new(None), expired: AtomicBool::new(false), logins: AtomicU64::new(0), refresh_after: AtomicU64::new(0), file_of, refresh }
+    fn new(file_of: FileOf, refresh: Refresher, me: MeCheck) -> Self {
+        Self {
+            slot: Mutex::new(None),
+            expired: AtomicBool::new(false),
+            logins: AtomicU64::new(0),
+            refresh_after: AtomicU64::new(0),
+            file_of,
+            refresh,
+            gate: Mutex::new(Gate::default()),
+            me,
+        }
+    }
+
+    fn gate(&self) -> MutexGuard<'_, Gate> {
+        self.gate.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn lock(&self) -> MutexGuard<'_, Option<Session>> {
@@ -302,7 +395,8 @@ impl Store {
     }
 
     /// After a 401 to `used`: renew once however many calls were refused with it at the same time; the ones that
-    /// waited take the token the first one got.
+    /// waited take the token the first one got. A 401 within 30 s of the last refresh one spent asks `/api/me` instead
+    /// (`Gate`): its 401 ends the session, anything else fails this call alone (`Unauthorized`).
     fn renew(&self, origin: &str, used: &str) -> Result<String> {
         let mut g = self.lock();
         let Some(s) = self.loaded(&mut g, origin) else { bail!("sem sessão da pessoa") };
@@ -312,9 +406,43 @@ impl Store {
         if s.access_token != used {
             return Ok(s.access_token.clone());
         }
+        let step = self.gate().on_401(now_ms());
+        if step != Step::Refresh {
+            drop(g);
+            if step == Step::Check {
+                self.ask_me(origin, used)?;
+            }
+            return Err(Unauthorized.into());
+        }
         s.expires_at = 0; // the server says it is over, whatever the clock says
         self.refresh_after.store(0, Ordering::SeqCst); // and it answered: no reason to wait out a network failure
         self.renew_locked(s)
+    }
+
+    /// `used` was refused again right after a refresh (or the socket closed with 4401): `/api/me` decides, at most
+    /// once in 30 s (web's `checkSession`).
+    fn confirm(&self, origin: &str, used: &str) -> Result<()> {
+        if self.gate().check(now_ms()) != Step::Check {
+            return Ok(());
+        }
+        self.ask_me(origin, used)
+    }
+
+    /// `/api/me` with `used` (the gate said `Check`): only its 401 ends the session (the existing `Expired` path, the
+    /// UI's "Sua sessão expirou" + "Entrar de novo"); its 200, a 5xx or no network change nothing.
+    fn ask_me(&self, origin: &str, used: &str) -> Result<()> {
+        if (self.me)(origin, used) != Me::Ended {
+            return Ok(());
+        }
+        let mut g = self.lock();
+        let Some(s) = self.loaded(&mut g, origin) else { return Ok(()) };
+        // a refresh or a login since the check: that token wasn't asked about
+        if s.access_token != used || self.expired.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        eprintln!("person: /api/me answered 401 to a refreshed token: the session ended");
+        self.expire(s);
+        Err(Expired.into())
     }
 
     /// Spends the refresh token. The caller holds the lock: this is the only refresh in flight in this process; the
@@ -427,14 +555,31 @@ impl Store {
     }
 
     /// `f` with a valid access token; on a 401 the token is renewed (once, shared) and `f` runs again with the new one.
+    /// Refused again, `/api/me` decides whether the session is over (`confirm`).
     fn call<T>(&self, origin: &str, mut f: impl FnMut(&str) -> Result<T>) -> Result<T> {
         let used = self.token(origin)?;
         match f(&used) {
             Err(e) if is_unauthorized(&e) => {
                 let fresh = self.renew(origin, &used)?;
-                f(&fresh)
+                match f(&fresh) {
+                    Err(e) if is_unauthorized(&e) => {
+                        self.confirm(origin, &fresh)?;
+                        Err(e)
+                    }
+                    r => r,
+                }
             }
             r => r,
+        }
+    }
+
+    /// The server closed `/realtime` with 4401 (shared/sessionEnd.ts `SESSION_ENDED`): a 401 to the token in use.
+    fn session_ended(&self, origin: &str) {
+        let Ok(used) = self.token(origin) else { return };
+        match self.renew(origin, &used) {
+            Err(e) if is_expired(&e) => {}
+            Err(e) if !is_unauthorized(&e) => eprintln!("person: after a 4401: {e:#}"),
+            _ => {}
         }
     }
 }
@@ -508,6 +653,12 @@ impl Person {
         STORE.sign_out(origin);
     }
 
+    /// `/realtime` closed with 4401: the 401 gate runs (a refresh, then `/api/me`); blocks on the network, so off
+    /// the live loop.
+    pub fn session_ended(&self) {
+        self.store.session_ended(&self.origin);
+    }
+
     /// The session can't be renewed: only a new login (`Person::login`) brings it back.
     pub fn expired(&self) -> bool {
         self.store.expired.load(Ordering::SeqCst)
@@ -543,12 +694,17 @@ impl Person {
     /// `POST /api/rpc`, as the web sends it. Returns the events the room sent this app alone (`{t, …}`: files, doc,
     /// versions, an `older` page); the change itself comes to everyone as room events. A refusal is an `RpcError`.
     pub fn command(&mut self, room: &str, cmd: Value) -> Result<Vec<Value>> {
+        self.command_revision(room, cmd).map(|(events, _)| events)
+    }
+
+    /// `command`, with the `dismiss_revision` a `thread.dismiss` answers (shared/commands.ts; None for the others).
+    pub fn command_revision(&mut self, room: &str, cmd: Value) -> Result<(Vec<Value>, Option<i64>)> {
         let method = cmd["t"].as_str().unwrap_or("").to_string();
         if !crate::chat_channel::allows_command(room, &method) {
             return Err(RpcError { code: -32001, message: "this conversation is receive-only".into() }.into());
         }
         let out = self.rpc("room.command", json!({"room": room, "command": cmd})).with_context(|| method)?;
-        Ok(out["events"].as_array().cloned().unwrap_or_default())
+        Ok((out["events"].as_array().cloned().unwrap_or_default(), out["dismiss_revision"].as_i64()))
     }
 
     /// One call of the content API (`POST /api/rpc`, JSON-RPC 2.0, docs/content-rpc.md) as the person: its result, a
@@ -825,4 +981,108 @@ h1{{font-size:20px;font-weight:600;margin:0 0 6px}}p{{margin:0;color:var(--muted
 </style><div class=card><div class=icon><img alt=\"\" src=\"data:image/png;base64,{icon}\"><div class=mark>{mark}</div></div>\
 <h1>{body}</h1><p>{sub}</p></div></html>"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
+
+    const O: &str = "https://chat.test";
+
+    #[test]
+    fn gate_refreshes_then_checks_then_waits_for_30s() {
+        let mut g = Gate::default();
+        assert_eq!(g.on_401(1_000), Step::Refresh);
+        assert_eq!(g.on_401(2_000), Step::Check);
+        assert_eq!(g.on_401(3_000), Step::Wait);
+        assert_eq!(g.check(4_000), Step::Wait);
+        assert_eq!(g.on_401(1_000 + SESSION_CHECK_GAP_MS), Step::Refresh);
+        assert_eq!(g.check(2_000 + SESSION_CHECK_GAP_MS), Step::Check);
+    }
+
+    /// A Store over a temp session file (access "t1"), with a fake token endpoint and a fake /api/me.
+    fn store(name: &str, refresh: impl Fn(u32) -> Refresh + Send + Sync + 'static, me: Me) -> (Store, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+        let dir = std::env::temp_dir().join(format!("deco-person-test-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("person.json");
+        let s = Session { origin: O.into(), client_id: "c".into(), access_token: "t1".into(), refresh_token: "r1".into(), expires_at: now() + 3600 };
+        std::fs::write(&file, serde_json::to_string(&s).unwrap()).unwrap();
+        let (refreshes, checks) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (r, c) = (refreshes.clone(), checks.clone());
+        let me = Arc::new(me);
+        let store = Store::new(
+            Box::new(move |_| Some(file.clone())),
+            Box::new(move |_| refresh(r.fetch_add(1, Ordering::SeqCst) as u32 + 2)),
+            Box::new(move |_, _| {
+                c.fetch_add(1, Ordering::SeqCst);
+                if *me == Me::Ended { Me::Ended } else { Me::Unknown }
+            }),
+        );
+        (store, refreshes, checks)
+    }
+
+    fn renewed(n: u32) -> Refresh {
+        Refresh::Ok(json!({"access_token": format!("t{n}"), "refresh_token": format!("r{n}"), "expires_in": 3600, "scope": "person"}))
+    }
+
+    fn refused(_: &str) -> Result<()> {
+        Err(Unauthorized.into())
+    }
+
+    #[test]
+    fn a_single_transient_401_renews_and_retries() {
+        let (st, refreshes, checks) = store("transient", renewed, Me::Unknown);
+        let out = st.call(O, |t| if t == "t1" { Err(Unauthorized.into()) } else { Ok(t.to_string()) });
+        assert_eq!(out.unwrap(), "t2");
+        assert!(!st.expired.load(Ordering::SeqCst));
+        assert_eq!((refreshes.load(Ordering::SeqCst), checks.load(Ordering::SeqCst)), (1, 0));
+    }
+
+    #[test]
+    fn a_per_resource_401_with_api_me_200_does_not_sign_out() {
+        let (st, refreshes, checks) = store("resource", renewed, Me::Unknown);
+        for _ in 0..5 {
+            let e = st.call(O, refused).unwrap_err();
+            assert!(!is_expired(&e));
+        }
+        assert!(!st.expired.load(Ordering::SeqCst));
+        // one refresh and one /api/me for the burst, not one per call
+        assert_eq!((refreshes.load(Ordering::SeqCst), checks.load(Ordering::SeqCst)), (1, 1));
+    }
+
+    #[test]
+    fn api_me_401_after_a_refresh_signs_out() {
+        let (st, _, checks) = store("me401", renewed, Me::Ended);
+        assert!(is_expired(&st.call(O, refused).unwrap_err()));
+        assert!(st.expired.load(Ordering::SeqCst));
+        assert_eq!(checks.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn a_refused_refresh_signs_out() {
+        let (st, _, checks) = store("refused", |_| Refresh::Refused("400 invalid_grant".into()), Me::Unknown);
+        assert!(is_expired(&st.call(O, refused).unwrap_err()));
+        assert_eq!(checks.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn a_refresh_without_network_keeps_the_session() {
+        let (st, _, _) = store("offline", |_| Refresh::Failed(anyhow!("offline")), Me::Ended);
+        assert!(!is_expired(&st.call(O, refused).unwrap_err()));
+        assert!(!st.expired.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn a_4401_close_runs_the_same_gate() {
+        let (st, refreshes, _) = store("4401", renewed, Me::Unknown);
+        st.session_ended(O);
+        assert_eq!(refreshes.load(Ordering::SeqCst), 1);
+        assert!(!st.expired.load(Ordering::SeqCst));
+        let (st, _, _) = store("4401-refused", |_| Refresh::Refused("401".into()), Me::Unknown);
+        st.session_ended(O);
+        assert!(st.expired.load(Ordering::SeqCst));
+    }
 }

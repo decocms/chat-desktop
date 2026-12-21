@@ -1,7 +1,7 @@
 #!/bin/sh
 # A release build wrapped in a macOS bundle by hand (Info.plist, and the icon of decocms/chat's own tray app,
 # tray/icons/icon.icns, copied to assets/AppIcon.icns). No bun, no cargo-bundle.
-# Not signed with a certificate and not notarized (only an ad hoc signature over the bundle).
+# Signs ad hoc only; release.yml then signs with Developer ID and notarizes (scripts/sign-mac.sh, notarize-mac.sh).
 # The only app is deco.chat, which this repo's .github/workflows/release.yml builds with this script (AGENTS.md,
 # "Release / deploy"): the same binary as the app's executable, with the deco-chat CLI and herdr-core (hc) beside it in
 # Contents/MacOS (tray.rs runs that deco-chat as the menu bar core; scripts/bins.ts makes both), named deco.chat.app,
