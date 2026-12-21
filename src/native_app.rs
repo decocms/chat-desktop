@@ -635,7 +635,7 @@ fn draw(ui: &mut Ui, els: &Value, id: &str, sc: Scope, p: &Palette, depth: u8, o
         }
         "Table" => table(ui, &props, sc, p, out),
         "Divider" => {
-            ui.separator();
+            crate::ds::separator::separator(ui);
         }
         "Actions" => {
             // web: flex-wrap, gap 8, the message's pills (DsButton::in_message)
