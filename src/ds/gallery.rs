@@ -395,6 +395,17 @@ fn components(ui: &mut Ui, p: &Palette, dark: bool) {
         ui.add(Badge::new("sm").variant(V::Success).size(B::Sm));
         ui.add(Badge::new("lg").variant(V::Agent).size(B::Lg).icon(Icon::Check));
     });
+    // EmptyState: inline, the error tone and its action
+    let r = Rect::from_min_size(pos2(left, cy + 128.0), vec2(320.0, 260.0));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| {
+        super::empty_state::EmptyState::new("Não deu para carregar")
+            .icon(Icon::X)
+            .description("A conexão caiu. Tente de novo.")
+            .size(super::empty_state::Size::Inline)
+            .tone(super::empty_state::Tone::Error)
+            .action(None, "Tentar de novo")
+            .show(ui, |_| {});
+    });
     let r = Rect::from_min_size(pos2(left, cy + 80.0), vec2(640.0, 1.0));
     ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| {
         super::separator::separator(ui);

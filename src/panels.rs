@@ -1831,12 +1831,12 @@ impl App {
         };
         pane_header(ui, "Apps", Some(apps.len() + conns.len()), p);
         if apps.is_empty() && conns.is_empty() {
-            return crate::board::empty(
-                ui,
-                tr("Nenhum app ainda"),
-                tr("Ferramentas pequenas que vivem nesta sala: uma enquete, um painel, um tracker. Seu Claude pode fazer uma, ou você conecta um app que já usa."),
-                p,
-            );
+            // PaneEmpty with the Apps tab's icon and its ask (web AppsPanel.svelte); no "Conectar app" here yet
+            let ask = tr("Faz um app de enquete pra esta sala, pra gente votar.");
+            if crate::pane::empty(ui, Icon::Poll, tr("Nenhum app ainda"), tr("Ferramentas pequenas que vivem nesta sala: uma enquete, um painel, um tracker. Seu Claude pode fazer uma, ou você conecta um app que já usa."), None, Some(ask)).ask {
+                self.ask_claude(ui.ctx(), ask);
+            }
+            return;
         }
         let name = |e: &str| room.live.as_ref().map_or_else(|| e.split('@').next().unwrap_or(e).to_string(), |l| l.name(e));
         let (mut open, mut copy) = (None, None);
