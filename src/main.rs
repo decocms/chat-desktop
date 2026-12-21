@@ -9493,10 +9493,16 @@ impl App {
                                 md::click(href);
                             }
                             self.hits.entry("author_avatar".into()).or_insert(rect);
-                        } else if dm_with {
-                            let r = ui.interact(rect, ui.id().with(("author_dm", m.id)), Sense::click());
-                            open_dm |= r.on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(dm_tip.as_str()).clicked();
-                            author = Some(rect);
+                        } else if agent && m.bot.is_none() {
+                            // an agent's tile opens its own card (web Message.svelte CardPopover `agent={agentCard}`,
+                            // ondm: its person's DM from the card); its @name: the room's tag, else its family
+                            let tag = if !via.is_empty() && via.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') { via.clone() } else { agent_base(&via).to_string() };
+                            let r = ui.interact(rect, ui.id().with(("agent_card", m.id)), Sense::click());
+                            let clicked = r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+                            if let Some(href) = mention::card_on_click(ui, egui::Id::new(("agent_card", m.id)), rect, clicked, &mention::Who::Agent { owner: email.clone(), name: tag }, dm_with) {
+                                md::click(href);
+                            }
+                            self.hits.entry("agent_avatar".into()).or_insert(rect);
                         }
                     }
                     ui.vertical(|ui| {
