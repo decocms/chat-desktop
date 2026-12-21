@@ -6,6 +6,7 @@ pub mod badge;
 pub mod button;
 pub mod checkbox;
 pub mod chip;
+pub mod collapsible;
 pub mod empty_state;
 pub mod dialog;
 pub mod elevation;
