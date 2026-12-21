@@ -6,7 +6,7 @@
 //! also in a folder's menu.
 //!
 //! Writes as the person, the web's routes: `POST /api/books/<id>/read`, `/tint {tint}`, `/icon` (a 128×128 PNG, or
-//! `{}` to take it off), `/archive {archived: true}`, `/leave`, `DELETE /api/books/<id>` (decocms/chat#1147); the name is the room's `title` command (`room.command`
+//! `{}` to take it off), `/archive {archived: true}` (with `scope: "room"` for a room: archived for everyone, archive_for_all), `/leave`, `DELETE /api/books/<id>` (decocms/chat#1147); the name is the room's `title` command (`room.command`
 //! over `/api/rpc`), and "Editar sala…" on another room opens it first, as the web's. Each answer reads /api/me again
 //! (the server also pokes `/realtime`). "Copiado" / a refusal shows as the web's pill at the window's foot for 2.5 s.
 
@@ -49,6 +49,9 @@ pub struct RoomMenuUi {
     pub stars: HashMap<String, bool>,
     /// Rooms deleted for everyone from here ("Apagar sala"): a late read of one is dropped (main.rs `Ev::Room`).
     pub deleted: HashSet<String>,
+    /// Restaurar in an archived room's banner or composer (room_archived.rs): on its way, or why it didn't go.
+    pub restoring: bool,
+    pub restore_issue: Option<String>,
 }
 
 impl RoomMenuUi {
@@ -169,7 +172,7 @@ pub fn delete_room(pe: &mut crate::person::Person, id: &str) -> anyhow::Result<V
 
 /// The writes whose answers `room_wrote` takes (panels.rs nav_frame hands them over).
 pub fn answers(kind: &str) -> bool {
-    matches!(kind, "room_read" | "room_tint" | "room_favorite" | "room_icon" | "room_title") || drops_room(kind)
+    matches!(kind, "room_read" | "room_tint" | "room_favorite" | "room_icon" | "room_title" | "room_restore") || drops_room(kind)
 }
 
 /// Writes after which the room is off your rail (archived, left, deleted for everyone).
@@ -493,6 +496,8 @@ impl App {
                 }
             }
             ("room_title", Some(RoomDialog::Edit { busy, error, .. })) => (*busy, *error) = (false, err.clone()),
+            // the room's `meta` event takes the banner away; a refusal says why under it
+            ("room_restore", _) => (self.room_menu.restoring, self.room_menu.restore_issue) = (false, err.clone()),
             ("room_archive", Some(RoomDialog::Archive { busy, error, .. }) | Some(RoomDialog::Leave { busy, error, .. }))
             | ("room_leave", Some(RoomDialog::Leave { busy, error, .. }))
             | ("room_delete", Some(RoomDialog::Delete { busy, error, .. })) => (*busy, *error) = (false, err.clone()),
@@ -742,15 +747,21 @@ impl App {
                 m.rect
             }
             RoomDialog::Archive { id, dm, busy, error } => {
+                // a room (not a DM or a group) is archived for everyone (web shared/roomArchive.ts archiveScopeOf)
+                let for_all = archive_for_all(&room, *dm);
                 let (title, help) = if *dm {
                     (trf("Arquivar a conversa com {title}?", &[("title", &room.title)]), tr("Sai da sua lista de conversas e vai pro Arquivo. Nada é apagado e a outra pessoa não é avisada. Uma mensagem nova traz a conversa de volta."))
+                } else if for_all {
+                    (trf("Arquivar “{title}”?", &[("title", &room.title)]), tr("A sala vai para Salas arquivadas, para todos os membros. Nada é apagado."))
                 } else {
                     (trf("Arquivar “{title}”?", &[("title", &room.title)]), tr("Sai da sua lista e do inbox do seu agent e vai pro Arquivo. Nada é apagado: quem mais está na sala continua vendo, e você restaura quando quiser."))
                 };
-                let (rect, fire) = confirm(self, ctx, "room_archive", &title, help, tr("Arquivar"), busy, error, &mut close, p);
+                let points: &[&str] = if for_all { &ARCHIVE_ROOM_POINTS } else { &[] };
+                let action = tr(if for_all { "Arquivar sala" } else { "Arquivar" });
+                let (rect, fire) = confirm_with(self, ctx, "room_archive", &title, help, points, action, busy, error, &mut close, p);
                 if fire {
                     let room = id.clone();
-                    self.person_write("room_archive", room.clone(), move |pe| pe.api_post(&format!("/api/books/{room}/archive"), json!({"archived": true})).map(|_| json!({ "id": room })));
+                    self.person_write("room_archive", room.clone(), move |pe| pe.api_post(&format!("/api/books/{room}/archive"), archive_body(true, for_all)).map(|_| json!({ "id": room })));
                 }
                 rect
             }
@@ -781,12 +792,45 @@ impl App {
     }
 }
 
+/// What archiving a room for everyone changes, under the help (web AppNavigationDialogs `data-room-archive-points`).
+const ARCHIVE_ROOM_POINTS: [&str; 4] = [
+    "Sai da lista de salas, da busca geral (⌘K e agents) e do Inbox.",
+    "Agents param e lembretes ficam pausados. Webhooks recusam novos posts.",
+    "Histórico, arquivos, apps e a busca dentro da sala continuam.",
+    "Qualquer membro pode restaurar depois.",
+];
+
+/// Whether "Arquivar" archives the room for everyone (scope "room") or only for you (web shared/roomArchive.ts
+/// archiveScopeOf): a DM, a group, a smart Inbox and a chat channel (`^(dm|si|ch)[0-9a-f]{20}$`) are per person.
+pub fn archive_for_all(r: &RoomRef, dm: bool) -> bool {
+    let id = r.room_id.as_str();
+    let personal_id = id.len() == 22 && ["dm", "si", "ch"].iter().any(|p| id.starts_with(p)) && id[2..].bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    !(dm || r.group || personal_id)
+}
+
+/// `POST /api/books/<id>/archive`'s body (shared/schemas.ts ArchiveBody): scope "room" for everyone, none for you.
+pub fn archive_body(archived: bool, for_all: bool) -> serde_json::Value {
+    if for_all { json!({ "archived": archived, "scope": "room" }) } else { json!({ "archived": archived }) }
+}
+
 /// The archive, leave and delete confirms (TitledDialog with Cancelar + the red action, left-aligned as the web's). Returns
 /// the card and whether the action was clicked (it is then busy).
 #[allow(clippy::too_many_arguments)]
 fn confirm(app: &mut App, ctx: &egui::Context, id: &str, title: &str, help: &str, action: &str, busy: &mut bool, error: &mut Option<String>, close: &mut bool, p: &Palette) -> (Rect, bool) {
+    confirm_with(app, ctx, id, title, help, &[], action, busy, error, close, p)
+}
+
+/// `confirm` with a list of points under the help (`list-disc text-sm text-muted-foreground`).
+#[allow(clippy::too_many_arguments)]
+fn confirm_with(app: &mut App, ctx: &egui::Context, id: &str, title: &str, help: &str, points: &[&'static str], action: &str, busy: &mut bool, error: &mut Option<String>, close: &mut bool, p: &Palette) -> (Rect, bool) {
     let mut fire = false;
     let modal = Dialog::new(id).title(title).description(help).busy(*busy).show(ctx, |ui| {
+        if !points.is_empty() {
+            for point in points {
+                ui.label(egui::RichText::new(format!("•  {}", tr(point))).size(crate::ds::text::SM.size).color(p.muted_fg));
+            }
+            ui.add_space(12.0);
+        }
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             if ui.add(Button::new(tr("Cancelar")).variant(Variant::Outline)).clicked() {
@@ -838,4 +882,31 @@ pub(crate) fn tint_picker(ui: &mut egui::Ui, value: Option<&str>, disabled: bool
         }
     });
     picked
+}
+
+#[cfg(test)]
+mod archive_tests {
+    use super::*;
+
+    fn room(id: &str, group: bool) -> RoomRef {
+        RoomRef { room_id: id.into(), group, ..Default::default() }
+    }
+
+    #[test]
+    fn a_room_is_archived_for_everyone_a_conversation_for_you() {
+        assert!(archive_for_all(&room("b1e9be13fb69", false), false));
+        assert!(!archive_for_all(&room("b1e9be13fb69", false), true)); // a DM
+        assert!(!archive_for_all(&room("b1e9be13fb69", true), false)); // a group
+        for id in ["dm0123456789abcdef0123", "si0123456789abcdef0123", "ch0123456789abcdef0123"] {
+            assert!(!archive_for_all(&room(id, false), false), "{id}");
+        }
+        assert!(archive_for_all(&room("dm0123456789abcdefXYZ1", false), false));
+    }
+
+    #[test]
+    fn the_archive_body_has_the_scope_only_for_everyone() {
+        assert_eq!(archive_body(true, true), json!({"archived": true, "scope": "room"}));
+        assert_eq!(archive_body(true, false), json!({"archived": true}));
+        assert_eq!(archive_body(false, true), json!({"archived": false, "scope": "room"}));
+    }
 }
