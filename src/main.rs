@@ -3264,7 +3264,7 @@ impl Pane {
             Some(panels::Side::Files) => Some(Pane::Files),
             Some(panels::Side::Apps) => Some(Pane::Apps),
             Some(panels::Side::Reminders) => Some(Pane::Reminders),
-            Some(panels::Side::File(_) | panels::Side::Browser | panels::Side::Search) => None,
+            Some(panels::Side::File(_) | panels::Side::Browser | panels::Side::Search | panels::Side::Screen) => None,
         }
     }
 

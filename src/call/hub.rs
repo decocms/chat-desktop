@@ -1,6 +1,7 @@
 //! The app's call: one at a time, it belongs to the app and not to the room on screen (web/features/call/hub.ts: it
 //! goes on while you read another room, and ends only on Sair or when the app quits), and its state machine, a port of
-//! session.ts's `join`, `push`, `sync`, `setPeers`, `leave`, `toggleMute` and `reportUsage`, audio only.
+//! session.ts's `join`, `push`, `sync`, `setPeers`, `leave`, `toggleMute`, `watch` and `reportUsage`: audio, and the
+//! others' screens (one received at a time, decoded by the engine straight into a one-frame slot the UI reads).
 //!
 //! Threads: the UI talks to a `Handle` (never blocks); the call's own thread (`Machine`) runs the negotiation one step
 //! after the other (the SFU takes one change to a session at a time: the web's `enqueue`), blocking on HTTP and on the
@@ -22,7 +23,7 @@ use anyhow::{Result, anyhow};
 use serde_json::{Value, json};
 
 use super::api::{Api, Tracks};
-use super::{CallError, CallPeer, CallView, Phase, RoomCall, Wanted, is_recorder, plan_tracks, with_dtx};
+use super::{CallError, CallPeer, CallView, Phase, RoomCall, Screen, Wanted, is_recorder, plan_tracks, with_dtx};
 
 /// How the connection to the SFU is doing (libwebrtc's PeerConnectionState, folded).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,6 +43,19 @@ pub enum Ev {
     Link(Link),
 }
 
+/// A decoded picture of the screen received now, RGBA. Only the newest is kept: one the UI did not take yet is
+/// replaced (frames are dropped, never queued).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Frame {
+    /// The transceiver it came on (the view's `screen`: a frame of a screen no longer watched is not drawn).
+    pub mid: String,
+    pub size: [usize; 2],
+    pub rgba: Vec<u8>,
+}
+
+/// Where the engine puts each decoded frame (from its own thread).
+pub type FrameSink = Arc<dyn Fn(Frame) + Send + Sync>;
+
 /// The microphone could not be opened: the permission is denied (or not given), or there is no input device.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MicDenied(pub String);
@@ -49,7 +63,7 @@ pub struct MicDenied(pub String);
 /// What the engine measured: every received audio stream (`inbound-rtp`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Stats {
-    /// Bytes received over all inbound streams (the month's budget: `call.usage`).
+    /// Bytes received over all inbound streams, audio and video (the month's budget: `call.usage`).
     pub received: u64,
     pub inbound: Vec<Inbound>,
 }
@@ -84,6 +98,10 @@ pub trait Media: Send {
     /// give the others a track that never sent anything).
     fn mute(&mut self, muted: bool);
     fn stats(&mut self) -> Stats;
+    /// Decode the video received on this mid (a pulled screen), each frame to `sink`; a screen decoded before stops.
+    fn watch(&mut self, mid: &str, sink: FrameSink) -> Result<()>;
+    /// Stop decoding the screen.
+    fn unwatch(&mut self);
     /// Closes the connection and lets the microphone go.
     fn close(&mut self);
 }
@@ -114,6 +132,8 @@ enum Cmd {
     Join { room: String, title: String, thread: String, record: bool, at: u64 },
     Leave,
     Mute { muted: bool, at: u64 },
+    /// The screen to receive changed (the view's `watching`).
+    Watch { at: u64 },
     Peers { room: String, call: RoomCall },
     Me(String),
     /// The app quits: hang up, and say when the sender has sent it.
@@ -140,6 +160,8 @@ struct Shared {
     view: Mutex<CallView>,
     epoch: AtomicU64,
     stats: Mutex<Stats>,
+    /// The newest decoded frame of the screen received (the engine writes it, the UI takes it).
+    frame: Mutex<Option<Frame>>,
     repaint: Box<dyn Fn() + Send + Sync>,
 }
 
@@ -166,6 +188,25 @@ impl Handle {
         self.shared.stats.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
+    /// The newest frame of the screen received, once (None: none came since the last one taken).
+    pub fn frame(&self) -> Option<Frame> {
+        self.shared.frame.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
+    /// Whose screen to receive (session.ts `watch`): Some("") the first that shares, Some(email) that person's, None
+    /// no picture (the screen pane is not on show: the web's hidden tab). Only that one screen comes.
+    pub fn watch(&self, who: Option<&str>) {
+        let mut v = self.shared.view();
+        if !v.active() || v.watching.as_deref() == who {
+            return;
+        }
+        v.watching = who.map(String::from);
+        let at = self.shared.epoch.load(Ordering::SeqCst);
+        drop(v);
+        (self.shared.repaint)();
+        let _ = self.tx.send(Msg::Cmd(Cmd::Watch { at }));
+    }
+
     /// Join this room's call (a click: Iniciar chamada, Entrar na call). In another room's call, that one is hung up
     /// first (one call at a time). Already in this one, or joining it: nothing.
     pub fn join(&self, room: &str, title: &str, thread: &str, record: bool) {
@@ -179,7 +220,7 @@ impl Handle {
             v = self.shared.view();
         }
         let at = self.shared.epoch.load(Ordering::SeqCst);
-        *v = CallView { phase: Phase::Joining, room: room.into(), title: title.into(), muted: false, error: None, reconnecting: false, others: 0, people: vec![] };
+        *v = CallView { phase: Phase::Joining, room: room.into(), title: title.into(), ..Default::default() };
         drop(v);
         (self.shared.repaint)();
         let _ = self.tx.send(Msg::Cmd(Cmd::Join { room: room.into(), title: title.into(), thread: thread.into(), record, at }));
@@ -251,13 +292,13 @@ impl Handle {
 /// Starts the call's thread (idle until a join): `api` for the server, `media` makes each call's engine, `repaint`
 /// wakes the UI when the view changes.
 pub fn spawn<A: Api>(api: A, media: NewMedia, timing: Timing, repaint: impl Fn() + Send + Sync + 'static) -> Handle {
-    let shared = Arc::new(Shared { view: Mutex::new(CallView::default()), epoch: AtomicU64::new(0), stats: Mutex::new(Stats::default()), repaint: Box::new(repaint) });
+    let shared = Arc::new(Shared { view: Mutex::new(CallView::default()), epoch: AtomicU64::new(0), stats: Mutex::new(Stats::default()), frame: Mutex::new(None), repaint: Box::new(repaint) });
     let (tx, rx) = channel();
     let (jobs, job_rx) = channel();
     let handle_jobs = jobs.clone();
     let sender_api = api.clone();
     std::thread::Builder::new().name("call-sender".into()).spawn(move || send_jobs(sender_api, job_rx)).expect("call sender thread");
-    let mut m = Machine { api, new_media: media, media: None, timing, tx: tx.clone(), jobs, shared: shared.clone(), room: String::new(), title: String::new(), session: String::new(), me: String::new(), peers: vec![], all: vec![], pulled: vec![], owners: HashMap::new(), retry_at: None, usage_at: None, stats_at: None, reported: 0 };
+    let mut m = Machine { api, new_media: media, media: None, timing, tx: tx.clone(), jobs, shared: shared.clone(), room: String::new(), title: String::new(), session: String::new(), me: String::new(), peers: vec![], all: vec![], pulled: vec![], owners: HashMap::new(), shown: None, retry_at: None, usage_at: None, stats_at: None, reported: 0 };
     std::thread::Builder::new().name("call".into()).spawn(move || m.run(rx)).expect("call thread");
     Handle { tx, jobs: handle_jobs, shared }
 }
@@ -310,6 +351,8 @@ struct Machine<A: Api> {
     /// What is received now: key (`session/name`) → transceiver mid, in the order pulled; mid → (email, key).
     pulled: Vec<(String, String)>,
     owners: HashMap<String, (String, String)>,
+    /// The mid of the screen the engine decodes now.
+    shown: Option<String>,
     retry_at: Option<Instant>,
     usage_at: Option<Instant>,
     stats_at: Option<Instant>,
@@ -407,18 +450,25 @@ impl<A: Api> Machine<A> {
                 }
             }
             Cmd::Mute { .. } => {}
+            Cmd::Watch { at } if self.live(at) && self.shared.view().phase == Phase::In => {
+                if let Err(e) = self.sync(at) {
+                    self.sync_failed(at, e);
+                }
+            }
+            Cmd::Watch { .. } => {}
             Cmd::Peers { room, call } => {
                 if room != self.room || room.is_empty() {
                     return;
                 }
                 self.all = call.peers.iter().map(|p| p.session.clone()).collect();
                 self.peers = call.peers.into_iter().filter(|p| !is_recorder(&p.email)).collect();
-                let (others, people) = (self.others(), self.people());
+                let (others, people, sharers) = (self.others(), self.people(), self.sharers());
                 let at = self.epoch();
                 self.patch(at, |v| {
                     if v.room == room {
                         v.others = others;
                         v.people = people;
+                        v.sharers = sharers;
                     }
                 });
                 if self.shared.view().phase != Phase::In || self.session.is_empty() {
@@ -455,6 +505,29 @@ impl<A: Api> Machine<A> {
             }
         }
         out
+    }
+
+    /// The others' sessions that publish a screen (session.ts sync's `sharers`).
+    fn sharing(&self) -> impl Iterator<Item = &CallPeer> {
+        self.peers.iter().filter(|p| p.session != self.session && p.tracks.iter().any(|t| t == "screen"))
+    }
+
+    fn sharers(&self) -> Vec<String> {
+        let mut out: Vec<String> = vec![];
+        for p in self.sharing() {
+            if !out.contains(&p.email) {
+                out.push(p.email.clone());
+            }
+        }
+        out
+    }
+
+    /// The one session whose screen is received: the one watched, else the first that shares; none while nobody
+    /// watches (session.ts sync's `chosen`).
+    fn screen_from(&self) -> Option<String> {
+        let watching = self.shared.view().watching.clone()?;
+        let first = self.sharing().next();
+        self.sharing().find(|p| p.email == watching).or(first).map(|p| p.session.clone())
     }
 
     /// session.ts `join`, after the click: the microphone, the room's session, the connection, the mic pushed, then
@@ -509,11 +582,12 @@ impl<A: Api> Machine<A> {
         let now = Instant::now();
         self.usage_at = Some(now + self.timing.usage);
         self.stats_at = Some(now + self.timing.stats);
-        let (others, people) = (self.others(), self.people());
+        let (others, people, sharers) = (self.others(), self.people(), self.sharers());
         if !self.patch(at, |v| {
             v.phase = Phase::In;
             v.others = others;
             v.people = people;
+            v.sharers = sharers;
         }) {
             self.leave_server(&joined);
             self.close_media();
@@ -549,23 +623,28 @@ impl<A: Api> Machine<A> {
         Ok(Some(mid))
     }
 
-    /// session.ts `sync`: start receiving what the room's call has and stop what it no longer has (voices and a shared
-    /// screen's sound: phase 1 draws no picture). A track the SFU did not give is asked for again in 3 s.
+    /// session.ts `sync`: start receiving what the room's call has and stop what it no longer has (voices, the one
+    /// screen watched, the shared screens' sound; no cameras yet). A track the SFU did not give is asked for again in 3 s.
     fn sync(&mut self, at: u64) -> Result<()> {
         if self.media.is_none() || self.session.is_empty() {
             return Ok(());
         }
-        let plan = plan_tracks(&self.peers, &self.session, self.pulled.iter().map(|(k, _)| k), Some(None), false);
+        let from = self.screen_from();
+        let plan = plan_tracks(&self.peers, &self.session, self.pulled.iter().map(|(k, _)| k), Some(from.as_deref()), false);
         if !plan.drop.is_empty() {
             let mids: Vec<String> = self.pulled.iter().filter(|(k, _)| plan.drop.contains(k)).map(|(_, m)| m.clone()).collect();
             self.pulled.retain(|(k, _)| !plan.drop.contains(k));
             for m in &mids {
                 self.owners.remove(m);
             }
+            if self.shown.as_ref().is_some_and(|s| mids.contains(s)) {
+                self.unwatch(at);
+            }
             // the SFU refuses to close a track its publisher already stopped: nothing is left to do
             let _ = self.api.close(&self.room, &self.session, &mids, &[]);
         }
         if plan.pull.is_empty() || !self.live(at) {
+            self.ensure_watch(at);
             return Ok(());
         }
         let pull: Vec<Value> = plan.pull.iter().map(|w| json!({"session": w.session, "name": w.name})).collect();
@@ -595,10 +674,46 @@ impl<A: Api> Machine<A> {
             let answer = media.answer()?;
             self.api.answer(&self.room, &self.session, &answer)?;
         }
+        // the screen pulled: its transceiver is there since the SFU's offer, its picture decoded for the pane
+        self.ensure_watch(at);
         if failed {
             self.retry_at = Some(Instant::now() + self.timing.retry);
         }
         Ok(())
+    }
+
+    /// The screen pulled (one at a time) is the one the engine decodes; one whose decoding never started (the answer
+    /// or the engine failed) is tried again on the next sync, in 3 s at the latest.
+    fn ensure_watch(&mut self, at: u64) {
+        let Some(mid) = self.pulled.iter().find(|(k, _)| k.ends_with("/screen")).map(|(_, m)| m.clone()) else { return };
+        if self.shown.as_ref() == Some(&mid) {
+            return;
+        }
+        let email = self.owners.get(&mid).map(|o| o.0.clone()).unwrap_or_default();
+        self.watch(at, Screen { email, mid });
+    }
+
+    fn watch(&mut self, at: u64, s: Screen) {
+        let Some(media) = self.media.as_mut() else { return };
+        let shared = self.shared.clone();
+        let sink: FrameSink = Arc::new(move |f: Frame| *shared.frame.lock().unwrap_or_else(|e| e.into_inner()) = Some(f));
+        if let Err(e) = media.watch(&s.mid, sink) {
+            eprintln!("call: screen {}: {e:#}", s.mid);
+            self.retry_at = Some(Instant::now() + self.timing.retry);
+            return;
+        }
+        eprintln!("call: watching {}'s screen ({})", s.email, s.mid);
+        self.shown = Some(s.mid.clone());
+        self.patch(at, |v| v.screen = Some(s));
+    }
+
+    fn unwatch(&mut self, at: u64) {
+        if let Some(m) = self.media.as_mut() {
+            m.unwatch();
+        }
+        self.shown = None;
+        *self.shared.frame.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.patch(at, |v| v.screen = None);
     }
 
     fn email_of(&self, w: &Wanted) -> String {
@@ -696,7 +811,9 @@ impl<A: Api> Machine<A> {
         }
         self.pulled.clear();
         self.owners.clear();
+        self.shown = None;
         (self.retry_at, self.usage_at, self.stats_at, self.reported) = (None, None, None, 0);
         *self.shared.stats.lock().unwrap_or_else(|e| e.into_inner()) = Stats::default();
+        *self.shared.frame.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 }

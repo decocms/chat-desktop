@@ -1,7 +1,9 @@
 //! The call's media engine (cargo feature `calls`): LiveKit's `libwebrtc` crate, Google's libwebrtc (the engine of
 //! Chrome), used only as a WebRTC peer of the Cloudflare Realtime SFU (no LiveKit server). One PeerConnection per call,
-//! as session.ts: STUN `stun.cloudflare.com:3478`, the mic as a sendonly Opus transceiver, the others' voices received
-//! on transceivers the SFU's offers add.
+//! as session.ts: STUN `stun.cloudflare.com:3478`, the mic as a sendonly Opus transceiver, the others' voices and the
+//! screen watched received on transceivers the SFU's offers add. The screen's frames are decoded on the engine's
+//! runtime (`NativeVideoStream`, a one-frame queue) to RGBA and handed to the hub's slot: never through the UI thread,
+//! dropped rather than queued.
 //!
 //! Audio devices (phase 1: the system's default input and output): the platform ADM (CoreAudio, WASAPI,
 //! PulseAudio/ALSA). webrtc-sys builds the device track with echo cancellation, noise suppression and gain control on
@@ -22,8 +24,10 @@ use libwebrtc::peer_connection::PeerConnectionState;
 use libwebrtc::peer_connection_factory::native::PeerConnectionFactoryExt;
 use libwebrtc::prelude::*;
 use libwebrtc::stats::RtcStats;
+use libwebrtc::video_stream::native::NativeVideoStream;
+use tokio_stream::StreamExt;
 
-use super::hub::{Ev, Inbound, Link, Media, MicDenied, NewMedia, Stats};
+use super::hub::{Ev, Frame, FrameSink, Inbound, Link, Media, MicDenied, NewMedia, Stats};
 
 const STUN: &str = "stun:stun.cloudflare.com:3478";
 const RATE: u32 = 48_000;
@@ -71,13 +75,15 @@ pub struct Rtc {
     mic: Option<RtpTransceiver>,
     /// The file/silence pump (scripted runs).
     pump: Option<tokio::task::JoinHandle<()>>,
+    /// The screen watched: its decoder.
+    video: Option<tokio::task::JoinHandle<()>>,
     /// The platform ADM is held by this call (released on close).
     adm: bool,
 }
 
 impl Rtc {
     pub fn new(source: Source) -> Self {
-        Self { source, pc: None, track: None, mic: None, pump: None, adm: false }
+        Self { source, pc: None, track: None, mic: None, pump: None, video: None, adm: false }
     }
 
     fn pc(&self) -> Result<&PeerConnection> {
@@ -204,20 +210,49 @@ impl Media for Rtc {
         let got = engine().rt.block_on(async { tokio::time::timeout(Duration::from_secs(2), pc.get_stats()).await });
         let mut s = Stats::default();
         for st in got.ok().and_then(Result::ok).unwrap_or_default() {
-            if let RtcStats::InboundRtp(i) = st
-                && i.stream.kind == "audio"
-            {
+            if let RtcStats::InboundRtp(i) = st {
+                // the budget counts every byte received, a screen's too (session.ts reportUsage)
                 s.received += i.inbound.bytes_received;
-                s.inbound.push(Inbound { mid: i.inbound.mid.clone(), email: String::new(), bytes: i.inbound.bytes_received, packets: i.received.packets_received, level: i.inbound.audio_level });
+                if i.stream.kind == "audio" {
+                    s.inbound.push(Inbound { mid: i.inbound.mid.clone(), email: String::new(), bytes: i.inbound.bytes_received, packets: i.received.packets_received, level: i.inbound.audio_level });
+                }
             }
         }
         s
+    }
+
+    fn watch(&mut self, mid: &str, sink: FrameSink) -> Result<()> {
+        self.unwatch();
+        let t = self.pc()?.transceivers().into_iter().find(|t| t.mid().as_deref() == Some(mid)).ok_or_else(|| anyhow!("no transceiver {mid}"))?;
+        let Some(MediaStreamTrack::Video(track)) = t.receiver().track() else { return Err(anyhow!("{mid} carries no video")) };
+        let mid = mid.to_string();
+        self.video = Some(engine().rt.spawn(async move {
+            let mut frames = NativeVideoStream::new(track);
+            while let Some(f) = frames.next().await {
+                let (w, h) = (f.buffer.width(), f.buffer.height());
+                if w == 0 || h == 0 {
+                    continue;
+                }
+                // libyuv's ABGR is R, G, B, A in memory: egui's RGBA
+                let mut rgba = vec![0u8; w as usize * h as usize * 4];
+                f.buffer.to_argb(VideoFormatType::ABGR, &mut rgba, w * 4, w as i32, h as i32);
+                sink(Frame { mid: mid.clone(), size: [w as usize, h as usize], rgba });
+            }
+        }));
+        Ok(())
+    }
+
+    fn unwatch(&mut self) {
+        if let Some(v) = self.video.take() {
+            v.abort();
+        }
     }
 
     fn close(&mut self) {
         if let Some(p) = self.pump.take() {
             p.abort();
         }
+        self.unwatch();
         if let Some(pc) = self.pc.take() {
             pc.close();
         }
