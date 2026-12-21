@@ -468,7 +468,7 @@ impl App {
                     if last != Some(d.group) {
                         last = Some(d.group);
                         let (h, _) = ui.allocate_exact_size(vec2(w, 28.0), Sense::hover());
-                        ui.painter().text(pos2(h.left() + 12.0, h.center().y), Align2::LEFT_CENTER, tr(d.group.label()), ds::font(12.0, ds::weight::MEDIUM), p.muted_fg);
+                        ui.painter().text(pos2(h.left() + 12.0, h.center().y), Align2::LEFT_CENTER, tr(d.group.label()), ds::font(crate::ds::text::XS.size, ds::weight::MEDIUM), p.muted_fg);
                     }
                     let busy = pick.busy.as_ref().map(|k| *k == d.key());
                     let h = if d.detail.is_empty() { 44.0 } else { 52.0 };

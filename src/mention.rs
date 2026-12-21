@@ -625,7 +625,7 @@ fn system_card(ui: &mut Ui, rect: Rect) {
     let w = inner.width() - 16.0;
     let name = text(ui, crate::api::CHAT_NAME, 20.0, weight::SEMIBOLD, holo::FOREGROUND);
     let role = fit(ui, tr("Perfil oficial do deco.chat"), 14.0, weight::REGULAR, holo::MUTED, w);
-    let mut job = egui::text::LayoutJob::simple(tr("Atualizações da sala, pedidos de acesso e lembretes aparecem aqui.").to_string(), FontId::proportional(14.0), holo::FOREGROUND, w);
+    let mut job = egui::text::LayoutJob::simple(tr("Atualizações da sala, pedidos de acesso e lembretes aparecem aqui.").to_string(), crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), holo::FOREGROUND, w);
     job.halign = egui::Align::Center; // text-center: each line centered on the card
     let about = ui.painter().layout_job(job);
     // the column, centered (`flex-1 justify-center gap-3`): face 64, gap 12, name 28 + role 20, mt-3 + pt-4 over the text

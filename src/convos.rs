@@ -311,7 +311,7 @@ impl App {
                     ui.set_width(w);
                     ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
                     let (h, _) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
-                    let head = ui.painter().layout(title.clone(), ds::font(12.0, ds::weight::REGULAR), p.muted_fg, w - 16.0);
+                    let head = ui.painter().layout(title.clone(), ds::font(crate::ds::text::XS.size, ds::weight::REGULAR), p.muted_fg, w - 16.0);
                     ui.painter().galley(pos2(h.left() + 8.0, h.center().y - head.size().y / 2.0), head, p.muted_fg);
                     egui::ScrollArea::vertical().id_salt("convos_scroll").min_scrolled_height(tall).max_height(tall).show(ui, |ui| {
                         ui.spacing_mut().item_spacing = vec2(0.0, GAP);

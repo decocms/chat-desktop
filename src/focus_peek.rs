@@ -150,7 +150,7 @@ impl App {
         painter.galley_with_override_text_color(pos2(x, cy - text_g.size().y / 2.0), text_g.clone(), text_c);
         x += text_g.size().x + 8.0;
         if line.sent {
-            painter.text(pos2(x, cy), egui::Align2::LEFT_CENTER, "✓", ds::font(12.0, ds::weight::REGULAR), text_c);
+            painter.text(pos2(x, cy), egui::Align2::LEFT_CENTER, "✓", ds::font(crate::ds::text::XS.size, ds::weight::REGULAR), text_c);
         }
         if resp.clicked() {
             // the chat back: the pane leaves full screen

@@ -99,7 +99,7 @@ impl App {
         ui.painter().text(pos2(row.left() + 28.0, row.center().y), egui::Align2::LEFT_CENTER, tr("Fila e status"), ds::body(ds::weight::REGULAR), ink);
         if !items.is_empty() {
             let n = crate::i18n::trf("{n} na fila", &[("n", &items.len().to_string())]);
-            ui.painter().text(pos2(row.right() - 4.0, row.center().y), egui::Align2::RIGHT_CENTER, n, ds::font(12.0, ds::weight::REGULAR), ink);
+            ui.painter().text(pos2(row.right() - 4.0, row.center().y), egui::Align2::RIGHT_CENTER, n, ds::font(crate::ds::text::XS.size, ds::weight::REGULAR), ink);
         }
         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             collapsible::toggle(ui, id);
@@ -112,9 +112,9 @@ impl App {
         collapsible::content(ui, id, |ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
             ui.add_space(4.0);
-            ui.label(egui::RichText::new(tr("Fila do seu agent")).font(ds::font(12.0, ds::weight::MEDIUM)).color(c.muted_foreground));
+            ui.label(egui::RichText::new(tr("Fila do seu agent")).font(ds::font(crate::ds::text::XS.size, ds::weight::MEDIUM)).color(c.muted_foreground));
             if items.is_empty() {
-                ui.label(egui::RichText::new(tr("Nada na fila.")).size(12.0).color(c.muted_foreground));
+                ui.label(egui::RichText::new(tr("Nada na fila.")).size(crate::ds::text::XS.size).color(c.muted_foreground));
             }
             for (m, phase) in items.iter().take(shown_n) {
                 let (r, row) = ui.allocate_exact_size(vec2(width, 32.0), Sense::click());
@@ -123,7 +123,7 @@ impl App {
                 if row.hovered() && !xr.hovered() {
                     ui.painter().rect_filled(egui::Rect::from_min_max(r.min, pos2(x.left() - 4.0, r.max.y)), ds::radius::MD, c.accent);
                 }
-                let tail = ui.painter().layout_no_wrap(tr(phase.label()).into(), ds::font(12.0, ds::weight::REGULAR), c.muted_foreground);
+                let tail = ui.painter().layout_no_wrap(tr(phase.label()).into(), ds::font(crate::ds::text::XS.size, ds::weight::REGULAR), c.muted_foreground);
                 let text: String = m.text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(120).collect();
                 let mut job = egui::text::LayoutJob::simple_singleline(text, ds::body(ds::weight::REGULAR), c.foreground);
                 job.wrap = egui::text::TextWrapping::truncate_at_width((x.left() - 12.0 - 8.0 - tail.size().x - r.left() - 8.0).max(20.0));

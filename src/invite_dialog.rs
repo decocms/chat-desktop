@@ -304,7 +304,7 @@ fn caption(ui: &mut egui::Ui, text: &str, icon: Option<Icon>, p: &Palette) {
         icons::paint(ui.painter(), Rect::from_center_size(pos2(x + 7.0, r.center().y), Vec2::splat(14.0)), i, 14.0, p.muted_fg);
         x += 20.0;
     }
-    ui.painter().text(pos2(x, r.center().y), Align2::LEFT_CENTER, text, ds::font(12.0, ds::weight::SEMIBOLD), p.muted_fg);
+    ui.painter().text(pos2(x, r.center().y), Align2::LEFT_CENTER, text, ds::font(crate::ds::text::XS.size, ds::weight::SEMIBOLD), p.muted_fg);
     ui.add_space(6.0);
 }
 
@@ -409,7 +409,7 @@ impl App {
                 // ---- Pessoas: the chips and the field ----
                 caption(ui, tr("Pessoas"), None, p);
                 let bad = d.bad(&r);
-                let font = FontId::proportional(13.0);
+                let font = crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR);
                 let chip_label = |e: &str| if r.friend(e).is_some() { label(e) } else { e.to_string() };
                 let chips: Vec<(String, std::sync::Arc<egui::Galley>)> = d.picked.iter().map(|e| (e.clone(), truncated(ui, &chip_label(e), font.clone(), p.foreground, w - 80.0))).collect();
                 // flow: 28 high chips, 6 apart, the input (at least 144 wide) after them
@@ -535,8 +535,8 @@ impl App {
                     self.hits.insert("invite_suggestions".into(), list);
                     if options.is_empty() {
                         let q = d.query.trim().to_string();
-                        ui.painter().text(pos2(list.left() + 12.0, list.top() + 18.0), Align2::LEFT_CENTER, trf("Ninguém com “{q}”.", &[("q", &q)]), FontId::proportional(14.0), p.muted_fg);
-                        let g = truncated(ui, tr("Digite o email completo para convidar quem ainda não usa o deco.chat."), FontId::proportional(12.0), p.muted_fg, w - 24.0);
+                        ui.painter().text(pos2(list.left() + 12.0, list.top() + 18.0), Align2::LEFT_CENTER, trf("Ninguém com “{q}”.", &[("q", &q)]), crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), p.muted_fg);
+                        let g = truncated(ui, tr("Digite o email completo para convidar quem ainda não usa o deco.chat."), crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.muted_fg, w - 24.0);
                         ui.painter().galley(pos2(list.left() + 12.0, list.top() + 30.0), g, p.muted_fg);
                     }
                     let mut chose = None;
@@ -556,19 +556,19 @@ impl App {
                             None if i == d.active => tr("Enter"),
                             None => "",
                         };
-                        let rg = ui.painter().layout_no_wrap(right.to_string(), FontId::proportional(12.0), p.subtle_fg);
+                        let rg = ui.painter().layout_no_wrap(right.to_string(), crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.subtle_fg);
                         let text_w = row.width() - 44.0 - rg.size().x - 16.0;
                         if o.typed {
                             ui.painter().circle_filled(pos2(row.left() + 20.0, row.center().y), 12.0, p.muted);
                             icons::paint(ui.painter(), Rect::from_center_size(pos2(row.left() + 20.0, row.center().y), Vec2::splat(14.0)), Icon::AtSign, 14.0, p.muted_fg);
-                            let g = truncated(ui, &trf("Convidar {email} por email", &[("email", &o.email)]), FontId::proportional(14.0), p.foreground, text_w);
+                            let g = truncated(ui, &trf("Convidar {email} por email", &[("email", &o.email)]), crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), p.foreground, text_w);
                             ui.painter().galley(pos2(row.left() + 40.0, row.center().y - g.size().y / 2.0), g, p.foreground);
                         } else {
                             crate::avatar::paint(ui.ctx(), ui.painter(), Rect::from_center_size(pos2(row.left() + 20.0, row.center().y), Vec2::splat(24.0)), &o.email);
                             let n = label(&o.email);
-                            let g = truncated(ui, &n, FontId::proportional(14.0), fade(p.foreground), text_w);
+                            let g = truncated(ui, &n, crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), fade(p.foreground), text_w);
                             if n != o.email {
-                                let e = truncated(ui, &o.email, FontId::proportional(12.0), fade(p.muted_fg), text_w);
+                                let e = truncated(ui, &o.email, crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), fade(p.muted_fg), text_w);
                                 let top = row.center().y - (g.size().y + e.size().y) / 2.0;
                                 let gh = g.size().y;
                                 ui.painter().galley(pos2(row.left() + 40.0, top), g, fade(p.foreground));
@@ -705,7 +705,7 @@ impl App {
                             }
                         }
                         let t = if declined { tr("recusou") } else { tr("aguardando") };
-                        let g = ui.painter().layout_no_wrap(t.into(), FontId::proportional(12.0), if declined { p.bad } else { p.muted_fg });
+                        let g = ui.painter().layout_no_wrap(t.into(), crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), if declined { p.bad } else { p.muted_fg });
                         let b = Rect::from_min_size(pos2(x - g.size().x - 16.0, row.center().y - 11.0), vec2(g.size().x + 16.0, 22.0));
                         ui.painter().rect(b, radius::FULL, p.card, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
                         ui.painter().galley(b.center() - g.size() / 2.0, g, if declined { p.bad } else { p.muted_fg });
@@ -713,9 +713,9 @@ impl App {
                     }
                     let n = name_of(email);
                     let tw = x - row.left() - 34.0;
-                    let g = truncated(ui, &n, FontId::proportional(14.0), p.foreground, tw);
+                    let g = truncated(ui, &n, crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), p.foreground, tw);
                     if n != *email {
-                        let e = truncated(ui, email, FontId::proportional(12.0), p.muted_fg, tw);
+                        let e = truncated(ui, email, crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.muted_fg, tw);
                         let top = row.center().y - (g.size().y + e.size().y) / 2.0;
                         let gh = g.size().y;
                         ui.painter().galley(pos2(row.left() + 34.0, top), g, p.foreground);
@@ -754,7 +754,7 @@ impl App {
                         close = true;
                     }
                     let left = ui.available_rect_before_wrap();
-                    let g = truncated(ui, &selected_label(ready), FontId::proportional(12.0), p.muted_fg, left.width());
+                    let g = truncated(ui, &selected_label(ready), crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.muted_fg, left.width());
                     ui.painter().galley(pos2(left.left(), left.center().y - g.size().y / 2.0), g, p.muted_fg);
                 });
             });

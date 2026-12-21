@@ -1296,9 +1296,9 @@ impl App {
             return;
         }
         let max = field.width() - 24.0 - 26.0;
-        let g = ui.painter().layout(text, FontId::proportional(12.0), p.muted_fg, f32::INFINITY);
+        let g = ui.painter().layout(text, crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.muted_fg, f32::INFINITY);
         let g = if g.size().x > max {
-            let mut job = egui::text::LayoutJob::simple_singleline(g.text().to_string(), FontId::proportional(12.0), p.muted_fg);
+            let mut job = egui::text::LayoutJob::simple_singleline(g.text().to_string(), crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.muted_fg);
             job.wrap = egui::text::TextWrapping::truncate_at_width(max);
             ui.fonts_mut(|f| f.layout_job(job))
         } else {
@@ -1479,7 +1479,7 @@ impl App {
                     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::hover());
                     ui.painter().rect_filled(r, radius::CONTROL, p.primary.gamma_multiply(0.1));
                     crate::dashed_round_rect(ui.painter(), r, radius::CONTROL, Stroke::new(2.0, p.primary));
-                    ui.painter().text(r.center(), Align2::CENTER_CENTER, tr("Anexar arquivo"), FontId::proportional(14.0), p.foreground);
+                    ui.painter().text(r.center(), Align2::CENTER_CENTER, tr("Anexar arquivo"), crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), p.foreground);
                     ui.add_space(8.0);
                 }
                 let has_picks = picks.as_ref().is_some_and(|(_, items)| !items.is_empty());
@@ -1782,12 +1782,12 @@ impl App {
                 // under the box: the error lines (text-destructive at the app's 14 px; the web's are text-xs), gap-2
                 for err in [self.error.as_ref(), self.comp.error.as_ref()].into_iter().flatten() {
                     ui.add_space(8.0);
-                    ui.label(RichText::new(err).size(14.0).color(p.destructive));
+                    ui.label(RichText::new(err).size(crate::ds::text::SM.size).color(p.destructive));
                 }
                 // over the limit: a discreet line, not an error (the send turns the text into a .md file)
                 if self.comp.error.is_none() && composer_long(&self.comp, &self.draft) {
                     ui.add_space(8.0);
-                    let hint = ui.label(RichText::new(tr("Vai como arquivo .md")).size(13.0).color(p.muted_fg));
+                    let hint = ui.label(RichText::new(tr("Vai como arquivo .md")).size(crate::ds::text::XS.size).color(p.muted_fg));
                     self.hits.insert("composer_long_hint".into(), hint.rect);
                 }
                 // /api/me failing for a while (live.rs Retry); no network at all is the foot's "Offline" instead
@@ -1795,8 +1795,8 @@ impl App {
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
-                        ui.label(RichText::new(format!("{} ·", tr("Sem conexão com o servidor"))).size(13.0).color(p.muted_fg));
-                        let again = ui.add(egui::Label::new(RichText::new(tr("Tentar de novo")).size(13.0).color(p.muted_fg).underline()).sense(egui::Sense::click()));
+                        ui.label(RichText::new(format!("{} ·", tr("Sem conexão com o servidor"))).size(crate::ds::text::XS.size).color(p.muted_fg));
+                        let again = ui.add(egui::Label::new(RichText::new(tr("Tentar de novo")).size(crate::ds::text::XS.size).color(p.muted_fg).underline()).sense(egui::Sense::click()));
                         if again.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                             self.tx.send(crate::Cmd::Me).ok();
                         }
@@ -2090,7 +2090,7 @@ impl App {
                 }
                 rule(ui);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(tr("Permitir várias respostas")).size(14.0).color(p.foreground));
+                    ui.label(RichText::new(tr("Permitir várias respostas")).size(crate::ds::text::SM.size).color(p.foreground));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let (r, resp) = ui.allocate_exact_size(vec2(32.0, 18.0), Sense::click());
                         crate::people::switch(ui.painter(), r, form.multi, true, p);
@@ -2105,11 +2105,11 @@ impl App {
             let alert = if unconfirmed { crate::unconfirmed::poll_text(phase).map(|t| tr(t).to_string()) } else { form.error.clone() };
             if let Some(e) = alert {
                 ui.add_space(16.0);
-                ui.label(RichText::new(e).size(14.0).color(p.destructive));
+                ui.label(RichText::new(e).size(crate::ds::text::SM.size).color(p.destructive));
             }
             if unconfirmed {
                 ui.add_space(16.0);
-                ui.label(RichText::new(tr("Confira a votação na sala antes de tentar novamente.")).size(12.0).color(p.muted_fg));
+                ui.label(RichText::new(tr("Confira a votação na sala antes de tentar novamente.")).size(crate::ds::text::XS.size).color(p.muted_fg));
                 ui.add_space(16.0);
                 let r = ui.add(crate::ds::button::Button::new(tr("Conferi a sala; manter rascunho")).variant(crate::ds::button::Variant::Outline));
                 self.hits.insert("poll_review".into(), r.rect);
@@ -2195,7 +2195,7 @@ impl App {
         Frame::new().inner_margin(Margin::same(8)).show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-                ui.label(RichText::new(format!("{}: {}", tr("Rascunhos de conversas removidas"), orphans.len())).size(14.0).color(p.muted_fg));
+                ui.label(RichText::new(format!("{}: {}", tr("Rascunhos de conversas removidas"), orphans.len())).size(crate::ds::text::SM.size).color(p.muted_fg));
                 for (thread, _) in &orphans {
                     let b = ui.add(crate::ds::button::Button::new(format!("{}: {thread}", tr("Revisar rascunho"))).variant(crate::ds::button::Variant::Outline).size(crate::ds::button::Size::Sm));
                     self.hits.entry("orphan_review".into()).or_insert(b.rect);
@@ -2233,7 +2233,7 @@ impl App {
                 // read-only: what is typed into it is thrown away each frame
                 crate::ds::input::Input::area(&mut text).id(egui::Id::new("orphan_text")).rows(8).width(ui.available_width()).show(ui);
                 if !notice.is_empty() {
-                    ui.label(RichText::new(&notice).size(14.0).color(crate::ds::colors(ui.ctx()).muted_foreground));
+                    ui.label(RichText::new(&notice).size(crate::ds::text::SM.size).color(crate::ds::colors(ui.ctx()).muted_foreground));
                 }
                 crate::ds::dialog::footer(ui, |ui| {
                     discard = ui.add(crate::ds::button::Button::new(tr("Descartar rascunho")).variant(crate::ds::button::Variant::Destructive)).clicked();
@@ -2307,7 +2307,7 @@ impl App {
                 ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
                 for f in &self.comp.files {
                     let text_w = 112.0;
-                    let name = ui.painter().layout(f.name.clone(), FontId::proportional(14.0), p.foreground, text_w);
+                    let name = ui.painter().layout(f.name.clone(), crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), p.foreground, text_w);
                     // role=status text-muted-foreground, an error's words too (composerError); the app's 14 px
                     let status = match &f.state {
                         Up::Uploading => tr("Enviando…").to_string(),
@@ -2315,7 +2315,7 @@ impl App {
                         Up::Failed(e) => crate::outbox::upload_error_text(e),
                     };
                     let sc = p.muted_fg;
-                    let status = ui.painter().layout(status, FontId::proportional(14.0), sc, text_w);
+                    let status = ui.painter().layout(status, crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), sc, text_w);
                     let lead = if f.thumb.is_some() { 80.0 } else { 16.0 };
                     // after an error, Button sm outline "Tentar novamente" (gap-1, the card's width)
                     let can_retry = matches!(f.state, Up::Failed(_)) && f.source.is_some();
@@ -2347,7 +2347,7 @@ impl App {
                         let at = egui::Rect::from_min_size(pos2(r.left() + 8.0, y + nh + 4.0 + sh + 4.0), vec2(112.0, crate::ds::button::Size::Sm.height()));
                         let b = ui.interact(at, egui::Id::new(("attach_retry", f.id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                         ui.painter().rect(at, radius::FULL, if b.hovered() { p.accent } else { p.card }, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
-                        ui.painter().text(at.center(), Align2::CENTER_CENTER, tr("Tentar novamente"), crate::ds::font(14.0, crate::ds::weight::MEDIUM), p.foreground);
+                        ui.painter().text(at.center(), Align2::CENTER_CENTER, tr("Tentar novamente"), crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::MEDIUM), p.foreground);
                         self.hits.entry("attachment_retry".into()).or_insert(at);
                         if b.clicked() {
                             retry = Some(f.id);

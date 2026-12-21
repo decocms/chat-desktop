@@ -429,7 +429,7 @@ impl App {
         let empty = empty(v, me);
         let title = |ui: &mut egui::Ui, t: &str| {
             let (r, _) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
-            ui.painter().text(pos2(r.left() + 8.0, r.top() + 14.0), Align2::LEFT_CENTER, t, FontId::proportional(12.0), p.muted_fg);
+            ui.painter().text(pos2(r.left() + 8.0, r.top() + 14.0), Align2::LEFT_CENTER, t, crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.muted_fg);
         };
         let mut switched: Option<(&'static str, String, bool)> = None;
         let mut removed: Option<String> = None;
@@ -478,9 +478,9 @@ impl App {
                 two_lines(ui, tile.right() + 10.0, cy, right, &format!("@{}", row.name), &row.line, fg, line_c);
                 // its status after the @name (ouvindo · N%, desligado…), muted, where it fits: the % is here, not on the
                 // line under it
-                let at = tile.right() + 10.0 + ui.painter().layout_no_wrap(format!("@{}", row.name), FontId::proportional(14.0), fg).size().x + 8.0;
+                let at = tile.right() + 10.0 + ui.painter().layout_no_wrap(format!("@{}", row.name), crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), fg).size().x + 8.0;
                 if at < right - 30.0 {
-                    let mut job = egui::text::LayoutJob::simple_singleline(row_status(row), FontId::proportional(12.0), p.muted_fg);
+                    let mut job = egui::text::LayoutJob::simple_singleline(row_status(row), crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.muted_fg);
                     job.wrap = egui::text::TextWrapping::truncate_at_width(right - at);
                     let g = ui.fonts_mut(|f| f.layout_job(job));
                     ui.painter().galley(pos2(at, cy - 8.0 - g.size().y / 2.0 + 1.0), g, p.muted_fg);
@@ -509,7 +509,7 @@ impl App {
                         .outer_margin(egui::Margin { left: left as i8, right: 4, top: 0, bottom: 4 })
                         .show(ui, |ui| {
                             ui.set_width(w - left - 4.0 - 16.0);
-                            let fix = ui.add(egui::Label::new(egui::RichText::new(&why.fix).size(12.0).color(p.muted_fg)).wrap());
+                            let fix = ui.add(egui::Label::new(egui::RichText::new(&why.fix).size(crate::ds::text::XS.size).color(p.muted_fg)).wrap());
                             if i == 0 {
                                 self.hits.insert("agent_fix".into(), fix.rect);
                             }
@@ -583,7 +583,7 @@ impl App {
         }
         let c = if hot { p.foreground } else { p.muted_fg };
         icons::paint(ui.painter(), Rect::from_center_size(pos2(r.left() + 24.0, r.center().y), Vec2::splat(16.0)), Icon::Plus, 16.0, c);
-        ui.painter().text(pos2(r.left() + 50.0, r.center().y), Align2::LEFT_CENTER, label, FontId::proportional(14.0), c);
+        ui.painter().text(pos2(r.left() + 50.0, r.center().y), Align2::LEFT_CENTER, label, crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), c);
         self.hits.insert("agent_add".into(), r);
         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             self.open_wizard();
@@ -689,9 +689,9 @@ impl App {
                 ui.add_space(18.0);
             }
             let heading = |ui: &mut egui::Ui, title: &str, desc: &str| {
-                ui.add(egui::Label::new(egui::RichText::new(title).size(22.0).color(p.foreground)).wrap());
+                ui.add(egui::Label::new(egui::RichText::new(title).size(crate::ds::text::XL2.size).color(p.foreground)).wrap());
                 ui.add_space(6.0);
-                ui.add(egui::Label::new(egui::RichText::new(desc).size(12.0).color(p.muted_fg)).wrap());
+                ui.add(egui::Label::new(egui::RichText::new(desc).size(crate::ds::text::XS.size).color(p.muted_fg)).wrap());
                 ui.add_space(16.0);
             };
             match w.step {
@@ -716,9 +716,9 @@ impl App {
                         }
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 8.0;
-                            ui.label(egui::RichText::new(tr("Outro computador? Rode o comando nele.")).size(12.0).color(p.muted_fg));
+                            ui.label(egui::RichText::new(tr("Outro computador? Rode o comando nele.")).size(crate::ds::text::XS.size).color(p.muted_fg));
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let l = ui.add(egui::Label::new(egui::RichText::new(tr("Windows: baixar .msi")).size(12.0).color(p.muted_fg).underline()).sense(Sense::click()));
+                                let l = ui.add(egui::Label::new(egui::RichText::new(tr("Windows: baixar .msi")).size(crate::ds::text::XS.size).color(p.muted_fg).underline()).sense(Sense::click()));
                                 self.hits.insert("add_agent_msi".into(), l.rect);
                                 if l.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                     way = Some("msi");
@@ -764,14 +764,14 @@ impl App {
                         ui.painter().galley(pos2(*x, cy - g.size().y / 2.0), g, c);
                         *x += wd + 8.0;
                     };
-                    put(ui, &mut x, kind_name(&w.kind), crate::md::semibold(13.0), p.foreground);
+                    put(ui, &mut x, kind_name(&w.kind), crate::md::semibold(crate::ds::text::SM.size), p.foreground);
                     if let Some(v) = &version {
-                        put(ui, &mut x, &format!("v{v}"), FontId::proportional(13.0), p.muted_fg);
+                        put(ui, &mut x, &format!("v{v}"), crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.muted_fg);
                     }
-                    put(ui, &mut x, "·", FontId::proportional(13.0), p.muted_fg);
+                    put(ui, &mut x, "·", crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.muted_fg);
                     icons::paint(ui.painter(), Rect::from_center_size(pos2(x + 8.0, cy), Vec2::splat(16.0)), Icon::Laptop, 16.0, p.foreground);
                     x += 24.0;
-                    put(ui, &mut x, picked.map_or("", |c| c.name.as_str()), crate::md::semibold(13.0), p.foreground);
+                    put(ui, &mut x, picked.map_or("", |c| c.name.as_str()), crate::md::semibold(crate::ds::text::SM.size), p.foreground);
                     ui.add_space(16.0);
                     add |= name_field(ui, &mut w, width, p);
                     ui.add_space(16.0);
@@ -893,14 +893,14 @@ impl App {
 /// The dialog's name field (step 2 and "Editar agent"): "Nome", the field with its @, the rule and the error. True
 /// when Enter was pressed in it.
 fn name_field(ui: &mut egui::Ui, w: &mut Wizard, width: f32, p: &Palette) -> bool {
-    ui.label(egui::RichText::new(tr("Nome")).size(12.0).color(p.muted_fg));
+    ui.label(egui::RichText::new(tr("Nome")).size(crate::ds::text::XS.size).color(p.muted_fg));
     ui.add_space(6.0);
     let id = egui::Id::new("add_agent_name");
     let field = egui::TextEdit::singleline(&mut w.name)
         .id(id)
         .desired_width(width)
         .margin(egui::Margin { left: 28, right: 10, top: 8, bottom: 8 })
-        .font(FontId::proportional(14.0));
+        .font(crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR));
     let resp = ui.add(field);
     ui.painter().text(pos2(resp.rect.left() + 12.0, resp.rect.center().y), Align2::LEFT_CENTER, "@", FontId::proportional(14.0), p.muted_fg);
     if std::mem::take(&mut w.focus) {
@@ -913,10 +913,10 @@ fn name_field(ui: &mut egui::Ui, w: &mut Wizard, width: f32, p: &Palette) -> boo
     }
     let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
     ui.add_space(6.0);
-    ui.label(egui::RichText::new(tr("Use letras minúsculas, números e -.")).size(12.0).color(p.muted_fg));
+    ui.label(egui::RichText::new(tr("Use letras minúsculas, números e -.")).size(crate::ds::text::XS.size).color(p.muted_fg));
     if let Some(e) = &w.error {
         ui.add_space(6.0);
-        ui.label(egui::RichText::new(e).size(12.0).color(p.destructive));
+        ui.label(egui::RichText::new(e).size(crate::ds::text::XS.size).color(p.destructive));
     }
     enter
 }
@@ -1060,13 +1060,13 @@ fn computer_row(ui: &mut egui::Ui, c: &Card, w: f32, open: bool, p: &Palette) ->
     let right = r.right() - if usable { 34.0 } else { 12.0 };
     // the name keeps at least half the row; the agents' line takes what is left, cut with …
     let line = computer_line(c);
-    let lw = ui.painter().layout_no_wrap(line.clone(), FontId::proportional(12.0), p.muted_fg).size().x;
-    let mut job = egui::text::LayoutJob::simple_singleline(c.name.clone(), crate::md::semibold(13.0), fade(p.foreground));
+    let lw = ui.painter().layout_no_wrap(line.clone(), crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.muted_fg).size().x;
+    let mut job = egui::text::LayoutJob::simple_singleline(c.name.clone(), crate::md::semibold(crate::ds::text::SM.size), fade(p.foreground));
     job.wrap = egui::text::TextWrapping::truncate_at_width((right - x - lw - 10.0).max((right - x) / 2.0));
     let gn = ui.fonts_mut(|f| f.layout_job(job));
     let nw = gn.size().x;
     ui.painter().galley(pos2(x, r.center().y - gn.size().y / 2.0), gn, p.foreground);
-    let mut job = egui::text::LayoutJob::simple_singleline(line, FontId::proportional(12.0), p.muted_fg);
+    let mut job = egui::text::LayoutJob::simple_singleline(line, crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.muted_fg);
     job.wrap = egui::text::TextWrapping::truncate_at_width((right - x - nw - 10.0).max(10.0));
     let gs = ui.fonts_mut(|f| f.layout_job(job));
     ui.painter().galley(pos2(x + nw + 10.0, r.center().y - gs.size().y / 2.0), gs, p.muted_fg);
@@ -1085,9 +1085,9 @@ fn computer_row(ui: &mut egui::Ui, c: &Card, w: f32, open: bool, p: &Palette) ->
                 ui.painter().rect_filled(r, radius::CONTROL, p.accent);
             }
             logo(ui.painter(), Rect::from_center_size(pos2(r.left() + 20.0, r.center().y), Vec2::splat(22.0)), a.kind, false, p);
-            ui.painter().text(pos2(r.left() + 40.0, r.center().y), Align2::LEFT_CENTER, kind_name(a.kind), FontId::proportional(13.0), p.foreground);
+            ui.painter().text(pos2(r.left() + 40.0, r.center().y), Align2::LEFT_CENTER, kind_name(a.kind), crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), p.foreground);
             let v = a.version.as_deref().filter(|v| !v.is_empty()).map(|v| format!("v{v}")).unwrap_or_default();
-            ui.painter().text(pos2(r.right() - 34.0, r.center().y), Align2::RIGHT_CENTER, v, FontId::proportional(12.0), p.muted_fg);
+            ui.painter().text(pos2(r.right() - 34.0, r.center().y), Align2::RIGHT_CENTER, v, crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.muted_fg);
             icons::paint(ui.painter(), Rect::from_center_size(pos2(r.right() - 18.0, r.center().y), Vec2::splat(16.0)), Icon::ChevronRight, 16.0, p.muted_fg);
             if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 out = Some(Pick::Kind(a.kind));
@@ -1109,13 +1109,13 @@ fn way_frame(p: &Palette) -> egui::Frame {
 
 /// A way's head: its icon tile (32, bg-muted), its title over its one line, and its button on the right (the response).
 fn way_head(ui: &mut egui::Ui, w: f32, icon: Icon, title: &str, line: &str, button: Option<&str>, p: &Palette) -> Option<egui::Response> {
-    let bw = button.map_or(0.0, |b| ui.painter().layout_no_wrap(b.into(), crate::md::semibold(13.0), p.foreground).size().x + 24.0);
+    let bw = button.map_or(0.0, |b| ui.painter().layout_no_wrap(b.into(), crate::md::semibold(crate::ds::text::SM.size), p.foreground).size().x + 24.0);
     let (r, _) = ui.allocate_exact_size(vec2(w, 36.0), Sense::hover());
     let tile = Rect::from_min_size(pos2(r.left(), r.center().y - 16.0), Vec2::splat(32.0));
     ui.painter().rect_filled(tile, radius::MD, p.muted);
     icons::paint(ui.painter(), tile, icon, 16.0, p.foreground);
     let right = r.right() - if button.is_some() { bw + 10.0 } else { 0.0 };
-    for (t, font, c, y) in [(title, crate::md::semibold(14.0), p.foreground, r.center().y - 9.0), (line, FontId::proportional(12.0), p.muted_fg, r.center().y + 9.0)] {
+    for (t, font, c, y) in [(title, crate::md::semibold(crate::ds::text::SM.size), p.foreground, r.center().y - 9.0), (line, crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.muted_fg, r.center().y + 9.0)] {
         let mut job = egui::text::LayoutJob::simple_singleline(t.into(), font, c);
         job.wrap = egui::text::TextWrapping::truncate_at_width((right - tile.right() - 12.0).max(20.0));
         let g = ui.fonts_mut(|f| f.layout_job(job));
@@ -1125,7 +1125,7 @@ fn way_head(ui: &mut egui::Ui, w: f32, icon: Icon, title: &str, line: &str, butt
     let b = Rect::from_min_max(pos2(r.right() - bw, r.center().y - 15.0), pos2(r.right(), r.center().y + 15.0));
     let resp = ui.interact(b, egui::Id::new(("way", title)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
     ui.painter().rect_filled(b, radius::FULL, if resp.hovered() { p.accent } else { p.secondary });
-    ui.painter().text(b.center(), Align2::CENTER_CENTER, label, crate::md::semibold(13.0), p.foreground);
+    ui.painter().text(b.center(), Align2::CENTER_CENTER, label, crate::md::semibold(crate::ds::text::SM.size), p.foreground);
     Some(resp)
 }
 
@@ -1133,7 +1133,7 @@ fn way_head(ui: &mut egui::Ui, w: f32, icon: Icon, title: &str, line: &str, butt
 fn command_box(ui: &mut egui::Ui, w: f32, cmd: &str, label: &str, hit: &str, p: &Palette) -> bool {
     let (r, _) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
     ui.painter().rect_filled(r, radius::CONTROL, p.muted);
-    let g = ui.painter().layout_no_wrap(label.into(), crate::md::semibold(13.0), p.foreground);
+    let g = ui.painter().layout_no_wrap(label.into(), crate::md::semibold(crate::ds::text::SM.size), p.foreground);
     let b = Rect::from_min_max(pos2(r.right() - 5.0 - g.size().x - 36.0, r.top() + 6.0), pos2(r.right() - 5.0, r.bottom() - 6.0));
     let resp = ui.interact(b, egui::Id::new(("command_copy", hit)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
     ui.painter().rect(b, radius::FULL, if resp.hovered() { p.accent } else { p.card }, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
@@ -1148,7 +1148,7 @@ fn command_box(ui: &mut egui::Ui, w: f32, cmd: &str, label: &str, hit: &str, p: 
 
 /// A ghost button (text only, accent on hover).
 fn ghost(ui: &mut egui::Ui, label: &str, p: &Palette) -> egui::Response {
-    let g = ui.painter().layout_no_wrap(label.into(), crate::md::semibold(13.0), p.foreground);
+    let g = ui.painter().layout_no_wrap(label.into(), crate::md::semibold(crate::ds::text::SM.size), p.foreground);
     let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 24.0, 32.0), Sense::click());
     if resp.hovered() {
         ui.painter().rect_filled(r, radius::MD, p.accent);

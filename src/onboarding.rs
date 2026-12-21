@@ -688,7 +688,7 @@ impl App {
                     };
                     let text_l = face.right() + 12.0;
                     let text_w = inner.right() - right_w - 16.0 - text_l;
-                    let mut job = egui::text::LayoutJob::simple_singleline(room.title.clone(), ds::font(14.0, weight::MEDIUM), p.foreground);
+                    let mut job = egui::text::LayoutJob::simple_singleline(room.title.clone(), ds::font(crate::ds::text::SM.size, weight::MEDIUM), p.foreground);
                     job.wrap = egui::text::TextWrapping::truncate_at_width(text_w);
                     let g = ui.fonts_mut(|f| f.layout_job(job));
                     ui.painter().galley(pos2(text_l, row.center().y - 19.0), g, p.foreground);
@@ -773,7 +773,7 @@ impl App {
                 painter.rect_filled(Rect::from_min_size(pos2(sx, y + 7.0), vec2(seg, 3.0)), 1.5, c);
             }
             y += 16.0 + 8.0;
-            painter.text(pos2(x, y + 11.0), Align2::LEFT_CENTER, tr(stop.title), ds::font(16.0, weight::MEDIUM), p.foreground);
+            painter.text(pos2(x, y + 11.0), Align2::LEFT_CENTER, tr(stop.title), ds::font(crate::ds::text::BASE.size, weight::MEDIUM), p.foreground);
             y += 22.0 + 6.0;
             let bh = bg.size().y;
             painter.galley(pos2(x, y), bg, p.muted_fg);
@@ -834,7 +834,7 @@ fn banner(ui: &mut egui::Ui, n: u32) {
     ui.painter().image(logo.id(), Rect::from_min_size(pos2(rect.left() + 20.0, rect.center().y - 20.0), Vec2::splat(40.0)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
     let c = ds::colors(&ctx);
     let step = trf("Passo {n} de 2", &[("n", &n.to_string())]);
-    let g = ui.painter().layout_no_wrap(step, ds::font(12.0, weight::MEDIUM), c.brand_foreground);
+    let g = ui.painter().layout_no_wrap(step, ds::font(crate::ds::text::XS.size, weight::MEDIUM), c.brand_foreground);
     let pill = Rect::from_min_size(pos2(rect.right() - 20.0 - g.size().x - 20.0, rect.top() + 16.0), vec2(g.size().x + 20.0, 24.0));
     ui.painter().rect_filled(pill, crate::ds::radius::FULL, c.brand);
     ui.painter().galley(pill.center() - g.size() / 2.0, g, c.brand_foreground);

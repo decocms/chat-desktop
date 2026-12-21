@@ -2794,7 +2794,7 @@ impl App {
         }
         let (line, _) = ui.allocate_exact_size(vec2(row_w, 24.0), Sense::hover());
         // the app's text size (14 px; the web's is text-xs), the icon with it
-        let font = FontId::proportional(14.0);
+        let font = crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR);
         // the text column: the row's px-3 + the 40 px face + gap-4
         let mut x = line.left() + 12.0 + 40.0 + 16.0;
         let cy = line.center().y;
@@ -3005,9 +3005,9 @@ fn apply_visuals(ctx: &egui::Context, p: &Palette) {
     v.widgets.hovered.bg_stroke = Stroke::NONE;
     ctx.set_visuals(v);
     ctx.all_styles_mut(|s| {
-        s.text_styles.insert(egui::TextStyle::Body, FontId::proportional(14.0));
-        s.text_styles.insert(egui::TextStyle::Button, FontId::proportional(14.0));
-        s.text_styles.insert(egui::TextStyle::Small, FontId::proportional(12.0));
+        s.text_styles.insert(egui::TextStyle::Body, crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR));
+        s.text_styles.insert(egui::TextStyle::Button, crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR));
+        s.text_styles.insert(egui::TextStyle::Small, crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR));
         s.spacing.scroll = egui::style::ScrollStyle::floating(); // thin overlay bars, like the web's and macOS'
         // egui's own fades and folds (collapsing parts, scroll-to) take the web's 150 ms (tw-animate-css's default
         // duration), and none with reduced motion (ds/motion.md)

@@ -4,7 +4,7 @@
 //! still with reduced motion.
 
 use crate::theme::Palette;
-use egui::{Align2, Color32, FontId, Painter, Rect, pos2, vec2};
+use egui::{Align2, Color32, Painter, Rect, pos2, vec2};
 
 /// The bars' opacity at `t` seconds: 1 → 0.5 → 1 over 2 s; `still` (reduced motion, web tailwind.css): whole, no pulse.
 fn pulse(t: f64, still: bool) -> f32 {
@@ -31,10 +31,10 @@ pub fn messages(painter: &Painter, area: Rect, title: &str, c: Color32, p: &Pale
     let mark = Rect::from_center_size(mid - vec2(0.0, 30.0), vec2(48.0, 48.0));
     painter.rect_filled(mark, crate::ds::radius::XL, c);
     if !title.is_empty() {
-        painter.text(mid + vec2(0.0, 12.0), Align2::CENTER_CENTER, title, crate::md::semibold(16.0), p.foreground);
+        painter.text(mid + vec2(0.0, 12.0), Align2::CENTER_CENTER, title, crate::md::semibold(crate::ds::text::BASE.size), p.foreground);
     }
     let label = crate::i18n::tr("Carregando…");
-    painter.text(mid + vec2(0.0, 38.0), Align2::CENTER_CENTER, label, FontId::proportional(14.0), p.muted_fg.gamma_multiply(c.a() as f32 / 255.0));
+    painter.text(mid + vec2(0.0, 38.0), Align2::CENTER_CENTER, label, crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), p.muted_fg.gamma_multiply(c.a() as f32 / 255.0));
     let mut y = area.bottom() - 3.0 * 84.0 - 16.0;
     let x = area.left() + 12.0;
     let body = area.width() - 24.0 - 56.0;

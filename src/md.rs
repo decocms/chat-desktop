@@ -568,7 +568,7 @@ fn github_chip(job: &mut LayoutJob, label: &str, href: &str, fmt: &TextFormat, p
     let Some(gh) = github::parse(href) else { return false };
     let text = github::chip_text(&gh, label, href);
     // text-xs font-medium, centred on the line (align-middle)
-    let words = TextFormat { font_id: semibold(12.0), color: p.foreground, valign: egui::Align::Center, ..fmt.clone() };
+    let words = TextFormat { font_id: semibold(crate::ds::text::XS.size), color: p.foreground, valign: egui::Align::Center, ..fmt.clone() };
     let space = |spacing: f32| TextFormat { extra_letter_spacing: spacing, ..words.clone() };
     let start = job.text.len();
     // px-2: a no-break space and 5 px more
@@ -608,7 +608,7 @@ fn file_chip(job: &mut LayoutJob, label: &str, href: &str, fmt: &TextFormat, p: 
     }) else {
         return false;
     };
-    let words = TextFormat { font_id: semibold(12.0), color: p.foreground, valign: egui::Align::Center, ..fmt.clone() };
+    let words = TextFormat { font_id: semibold(crate::ds::text::XS.size), color: p.foreground, valign: egui::Align::Center, ..fmt.clone() };
     let space = |spacing: f32| TextFormat { extra_letter_spacing: spacing, ..words.clone() };
     let start = job.text.len();
     job.append("\u{a0}", 0.0, space(5.0));
@@ -924,7 +924,7 @@ pub fn person_text(text: &str, p: &Palette) -> LayoutJob {
         return job;
     }
     let mut job = LayoutJob::default();
-    let fmt = TextFormat { font_id: FontId::proportional(14.0), color: p.foreground, line_height: Some(24.0), ..Default::default() };
+    let fmt = TextFormat { font_id: crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), color: p.foreground, line_height: Some(24.0), ..Default::default() };
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
     let mut n = 0;
     while n < lines.len() {
@@ -1194,7 +1194,7 @@ fn person_blocks(ui: &mut Ui, text: &str, p: &Palette) {
             egui::Frame::new().fill(p.muted).corner_radius(radius::CONTROL).inner_margin(12.0).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 egui::ScrollArea::horizontal().id_salt(ui.next_auto_id()).show(ui, |ui| {
-                    ui.add(egui::Label::new(RichText::new(&code).monospace().size(14.0).line_height(Some(20.0)).color(p.foreground)).extend());
+                    ui.add(egui::Label::new(RichText::new(&code).monospace().size(crate::ds::text::SM.size).line_height(Some(20.0)).color(p.foreground)).extend());
                 });
             });
             at = close + 1;
@@ -1629,9 +1629,9 @@ fn code_block(ui: &mut Ui, id: egui::Id, code: &str, lang: &str, p: &Palette, pl
     if plain {
         egui::Frame::new().fill(p.muted).corner_radius(radius::MD).inner_margin(8.0).show(ui, |ui| {
             if lang == "mermaid" {
-                ui.label(RichText::new(crate::i18n::tr("Diagrama")).size(12.0).color(p.muted_fg));
+                ui.label(RichText::new(crate::i18n::tr("Diagrama")).size(crate::ds::text::XS.size).color(p.muted_fg));
             }
-            ui.label(RichText::new(code.trim_end()).monospace().size(12.0).color(p.foreground));
+            ui.label(RichText::new(code.trim_end()).monospace().size(crate::ds::text::XS.size).color(p.foreground));
         });
         return;
     }
@@ -1643,10 +1643,10 @@ fn code_block(ui: &mut Ui, id: egui::Id, code: &str, lang: &str, p: &Palette, pl
             ui.set_width(ui.available_width());
             // ponytail: Mermaid is drawn as its source under a label; render it when docs lean on diagrams
             if lang == "mermaid" {
-                ui.label(RichText::new(crate::i18n::tr("Diagrama")).size(12.0).color(p.muted_fg));
+                ui.label(RichText::new(crate::i18n::tr("Diagrama")).size(crate::ds::text::XS.size).color(p.muted_fg));
             }
             egui::ScrollArea::horizontal().id_salt(id).show(ui, |ui| {
-                ui.add(egui::Label::new(RichText::new(code.trim_end()).monospace().size(12.0).line_height(Some(20.0)).color(p.foreground)).extend());
+                ui.add(egui::Label::new(RichText::new(code.trim_end()).monospace().size(crate::ds::text::XS.size).line_height(Some(20.0)).color(p.foreground)).extend());
             });
         });
     let rect = frame.response.rect;
