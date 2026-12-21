@@ -1,8 +1,9 @@
 //! A room never seen, while its socket connects: the web's RoomSkeleton (room-shell/RoomSkeleton.svelte) in the room's
 //! own frame, so nothing moves when the state lands: message rows (40 px face, name and time, text lines), thread rows
-//! in the sidebar, a few doc lines. Bars are the web's Skeleton (`bg-secondary-hover animate-pulse`): a 2 s pulse.
+//! in the sidebar, a few doc lines. Bars are the web's Skeleton (`bg-secondary-hover animate-pulse rounded-md`): the secondary-hover token, a 2 s pulse,
+//! still with reduced motion.
 
-use crate::theme::{self, Palette};
+use crate::theme::Palette;
 use egui::{Align2, Color32, FontId, Painter, Rect, pos2, vec2};
 
 /// The bars' opacity at `t` seconds: 1 → 0.5 → 1 over 2 s; `still` (reduced motion, web tailwind.css): whole, no pulse.
@@ -11,16 +12,17 @@ fn pulse(t: f64, still: bool) -> f32 {
 }
 
 /// The bars' colour at this instant (`pulse`); keeps frames coming while it pulses.
-pub fn ink(ctx: &egui::Context, p: &Palette) -> Color32 {
+pub fn ink(ctx: &egui::Context, _p: &Palette) -> Color32 {
     let still = crate::ds::motion::reduce_motion();
     if !still {
         ctx.request_repaint_after(std::time::Duration::from_millis(33));
     }
-    theme::mix(p.background, p.foreground, 0.09).gamma_multiply(pulse(ctx.input(|i| i.time), still))
+    crate::ds::colors(ctx).secondary_hover.gamma_multiply(pulse(ctx.input(|i| i.time), still))
 }
 
+/// A bar: the web Skeleton's `rounded-md` (8 px; a thinner bar is a pill).
 fn bar(painter: &Painter, x: f32, y: f32, w: f32, h: f32, c: Color32) {
-    painter.rect_filled(Rect::from_min_size(pos2(x, y), vec2(w, h)), h / 2.0, c);
+    painter.rect_filled(Rect::from_min_size(pos2(x, y), vec2(w, h)), crate::ds::radius::MD.min(h / 2.0), c);
 }
 
 /// The chat column: the room's mark and name over "Carregando…" in the middle, three message rows at the bottom.

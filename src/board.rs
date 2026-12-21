@@ -814,7 +814,7 @@ impl App {
                 save |= s.clicked();
                 cancel = ui.add(Button::new(tr("Cancelar")).variant(Variant::Outline)).clicked();
                 if saving {
-                    ui.add(egui::Spinner::new().size(14.0).color(p.muted_fg));
+                    ui.add(crate::ds::spinner::Spinner::new().size(14.0).color(p.muted_fg));
                 }
             });
         });

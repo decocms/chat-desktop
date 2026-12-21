@@ -450,7 +450,7 @@ impl App {
         if loading {
             ui.add_space(12.0);
             ui.horizontal(|ui| {
-                ui.add(egui::Spinner::new().size(14.0).color(p.muted_fg));
+                ui.add(crate::ds::spinner::Spinner::new().size(14.0).color(p.muted_fg));
                 ui.add_space(8.0);
                 ui.label(RichText::new(tr("Carregando…")).font(ds::body(weight::REGULAR)).color(p.muted_fg));
             });
@@ -614,7 +614,7 @@ impl App {
         let r = Rect::from_min_size(pos2(tile.right() - 30.0, tile.top() + 6.0), Vec2::splat(24.0));
         ui.painter().circle_filled(r.center(), 12.0, p.background.gamma_multiply(0.9));
         if waiting == Some(true) {
-            over(ui, r.shrink(6.0), egui::Spinner::new().size(12.0).color(p.muted_fg));
+            over(ui, r.shrink(6.0), crate::ds::spinner::Spinner::new().size(12.0).color(p.muted_fg));
             return false;
         }
         let tip = if pinned { tr("Desafixar") } else { tr("Fixar na lateral") };

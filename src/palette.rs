@@ -413,7 +413,7 @@ impl App {
                 let (head, _) = ui.allocate_exact_size(vec2(w, 56.0), Sense::hover());
                 let lead = egui::Rect::from_center_size(pos2(head.left() + 26.0, head.center().y), Vec2::splat(20.0));
                 if self.nav.search.loading {
-                    ui.put(lead, egui::Spinner::new().size(18.0).color(p.muted_fg));
+                    ui.put(lead, crate::ds::spinner::Spinner::new().size(18.0).color(p.muted_fg));
                 } else {
                     icons::paint(ui.painter(), lead, Icon::Search, 20.0, p.muted_fg);
                 }
