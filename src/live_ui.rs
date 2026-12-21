@@ -4,6 +4,7 @@
 //! older-page request when the list is scrolled to the top, and the bench checks of all that.
 
 use crate::api::{Message, Room, RoomRef};
+use crate::ds::badge::{Badge, Size as BadgeSize, Variant};
 use crate::ds::{self, radius};
 use crate::icons::{self, Icon};
 use crate::live::{Ack, Extra, Receipt, agent_of};
@@ -766,13 +767,13 @@ pub fn dismiss_prod(dismissed: &mut Vec<String>, epic: &str, prod: &crate::api::
 }
 
 /// The web's small Badge (studio/badge.ts, size sm): a card-white pill with an edge, its tone a 6 px dot before the text.
-pub fn badge(ui: &mut egui::Ui, text: &str, tone: Color32, p: &Palette) {
-    let g = ui.painter().layout_no_wrap(text.into(), FontId::proportional(11.0), p.foreground);
-    let (rect, _) = ui.allocate_exact_size(vec2(g.size().x + 6.0 + 4.0 + 12.0, 18.0), Sense::hover());
-    ui.painter().rect_filled(rect, 9.0, p.card);
-    ui.painter().rect_stroke(rect, 9.0, egui::Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
-    ui.painter().circle_filled(pos2(rect.left() + 9.0, rect.center().y), 3.0, tone);
-    ui.painter().galley(pos2(rect.left() + 16.0, rect.center().y - g.size().y / 2.0), g, p.foreground);
+pub fn badge(ui: &mut egui::Ui, text: &str, tone: Color32, _p: &Palette) {
+    let c = crate::ds::colors(ui.ctx());
+    let variant = [(c.success, Variant::Success), (c.warning, Variant::Warning), (c.destructive, Variant::Destructive), (c.brand_purple_text, Variant::Agent), (c.notice, Variant::Info)]
+        .into_iter()
+        .find(|(t, _)| *t == tone)
+        .map_or(Variant::Default, |(_, v)| v);
+    ui.add(Badge::new(text).variant(variant).size(BadgeSize::Sm));
 }
 
 /// A mark on the rail's edge as the web's RailPill draws it (`rounded-r-full`, app-navigation/RailPill.svelte): CSS fits
