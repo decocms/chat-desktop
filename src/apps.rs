@@ -372,6 +372,9 @@ pub fn open(parent: &impl HasWindowHandle, html: String, r: Rect, ipc: Sender<St
     WebViewBuilder::new_with_web_context(&mut web)
         .with_html(html)
         .with_bounds(r)
+        // the web's AppFrame `allow="autoplay"`: a room app's audio or video (its room's files through deco_chat_file,
+        // the site's songs at https://www.decocms.com) plays without a click in the frame
+        .with_autoplay(true)
         .with_incognito(true)
         .with_devtools(false)
         .with_initialization_script(crate::bridge::INIT_JS)
