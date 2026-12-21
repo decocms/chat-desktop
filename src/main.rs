@@ -6318,9 +6318,10 @@ impl App {
                 let full = ui.max_rect();
                 // the tiles' column: the rail's middle while it is only icons, its left 68/72 with names
                 let col = full.left() + RAIL_W / 2.0;
-                // a rule across the rail: 24 wide under the column, or the names' width
+                // a rule across the rail (the web's Separator, `border`): 36 wide under the column (its tiles' width), or
+                // the names' width
                 let rule = |painter: &egui::Painter, top: f32| {
-                    let r = if named { egui::Rect::from_min_max(pos2(full.left() + 16.0, top), pos2(full.right() - 16.0, top + 1.0)) } else { egui::Rect::from_min_size(pos2(col - 12.0, top), vec2(24.0, 1.0)) };
+                    let r = if named { egui::Rect::from_min_max(pos2(full.left() + 16.0, top), pos2(full.right() - 16.0, top + 1.0)) } else { egui::Rect::from_min_size(pos2(col - 18.0, top), vec2(36.0, 1.0)) };
                     painter.rect_filled(r, 0.0, p.border);
                 };
                 let lift = rail_lift(ui.ctx().zoom_factor());
@@ -6353,7 +6354,9 @@ impl App {
                     // the Inbox room (smart_inbox.rs); the old home when the server has none for you
                     self.cube_click();
                 }
-                rule(ui.painter(), full.top() + lift + 62.0 + below);
+                // 8 under the cube's 40 pt button (or the stars' block, `below`), 8 over the first tile (web gap-2, the
+                // list's py-1.5 taken back by the rule's -mb-1.5)
+                rule(ui.painter(), full.top() + lift + 70.0 + below);
                 // bottom: home (grid), search (⌘K), new room
                 let mut y = full.bottom() - 28.0;
                 let search = format!("{} ({MOD_KEY}K)", i18n::tr("Buscar")); // RailButton: `${label} (${hint})`
@@ -6413,10 +6416,10 @@ impl App {
                 }
                 // DMs with something new, right under Home (web RailDm, like Discord): the person's face (size-9, round),
                 // the new messages as the red number inside its bottom right corner; a click opens the DM, a right
-                // click is its menu. The block: py-1.5, faces gap-2.5, then gap-2.5, a 24 × 1 line, and the parent's gap-2
+                // click is its menu. The block: py-1.5, faces gap-2.5, then gap-2.5, a 36 × 1 line, and the parent's gap-2
                 // (46 pt a face + 21). The web never caps it (its rooms shrink, then its bottom buttons go off-screen);
                 // here the faces stop where the rooms would get less than one tile, so nothing lands on 📖/🔍/+.
-                let mut list_top = full.top() + lift + 68.0 + below;
+                let mut list_top = full.top() + lift + 73.0 + below;
                 let current = if self.nav.home { None } else { self.room_id.clone() };
                 // the rooms' list ends at the top bottom button's edge (y is one step above it: its centre 36 up, 16 to its top)
                 let list_bottom = y + 36.0 - 16.0;

@@ -34,6 +34,11 @@ pub const OPEN_KEY: &str = "rail_open";
 /// eframe storage: the rail shows the rooms' names (Slack's sidebar), per device, every account: a width is the
 /// screen's call, not the account's.
 pub const WIDE_KEY: &str = "rail_wide";
+/// An open folder's block (the folders and the starred rooms, convos.rs), web `rounded-[1.0625rem]`: the inner radius
+/// rule, a room tile's 11 (avatar md) + the block's 6 of padding.
+pub const OPEN_RADIUS: f32 = 17.0;
+/// A room under the one before in an open folder (web `mt-1.5`, `gap-1.5`): a 36 tile + 6, the block's own padding.
+pub const FOLDER_STEP: f32 = 42.0;
 /// The rail with names: the icon column (RAIL_W) and the names beside it.
 pub const WIDE_W: f32 = 232.0;
 /// The window the wide rail needs: it, the 272 sidebar and the room's own least (chat 320 + doc 260). Narrower, the
@@ -286,7 +291,7 @@ impl App {
                     }
                     let open = self.rail_ui.open.contains(id);
                     let t = if still { open as u8 as f32 } else { ui.ctx().animate_bool_with_time(Id::new(("rail_folder_open", id)), open, 0.2) };
-                    let h = 36.0 + t * (12.0 + 46.0 * members.len() as f32);
+                    let h = 36.0 + t * (12.0 + FOLDER_STEP * members.len() as f32);
                     let (row, _) = ui.allocate_exact_size(vec2(self.rail_ui.width, h), Sense::hover());
                     if dragging.as_deref() == Some(id) {
                         continue;
@@ -300,12 +305,12 @@ impl App {
                     };
                     let head = Rect::from_center_size(pos2(x, row.top() + 6.0 * t + 18.0), Vec2::splat(36.0));
                     if t > 0.0 {
-                        ui.painter().rect_filled(block, radius::SURFACE, p.sidebar_accent.gamma_multiply(t));
+                        ui.painter().rect_filled(block, OPEN_RADIUS, p.sidebar_accent.gamma_multiply(t));
                     }
                     let folder = self.folders.iter().find(|f| f.id == *id).cloned();
                     moving |= self.rail_folder_head(ui, id, folder.as_ref(), &members, row.left(), head, open, star, p);
                     if into.as_deref() == Some(id) {
-                        outline(ui, if open { block } else { head }, if open { 16.0 } else { 12.0 });
+                        outline(ui, if open { block } else { head }, if open { OPEN_RADIUS } else { 12.0 });
                     }
                     if first_folder.is_none() {
                         first_folder = Some(id.clone());
@@ -320,7 +325,7 @@ impl App {
                     inner.set_clip_rect(folder_clip(block, ui.clip_rect()));
                     inner.set_opacity(t);
                     for (k, r) in members.iter().enumerate() {
-                        let tile = Rect::from_center_size(pos2(x, head.bottom() + 28.0 + 46.0 * k as f32), Vec2::splat(36.0));
+                        let tile = Rect::from_center_size(pos2(x, head.bottom() + 6.0 + 18.0 + FOLDER_STEP * k as f32), Vec2::splat(36.0));
                         if dragging.as_deref() == Some(r.room_id.as_str()) {
                             continue;
                         }
@@ -469,16 +474,16 @@ impl App {
             (false, true) => p.muted,
             (false, false) => p.sidebar_accent,
         };
-        painter.rect_filled(head, radius::XL, fill);
+        painter.rect_filled(head, 11.0, fill); // the room tiles' avatar md radius
         let level = self.notify.folder_level(id);
         if open {
             let color = rail::tint_color(folder.and_then(|f| f.tint.as_deref())).unwrap_or(p.muted_fg);
             icons::paint(painter, head, Icon::Folder, 20.0, color);
         } else {
-            // grid-cols-2 gap-1 p-1 of 12 pt marks (RoomMark 3xs), centred in the tile
+            // grid-cols-2 gap-0.5 p-1 of 13 pt marks, radius 4 (the avatar's ~30% of the side), 4 + 13 + 2 + 13 + 4 = 36
             for (k, r) in rooms.iter().take(4).enumerate() {
-                let cell = Rect::from_min_size(head.center() + vec2(-14.0 + 16.0 * (k % 2) as f32, -14.0 + 16.0 * (k / 2) as f32), Vec2::splat(12.0));
-                avatar::paint_room(ui.ctx(), painter, cell, &r.title, 3.0, r.icon.map(|v| (r.room_id.as_str(), v)));
+                let cell = Rect::from_min_size(head.center() + vec2(-14.0 + 15.0 * (k % 2) as f32, -14.0 + 15.0 * (k / 2) as f32), Vec2::splat(13.0));
+                avatar::paint_room(ui.ctx(), painter, cell, &r.title, radius::XS, r.icon.map(|v| (r.room_id.as_str(), v)));
             }
             if level.quiet() {
                 quiet_mark(painter, head, 12.0, p);
