@@ -4456,12 +4456,22 @@ struct Item<'a> {
 /// A done thread's face in its inbox row (web InboxRow.svelte `opacity-45`).
 const DONE_FACE_OPACITY: f32 = 0.45;
 
-/// One of a sidebar's filter pills (web FilterChip, list-pills/ListPills): a pill `h` high from `at`, its label at 13 px
-/// (Rafael's call: a step under the 14 px rows) with 8 either side, and its number after it (Não lidas, Esperando
-/// você; none or 0: no number), muted (80% on the chosen one); the chosen one inverted (foreground fill), the others
-/// muted, accent on hover. The Inbox's pills and a room's (`list_pills`) draw with it.
+/// A filter pill's height (web FilterChip `h-[26px]`, its desktop size; 36 with a 44 hit area is the phone's, max-md).
+pub(crate) const PILL_H: f32 = 26.0;
+/// A filter pill's label and number: web FilterChip `text-[11px] leading-none` (the DS `text-2xs`).
+fn pill_font() -> egui::FontId {
+    ds::font(ds::text::XS2.size, ds::weight::REGULAR)
+}
+/// A filter pill's padding either side (web `px-2`), inside its 1 px border.
+const PILL_PX: f32 = 8.0;
+
+/// One of a sidebar's filter pills (web FilterChip, list-pills/ListPills): a pill `h` high from `at` (`PILL_H`), its
+/// label at 11 px with 8 either side, and its number after it (Não lidas, Esperando você; none or 0: no number), muted
+/// (80% on the chosen one); the chosen one inverted (foreground fill), the others muted, accent on hover. The Inbox's
+/// pills and a room's (`list_pills`) draw with it. It was 28 high at 13 px (desktop#392), wider than the web's: the
+/// Inbox's five pills ran past the sidebar's edge (Pamela, deco.chat df22340d m5114).
 pub(crate) fn filter_chip(ui: &mut egui::Ui, at: egui::Pos2, h: f32, label: &str, count: Option<usize>, on: bool, id: egui::Id, p: &Palette) -> egui::Response {
-    let font = ds::font(13.0, ds::weight::REGULAR);
+    let font = pill_font();
     let cell = egui::Rect::from_min_size(at, vec2(filter_chip_w(ui, label, count), h));
     let resp = ui.interact(cell, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
     let (fill, ink) = if on {
@@ -4473,24 +4483,23 @@ pub(crate) fn filter_chip(ui: &mut egui::Ui, at: egui::Pos2, h: f32, label: &str
     };
     ui.painter().rect(cell, h / 2.0, fill, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
     let g = ui.painter().layout_no_wrap(label.to_string(), font.clone(), ink);
-    let x = cell.left() + 8.0;
-    let y = cell.center().y - g.size().y / 2.0;
+    let x = cell.left() + 1.0 + PILL_PX;
     let lw = g.size().x;
-    ui.painter().galley(pos2(x, y), g, ink);
+    ui.painter().galley(ds::text_pos(x, cell.center().y, &g), g, ink);
     if let Some(n) = count.filter(|n| *n > 0) {
         // ml-1 tabular-nums; muted on the others, 80% on the chosen one
         let ink = if on { ink.gamma_multiply(0.8) } else { p.muted_fg };
-        ui.painter().text(pos2(x + lw + 4.0, cell.center().y), egui::Align2::LEFT_CENTER, n.to_string(), font, ink);
+        let g = ds::tabular(ui.painter(), n.to_string(), font, ink);
+        ui.painter().galley(ds::text_pos(x + lw + 4.0, cell.center().y, &g), g, ink);
     }
     resp
 }
 
-/// A filter pill's width: its label, its number (ml-1) and 8 either side.
+/// A filter pill's width: its border, its label, its number (ml-1) and 8 either side.
 fn filter_chip_w(ui: &egui::Ui, label: &str, count: Option<usize>) -> f32 {
-    let font = ds::font(13.0, ds::weight::REGULAR);
-    let w = |t: String| ui.painter().layout_no_wrap(t, font.clone(), Color32::WHITE).size().x;
-    let n = count.filter(|n| *n > 0).map_or(0.0, |n| 4.0 + w(n.to_string()));
-    w(label.to_string()) + n + 16.0
+    let font = pill_font();
+    let n = count.filter(|n| *n > 0).map_or(0.0, |n| 4.0 + ds::tabular(ui.painter(), n.to_string(), font.clone(), Color32::WHITE).size().x);
+    ui.painter().layout_no_wrap(label.to_string(), font, Color32::WHITE).size().x + n + 2.0 * (PILL_PX + 1.0)
 }
 
 /// One pill of `list_pills`: its key (the probes' `filter_{key}`), label, tooltip and number.
@@ -4503,12 +4512,16 @@ pub(crate) struct Pill<'a> {
 
 /// The row of pills under a list's top bar (web list-pills/ListPills, version B): `filter_chip`s 4 apart from `row`'s
 /// left, each as wide as its label and its number, never squeezed: the row scrolls sideways when it does not fit, with
-/// no scrollbar. Answers the pill clicked (never the chosen one).
+/// no scrollbar (a trackpad's swipe, or a mouse's wheel: the row has one direction). Where pills go on past an edge,
+/// that edge fades into the sidebar over `PILL_FADE`, so no pill ends in a hard cut (Pamela, deco.chat df22340d
+/// m5114). Answers the pill clicked (never the chosen one).
 pub(crate) fn list_pills(ui: &mut egui::Ui, row: egui::Rect, pills: &[Pill<'_>], chosen: &str, salt: &str, hits: &mut HashMap<String, egui::Rect>, p: &Palette) -> Option<usize> {
     let mut hit = None;
     let mut pui = ui.new_child(egui::UiBuilder::new().id_salt(("list_pills", salt)).max_rect(row).layout(Layout::left_to_right(Align::Center)));
     pui.set_clip_rect(row.intersect(ui.clip_rect()));
-    egui::ScrollArea::horizontal()
+    // a mouse's vertical wheel scrolls the row too (it only scrolls sideways), as long as it has somewhere to go
+    pui.style_mut().always_scroll_the_only_direction = true;
+    let out = egui::ScrollArea::horizontal()
         .id_salt(("list_pills_scroll", salt))
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
         .auto_shrink(false)
@@ -4531,7 +4544,34 @@ pub(crate) fn list_pills(ui: &mut egui::Ui, row: egui::Rect, pills: &[Pill<'_>],
                 }
             });
         });
+    // the fades: over the pills, in the sidebar's own colour, on each side that has more pills past it
+    let (x, seen, whole) = (out.state.offset.x, out.inner_rect.width(), out.content_size.x);
+    let painter = ui.painter().with_clip_rect(row.intersect(ui.clip_rect()));
+    if x > 0.5 {
+        let r = egui::Rect::from_min_max(row.left_top(), pos2(row.left() + PILL_FADE, row.bottom()));
+        fade_left(&painter, r, p.sidebar);
+    }
+    if x + seen < whole - 0.5 {
+        let r = egui::Rect::from_min_max(pos2(row.right() - PILL_FADE, row.top()), row.right_bottom());
+        fade_right(&painter, r, p.sidebar);
+    }
     hit
+}
+
+/// How wide the pill row's fade is at an edge with more pills past it.
+const PILL_FADE: f32 = 24.0;
+
+/// `fade_right` the other way: from `ink` at the left to clear.
+fn fade_left(painter: &egui::Painter, rect: egui::Rect, ink: Color32) {
+    let mut mesh = egui::Mesh::default();
+    let clear = Color32::from_rgba_unmultiplied(ink.r(), ink.g(), ink.b(), 0);
+    mesh.colored_vertex(rect.left_top(), ink);
+    mesh.colored_vertex(rect.right_top(), clear);
+    mesh.colored_vertex(rect.right_bottom(), clear);
+    mesh.colored_vertex(rect.left_bottom(), ink);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(mesh);
 }
 
 /// InboxRow: `px-3 py-2.5 gap-2.5`, a 32 px face (`face` paints it), the title (14/20, 500; 600 when strong) and its
@@ -6795,7 +6835,7 @@ impl App {
                     self.convo_search_frame(ui.ctx());
                 }
                 self.inbox_search = searching;
-                let pills_row = egui::Rect::from_min_max(pos2(bl, bar.bottom()), pos2(br, bar.bottom() + 28.0));
+                let pills_row = egui::Rect::from_min_max(pos2(bl, bar.bottom()), pos2(br, bar.bottom() + PILL_H));
                 let pill_keys = list_pills::room_pills(true);
                 if !pill_keys.contains(&self.filter) {
                     self.filter = "all";

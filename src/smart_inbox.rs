@@ -727,7 +727,7 @@ impl App {
         let facts = self.pra_voce_facts();
         let mut top = head.bottom() + 8.0;
         if !searching {
-            let row = Rect::from_min_max(pos2(area.left() + 12.0, top), pos2(area.right() - 12.0, top + 28.0));
+            let row = Rect::from_min_max(pos2(area.left() + 12.0, top), pos2(area.right() - 12.0, top + crate::PILL_H));
             let counts = list_pills::counts(facts.values());
             let pills: Vec<crate::Pill> = list_pills::INBOX_PILLS
                 .iter()
