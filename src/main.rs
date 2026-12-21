@@ -1,6 +1,7 @@
 // Windows release builds open no console window (the Tauri tray did the same); debug builds keep it for the logs.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod access;
+mod agent_queue;
 mod setup;
 mod focus_peek;
 mod tweets;
@@ -1133,6 +1134,8 @@ struct App {
     comp: composer::Composer,
     /// The line over the composer while a pane is expanded (focus_peek.rs).
     peek: focus_peek::Peek,
+    /// Queue rows taken out with × (agent_queue.rs), until the room's ack drops them.
+    queue_dismissed: HashSet<i64>,
     /// Who types in the open room (the line over the composer) and your own typing: typing.rs.
     typers: typing::Typers,
     typing: typing::Sender,
@@ -1493,6 +1496,7 @@ impl App {
             reacts: Default::default(),
             comp: composer::Composer::load(cc.storage),
             peek: Default::default(),
+            queue_dismissed: HashSet::new(),
             typers: Default::default(),
             typing: Default::default(),
             typing_at: Default::default(),

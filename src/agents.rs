@@ -745,6 +745,8 @@ impl App {
                         });
                         ui.add_space(10.0);
                     }
+                    // at the foot: "Fila e status" (agent_queue.rs, web AgentQueue), when there is something to show
+                    self.agent_queue(ui, width, p);
                 }
                 Step::Name => {
                     heading(ui, tr("Dê um nome"), tr("É o @ dele em todas as salas. Ele já começa ligado nesta sala."));
