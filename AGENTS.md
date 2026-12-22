@@ -696,6 +696,12 @@ In this repo:
   (`DocEdit::decisions`, kept across the room's threads), the bar showing ← and the doc's name to go back (hits
   `doc_more`, `doc_decisions`, `decisions_back`; `DECO_SIDE=decisions` opens it for screenshots). Divergence: the web keeps a Decisões pane in its top bar; Gui (Dec 2026) wants it with the doc.
   The web has no separate board: a thread's tasks and status are it.
+  A task in doing (not done; Pamela, thread 99c40a62, web tasks/doing.ts) shows the agent's mark turning in place of
+  its box (`live_ui::spin_mark`, still under reduced motion; a click marks it done), a 10 % wash of the agent's colour,
+  and "claude de Ana fazendo agora · há N min" in place of the owner (from the task's optional `doing {at, by, name,
+  kind}`, decocms/chat feat/task-doing-now; without it, "Fazendo agora" and no time). The chat's working block then
+  says "está fazendo: <task> · k de n" (`live_ui::doing_task`; main reads state `roomTasks`). Prints: screenshots.sh
+  `task-doing` (session-mock.py `threads-doing`).
 - Arquivos (`src/files_pane.rs`, web features/files): the room's own file index, not the files under the messages loaded:
   the state's newest 12 and `filesN`, then `files.get` (asked on opening the pane or a file, once per room state; 10 s
   without it = "Ainda não recebi a confirmação…" and "Tentar novamente"), `fileAdd` and `filesPatch` (live.rs). That is

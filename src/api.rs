@@ -253,6 +253,24 @@ pub struct Task {
     /// Its due, as the room keeps it ("sex", "06/11"), if any.
     #[serde(default)]
     pub due: Option<String>,
+    /// In doing: since when and by whom (decocms/chat shared/room.ts TaskSchema `doing`). None: not doing, or a server
+    /// that does not say it.
+    #[serde(default)]
+    pub doing: Option<Doing>,
+}
+
+/// When a task went to doing (ms), whose it is (the agent's human, or the person who moved it), and the agent's @name
+/// and kind when an agent moved it (Pamela, thread 99c40a62: "Fazendo agora").
+#[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq)]
+pub struct Doing {
+    #[serde(default)]
+    pub at: f64,
+    #[serde(default)]
+    pub by: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub kind: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug)]

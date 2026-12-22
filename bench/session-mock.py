@@ -62,6 +62,9 @@ mode threads: like groups (the same /api/me), and room.get of r-produto answers 
               (Matar thread, Renomear thread, Dispensar notificações).
 mode threads-paused: mode threads where Ana dismissed e1's notifications on another device: room.get's state has
               `dismissedThreads: ["e1"]`, for scripts/screenshots.sh `for-you-paused`.
+mode threads-doing: mode threads where Ana's Claude is on e1's second task ("Fazendo agora", thread 99c40a62): the task
+              in doing with its `doing` {at, by, name, kind} and a fresh ack `doing` on e1's line, for scripts/screenshots.sh
+              `task-doing` (the task's row and the chat's "está fazendo: <task> · 2 de 3").
 mode menus  : like rail, some rooms with a colour (neighbours of one colour, one alone), one starred, the folder with a
               colour; every POST /api/… is logged with its body and taken (MENUS_REFUSE=1: 403 forbidden), for
               scripts/screenshots.sh `room-menu`, `folder-menu`, `new-room` and `folder-settings`.
@@ -136,6 +139,10 @@ if DISMISSED:
 # mode threads-paused: mode threads where Ana already dismissed e1 elsewhere (the web): the room's state says it
 THREADS_PAUSED = mode == "threads-paused"
 if THREADS_PAUSED:
+    mode = "threads"
+# mode threads-doing: mode threads where Ana's Claude is doing e1's second task (its row and the chat's working block)
+THREADS_DOING = mode == "threads-doing"
+if THREADS_DOING:
     mode = "threads"
 # mode smart-track: mode smart where Ana sent a broadcast: its tracking card in her Inbox (src/broadcast_track.rs)
 TRACK = mode == "smart-track"
@@ -1625,9 +1632,16 @@ def threads_room():
              "text": "Reproduzi. Vou abrir um PR."},
             {"id": 4, "thread": "e2", "author": bia, "kind": "agent", "via": "claude-3", "ts": now - 20 * 60000,
              "text": "Ajustei os textos do passo 2."}]
+    e1 = epic("e1", os.environ.get("E1_TITLE", "Corrigir login no Android"), ana, 5, status=os.environ.get("E1_STATUS", "doing"), tasks=3, done=1)
+    acks = []
+    if THREADS_DOING:
+        e1["tasks"][1].update(title="Reproduzir a queda ao trocar de rede", status="doing",
+                              doing={"at": now - 12 * 60000, "by": ana, "name": "claude", "kind": "claude"})
+        acks = [{"msg_id": 2, "agent": "pc1", "email": ana, "who": "claude-opus-5-5", "name": "claude", "kind": "claude",
+                 "status": "doing", "ts": now - 60000}]
     # PRODUTO_TITLE / E1_TITLE / E1_STATUS: another room name, thread title and status (the bar's header-* prints)
-    return {"t": "state", "me": ana, "book": {"title": os.environ.get("PRODUTO_TITLE", "Produto"), "owner": ana}, "messages": msgs,
-            "epics": [epic("e1", os.environ.get("E1_TITLE", "Corrigir login no Android"), ana, 5, status=os.environ.get("E1_STATUS", "doing"), tasks=3, done=1),
+    return {"t": "state", "me": ana, "book": {"title": os.environ.get("PRODUTO_TITLE", "Produto"), "owner": ana}, "messages": msgs, "acks": acks,
+            "epics": [e1,
                       epic("e2", "Ajustar onboarding do app", bia, 20, status="todo"),
                       epic("e3", "Relatório de uso semanal", ana, 60),
                       epic("e4", "Revisar contrato de API", caio, 90, status="todo", can_kill=[ana, caio])],

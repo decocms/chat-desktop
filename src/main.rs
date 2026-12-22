@@ -8761,7 +8761,10 @@ impl App {
                                     ui.add_space(9.0);
                                     let owners = self.owners();
                                     let top = ui.cursor().top();
-                                    act = tasks_block(ui, e, &mut self.acts, &owners, &mut self.hits, p);
+                                    // a person's name for the "fazendo agora" line (live.rs `Extra::name`)
+                                    let names = self.room.as_ref().and_then(|r| r.live.as_ref()).filter(|_| e.tasks.iter().any(live_ui::is_doing)).map(|l| l.names.clone()).unwrap_or_default();
+                                    let name = |email: &str| names.get(email).filter(|n| !n.is_empty()).cloned().unwrap_or_else(|| email.split('@').next().unwrap_or(email).to_string());
+                                    act = tasks_block(ui, e, &mut self.acts, &owners, &name, &mut self.hits, p);
                                     own_click.push(block(ui, top));
                                     ui.add_space(10.0);
                                     continue;
@@ -9582,7 +9585,13 @@ impl App {
                         if room.live.is_some() {
                             let w = live_ui::workers(&room, &view_epic);
                             if !w.is_empty() {
-                                go_epic = working_banner(ui, &w, row_w, p, &mut self.hits);
+                                // the thread's tasks (main: the room's own, state roomTasks): the one in doing
+                                let tasks = match room.epics.iter().find(|e| e.id == view_epic) {
+                                    Some(e) => e.tasks.as_slice(),
+                                    None if view_epic == "main" => room.live.as_ref().map_or(&[][..], |l| l.room_tasks.as_slice()),
+                                    None => &[],
+                                };
+                                go_epic = working_banner(ui, &w, live_ui::doing_task(tasks), row_w, p, &mut self.hits);
                                 ui.ctx().request_repaint_after(Duration::from_secs(30));
                             }
                         } else if let Some(e) = self.current_epic() {
@@ -9594,7 +9603,8 @@ impl App {
                                 let via = m.from_agent.clone().unwrap_or_default();
                                 let (name, email) = person(&m.from);
                                 let label = mention::agent_of_person(agent_base(&via), &email, &name);
-                                working_banner(ui, &[live_ui::Worker { kind: via, label, email, epic: None }], row_w, p, &mut self.hits);
+                                let doing = live_ui::doing_task(&e.tasks).map(|(t, k, n)| (t.clone(), k, n));
+                                working_banner(ui, &[live_ui::Worker { kind: via, label, email, epic: None }], doing.as_ref().map(|(t, k, n)| (t, *k, *n)), row_w, p, &mut self.hits);
                                 ui.ctx().request_repaint_after(Duration::from_secs((180 - age) as u64));
                             }
                         }
@@ -10835,7 +10845,7 @@ fn composer_thread(view: &View, room_doc_hides_chat: bool) -> String {
 /// and the agent writes the tasks), and a thread with no task has no block (TaskList `{#if list.tasks.length}`).
 /// A title click renames the task in place (Enter or leaving saves, Esc cancels); the owner opens the room's members.
 #[allow(clippy::too_many_arguments)]
-fn tasks_block(ui: &mut egui::Ui, e: &Epic, acts: &mut actions::Acts, owners: &[(String, String)], hits: &mut Hits, p: &Palette) -> Option<TaskAct> {
+fn tasks_block(ui: &mut egui::Ui, e: &Epic, acts: &mut actions::Acts, owners: &[(String, String)], name: &dyn Fn(&str) -> String, hits: &mut Hits, p: &Palette) -> Option<TaskAct> {
     if e.tasks.is_empty() {
         return None;
     }
@@ -10861,15 +10871,36 @@ fn tasks_block(ui: &mut egui::Ui, e: &Epic, acts: &mut actions::Acts, owners: &[
             }
         });
         ui.add_space(17.0);
+        if e.tasks.iter().any(live_ui::is_doing) {
+            // "há N min" moves on while a task is in doing
+            ui.ctx().request_repaint_after(Duration::from_secs(30));
+        }
         for t in &e.tasks {
             let top = ui.cursor().min;
+            // a task an agent is on now (thread 99c40a62, web TaskList `data-task-doing`): a light wash of the agent's
+            // colour under the row, painted once the row's height is known
+            let doing = live_ui::is_doing(t).then(|| live_ui::doing_kind(t));
+            let wash = ui.painter().add(egui::Shape::Noop);
             // checkbox: 16 px, its centre on the title's line
             let check = egui::Rect::from_min_size(top + vec2(0.0, 2.0), Vec2::splat(16.0));
             let r = ui.interact(check.expand(4.0), egui::Id::new(("task", &t.id)), Sense::click());
             hits.entry("task_check".into()).or_insert(check);
-            // the DS Checkbox (ds/checkbox.rs): its tick draws in as it turns on
-            let k = ds::checkbox::amount(ui.ctx(), r.id, t.done);
-            ds::checkbox::paint(ui.painter(), check, k, r.hovered(), false, false, true, ui.ctx());
+            match doing {
+                // in doing: the agent's mark turning where the box was (still under reduced motion); a click marks it
+                // done, as the box's
+                Some(kind) => {
+                    let (glyph, _, _) = theme::agent_glyph(kind, p);
+                    if live_ui::spin_mark(ui.painter(), check.center(), 16.0, glyph, theme::agent_name(kind, p), ui.input(|i| i.time)) {
+                        ui.ctx().request_repaint();
+                    }
+                    hits.entry("task_doing_mark".into()).or_insert(check);
+                }
+                // the DS Checkbox (ds/checkbox.rs): its tick draws in as it turns on
+                None => {
+                    let k = ds::checkbox::amount(ui.ctx(), r.id, t.done);
+                    ds::checkbox::paint(ui.painter(), check, k, r.hovered(), false, false, true, ui.ctx());
+                }
+            }
             r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, t.done, &t.title));
             if r.on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(i18n::tr("Feita")).clicked() {
                 act = Some(TaskAct::Toggle(t.id.clone(), !t.done));
@@ -10909,28 +10940,51 @@ fn tasks_block(ui: &mut egui::Ui, e: &Epic, acts: &mut actions::Acts, owners: &[
                     }
                 }
             }
-            let owner = t.owner.as_deref().map(|o| split_from(o).0.to_string()).unwrap_or_else(|| i18n::tr("sem dono").into());
-            let og = ui.painter().layout_no_wrap(owner, FontId::proportional(12.0), p.muted_fg);
             let oy = top.y + th + 4.0 + 12.0;
             let ox = top.x + text_x + 4.0;
-            let ow = og.size().x;
-            ui.painter().galley(pos2(ox, oy - og.size().y / 2.0), og, p.muted_fg);
-            icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(ox + ow + 12.0, oy), Vec2::splat(12.0)), Icon::ChevronDown, 12.0, p.muted_fg);
-            let owner_rect = egui::Rect::from_min_max(pos2(ox - 6.0, oy - 12.0), pos2(ox + ow + 20.0, oy + 12.0));
-            hits.entry("task_owner".into()).or_insert(owner_rect);
-            let or = ui.interact(owner_rect, egui::Id::new(("owner", &t.id)), Sense::click()).ds_tooltip(i18n::tr("Responsável"));
-            let current = t.owner.as_deref().map(|o| match split_from(o) { (_, "") => o.to_string(), (_, e) => e.to_string() }).unwrap_or_default();
-            ds::menu::Dropdown::new(&or).show(|m| {
-                for (value, label) in owners {
-                    let b = m.item(ds::menu::Item::new(label.as_str()).current(*value == current));
-                    if *value != current {
-                        hits.entry("owner_other".into()).or_insert(b.rect);
-                    }
-                    if b.clicked() && *value != current {
-                        act = Some(TaskAct::Assign(t.id.clone(), value.clone()));
-                    }
+            let owner_rect = if let Some(kind) = doing {
+                // who is on it and since when, in place of the owner (web `data-task-doing-line`): the who in the
+                // agent's colour, medium; the time muted
+                let mut job = egui::text::LayoutJob::default();
+                job.append(&live_ui::doing_who(t, name), 0.0, egui::TextFormat::simple(semibold(12.0), theme::agent_name(kind, p)));
+                if let Some(since) = live_ui::doing_since(t, live_ui::now_ms()) {
+                    job.append(&format!(" · {since}"), 0.0, egui::TextFormat::simple(FontId::proportional(12.0), p.muted_fg));
                 }
-            });
+                let g = ui.fonts_mut(|f| f.layout_job(job));
+                let gw = g.size().x;
+                ui.painter().galley(pos2(ox, oy - g.size().y / 2.0), g, p.muted_fg);
+                let line = egui::Rect::from_min_max(pos2(ox - 6.0, oy - 12.0), pos2(ox + gw + 6.0, oy + 12.0));
+                hits.entry("task_doing_line".into()).or_insert(line);
+                line
+            } else {
+                let owner = t.owner.as_deref().map(|o| split_from(o).0.to_string()).unwrap_or_else(|| i18n::tr("sem dono").into());
+                let og = ui.painter().layout_no_wrap(owner, FontId::proportional(12.0), p.muted_fg);
+                let ow = og.size().x;
+                ui.painter().galley(pos2(ox, oy - og.size().y / 2.0), og, p.muted_fg);
+                icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(ox + ow + 12.0, oy), Vec2::splat(12.0)), Icon::ChevronDown, 12.0, p.muted_fg);
+                let owner_rect = egui::Rect::from_min_max(pos2(ox - 6.0, oy - 12.0), pos2(ox + ow + 20.0, oy + 12.0));
+                hits.entry("task_owner".into()).or_insert(owner_rect);
+                let or = ui.interact(owner_rect, egui::Id::new(("owner", &t.id)), Sense::click()).ds_tooltip(i18n::tr("Responsável"));
+                let current = t.owner.as_deref().map(|o| match split_from(o) { (_, "") => o.to_string(), (_, e) => e.to_string() }).unwrap_or_default();
+                ds::menu::Dropdown::new(&or).show(|m| {
+                    for (value, label) in owners {
+                        let b = m.item(ds::menu::Item::new(label.as_str()).current(*value == current));
+                        if *value != current {
+                            hits.entry("owner_other".into()).or_insert(b.rect);
+                        }
+                        if b.clicked() && *value != current {
+                            act = Some(TaskAct::Assign(t.id.clone(), value.clone()));
+                        }
+                    }
+                });
+                owner_rect
+            };
+            if let Some(kind) = doing {
+                // the web's bg-agent-<kind>/10 over the pane, rounded-control, py-1.5 px-2 around the row
+                let bg = theme::mix(p.background, theme::agent_glyph(kind, p).1, 0.10);
+                let rect = egui::Rect::from_min_max(top - vec2(6.0, 6.0), pos2(top.x + w + 6.0, top.y + th + 30.0));
+                ui.painter().set(wash, egui::Shape::rect_filled(rect, radius::CONTROL, bg));
+            }
             // Prazo (web TaskList `data-due`): the calendar and the due after the owner; with no due, only on the row's
             // hover. A click opens its dialog.
             let row = egui::Rect::from_min_size(top - vec2(4.0, 4.0), vec2(w + 8.0, th + 32.0));
@@ -11153,9 +11207,10 @@ fn receipt_at(ui: &egui::Ui, rect: egui::Rect, email: &str, p: &Palette) -> f32 
 
 /// Who is working here (web Chat.svelte `data-chat-working`), in the first agent's colour, a full block like its tile:
 /// one squircle per kind of agent (two Claudes are one ✻) with the people they work for on its corner, the names, "está
-/// trabalhando nisso" (or "em <thread>", a link, when the work moved to a thread), and the mark turning at the end.
+/// trabalhando nisso" (or "em <thread>", a link, when the work moved to a thread; or "está fazendo: <task> · k de n"
+/// when a task of the thread is in doing, `doing`: thread 99c40a62), and the mark turning at the end.
 /// The thread to open when its link was clicked.
-fn working_banner(ui: &mut egui::Ui, w: &[live_ui::Worker], row_w: f32, p: &Palette, hits: &mut probe::Hits) -> Option<String> {
+fn working_banner(ui: &mut egui::Ui, w: &[live_ui::Worker], doing: Option<(&api::Task, usize, usize)>, row_w: f32, p: &Palette, hits: &mut probe::Hits) -> Option<String> {
     let first = w.first()?;
     let (glyph, bg, fg) = theme::agent_glyph(&first.kind, p);
     let mut marks: Vec<&'static str> = vec![];
@@ -11176,11 +11231,14 @@ fn working_banner(ui: &mut egui::Ui, w: &[live_ui::Worker], row_w: f32, p: &Pale
     // the work moved to one thread (all of them there): its title, a link
     let moved = first.epic.clone().filter(|e| w.iter().all(|x| x.epic.as_ref() == Some(e)));
     let names = w.iter().map(|x| x.label.as_str()).collect::<Vec<_>>().join(", ");
-    let verb = match (&moved, w.len()) {
-        (Some(_), 1) => i18n::tr("está trabalhando em"),
-        (Some(_), _) => i18n::tr("estão trabalhando em"),
-        (None, 1) => i18n::tr("está trabalhando nisso"),
-        (None, _) => i18n::tr("estão trabalhando nisso"),
+    let doing = doing.filter(|_| moved.is_none());
+    let verb = match (&moved, doing.is_some(), w.len()) {
+        (Some(_), _, 1) => i18n::tr("está trabalhando em"),
+        (Some(_), _, _) => i18n::tr("estão trabalhando em"),
+        (None, true, 1) => i18n::tr("está fazendo:"),
+        (None, true, _) => i18n::tr("estão fazendo:"),
+        (None, false, 1) => i18n::tr("está trabalhando nisso"),
+        (None, false, _) => i18n::tr("estão trabalhando nisso"),
     };
     ui.add_space(16.0);
     let stack_w = 32.0 + 26.0 * (marks.len() - 1) as f32;
@@ -11197,6 +11255,13 @@ fn working_banner(ui: &mut egui::Ui, w: &[live_ui::Worker], row_w: f32, p: &Pale
         let mut f = egui::TextFormat::simple(md::bold(14.0), fg);
         f.underline = Stroke::new(1.0, fg.gamma_multiply(0.4));
         job.append(title, 0.0, f);
+    }
+    if let Some((task, k, n)) = doing {
+        // the task semibold, its place in the list normal and a little faded (web ChatWorking `data-working-task`)
+        job.append(" ", 0.0, egui::TextFormat::simple(font.clone(), fg));
+        job.append(&task.title, 0.0, egui::TextFormat::simple(md::bold(14.0), fg));
+        let place = i18n::trf("{n} de {total}", &[("n", &k.to_string()), ("total", &n.to_string())]);
+        job.append(&format!(" · {place}"), 0.0, egui::TextFormat::simple(FontId::proportional(14.0), fg.gamma_multiply(0.8)));
     }
     let g = ui.fonts_mut(|f| f.layout_job(job));
     let (rect, _) = ui.allocate_exact_size(vec2(row_w, (g.size().y + 24.0).max(56.0)), Sense::hover());

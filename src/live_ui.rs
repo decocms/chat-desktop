@@ -590,6 +590,56 @@ fn seen_row(ui: &mut egui::Ui, r: &SeenRow, p: &Palette) {
     painter.galley(pos2(did_x, rect.center().y - did.size().y / 2.0), did, p.foreground);
 }
 
+/// A task an agent is on now (Pamela, thread 99c40a62; web tasks/doing.ts): in doing and not done.
+pub fn is_doing(t: &crate::api::Task) -> bool {
+    !t.done && t.status == "doing"
+}
+
+/// The task in doing the chat's working block names, with its place in the list (k of n; web doingTask). Two in doing:
+/// the one that went to doing last (one with no time, from before the server kept it, is the oldest; a tie, the later).
+pub fn doing_task(tasks: &[crate::api::Task]) -> Option<(&crate::api::Task, usize, usize)> {
+    let at = |t: &crate::api::Task| t.doing.as_ref().map_or(0.0, |d| d.at);
+    let mut best: Option<usize> = None;
+    for (i, t) in tasks.iter().enumerate().filter(|(_, t)| is_doing(t)) {
+        if best.is_none_or(|b| at(t) >= at(&tasks[b])) {
+            best = Some(i);
+        }
+    }
+    best.map(|b| (&tasks[b], b + 1, tasks.len()))
+}
+
+/// "há N min" since the task went to doing (web doingSince): under a minute "agora", then minutes, hours, days. None
+/// when the server did not say when.
+pub fn doing_since(t: &crate::api::Task, now_ms: i64) -> Option<String> {
+    let d = t.doing.as_ref()?;
+    let minutes = ((now_ms as f64 - d.at).max(0.0) / 60_000.0).floor() as i64;
+    let n = |n: i64, pt: &'static str| crate::i18n::trf(pt, &[("n", &n.to_string())]);
+    Some(match minutes {
+        ..1 => crate::i18n::tr("agora").to_string(),
+        1..60 => n(minutes, "há {n} min"),
+        60..1440 => n(minutes / 60, "há {n} h"),
+        _ => n(minutes / 1440, "há {n} dias"),
+    })
+}
+
+/// Who is on a task in doing (web TaskList doingWho): "claude de Ana fazendo agora", "Ana fazendo agora", else
+/// "Fazendo agora". `name` gives a person's name from their email.
+pub fn doing_who(t: &crate::api::Task, name: impl Fn(&str) -> String) -> String {
+    let d = t.doing.as_ref();
+    let by = d.and_then(|d| d.by.as_deref()).filter(|b| !b.is_empty());
+    let agent = d.and_then(|d| d.name.as_deref()).filter(|n| !n.is_empty());
+    match (agent, by) {
+        (Some(a), Some(b)) => crate::i18n::trf("{who} fazendo agora", &[("who", &crate::mention::agent_of_person(a, b, &name(b)))]),
+        (None, Some(b)) => crate::i18n::trf("{who} fazendo agora", &[("who", &name(b))]),
+        _ => crate::i18n::tr("Fazendo agora").to_string(),
+    }
+}
+
+/// The kind whose mark a task in doing spins (web doingProvider): the agent that moved it, else Claude.
+pub fn doing_kind(t: &crate::api::Task) -> &str {
+    t.doing.as_ref().and_then(|d| d.kind.as_deref()).filter(|k| !k.is_empty()).unwrap_or("claude")
+}
+
 /// Someone's agent working in a thread (web model.ts Worker).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Worker {
