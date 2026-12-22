@@ -5,7 +5,9 @@
 //! call; the microphone; who is in it), over your agent and you. What ended a call (the microphone refused, a
 //! failure, a drop) takes the panel's place until closed. A screen someone shares shows in the room's right pane
 //! (`Side::Screen`, the web's stage with a screen on it): it opens by itself when a share starts while you look at the
-//! call's room, the panel's monitor (and the green phone) open it, a pick says whose when several share. The panel's
+//! call's room, the panel's monitor (and the green phone) open it, a pick says whose when several share.
+//! Without a screen the same pane is the call's stage (CallStage.svelte): a 16:9 tile per person on their colour
+//! (layout.ts), the green ring on who speaks, a click puts one person on the stage; the panel's place opens it. The panel's
 //! share button shares my screen (macOS: the system's picker; elsewhere a list of screens and windows) or stops it;
 //! why a share stopped or did not start shows under the panel's rows until closed.
 //!
@@ -68,6 +70,8 @@ pub struct Calls {
     /// The microphone and the output chosen on this computer, and what "Mais opções" lists (read when it opens).
     pub prefs: call::DevicePrefs,
     devices: Option<call::AudioDevices>,
+    /// The person put on the stage by a click on their tile (CallStage `focus`); None: the grid.
+    focus: Option<String>,
 }
 
 impl Calls {
@@ -186,12 +190,14 @@ impl App {
                 self.nav.side = Some(Side::Screen);
                 self.show_doc = true;
             }
-            if !sharing && self.nav.side == Some(Side::Screen) {
-                self.call_hide_screen();
-            }
+        }
+        // the stage stays while the call does (its people without a screen); it closes with the call
+        if !v.active() && self.nav.side == Some(Side::Screen) && self.calls.demo.is_none() {
+            self.call_hide_screen();
         }
         if !v.active() {
             self.calls.pick.clear(); // the next call starts on the first that shares
+            self.calls.focus = None;
         }
         if v.screen.is_none() {
             self.calls.screen_tex = None;
@@ -250,7 +256,8 @@ impl App {
         let mut ui = ui.new_child(egui::UiBuilder::new().id_salt("call_screen").max_rect(rect));
         let title = match &who {
             Some(e) => trf("Tela de {name}", &[("name", &self.call_name(e))]),
-            None => tr("Tela compartilhada").to_string(),
+            None if !v.title.is_empty() => v.title.clone(),
+            None => tr("Na call").to_string(),
         };
         crate::panels::pane_header(&mut ui, &title, None, p);
         let mut picked = None;
@@ -268,19 +275,148 @@ impl App {
             self.calls.pick = e;
         }
         let area = ui.available_rect_before_wrap();
-        ui.painter().rect_filled(area, radius::LG, Color32::BLACK);
-        self.hits.insert("call_screen_frame".into(), area);
-        let tex = self.calls.screen_tex.as_ref().filter(|(mid, _)| v.screen.as_ref().is_some_and(|s| &s.mid == mid));
-        match tex {
-            Some((_, t)) => {
-                let s = t.size_vec2();
-                let k = (area.width() / s.x.max(1.0)).min(area.height() / s.y.max(1.0));
-                let r = Rect::from_center_size(area.center(), s * k);
-                egui::Image::new((t.id(), r.size())).paint_at(&ui, r);
+        let cx = ds::colors(ui.ctx());
+        ui.painter().rect_filled(area, radius::LG, cx.call_stage);
+        self.hits.insert("call_stage".into(), area);
+        let inner = area.shrink(8.0);
+        // the people on the stage (the room's word, the recorder left out), each with their colour
+        let peers: Vec<CallPeer> = self.calls.rooms.get(&v.room).map(people).filter(|x| !x.is_empty()).unwrap_or_else(|| v.people.iter().map(|e| CallPeer { email: e.clone(), ..Default::default() }).collect());
+        let colors = call::call_colors(&peers.iter().map(|x| x.email.clone()).collect::<Vec<_>>());
+        if self.calls.focus.as_ref().is_some_and(|f| !peers.iter().any(|x| &x.email == f)) {
+            self.calls.focus = None;
+        }
+        // what fills the stage: a shared screen, else the person clicked, else the grid of everyone
+        let top = if v.sharers.is_empty() { None } else { Some(()) };
+        let focus = self.calls.focus.clone();
+        let strip = if (top.is_some() || focus.is_some()) && peers.len() > usize::from(top.is_none()) { 72.0 + 8.0 } else { 0.0 };
+        let main = Rect::from_min_max(inner.min, pos2(inner.right(), inner.bottom() - strip));
+        let mut clicked = None;
+        if top.is_some() {
+            self.hits.insert("call_screen_frame".into(), main);
+            let tex = self.calls.screen_tex.as_ref().filter(|(mid, _)| v.screen.as_ref().is_some_and(|s| &s.mid == mid));
+            match tex {
+                Some((_, t)) => {
+                    let s = t.size_vec2();
+                    let k = (main.width() / s.x.max(1.0)).min(main.height() / s.y.max(1.0));
+                    let r = Rect::from_center_size(main.center(), s * k);
+                    egui::Image::new((t.id(), r.size())).paint_at(&ui, r);
+                }
+                None => {
+                    ui.painter().text(main.center(), Align2::CENTER_CENTER, tr("Carregando a tela…"), ds::body(ds::weight::MEDIUM), cx.call_muted_foreground);
+                }
             }
-            None => {
-                let text = if v.sharers.is_empty() { tr("Ninguém está compartilhando a tela.") } else { tr("Carregando a tela…") };
-                ui.painter().text(area.center(), Align2::CENTER_CENTER, text, ds::body(ds::weight::MEDIUM), Color32::from_gray(190));
+        } else if let Some(f) = &focus {
+            let i = peers.iter().position(|x| &x.email == f).unwrap_or(0);
+            let [w, h] = call::tile_size(1, 1, main.width(), main.height());
+            let r = Rect::from_center_size(main.center(), vec2(w, h));
+            if self.call_tile(&mut ui, r, &peers[i], colors[i], &v, false).clicked() {
+                clicked = Some(f.clone());
+            }
+        } else {
+            let (cols, rows) = call::grid(peers.len(), main.width(), main.height());
+            let [w, h] = call::tile_size(cols, rows, main.width(), main.height());
+            let (w, h) = if rows > 4 { let w = (main.width() - 8.0 * (cols as f32 - 1.0)) / cols as f32; (w, w * 9.0 / 16.0) } else { (w, h) };
+            let total_h = rows as f32 * h + (rows as f32 - 1.0) * 8.0;
+            let y0 = main.top() + ((main.height() - total_h) / 2.0).max(0.0);
+            for (row, chunk) in peers.chunks(cols).enumerate() {
+                let n = chunk.len() as f32;
+                let x0 = main.center().x - (n * w + (n - 1.0) * 8.0) / 2.0;
+                for (k, peer) in chunk.iter().enumerate() {
+                    let i = row * cols + k;
+                    let r = Rect::from_min_size(pos2(x0 + k as f32 * (w + 8.0), y0 + row as f32 * (h + 8.0)), vec2(w, h));
+                    if r.top() > main.bottom() {
+                        break;
+                    }
+                    if self.call_tile(&mut ui, r, peer, colors[i], &v, false).clicked() {
+                        clicked = Some(peer.email.clone());
+                    }
+                }
+            }
+        }
+        // the strip under a screen or a person on the stage: the others, small
+        if strip > 0.0 {
+            let mut x = inner.left();
+            for (i, peer) in peers.iter().enumerate() {
+                if top.is_none() && focus.as_deref() == Some(peer.email.as_str()) {
+                    continue;
+                }
+                if x + 128.0 > inner.right() {
+                    break;
+                }
+                let r = Rect::from_min_size(pos2(x, inner.bottom() - 72.0), vec2(128.0, 72.0));
+                if self.call_tile(&mut ui, r, peer, colors[i], &v, true).clicked() {
+                    clicked = Some(peer.email.clone());
+                }
+                x += 128.0 + 8.0;
+            }
+        }
+        // a click puts that person on the stage (and takes them off); with a screen on, it picks whose screen
+        if let Some(e) = clicked {
+            if top.is_some() {
+                if v.sharers.contains(&e) {
+                    self.calls.pick = e;
+                }
+            } else {
+                self.calls.focus = if focus.as_deref() == Some(e.as_str()) { None } else { Some(e) };
+            }
+        }
+    }
+
+    /// A person's tile on the stage (CallStage `tile`): their colour, their face, the green ring while they speak, and
+    /// the name chip with a muted mic, silenced for me, a shared screen; a right-click on another's: Silenciar pra mim.
+    fn call_tile(&mut self, ui: &mut egui::Ui, r: Rect, peer: &CallPeer, color: usize, v: &CallView, small: bool) -> egui::Response {
+        let cx = ds::colors(ui.ctx());
+        let e = &peer.email;
+        let fill = [cx.call_1, cx.call_2, cx.call_3, cx.call_4, cx.call_5, cx.call_6][color % 6];
+        let resp = ui.interact(r, egui::Id::new(("call_tile", e.as_str())), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let pt = ui.painter();
+        pt.rect_filled(r, radius::XL, fill);
+        let face = if small { 32.0 } else { (r.height() * 0.32).clamp(40.0, 96.0) };
+        crate::avatar::paint(ui.ctx(), pt, Rect::from_center_size(r.center(), Vec2::splat(face)), e);
+        if v.speaking.contains(e) {
+            pt.rect_stroke(r.shrink(1.5), radius::XL, Stroke::new(3.0, cx.success), egui::StrokeKind::Inside);
+        }
+        let muted = peer.muted() || (*e == self.me && v.muted);
+        let silenced = v.silenced.contains(e);
+        let screen = peer.tracks.iter().any(|t| t == "screen") || (*e == self.me && v.sharing);
+        let font = if small { ds::font(10.0, ds::weight::MEDIUM) } else { ds::meta() };
+        let (pad, at) = if small { (6.0, 4.0) } else { (8.0, 8.0) };
+        let icons_w = [muted, silenced, screen].iter().filter(|x| **x).count() as f32 * 16.0;
+        let mut job = egui::text::LayoutJob::simple_singleline(self.call_name(e), font, cx.call_foreground);
+        job.wrap = egui::text::TextWrapping::truncate_at_width((r.width() - 2.0 * at - 2.0 * pad - icons_w).max(16.0));
+        let g = pt.layout_job(job);
+        let chip_h = g.size().y + if small { 4.0 } else { 8.0 };
+        let chip = Rect::from_min_size(pos2(r.left() + at, r.bottom() - at - chip_h), vec2(g.size().x + 2.0 * pad + icons_w, chip_h));
+        pt.rect_filled(chip, radius::MD, cx.call_chip);
+        let mut x = chip.left() + pad + g.size().x + 4.0;
+        pt.galley(pos2(chip.left() + pad, chip.center().y - g.size().y / 2.0), g, cx.call_foreground);
+        for (on, icon, ink) in [(muted, Icon::MicOff, cx.destructive), (silenced, Icon::VolumeX, cx.call_muted_foreground), (screen, Icon::Monitor, cx.call_foreground)] {
+            if on {
+                icons::paint(pt, Rect::from_min_size(pos2(x, chip.center().y - 6.0), Vec2::splat(12.0)), icon, 12.0, ink);
+                x += 16.0;
+            }
+        }
+        self.hits.insert(format!("call_tile_{e}"), r);
+        if v.phase == Phase::In && *e != self.me {
+            self.call_silence_menu(&resp, e, silenced);
+        }
+        resp
+    }
+
+    /// "Silenciar pra mim" / "Ouvir de novo" on a right-click of another person's face or tile.
+    fn call_silence_menu(&mut self, r: &egui::Response, e: &str, silenced: bool) {
+        if self.calls.hub.is_none() && self.calls.demo.is_none() {
+            return;
+        }
+        let label = if silenced { tr("Ouvir de novo") } else { tr("Silenciar pra mim") };
+        let icon = if silenced { Icon::Volume } else { Icon::VolumeX };
+        let picked = ds::menu::ContextMenu::new(r).width(208.0).show(|m| m.item(ds::menu::Item::new(label).icon(icon)).clicked()).unwrap_or(false);
+        if picked {
+            if let Some(h) = &self.calls.hub {
+                h.toggle_silence(e);
+            }
+            if let Some(d) = self.calls.demo.as_mut() {
+                if silenced { d.silenced.retain(|x| x != e) } else { d.silenced.push(e.to_string()) }
             }
         }
     }
@@ -416,7 +552,7 @@ impl App {
             if resp.clicked() {
                 if !here {
                     self.call_join(true);
-                } else if !v.sharers.is_empty() {
+                } else {
                     self.call_show_screen(&v.room);
                 }
             }
@@ -506,8 +642,9 @@ impl App {
         if o.hovered() {
             ui.painter().rect_filled(open, radius::LG, p.sidebar_accent);
         }
-        if o.clicked() && self.room_id.as_deref() != Some(v.room.as_str()) {
-            self.open_at(&v.room, "main");
+        self.hits.insert("call_panel_open".into(), open);
+        if o.clicked() {
+            self.call_show_screen(&v.room);
         }
         let pt = ui.painter();
         let dot = Rect::from_center_size(pos2(open.left() + 4.0 + 14.0, row.center().y), Vec2::splat(28.0));
@@ -639,19 +776,9 @@ impl App {
             }
             self.hits.insert(format!("call_face_{e}"), f);
             // a right-click on another person's face (CallStage's tile menu): "Silenciar pra mim" / "Ouvir de novo"
-            if live && *e != self.me && (self.calls.hub.is_some() || self.calls.demo.is_some()) {
+            if live && *e != self.me {
                 let r = ui.interact(f, egui::Id::new(("call_face", e.as_str())), Sense::click());
-                let label = if silenced { tr("Ouvir de novo") } else { tr("Silenciar pra mim") };
-                let icon = if silenced { Icon::Volume } else { Icon::VolumeX };
-                let picked = ds::menu::ContextMenu::new(&r).width(208.0).show(|m| m.item(ds::menu::Item::new(label).icon(icon)).clicked()).unwrap_or(false);
-                if picked {
-                    if let Some(h) = &self.calls.hub {
-                        h.toggle_silence(e);
-                    }
-                    if let Some(d) = self.calls.demo.as_mut() {
-                        if silenced { d.silenced.retain(|x| x != e) } else { d.silenced.push(e.clone()) }
-                    }
-                }
+                self.call_silence_menu(&r, e, silenced);
             }
             x += 18.0;
         }

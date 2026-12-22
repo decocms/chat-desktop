@@ -174,6 +174,9 @@ for theme in $THEMES; do
       # a right-click on Bia's face in the call panel: "Silenciar pra mim"; and Bia silenced for me (the volume-x mark)
       call-silence) shot call-silence "$theme" rail DECO_ROOM=room-expiry DECO_CALL_DEMO=in DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,rclick:call_face_bia@example.test,wait:30 ;;
       call-silenced) shot call-silenced "$theme" rail DECO_ROOM=room-expiry DECO_CALL_DEMO=silenced ;;
+      # the stage (the right pane, opened from the call panel): the grid of people, Ana speaking; Bia on the stage
+      call-stage) shot call-stage "$theme" rail DECO_ROOM=room-expiry DECO_CALL_DEMO=in DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:call_panel_open,wait:30 ;;
+      call-stage-focus) shot call-stage-focus "$theme" rail DECO_ROOM=room-expiry DECO_CALL_DEMO=in DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:call_panel_open,wait:20,tap:call_tile_bia@example.test,wait:30 ;;
       call-ring) shot call-ring "$theme" rail DECO_ROOM=room-expiry DECO_CALL_DEMO=ring ;;
       call-screen) shot call-screen "$theme" rail DECO_ROOM=room-expiry DECO_CALL_DEMO=screen ;;
       call-sharing) shot call-sharing "$theme" rail DECO_ROOM=room-expiry DECO_CALL_DEMO=sharing ;;

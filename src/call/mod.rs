@@ -356,6 +356,65 @@ pub fn meter(level: f64) -> f32 {
     ((20.0 * level.max(1e-6).log10() + 50.0) * 2.0).clamp(0.0, 100.0) as f32
 }
 
+/// layout.ts: the gap between tiles, the most columns and rows before the grid scrolls; every tile is 16:9.
+const GRID_GAP: f32 = 8.0;
+const GRID_MAX: usize = 4;
+
+/// layout.ts `callTileSize`: each tile's size (16:9) in `columns` × `rows` over `width` × `height`.
+pub fn tile_size(columns: usize, rows: usize, width: f32, height: f32) -> [f32; 2] {
+    let (c, r) = (columns.max(1) as f32, rows.max(1) as f32);
+    let w = ((width - GRID_GAP * (c - 1.0)) / c).max(0.0);
+    let h = ((height - GRID_GAP * (r - 1.0)) / r).max(0.0);
+    let tile = w.min(h * 16.0 / 9.0);
+    [tile, tile * 9.0 / 16.0]
+}
+
+/// layout.ts `callGrid`: the columns that give each of `count` tiles the most room (a near tie goes to more
+/// columns), and the rows. Past 4 × 4 the tiles keep a column's width (the stage scrolls).
+pub fn grid(count: usize, width: f32, height: f32) -> (usize, usize) {
+    let people = count.max(1);
+    let first = people.div_ceil(GRID_MAX).min(people.min(GRID_MAX));
+    let (mut columns, mut best) = (1, -1.0f32);
+    for c in first..=people.min(GRID_MAX) {
+        let size = tile_size(c, people.div_ceil(c), width, height)[0];
+        if size >= best * 0.93 {
+            (best, columns) = (size, c);
+        }
+    }
+    (columns, people.div_ceil(columns))
+}
+
+/// layout.ts `callColors`: each person's colour (0–5, the tokens call-1…6) in this call: their own (FNV-1a of the
+/// email, mixed), or the next one free, so two people share a colour only past six.
+pub fn call_colors(emails: &[String]) -> Vec<usize> {
+    let own = |email: &str| -> usize {
+        let mut h: u32 = 2166136261;
+        for c in email.encode_utf16() {
+            h = (h ^ c as u32).wrapping_mul(16777619);
+        }
+        h = (h ^ (h >> 16)).wrapping_mul(0x45d9f3b);
+        ((h ^ (h >> 16)) % 6) as usize
+    };
+    let mut taken: Vec<usize> = vec![];
+    emails
+        .iter()
+        .map(|e| {
+            let mut i = own(e);
+            for _ in 0..6 {
+                if !taken.contains(&i) {
+                    break;
+                }
+                i = (i + 1) % 6;
+            }
+            taken.push(i);
+            if taken.len() >= 6 {
+                taken.clear();
+            }
+            i
+        })
+        .collect()
+}
+
 /// A DM's call ringing me (web/features/call/ring.ts `IncomingRing`), from `/realtime`'s `ring` notice (decocms/chat
 /// src/book.ts ringStart: the server rings the other person by itself when a DM's call starts, for RING_MS = 30 s).
 #[derive(Clone, Debug, PartialEq)]
@@ -389,6 +448,25 @@ pub fn ring_notice(ring: &mut Option<Ring>, notice: &Value, now_ms: i64) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_grid_is_the_webs() {
+        // one fills the stage; two side by side on a wide stage, stacked on a tall one; then 2 × 2, 3 × 3
+        assert_eq!(grid(1, 800.0, 450.0), (1, 1));
+        assert_eq!(grid(2, 800.0, 450.0), (2, 1));
+        assert_eq!(grid(2, 300.0, 600.0), (1, 2));
+        assert_eq!(grid(4, 800.0, 450.0), (2, 2));
+        assert_eq!(grid(9, 800.0, 450.0), (3, 3));
+        assert_eq!(tile_size(1, 1, 800.0, 450.0), [800.0, 450.0]);
+    }
+
+    #[test]
+    fn two_people_never_share_a_colour() {
+        let e: Vec<String> = (0..6).map(|i| format!("p{i}@x.test")).collect();
+        let mut c = call_colors(&e);
+        c.sort();
+        assert_eq!(c, vec![0, 1, 2, 3, 4, 5]);
+    }
+
     #[test]
     fn a_device_unplugged_falls_back_to_the_system() {
         let list = vec![AudioDevice { id: "usb".into(), label: "USB".into() }];
