@@ -73,7 +73,7 @@ fn spread(max: Duration) -> Duration {
     max.mul_f64(f64::from(u32::from_le_bytes(b)) / (f64::from(u32::MAX) + 1.0))
 }
 
-/// /api/me failing this long (and the socket not down: that is the foot's "Offline") says so under the composer.
+/// /api/me failing this long (and the socket not down: that is the chip's "Sem conexão") turns the connection chip on (snackbar.rs).
 pub const UNREACHABLE_AFTER: Duration = Duration::from_secs(30);
 
 /// A background read's failures (/api/me): when to try again (1 s doubling to BACKOFF_MAX) and whether to say so.

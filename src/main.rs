@@ -998,7 +998,7 @@ struct App {
     room_connected: HashMap<String, bool>,
     /// Every visited room (memory LRU + disk), drawn on the click's frame while the socket refreshes it (rooms.rs).
     cache: rooms::Rooms,
-    /// The live channel can't connect (no network): the foot says "Offline" and the rest is the cache.
+    /// The live channel can't connect (no network): the chip says "Sem conexão" (snackbar.rs) and the rest is the cache.
     offline: bool,
     /// /api/me has failed for a while though the socket is not down: the snackbar's "Sem conexão. Reconectando…".
     unreachable: bool,
@@ -1053,9 +1053,11 @@ struct App {
     snack: snackbar::Snackbar,
     /// The composer's card this frame (rect, pass): where the snackbar sits.
     snack_anchor: Option<(egui::Rect, u64)>,
-    /// A card's or a permission's answer on its way, by client_id (actions.rs `answer`): "Tentar de novo" on
-    /// "Resposta não enviada." sends it again.
+    /// A card's or a permission's answer on its way, by client_id (actions.rs `answer`): "Enviando…" under its card.
     answers: HashMap<String, (String, serde_json::Value)>,
+    /// One that the room refused, by the message it answers (room, command, the room's words): "Não enviada · Tentar
+    /// de novo" under the card (snackbar.rs `inline_line`), the same command again.
+    answers_failed: HashMap<i64, (String, serde_json::Value, String)>,
     /// The room that refused you (`Ev::NoAccess`), until it opens or another room does.
     no_access: Option<String>,
     /// That room was yours until it refused you (web RoomStatus `removed`): "Você foi removido desta sala.", not the
@@ -1534,6 +1536,7 @@ impl App {
             snack: snackbar::Snackbar::default(),
             snack_anchor: None,
             answers: HashMap::new(),
+            answers_failed: HashMap::new(),
             no_access: None,
             no_access_removed: false,
             sending: false,
@@ -2978,20 +2981,35 @@ impl App {
         if r.is_ok() {
             self.acts.done += 1;
         }
-        // a `msg` that is not the composer's (a card's answer, a permission's): "Resposta não enviada." with "Tentar de
-        // novo" (that same answer again), never under the composer
+        // a `msg` that is not the composer's (a card's answer, a permission's): "Não enviada · Tentar de novo" under its
+        // card (that same answer again), never under the composer nor on the snackbar (ds.aviso)
         if !self.outbox.has(client) {
             self.sending = false;
             let sent = self.answers.remove(client);
-            if let Err(e) = r {
-                // an expired session already says so in the composer's bar ("Entrar de novo")
-                if e == "offline" && self.expired {
-                    return;
+            let to = sent.as_ref().and_then(|(_, cmd)| cmd["reply_to"].as_i64());
+            match r {
+                Ok(()) => {
+                    if let Some(m) = to {
+                        self.answers_failed.remove(&m);
+                    }
                 }
-                eprintln!("answer {client}: {e}");
-                self.error = Some(e.clone());
-                let retry = sent.map(|(room, cmd)| snackbar::Retry::Command { room, cmd });
-                self.snack.failure(&e, None, true, retry, Instant::now());
+                Err(e) => {
+                    eprintln!("answer {client}: {e}");
+                    self.error = Some(e.clone());
+                    // an expired session already says so in the composer's bar ("Entrar de novo")
+                    if e == "offline" && self.expired {
+                        return;
+                    }
+                    match (sent, to) {
+                        (Some((room, cmd)), Some(m)) => {
+                            self.answers_failed.insert(m, (room, cmd, e));
+                        }
+                        (sent, _) => {
+                            let retry = sent.map(|(room, cmd)| snackbar::Retry::Command { room, cmd });
+                            self.snack.failure(&e, None, true, retry, Instant::now());
+                        }
+                    }
+                }
             }
             return;
         }
@@ -3044,6 +3062,32 @@ impl App {
             .collect()
     }
 
+    /// Under a card's or choices' buttons: "Enviando…" while your answer goes, "Não enviada · Tentar de novo" when the
+    /// room refused it (ds.aviso), until it lands or the card is answered some other way.
+    fn answer_line(&mut self, ui: &mut egui::Ui, m: &Message, actionable: bool) {
+        if !actionable {
+            self.answers_failed.remove(&m.id);
+            return;
+        }
+        let busy = self.answers.values().any(|(_, c)| c["reply_to"].as_i64() == Some(m.id));
+        let failed = self.answers_failed.get(&m.id).map(|(_, _, e)| (i18n::tr("Não enviada"), snackbar::refusal_text(e).map(i18n::tr)));
+        if !busy && failed.is_none() {
+            return;
+        }
+        let p = palette(ui.ctx());
+        ui.add_space(4.0);
+        let (retry, hit) = snackbar::inline_line(ui, egui::Id::new(("answer_retry", m.id)), busy, failed, &p);
+        if let Some(r) = hit {
+            self.hits.insert("answer_retry".into(), r);
+        }
+        if retry && let Some((room, cmd, _)) = self.answers_failed.remove(&m.id) {
+            if let Some(c) = cmd["client_id"].as_str() {
+                self.answers.insert(c.to_string(), (room.clone(), cmd.clone()));
+            }
+            self.tx.send(Cmd::RoomCmd { room, cmd }).ok();
+        }
+    }
+
     /// Under an unsent row (web Message.svelte `data-outgoing-status`): "enviando…" hangs in the gap under it,
     /// right-aligned (text-xs muted, no height), so the room's copy moves nothing when it takes its place; a failed one
     /// gets the line "⚠ Não enviada  Tentar de novo  Apagar" (min-h-6, 14 px, under the text column).
@@ -3058,12 +3102,12 @@ impl App {
         // the text column: the row's px-3 + the 40 px face + gap-4
         let mut x = line.left() + 12.0 + 40.0 + 16.0;
         let cy = line.center().y;
-        icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(x + 7.0, cy), Vec2::splat(14.0)), icons::Icon::CircleAlert, 14.0, p.destructive);
+        icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(x + 7.0, cy), Vec2::splat(14.0)), icons::Icon::CircleAlert, 14.0, p.destructive_text);
         x += 14.0 + 4.0;
-        let g = ui.painter().layout_no_wrap(i18n::tr("Não enviada").into(), font.clone(), p.destructive);
+        let g = ui.painter().layout_no_wrap(i18n::tr("Não enviada").into(), font.clone(), p.destructive_text);
         x += g.size().x;
         let at = egui::Rect::from_min_size(pos2(x - g.size().x, cy - g.size().y / 2.0), g.size());
-        ui.painter().galley(at.min, g, p.destructive);
+        ui.painter().galley(at.min, g, p.destructive_text);
         x += 4.0;
         // the row says only "Não enviada" (web Message.svelte); a known refusal's sentence is its hint (snackbar.rs
         // REFUSALS), never the room's words
@@ -7634,8 +7678,12 @@ impl App {
         let mut job = egui::text::LayoutJob::simple_singleline(name, ds::body(ds::weight::REGULAR), p.foreground);
         job.wrap = egui::text::TextWrapping::truncate_at_width(vx - 8.0 - (c.x + 24.0));
         let g = ui.fonts_mut(|f| f.layout_job(job));
-        ui.painter().galley(pos2(c.x + 24.0, you.center().y - 8.0 - g.size().y / 2.0), g, p.foreground);
-        ui.painter().text(pos2(c.x + 24.0, you.center().y + 9.0), egui::Align2::LEFT_CENTER, i18n::tr(status), ds::meta(), p.muted_fg);
+        // no status words (the connection is the chip's): the name alone, centred
+        let lift = if status.is_empty() { 0.0 } else { 8.0 };
+        ui.painter().galley(pos2(c.x + 24.0, you.center().y - lift - g.size().y / 2.0), g, p.foreground);
+        if !status.is_empty() {
+            ui.painter().text(pos2(c.x + 24.0, you.center().y + 9.0), egui::Align2::LEFT_CENTER, i18n::tr(status), ds::meta(), p.muted_fg);
+        }
         // as the web's AccountRow: your settings page (Tema and Notificações are in it, under Este aparelho)
         if resp.clicked() {
             self.open_settings();
@@ -10119,6 +10167,9 @@ impl App {
                             if let Some(c) = &m.choices {
                                 under = Under::Media;
                                 self.choices(ui, room, m, c, p);
+                            }
+                            if m.card.is_some() || m.choices.is_some() {
+                                self.answer_line(ui, m, actionable);
                             }
                             if let Some(id) = &m.poll {
                                 under = Under::Media;

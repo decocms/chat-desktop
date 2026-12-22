@@ -40,6 +40,9 @@ pub struct Palette {
     /// The red notification number (Count: bg-destructive, text-destructive-foreground).
     pub destructive: Color32,
     pub destructive_fg: Color32,
+    /// `destructive` as small text (an inline failure line: "Não enviada · Tentar de novo"): the token in light; in
+    /// dark #f2524f, so 12 px red passes 4.5:1 on the card and its muted foot (ds.aviso, contraste).
+    pub destructive_text: Color32,
     /// The web's text-agent-claude (the rail's turning ✻).
     pub agent_claude: Color32,
     /// bg-popover (light #fffffd, dark oklch(22% 0 0)).
@@ -67,7 +70,7 @@ const fn hex(v: u32) -> Color32 {
 }
 
 /// The palette from the generated tokens (src/ds/tokens.rs), plus the few colors that are not web tokens.
-const fn from_tokens(t: &Colors, good: Color32, bad: Color32, edge: Color32) -> Palette {
+const fn from_tokens(t: &Colors, good: Color32, bad: Color32, edge: Color32, destructive_text: Color32) -> Palette {
     Palette {
         background: t.background,
         foreground: t.foreground,
@@ -102,6 +105,7 @@ const fn from_tokens(t: &Colors, good: Color32, bad: Color32, edge: Color32) -> 
         secondary: t.secondary,
         destructive: t.destructive,
         destructive_fg: t.destructive_foreground,
+        destructive_text,
         agent_claude: t.agent_claude,
         popover: t.popover,
         special: t.special,
@@ -109,9 +113,10 @@ const fn from_tokens(t: &Colors, good: Color32, bad: Color32, edge: Color32) -> 
     }
 }
 
-// good/bad: the dataviz reference's delta text; edge: the room card's outline. Not tokens of the web.
-pub const LIGHT: Palette = from_tokens(&tokens::LIGHT, hex(0x006c10), hex(0xc62f30), hex(0xdedddb));
-pub const DARK: Palette = from_tokens(&tokens::DARK, hex(0x53c556), hex(0xeb6263), hex(0x242424));
+// good/bad: the dataviz reference's delta text; edge: the room card's outline; the last, destructive as small text.
+// Not tokens of the web.
+pub const LIGHT: Palette = from_tokens(&tokens::LIGHT, hex(0x006c10), hex(0xc62f30), hex(0xdedddb), tokens::LIGHT.destructive);
+pub const DARK: Palette = from_tokens(&tokens::DARK, hex(0x53c556), hex(0xeb6263), hex(0x242424), hex(0xf2524f));
 
 /// The palette of the context's current theme, where the caller has none at hand.
 pub fn of(ctx: &egui::Context) -> &'static Palette {

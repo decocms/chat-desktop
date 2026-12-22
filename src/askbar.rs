@@ -69,6 +69,11 @@ const NOT_SENT: &str = "Não deu para enviar.";
 const NO_RULE: &str = "Não deu para criar a regra.";
 const NOT_CLOSED: &str = "Não deu para fechar.";
 
+/// A failure's words on the inline line: the state "Não enviada" for an answer, the action for the rest.
+fn inline_text(e: &'static str) -> (&'static str, Option<&'static str>) {
+    (if e == NOT_SENT { tr("Não enviada") } else { tr(e) }, None)
+}
+
 impl Plan {
     /// What its failure says when nothing of it went (no session).
     fn failure(&self) -> &'static str {
@@ -166,6 +171,8 @@ enum Did {
     Confirm,
     SendAll,
     Dismiss,
+    /// The inline line's "Tentar de novo": the last plan again.
+    Retry,
 }
 
 /// What `Bar::apply` leaves for the App to do.
@@ -192,6 +199,8 @@ pub struct Bar {
     sent: HashSet<i64>,
     pub sending: bool,
     failed: Option<&'static str>,
+    /// The last plan sent: "Tentar de novo" sends it again (its answers keep their client ids).
+    last: Option<Plan>,
     /// A question whose rule was just made: its "Aprovar" is kept on the next frame.
     ruled: Option<i64>,
     /// Long field values opened with a click.
@@ -324,6 +333,7 @@ impl Bar {
                 return (!list.is_empty()).then_some(Effect::Send(Plan::Answers(list)));
             }
             Did::Dismiss => return Some(Effect::Send(Plan::Dismiss(open.iter().map(|a| a.id).collect()))),
+            Did::Retry => return self.last.clone().map(Effect::Send),
         }
         None
     }
@@ -664,11 +674,13 @@ fn bar_ui(ui: &mut egui::Ui, bar: &mut Bar, open: &[Ask], keys: bool, now: Insta
                 });
             }
         });
-        if bar.sending {
-            ui.label(egui::RichText::new(tr("Enviando…")).font(ds::meta()).color(p.muted_fg));
+        // "Enviando…", or "Não enviada · Tentar de novo" (ds.aviso's inline line)
+        let (retry, hit) = crate::snackbar::inline_line(ui, egui::Id::new("ask_retry"), bar.sending, bar.failed.map(inline_text), p);
+        if let Some(r) = hit {
+            hits.insert("ask_retry".into(), r);
         }
-        if let Some(e) = bar.failed {
-            ui.label(egui::RichText::new(tr(e)).font(ds::meta()).color(p.destructive));
+        if retry {
+            clicked = Some(Did::Retry);
         }
     });
     let r = card.response.rect;
@@ -826,10 +838,12 @@ impl App {
                 (did, text) = (Some(None), "Negar");
             }
         });
-        if let Some(e) = failed {
-            ui.label(egui::RichText::new(tr(e)).font(ds::meta()).color(p.destructive));
-        } else if busy {
-            ui.label(egui::RichText::new(tr("Enviando…")).font(ds::meta()).color(p.muted_fg));
+        let (retry, hit) = crate::snackbar::inline_line(ui, egui::Id::new(("perm_retry", id)), busy && failed.is_none(), failed.map(inline_text), p);
+        if let Some(r) = hit {
+            self.hits.insert("perm_retry".into(), r);
+        }
+        if retry && let Some(plan) = self.asks.bars.get(&scope).and_then(|b| b.last.clone()) {
+            self.ask_send(scope.clone(), plan);
         }
         if let Some(rule) = did.filter(|_| !busy) {
             let bar = self.asks.bars.entry(scope.clone()).or_default();
@@ -858,7 +872,7 @@ impl App {
             }
         }
         let bar = self.asks.bars.entry(scope.clone()).or_default();
-        (bar.sending, bar.failed) = (true, None);
+        (bar.sending, bar.failed, bar.last) = (true, None, Some(plan.clone()));
         let (origin, failure) = (jobs::origin(), plan.failure());
         self.nav.jobs.run(Job::Ask(scope), move || {
             let out = crate::person::saved(&origin, |pe| {

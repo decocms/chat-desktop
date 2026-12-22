@@ -146,8 +146,8 @@ const TABLE: &[(&str, &str)] = &[
     ("Não enviada", "Not sent"),
     ("Você não tem acesso a esta sala.", "You do not have access to this room."),
     // the snackbar (snackbar.rs; chat-ux guia-texto-de-erro.md, the catalogue: web = desktop = iOS = Android)
-    ("Sem conexão. Reconectando…", "No connection. Reconnecting…"),
-    ("Conectado.", "Connected."),
+    ("Sem conexão", "No connection"),
+    ("Conectado", "Connected"),
     ("Resposta não enviada.", "Answer not sent."),
     ("Muitas tentativas. Aguarde um pouco.", "Too many tries. Wait a moment."),
     ("Você só pode apagar suas mensagens e as dos seus agents.", "You can only delete your messages and your agents' messages."),

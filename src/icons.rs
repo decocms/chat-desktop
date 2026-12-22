@@ -197,6 +197,8 @@ icons! {
     /// snackbar's icon (snackbar.rs, web CallStage.svelte's toast).
     InfoCircle,
     WifiOff,
+    /// untitled-ui cloud-off (@untitledui/icons 0.0.23): the connection's status chip (snackbar.rs, ds.aviso).
+    CloudOff,
 }
 
 /// Where an icon's pixels come from.
@@ -348,6 +350,7 @@ impl Icon {
             Icon::ChevronUp => svg!("chevron-up"),
             Icon::InfoCircle => svg!("info-circle"),
             Icon::WifiOff => svg!("wifi-off"),
+            Icon::CloudOff => svg!("cloud-off"),
         }
     }
 

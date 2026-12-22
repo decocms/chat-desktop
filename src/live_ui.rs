@@ -885,8 +885,9 @@ pub fn count_badge(painter: &egui::Painter, corner: egui::Pos2, n: u32, p: &Pale
     ds::badge::corner(painter, corner, n as u64, p.sidebar, p)
 }
 
-/// Your status dot (the sidebar foot): lime while the open room has you online, muted while it reconnects.
-/// `offline`: no network (the app shows its cache): a grey dot and "Offline".
+/// Your status dot (the sidebar foot): lime while the open room has you online, grey while it is not. Its words:
+/// "Online", or none: a connection that is down or reconnecting is the chip's (snackbar.rs `Chip`, ds.aviso), never
+/// said twice.
 pub fn presence_dot(painter: &egui::Painter, c: egui::Pos2, room: &Room, me: &str, offline: bool, p: &Palette, hits: &mut Hits) -> &'static str {
     let online = !offline && room.live.as_ref().is_none_or(|l| l.connected && l.online.iter().any(|e| e == me || e == &l.me));
     painter.circle_filled(c, 6.0, p.muted);
@@ -894,7 +895,7 @@ pub fn presence_dot(painter: &egui::Painter, c: egui::Pos2, room: &Room, me: &st
     if online && room.live.is_some() {
         hits.insert("presence".into(), Rect::from_center_size(c, Vec2::splat(9.0)));
     }
-    if offline { "Offline" } else if online { "Online" } else { "Reconectando…" }
+    if online { "Online" } else { "" }
 }
 
 /// Whether the thread has older messages to page in: live, and no page said it was the last (the web's `more`).
