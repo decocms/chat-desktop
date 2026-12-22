@@ -33,9 +33,11 @@ use crate::i18n::tr;
 use crate::icons::{self, Icon};
 use crate::theme::Palette;
 
-/// How long the connection is down before the snackbar says so.
+/// How long the connection is down before the chip says "Reconectando…".
 pub const CONN_DELAY: Duration = Duration::from_secs(2);
-/// "Conectado." after the connection came back.
+/// How long it is down before the chip says "Sem conexão · Tentar de novo".
+pub const OFFLINE_AFTER: Duration = Duration::from_secs(15);
+/// "Conectado" after the connection came back (only after "Sem conexão").
 pub const BACK: Duration = Duration::from_secs(2);
 /// An answer or a background action that failed.
 pub const ACTION: Duration = Duration::from_secs(8);
@@ -45,11 +47,7 @@ pub const RATE: Duration = Duration::from_secs(4);
 /// The snackbar's catalogue lines.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    /// "Sem conexão. Reconectando…": until the connection is back.
-    Conn,
-    /// "Conectado."
-    Back,
-    /// "Resposta não enviada."
+    /// "Resposta não enviada." (a card's answer says it inline now, main.rs `answer_line`; kept for the reason map)
     Answer,
     /// "Muitas tentativas. Aguarde um pouco."
     Rate,
@@ -71,8 +69,6 @@ impl Kind {
     pub fn text_in(self, en: bool) -> &'static str {
         let t = |pt| crate::i18n::tr_in(en, pt);
         match self {
-            Kind::Conn => t("Sem conexão. Reconectando…"),
-            Kind::Back => t("Conectado."),
             Kind::Answer => t("Resposta não enviada."),
             Kind::Rate => t("Muitas tentativas. Aguarde um pouco."),
             // the caller names the action (`Snack::text`); this is only the line with none
@@ -81,11 +77,9 @@ impl Kind {
         }
     }
 
-    /// How long it stays; None: until the connection is back.
+    /// How long it stays.
     pub fn life(self) -> Option<Duration> {
         match self {
-            Kind::Conn => None,
-            Kind::Back => Some(BACK),
             Kind::Answer | Kind::Generic => Some(ACTION),
             Kind::Rate | Kind::Note => Some(RATE),
             Kind::Undo => Some(crate::thread_actions::UNDO),
@@ -128,13 +122,36 @@ pub fn reason(raw: &str) -> Reason {
 }
 
 /// What a failure shows: an answer's (a card, a permission) is "Resposta não enviada." unless it was the 429; anything
-/// else is the action that failed ("Não deu para <ação>."), or the connection's own line when the connection is down now (`conn_down`).
-pub fn kind_of(raw: &str, answer: bool, conn_down: bool) -> Kind {
+/// else is the action that failed ("Não deu para <ação>."), or nothing when the connection is down now (`conn_down`):
+/// the status chip says that already.
+pub fn kind_of(raw: &str, answer: bool, conn_down: bool) -> Option<Kind> {
     match (reason(raw), answer) {
-        (Reason::Rate, _) => Kind::Rate,
-        (_, true) => Kind::Answer,
-        (Reason::Offline, false) if conn_down => Kind::Conn,
-        _ => Kind::Generic,
+        (Reason::Rate, _) => Some(Kind::Rate),
+        (_, true) => Some(Kind::Answer),
+        (Reason::Offline, false) if conn_down => None,
+        _ => Some(Kind::Generic),
+    }
+}
+
+/// The connection's status chip (ds.aviso): a quiet pill over the composer, never on the snackbar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Chip {
+    /// Down for `CONN_DELAY`: "Reconectando…", the icon pulsing.
+    Reconnecting,
+    /// Down for `OFFLINE_AFTER`: "Sem conexão · Tentar de novo".
+    Offline,
+    /// Back after "Sem conexão": "Conectado" for `BACK`.
+    Connected,
+}
+
+impl Chip {
+    /// Its label (a state: no period), translated.
+    pub fn text(self) -> &'static str {
+        tr(match self {
+            Chip::Reconnecting => "Reconectando…",
+            Chip::Offline => "Sem conexão",
+            Chip::Connected => "Conectado",
+        })
     }
 }
 
@@ -296,25 +313,22 @@ pub struct Snack {
     pub at: Instant,
 }
 
-/// The one snackbar and the connection's timing.
+/// The one snackbar and the connection's timing (its chip).
 #[derive(Default)]
 pub struct Snackbar {
     pub shown: Option<Snack>,
     /// The connection is down since.
     down_since: Option<Instant>,
-    /// "Sem conexão" was said for this outage: its return says "Conectado.".
-    announced: bool,
-    /// Its ✕ was clicked: not again until the next outage.
-    closed: bool,
+    /// "Sem conexão" showed in this outage: its return says "Conectado".
+    offline_said: bool,
+    /// The connection came back after "Sem conexão" (the chip's "Conectado" from then, for `BACK`).
+    back_at: Option<Instant>,
 }
 
 impl Snackbar {
     /// Shows `kind` now, over whatever was there. A rate line never has a button.
     pub fn show(&mut self, kind: Kind, icon: Icon, retry: Option<Retry>, now: Instant) {
-        let retry = if kind == Kind::Rate || kind == Kind::Back { None } else { retry };
-        if kind == Kind::Conn {
-            self.announced = true;
-        }
+        let retry = if kind == Kind::Rate { None } else { retry };
         self.shown = Some(Snack { kind, text: None, note: None, icon, retry, at: now });
     }
 
@@ -324,34 +338,67 @@ impl Snackbar {
         self.shown = Some(Snack { kind, text: None, note: Some(text), icon: Icon::InfoCircle, retry: undo.then_some(Retry::Undo), at: now });
     }
 
-    /// A failure's line (`kind_of`), with the icon for its reason; `action` ("Não deu para <ação>.") is the line of a
-    /// background failure (not an answer's, not a known refusal's).
+    /// A failure's line (`kind_of`), always with info-circle; `action` ("Não deu para <ação>.") is the line of a
+    /// background failure (not an answer's, not a known refusal's). Offline while the chip says so: nothing more.
     pub fn failure(&mut self, raw: &str, action: Option<&'static str>, answer: bool, retry: Option<Retry>, now: Instant) {
-        let kind = kind_of(raw, answer, self.down_since.is_some());
-        let icon = if kind == Kind::Conn || (kind == Kind::Answer && reason(raw) == Reason::Offline) { Icon::WifiOff } else { Icon::InfoCircle };
-        let retry = if kind == Kind::Conn { Some(Retry::Reconnect) } else { retry };
+        let Some(kind) = kind_of(raw, answer, self.down_since.is_some()) else { return };
         // a known refusal says why, and has no "Tentar de novo": the room would refuse it again
-        let known = (kind != Kind::Rate && kind != Kind::Conn).then(|| refusal_text(raw)).flatten();
-        self.show(kind, icon, if known.is_some() { None } else { retry }, now);
+        let known = (kind != Kind::Rate).then(|| refusal_text(raw)).flatten();
+        self.show(kind, Icon::InfoCircle, if known.is_some() { None } else { retry }, now);
         if let Some(s) = self.shown.as_mut() {
             s.text = known.or(if kind == Kind::Generic { action } else { None });
         }
     }
 
-    /// The connection's state this frame: down for `CONN_DELAY` shows "Sem conexão. Reconectando…" (until it is back);
-    /// back after that, "Conectado.".
+    /// The connection's state this frame (the chip reads it: `chip`).
     pub fn connection(&mut self, down: bool, now: Instant) {
         if down {
             let since = *self.down_since.get_or_insert(now);
-            if !self.announced && !self.closed && now.duration_since(since) >= CONN_DELAY {
-                self.show(Kind::Conn, Icon::WifiOff, Some(Retry::Reconnect), now);
+            self.back_at = None;
+            if now.duration_since(since) >= OFFLINE_AFTER {
+                self.offline_said = true;
             }
             return;
         }
-        self.down_since = None;
-        self.closed = false;
-        if std::mem::take(&mut self.announced) {
-            self.show(Kind::Back, Icon::InfoCircle, None, now);
+        if self.down_since.take().is_some() && std::mem::take(&mut self.offline_said) {
+            self.back_at = Some(now);
+        }
+    }
+
+    /// The chip now: none for a blip under `CONN_DELAY`, nor after "Conectado"'s `BACK`.
+    pub fn chip(&self, now: Instant) -> Option<Chip> {
+        match (self.down_since, self.back_at) {
+            (Some(since), _) => {
+                let d = now.duration_since(since);
+                if d >= OFFLINE_AFTER || self.offline_said {
+                    Some(Chip::Offline)
+                } else if d >= CONN_DELAY {
+                    Some(Chip::Reconnecting)
+                } else {
+                    None
+                }
+            }
+            (None, Some(at)) if now.duration_since(at) < BACK => Some(Chip::Connected),
+            _ => None,
+        }
+    }
+
+    /// Until the chip changes by itself (a repaint then).
+    pub fn chip_left(&self, now: Instant) -> Option<Duration> {
+        match (self.down_since, self.back_at) {
+            (Some(since), _) => {
+                let d = now.duration_since(since);
+                [CONN_DELAY, OFFLINE_AFTER].into_iter().find(|t| *t > d).map(|t| t - d)
+            }
+            (None, Some(at)) => BACK.checked_sub(now.duration_since(at)),
+            _ => None,
+        }
+    }
+
+    /// The chip's "Tentar de novo": "Reconectando…" again from now, "Sem conexão" again only if this try fails too.
+    pub fn reconnect(&mut self, now: Instant) {
+        if self.down_since.is_some() {
+            (self.down_since, self.offline_said) = (Some(now - CONN_DELAY), false);
         }
     }
 
@@ -360,10 +407,6 @@ impl Snackbar {
         let over = self.shown.as_ref().is_some_and(|s| s.kind.life().is_some_and(|l| now.duration_since(s.at) >= l));
         if over && !hold {
             self.shown = None;
-        }
-        // the connection's line outlives a newer one that ran out: down still, it comes back
-        if self.shown.is_none() && self.announced && !self.closed && self.down_since.is_some() {
-            self.shown = Some(Snack { kind: Kind::Conn, text: None, note: None, icon: Icon::WifiOff, retry: Some(Retry::Reconnect), at: now });
         }
         self.shown.as_ref()
     }
@@ -374,43 +417,34 @@ impl Snackbar {
         Some(s.kind.life()?.saturating_sub(now.duration_since(s.at)))
     }
 
-    /// The ✕: it goes; the connection's line stays away for this outage.
+    /// The ✕: it goes (the chip, if any, is back under it).
     pub fn close(&mut self) {
-        if self.shown.as_ref().is_some_and(|s| s.kind == Kind::Conn) {
-            self.closed = true;
-        }
         self.shown = None;
     }
 
-    /// "Tentar de novo": the line goes (the connection's comes back by itself while still down) and its retry.
+    /// "Tentar de novo" / "Desfazer": the line goes, and its retry.
     pub fn take_retry(&mut self) -> Option<Retry> {
-        let r = self.shown.take()?.retry;
-        if r == Some(Retry::Reconnect) {
-            // reconnecting: say it again only if this new try fails for CONN_DELAY too
-            self.announced = false;
-            self.down_since = self.down_since.map(|_| Instant::now());
-        }
-        r
+        self.shown.take()?.retry
     }
 
-    /// `DECO_SNACK_DEMO=conn|back|answer|rate|generic`: that line, for screenshots.
+    /// `DECO_SNACK_DEMO=conn|offline|back|rate|generic|undo`: that line or chip state, for screenshots.
     pub fn demo(&mut self, now: Instant) {
         let Ok(d) = std::env::var("DECO_SNACK_DEMO") else {
             return;
         };
-        let (kind, icon, retry) = match d.as_str() {
-            "conn" => (Kind::Conn, Icon::WifiOff, Some(Retry::Reconnect)),
-            "back" => (Kind::Back, Icon::InfoCircle, None),
-            "answer" => (Kind::Answer, Icon::WifiOff, Some(Retry::Reconnect)),
-            "rate" => (Kind::Rate, Icon::InfoCircle, None),
-            "generic" => (Kind::Generic, Icon::InfoCircle, Some(Retry::Reconnect)),
-            _ => return,
-        };
-        if self.shown.is_none() {
-            self.show(kind, icon, retry, now);
-            if let Some(s) = self.shown.as_mut().filter(|s| s.kind == Kind::Generic) {
-                s.text = Some("Não deu para mover a sala.");
+        match d.as_str() {
+            "conn" if self.down_since.is_none() => self.down_since = Some(now - CONN_DELAY),
+            "offline" if self.down_since.is_none() => (self.down_since, self.offline_said) = (Some(now - OFFLINE_AFTER), true),
+            "back" if self.back_at.is_none() => self.back_at = Some(now),
+            "rate" if self.shown.is_none() => self.show(Kind::Rate, Icon::InfoCircle, None, now),
+            "generic" if self.shown.is_none() => {
+                self.show(Kind::Generic, Icon::InfoCircle, Some(Retry::Reconnect), now);
+                if let Some(s) = self.shown.as_mut() {
+                    s.text = Some("Não deu para mover a sala.");
+                }
             }
+            "undo" if self.shown.is_none() => self.note(tr("Thread morta").into(), true, now),
+            _ => {}
         }
     }
 }
@@ -425,7 +459,8 @@ const ICON: f32 = 16.0;
 const CLOSE: f32 = 28.0;
 const BUTTON_H: f32 = 28.0;
 const BUTTON_PX: f32 = 12.0;
-const RADIUS: f32 = 12.0;
+/// rounded-xl: 14 in the chat (ds.aviso, Raios).
+const RADIUS: f32 = 14.0;
 /// Over the composer's top.
 const ABOVE: f32 = 16.0;
 
@@ -451,9 +486,11 @@ pub fn place(width: f32, composer: Option<Rect>, screen: Rect) -> Rect {
 /// Paints `s` and answers a click: (its rect, the retry button's, the click).
 pub fn paint(ctx: &Context, s: &Snack, composer: Option<Rect>, p: &Palette) -> (Rect, Option<Rect>, Option<Click>) {
     let text_font = crate::ds::font(14.0, crate::ds::weight::MEDIUM);
-    let button_font = crate::ds::font(13.0, crate::ds::weight::MEDIUM);
+    // Button sm secondary: text-sm medium (14, not a loose 13), secondary bg / hover / text
+    let c = crate::ds::colors(ctx);
+    let button_font = crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::MEDIUM);
     let word = if s.retry == Some(Retry::Undo) { tr("Desfazer") } else { tr("Tentar de novo") };
-    let label = s.retry.as_ref().map(|_| ctx.fonts_mut(|f| f.layout_no_wrap(word.into(), button_font.clone(), p.foreground)));
+    let label = s.retry.as_ref().map(|_| ctx.fonts_mut(|f| f.layout_no_wrap(word.into(), button_font.clone(), c.secondary_foreground)));
     let button_w = label.as_ref().map_or(0.0, |g| g.size().x + 2.0 * BUTTON_PX);
     // everything but the text, then the text in what is left of MAX_W (one line, cut with …)
     let fixed = PAD_L + ICON + GAP + if label.is_some() { GAP + button_w } else { 0.0 } + GAP + CLOSE + PAD_R;
@@ -484,10 +521,10 @@ pub fn paint(ctx: &Context, s: &Snack, composer: Option<Rect>, p: &Palette) -> (
             let mut click = None;
             if let (Some(b), Some(g)) = (retry_rect, label.clone()) {
                 let r = ui.interact(b, Id::new("snackbar_retry"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-                // variant secondary: bg muted, hover a step darker
-                let fill = if r.hovered() { mix(p.muted, p.foreground, 0.08) } else { p.muted };
+                // variant secondary: bg secondary, hover secondary-hover
+                let fill = if r.hovered() { c.secondary_hover } else { c.secondary };
                 ui.painter().rect_filled(b, b.height() / 2.0, fill);
-                ui.painter().galley(b.center() - g.size() / 2.0, g, p.foreground);
+                ui.painter().galley(b.center() - g.size() / 2.0, g, c.secondary_foreground);
                 if r.clicked() {
                     click = Some(Click::Retry);
                 }
@@ -496,7 +533,8 @@ pub fn paint(ctx: &Context, s: &Snack, composer: Option<Rect>, p: &Palette) -> (
             if c.hovered() {
                 ui.painter().rect_filled(close_rect, CLOSE / 2.0, p.background.gamma_multiply(0.15));
             }
-            icons::paint(ui.painter(), close_rect, Icon::X, 14.0, p.background);
+            // IconButton icon-sm: the x at 16 (size-4)
+            icons::paint(ui.painter(), close_rect, Icon::X, ICON, p.background);
             let c = c.on_hover_text(tr("Fechar"));
             if c.clicked() {
                 click = Some(Click::Close);
@@ -505,6 +543,117 @@ pub fn paint(ctx: &Context, s: &Snack, composer: Option<Rect>, p: &Palette) -> (
         })
         .inner;
     (rect, retry_rect, click)
+}
+
+/// The chip's geometry (Badge muted `default`): 22 high, padding 8, gap 6, a 12 px icon, text-xs medium; 8 over the
+/// composer.
+const CHIP_H: f32 = 22.0;
+const CHIP_PAD: f32 = 8.0;
+const CHIP_GAP: f32 = 6.0;
+const CHIP_ICON: f32 = 12.0;
+const CHIP_ABOVE: f32 = 8.0;
+
+/// Paints the connection's chip, centred over the composer (the window's foot without one): its rect, and whether its
+/// "Tentar de novo" was clicked. Light pill (card, shadow-edge), muted text and icon; "Reconectando…" pulses its icon
+/// (pulse-brightness 1 → 1.15, 1.8 s, none with reduced motion); it fades in over 150 ms.
+pub fn paint_chip(ctx: &Context, chip: Chip, composer: Option<Rect>) -> (Rect, Option<Rect>, bool) {
+    let c = crate::ds::colors(ctx);
+    let font = crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::MEDIUM);
+    let label = ctx.fonts_mut(|f| f.layout_no_wrap(chip.text().into(), font.clone(), c.muted_foreground));
+    let retry = (chip == Chip::Offline).then(|| {
+        let dot = ctx.fonts_mut(|f| f.layout_no_wrap(" · ".into(), font.clone(), c.muted_foreground));
+        let word = ctx.fonts_mut(|f| f.layout_no_wrap(tr("Tentar de novo").into(), font.clone(), c.foreground));
+        (dot, word)
+    });
+    let extra = retry.as_ref().map_or(0.0, |(d, w)| d.size().x + w.size().x);
+    let w = CHIP_PAD * 2.0 + CHIP_ICON + CHIP_GAP + label.size().x + extra;
+    let screen = ctx.content_rect();
+    let (cx, bottom) = match composer {
+        Some(r) => (r.center().x, r.top() - CHIP_ABOVE),
+        None => (screen.center().x, screen.bottom() - ABOVE),
+    };
+    let rect = Rect::from_center_size(pos2(cx, bottom - CHIP_H / 2.0), vec2(w, CHIP_H));
+    let reduce = crate::ds::motion::reduce_motion();
+    let shown = ctx.animate_bool_with_time(Id::new(("conn_chip", chip as u8)), true, if reduce { 0.14 } else { 0.15 });
+    let time = ctx.input(|i| i.time);
+    let mut clicked = false;
+    let mut retry_rect = None;
+    egui::Area::new(Id::new("conn_chip")).order(Order::Tooltip).fixed_pos(rect.min).show(ctx, |ui| {
+        ui.set_opacity(shown);
+        ui.allocate_exact_size(rect.size(), Sense::hover());
+        let painter = ui.painter();
+        let dark = crate::ds::is_dark(ctx);
+        for sh in crate::ds::elevation::surface(rect, CHIP_H / 2.0, c.card, None, &crate::ds::elevation::edge(dark, c)) {
+            painter.add(sh);
+        }
+        let mut x = rect.left() + CHIP_PAD;
+        let icon = if chip == Chip::Connected { Icon::Check } else { Icon::CloudOff };
+        let mut ink = c.muted_foreground;
+        if chip == Chip::Reconnecting && !reduce {
+            // pulse-brightness: 1 → 1.15 → 1 over 1.8 s, ease-in-out
+            let phase = ((time % 1.8) / 1.8) as f32;
+            let k = 1.0 + 0.15 * (0.5 - 0.5 * (phase * std::f32::consts::TAU).cos());
+            let b = |v: u8| (v as f32 * k).min(255.0) as u8;
+            ink = Color32::from_rgb(b(ink.r()), b(ink.g()), b(ink.b()));
+            ctx.request_repaint();
+        }
+        icons::paint(painter, Rect::from_center_size(pos2(x + CHIP_ICON / 2.0, rect.center().y), Vec2::splat(CHIP_ICON)), icon, CHIP_ICON, ink);
+        x += CHIP_ICON + CHIP_GAP;
+        painter.galley(pos2(x, rect.center().y - label.size().y / 2.0), label.clone(), c.muted_foreground);
+        x += label.size().x;
+        if let Some((dot, word)) = retry {
+            painter.galley(pos2(x, rect.center().y - dot.size().y / 2.0), dot.clone(), c.muted_foreground);
+            x += dot.size().x;
+            let wr = Rect::from_min_size(pos2(x, rect.center().y - word.size().y / 2.0), word.size());
+            // the touch area: at least 24 × 24 (WCAG 2.5.8), the pill does not grow
+            let hit = wr.expand2(vec2(2.0, ((24.0 - wr.height()) / 2.0).max(0.0)));
+            let r = ui.interact(hit, Id::new("conn_chip_retry"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            ui.painter().galley(wr.min, word.clone(), c.foreground);
+            if r.hovered() {
+                ui.painter().hline(wr.x_range(), wr.bottom() - 1.0, egui::Stroke::new(1.0, c.foreground));
+            }
+            clicked = r.clicked();
+            retry_rect = Some(hit);
+        }
+    });
+    if shown < 1.0 {
+        ctx.request_repaint();
+    }
+    (rect, retry_rect, clicked)
+}
+
+/// The inline line under a card's or a permission's buttons (ds.aviso: the message's "Não enviada" line, without
+/// "Apagar"): "Enviando…" while it goes; after a failure `what` (a state: "Não enviada") · "Tentar de novo", `hint` (a
+/// known refusal's sentence) on hover. 12 px, `destructive_text`. Whether "Tentar de novo" was clicked, and its rect.
+pub fn inline_line(ui: &mut egui::Ui, id: Id, busy: bool, failed: Option<(&str, Option<&str>)>, p: &Palette) -> (bool, Option<Rect>) {
+    if busy {
+        ui.label(egui::RichText::new(tr("Enviando…")).font(crate::ds::meta()).color(p.muted_fg));
+        return (false, None);
+    }
+    let Some((what, hint)) = failed else {
+        return (false, None);
+    };
+    let font = crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let w = ui.label(egui::RichText::new(what).font(font.clone()).color(p.destructive_text));
+        if let Some(h) = hint {
+            w.on_hover_text(h);
+        }
+        ui.label(egui::RichText::new(" · ").font(font.clone()).color(p.muted_fg));
+        let g = ui.painter().layout_no_wrap(tr("Tentar de novo").into(), font.clone(), p.foreground);
+        // the touch area: at least 24 high (WCAG 2.5.8), the line does not grow
+        let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
+        let hit = r.expand2(vec2(2.0, ((24.0 - r.height()) / 2.0).max(0.0)));
+        let b = ui.interact(hit, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        crate::ds::name(&b, tr("Tentar de novo"));
+        if b.hovered() {
+            ui.painter().hline(r.x_range(), r.bottom() - 1.0, egui::Stroke::new(1.0, p.foreground));
+        }
+        ui.painter().galley(r.min, g, p.foreground);
+        (b.clicked(), Some(hit))
+    })
+    .inner
 }
 
 impl crate::App {
@@ -521,22 +670,38 @@ impl crate::App {
         self.snack_anchor = Some((card, ctx.cumulative_pass_nr()));
     }
 
-    /// Each frame, over everything: the connection's state, then the line on screen and its clicks.
+    /// Each frame, over everything: the connection's state, then the line on screen (or else the connection's chip)
+    /// and its clicks. One at a time: a snackbar takes the chip's place; the chip is back when it goes.
     pub(crate) fn snackbar(&mut self, ctx: &Context, p: &Palette) {
         let now = Instant::now();
-        // the live socket down (the foot's "Offline"), or /api/me failing for a while
+        // the live socket down, or /api/me failing for a while
         self.snack.connection(self.offline || self.unreachable, now);
         self.snack.demo(now);
         let hold = self.screenshot.is_some();
+        let pass = ctx.cumulative_pass_nr();
+        // the composer drawn this frame or the one before (the overlays run after the panels)
+        let anchor = self.snack_anchor.filter(|(_, at)| pass.saturating_sub(*at) <= 1).map(|(r, _)| r);
         let Some(s) = self.snack.current(now, hold).cloned() else {
+            if let Some(left) = self.snack.chip_left(now) {
+                ctx.request_repaint_after(left.max(Duration::from_millis(16)));
+            }
+            if let Some(chip) = self.snack.chip(now) {
+                let (rect, retry, clicked) = paint_chip(ctx, chip, anchor);
+                self.hits.insert("conn_chip".into(), rect);
+                if let Some(b) = retry {
+                    self.hits.insert("conn_chip_retry".into(), b);
+                }
+                if clicked {
+                    self.snack.reconnect(now);
+                    self.tx.send(crate::Cmd::Reconnect).ok();
+                    self.tx.send(crate::Cmd::Me).ok();
+                }
+            }
             return;
         };
         if let Some(left) = self.snack.left(now) {
             ctx.request_repaint_after(left.max(Duration::from_millis(16)));
         }
-        let pass = ctx.cumulative_pass_nr();
-        // the composer drawn this frame or the one before (the overlays run after the panels)
-        let anchor = self.snack_anchor.filter(|(_, at)| pass.saturating_sub(*at) <= 1).map(|(r, _)| r);
         let (rect, retry, click) = paint(ctx, &s, anchor, p);
         self.hits.insert("snackbar".into(), rect);
         if let Some(b) = retry {
@@ -566,11 +731,6 @@ impl crate::App {
     }
 }
 
-fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
-    let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
-    Color32::from_rgba_unmultiplied(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()), m(a.a(), b.a()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -590,14 +750,14 @@ mod tests {
     #[test]
     fn raw_errors_map_to_the_catalogue() {
         // an answer: "Resposta não enviada." whatever the reason, but the 429
-        assert_eq!(kind_of("offline", true, false), Kind::Answer);
-        assert_eq!(kind_of("internal error", true, true), Kind::Answer);
-        assert_eq!(kind_of(crate::person::RATE_LIMITED, true, false), Kind::Rate);
-        // a background action: the rate, the connection's line when it is down, else the action that failed
-        assert_eq!(kind_of("/api/rpc: 429", false, false), Kind::Rate);
-        assert_eq!(kind_of("offline", false, true), Kind::Conn);
-        assert_eq!(kind_of("offline", false, false), Kind::Generic);
-        assert_eq!(kind_of("app: WebView2 not found", false, false), Kind::Generic);
+        assert_eq!(kind_of("offline", true, false), Some(Kind::Answer));
+        assert_eq!(kind_of("internal error", true, true), Some(Kind::Answer));
+        assert_eq!(kind_of(crate::person::RATE_LIMITED, true, false), Some(Kind::Rate));
+        // a background action: the rate, nothing when the connection is down (the chip says it), else the action
+        assert_eq!(kind_of("/api/rpc: 429", false, false), Some(Kind::Rate));
+        assert_eq!(kind_of("offline", false, true), None);
+        assert_eq!(kind_of("offline", false, false), Some(Kind::Generic));
+        assert_eq!(kind_of("app: WebView2 not found", false, false), Some(Kind::Generic));
     }
 
     #[test]
@@ -649,54 +809,48 @@ mod tests {
     #[test]
     fn catalogue_words_and_times() {
         for (en, words) in [
-            (false, ["Sem conexão. Reconectando…", "Conectado.", "Resposta não enviada.", "Muitas tentativas. Aguarde um pouco.", "Não deu para concluir a ação."]),
-            (true, ["No connection. Reconnecting…", "Connected.", "Answer not sent.", "Too many tries. Wait a moment.", "Couldn't finish the action."]),
+            (false, ["Resposta não enviada.", "Muitas tentativas. Aguarde um pouco.", "Não deu para concluir a ação."]),
+            (true, ["Answer not sent.", "Too many tries. Wait a moment.", "Couldn't finish the action."]),
         ] {
-            let got = [Kind::Conn, Kind::Back, Kind::Answer, Kind::Rate, Kind::Generic].map(|k| k.text_in(en));
+            let got = [Kind::Answer, Kind::Rate, Kind::Generic].map(|k| k.text_in(en));
             assert_eq!(got, words);
         }
         let en = |pt| crate::i18n::tr_in(true, pt);
         assert_eq!(["Tentar de novo", "Fechar", "Não enviada", "Apagar"].map(en), ["Try again", "Close", "Not sent", "Delete"]);
-        assert_eq!(Kind::Conn.life(), None);
-        assert_eq!(Kind::Back.life(), Some(Duration::from_secs(2)));
+        assert_eq!(["Reconectando…", "Sem conexão", "Conectado"].map(en), ["Reconnecting…", "No connection", "Connected"]);
         assert_eq!(Kind::Answer.life(), Some(Duration::from_secs(8)));
         assert_eq!(Kind::Generic.life(), Some(Duration::from_secs(8)));
         assert_eq!(Kind::Rate.life(), Some(Duration::from_secs(4)));
     }
 
     #[test]
-    fn connection_after_two_seconds_until_back_then_connected() {
+    fn connection_chip_reconnecting_then_offline_then_connected() {
         let t0 = Instant::now();
         let mut s = Snackbar::default();
         s.connection(true, t0);
-        assert!(s.current(t0, false).is_none(), "a blip says nothing");
-        s.connection(true, t0 + Duration::from_millis(1900));
-        assert!(s.current(t0 + Duration::from_millis(1900), false).is_none());
-        let t2 = t0 + CONN_DELAY;
-        s.connection(true, t2);
-        let c = s.current(t2, false).cloned().unwrap();
-        assert_eq!((c.kind, c.icon, c.retry), (Kind::Conn, Icon::WifiOff, Some(Retry::Reconnect)));
-        // it stays as long as it is down
+        assert_eq!(s.chip(t0 + Duration::from_millis(1900)), None, "a blip says nothing");
+        s.connection(true, t0 + CONN_DELAY);
+        assert_eq!(s.chip(t0 + CONN_DELAY), Some(Chip::Reconnecting));
+        s.connection(true, t0 + OFFLINE_AFTER);
+        assert_eq!(s.chip(t0 + OFFLINE_AFTER), Some(Chip::Offline));
+        // never on the snackbar: an offline failure meanwhile says nothing more
+        s.failure("offline", Some("Não deu para mover a sala."), false, None, t0 + OFFLINE_AFTER);
+        assert!(s.current(t0 + OFFLINE_AFTER, false).is_none());
+        // back after "Sem conexão": "Conectado" for 2 s
         let t60 = t0 + Duration::from_secs(60);
-        s.connection(true, t60);
-        assert_eq!(s.current(t60, false).map(|c| c.kind), Some(Kind::Conn));
-        assert_eq!(s.left(t60), None);
-        // back: "Conectado." for 2 s, no button, then nothing
         s.connection(false, t60);
-        let b = s.current(t60, false).cloned().unwrap();
-        assert_eq!((b.kind, b.retry), (Kind::Back, None));
-        assert_eq!(s.left(t60), Some(BACK));
-        s.connection(false, t60 + BACK);
-        assert!(s.current(t60 + BACK, false).is_none());
+        assert_eq!(s.chip(t60), Some(Chip::Connected));
+        assert_eq!(s.chip(t60 + BACK), None);
     }
 
     #[test]
-    fn a_short_outage_never_says_connected() {
+    fn a_reconnect_only_outage_never_says_connected() {
         let t0 = Instant::now();
         let mut s = Snackbar::default();
         s.connection(true, t0);
-        s.connection(false, t0 + Duration::from_secs(1));
-        assert!(s.current(t0 + Duration::from_secs(1), false).is_none());
+        s.connection(true, t0 + Duration::from_secs(5));
+        s.connection(false, t0 + Duration::from_secs(6));
+        assert_eq!(s.chip(t0 + Duration::from_secs(6)), None);
     }
 
     #[test]
@@ -706,7 +860,7 @@ mod tests {
         let retry = Retry::Command { room: "r".into(), cmd: serde_json::json!({"t": "msg", "client_id": "c1"}) };
         s.failure("network", None, true, Some(retry.clone()), t0);
         let a = s.current(t0, false).cloned().unwrap();
-        assert_eq!((a.kind, a.icon, a.retry), (Kind::Answer, Icon::WifiOff, Some(retry)));
+        assert_eq!((a.kind, a.icon, a.retry), (Kind::Answer, Icon::InfoCircle, Some(retry)));
         // the 429 over it: no button, 4 s
         s.failure(crate::person::RATE_LIMITED, None, true, Some(Retry::Reconnect), t0 + Duration::from_secs(1));
         let r = s.current(t0 + Duration::from_secs(1), false).cloned().unwrap();
@@ -720,29 +874,6 @@ mod tests {
         // a screenshot holds it
         s.failure("x", None, false, None, t0);
         assert!(s.current(t0 + Duration::from_secs(60), true).is_some());
-    }
-
-    #[test]
-    fn connection_line_comes_back_after_a_newer_one_and_close_holds_it_away() {
-        let t0 = Instant::now();
-        let mut s = Snackbar::default();
-        s.connection(true, t0);
-        s.connection(true, t0 + CONN_DELAY);
-        // a 429 while down: its 4 s, then the connection's line again
-        let t3 = t0 + Duration::from_secs(3);
-        s.failure("429", None, false, None, t3);
-        assert_eq!(s.current(t3, false).map(|c| c.kind), Some(Kind::Rate));
-        assert_eq!(s.current(t3 + RATE, false).map(|c| c.kind), Some(Kind::Conn));
-        // ✕: away for this outage
-        s.close();
-        s.connection(true, t0 + Duration::from_secs(30));
-        assert!(s.current(t0 + Duration::from_secs(30), false).is_none());
-        // the next outage says it again
-        s.connection(false, t0 + Duration::from_secs(31));
-        s.current(t0 + Duration::from_secs(40), false);
-        s.connection(true, t0 + Duration::from_secs(40));
-        s.connection(true, t0 + Duration::from_secs(42));
-        assert_eq!(s.current(t0 + Duration::from_secs(42), false).map(|c| c.kind), Some(Kind::Conn));
     }
 
     #[test]

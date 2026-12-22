@@ -537,7 +537,7 @@ impl App {
                 ui.label(egui::RichText::new(tr("Enviando…")).size(12.0).color(p.muted_fg));
             }
             if self.wbar.failed.as_deref() == Some(k.as_str()) {
-                ui.label(egui::RichText::new(tr("Não deu para enviar.")).size(12.0).color(p.destructive));
+                ui.label(egui::RichText::new(tr("Não deu para enviar.")).size(12.0).color(p.destructive_text));
             }
             // text-xs on its 16 px line
             let hint = ui.fonts_mut(|f| f.layout_no_wrap(tr("1–9 escolhe · Enter confirma · Esc escreve").to_string(), FontId::proportional(12.0), p.muted_fg));
