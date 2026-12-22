@@ -1022,7 +1022,12 @@ In this repo:
   plus the desktop's "Pedir acesso no navegador"; both have "suas salas" (the home).
 - Top bar (main.rs `top_bar`, web RoomHeader + RoomBarTitle): a room's main thread shows no name (web `mainNoName`: the room's name is in the sidebar's top row); a thread
   ← (Voltar pra sala principal: always this room's main chat, a step ⌘[ can undo; not history's back), its owner's face, the title 14/500 (the status pill is the left-most of the bar's buttons on the right, web #1459, Gimenes msg 3102; a box of its own width, `status_pill_w`), 🔗 "Copiar link da thread" (the desktop's own: the web has it only in the thread menu; `<origin>/b/<room>?t=<thread>`, "Link copiado"; hit `thread_link`) and "Marcar feito". At the end
-  (no search field: search lives in the sidebar's top bar, web decocms/chat#1414) the browser tab (while the agent browser is open), the call and a file's chip. No row
+  (no search field: search lives in the sidebar's top bar, web decocms/chat#1414) the browser tab (while the agent browser is open), the call and a file's chip. A short bar (the side panel open, a long room name; Pamela, deco.chat 56a6e498): the room's name
+  takes at most 35 % of the bar (`CRUMB_SHARE`, and the web's 224 px) and truncates first, down to its tile alone (the name in
+  the tooltip) so the title keeps 12 characters (`title_min_w`); only then do ☆ 🔗 ⚡ and the invite go into "…" (`room_more`),
+  ⚡ first, then 🔗, ☆, the invite (`BAR_OVERFLOW`); the call, the status and ◫ always stay (decocms/chat rule 14). The left
+  side is clipped to what the right side left, so the title never runs under the status. Prints: screenshots.sh `header`
+  (with DECO_SIZE and the mock's PRODUTO_TITLE / E1_TITLE / E1_STATUS). No row
   of pane buttons (Rafael, Dec 2026; web counterpart decocms/chat feat/room-side-panel). While the side panel is open
   the bar ends at its column's left border (the column fades and moves 24 px, web #1435; the chat changes its width
   once per toggle: `DECO_PROBE=doc_toggle_resizes_once` shuts it with ✕ and opens it with ⌥⌘B, samples the chat's width

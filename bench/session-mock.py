@@ -1396,7 +1396,7 @@ def groups_me():
     books = [
         {"id": "room-expiry", "title": "Sala de teste", "position": 1, "created_at": 1, "updated_at": now - 3600000, "owner": me,
          "members": f"{me},bia@example.test", "last_human_id": 3, "read_id": 3},
-        {"id": "r-produto", "title": "Produto", "position": 2, "created_at": 2, "updated_at": now - 7200000, "owner": me,
+        {"id": "r-produto", "title": os.environ.get("PRODUTO_TITLE", "Produto"), "position": 2, "created_at": 2, "updated_at": now - 7200000, "owner": me,
          "members": f"{me},caio@example.test,{QUIET}", "last_human_id": 2, "read_id": 2},
         {"id": "dm0000000000000000self", "title": "", "dm": 1, "members": me, "updated_at": now - 86400000},
         dm("dm000000000000000000b1", "bia@example.test", 2, 9, 9, me, "Te mando o link já já"),
@@ -1625,8 +1625,9 @@ def threads_room():
              "text": "Reproduzi. Vou abrir um PR."},
             {"id": 4, "thread": "e2", "author": bia, "kind": "agent", "via": "claude-3", "ts": now - 20 * 60000,
              "text": "Ajustei os textos do passo 2."}]
-    return {"t": "state", "me": ana, "book": {"title": "Produto", "owner": ana}, "messages": msgs,
-            "epics": [epic("e1", "Corrigir login no Android", ana, 5, tasks=3, done=1),
+    # PRODUTO_TITLE / E1_TITLE / E1_STATUS: another room name, thread title and status (the bar's header-* prints)
+    return {"t": "state", "me": ana, "book": {"title": os.environ.get("PRODUTO_TITLE", "Produto"), "owner": ana}, "messages": msgs,
+            "epics": [epic("e1", os.environ.get("E1_TITLE", "Corrigir login no Android"), ana, 5, status=os.environ.get("E1_STATUS", "doing"), tasks=3, done=1),
                       epic("e2", "Ajustar onboarding do app", bia, 20, status="todo"),
                       epic("e3", "Relatório de uso semanal", ana, 60),
                       epic("e4", "Revisar contrato de API", caio, 90, status="todo", can_kill=[ana, caio])],

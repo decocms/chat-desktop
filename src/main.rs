@@ -3831,6 +3831,65 @@ fn status_pill_w(compact: bool) -> f32 {
     if compact { 32.0 } else { 128.0 }
 }
 
+/// A room action at the top bar's end (room_actions).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum BarAction {
+    Favorite,
+    Share,
+    Hooks,
+    Invite,
+}
+
+impl BarAction {
+    /// Its hit (probes, screenshots).
+    fn key(self) -> &'static str {
+        match self {
+            BarAction::Favorite => "room_favorite",
+            BarAction::Share => "room_share",
+            BarAction::Hooks => "room_hooks",
+            BarAction::Invite => "room_invite",
+        }
+    }
+}
+
+/// Which room actions go into the bar's "…" first when they don't fit, least used first: ⚡ Webhooks (set up once,
+/// owners; also in the room's right-click menu), 🔗 the link (also in the thread's and the room's menus), ☆ (also in the
+/// room's menu), then the invite (also the Equipe pane's "Convidar pessoas"; the web keeps it in the bar). The call, the
+/// status and ◫ never go: the call is a main action, visible by rule (decocms/chat AGENTS.md rule 14, web RoomHeader
+/// "Visible with its name, not in ⋮"), and ◫ is how Doc and Equipe open where the card doesn't show.
+const BAR_OVERFLOW: [BarAction; 4] = [BarAction::Hooks, BarAction::Share, BarAction::Favorite, BarAction::Invite];
+
+/// One of the bar's icon buttons with the gap before it.
+const BAR_BUTTON_W: f32 = 32.0 + 4.0;
+
+/// The room actions of `present` that go into "…" when `room` px is all they may take: none when they all fit, else
+/// the least used (BAR_OVERFLOW) until the rest fit beside "…".
+fn bar_overflow(present: &[BarAction], room: f32) -> Vec<BarAction> {
+    let n = present.len();
+    if n as f32 * BAR_BUTTON_W <= room {
+        return vec![];
+    }
+    let kept = ((room - BAR_BUTTON_W) / BAR_BUTTON_W).floor().clamp(0.0, n.saturating_sub(1) as f32) as usize;
+    BAR_OVERFLOW.into_iter().filter(|a| present.contains(a)).take(n - kept).collect()
+}
+
+/// The narrowest the open thread's title gets before the room's name, then the actions give way: its first 12
+/// characters and "…" (or all of it, when shorter). Pamela, deco.chat 56a6e498 m5869: the "…" only when even the room's
+/// tile alone leaves the title under ~12 characters.
+fn title_min_w(ui: &egui::Ui, title: &str) -> f32 {
+    const CHARS: usize = 12;
+    let short: String = title.chars().take(CHARS).collect();
+    let text = if title.chars().count() > CHARS { format!("{}…", short.trim_end()) } else { short };
+    ui.painter().layout_no_wrap(text, ds::body(ds::weight::MEDIUM), Color32::WHITE).size().x
+}
+
+/// Under this the room's name in a thread's bar is not drawn: only its tile, the name in its tooltip.
+const CRUMB_NAME_MIN: f32 = 48.0;
+
+/// The most of the bar's width the room's name takes in a thread (with the web's 224 px cap, `max-w-56`): a long name
+/// truncates before it reaches the thread's title (m5868).
+const CRUMB_SHARE: f32 = 0.35;
+
 /// A pin's tile in the sidebar (web PinnedItems `data-pin-icon`).
 #[derive(Debug, PartialEq)]
 enum PinTile {
@@ -8247,6 +8306,20 @@ impl App {
                 let compact = bar_compact(bar.width());
                 // the status pill is the first of the bar's buttons on the right (web #1459, Gimenes msg 3102): not after the title
                 let after_title = if renamable { PENCIL_W } else { 0.0 } + if room_search { 8.0 + self.convo_search_w(ui.ctx()) } else { 0.0 };
+                // What the left side needs at least: ◧, the room's tile alone, ›, the owner's face and the title's first
+                // 12 characters (a thread), or the room's heading's (its main chat). The room's name gives way first
+                // (room_crumb), then the room's actions go into "…" (room_actions), so the title is never squeezed
+                // to a few letters under the status (Pamela, deco.chat 56a6e498 m5863).
+                let left_min = 36.0
+                    + match &epic {
+                        Some(e) => (20.0 + 4.0) + (14.0 + 4.0) + (24.0 + 4.0 + 4.0) + title_min_w(ui, &e.title) + after_title + 8.0,
+                        None => 20.0 + 4.0 + title_min_w(ui, &room_title) + 4.0 + 28.0,
+                    };
+                // the status' slot, drawn after the actions (right to left), and what came between them last frame (the
+                // browser, the call's pill)
+                let status_w = if epic.is_some() || loading_thread { status_pill_w(compact) + 4.0 } else { 0.0 };
+                let tail_id = egui::Id::new("top_bar_tail_w");
+                let tail_w = ui.ctx().data(|d| d.get_temp::<f32>(tail_id)).unwrap_or(0.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
                     // The room side panel: while it is closed, ◫ at the bar's end opens it; while it is open, ✕, the
@@ -8277,8 +8350,10 @@ impl App {
                     // a room's actions, before the call (web RoomHeader, #1385: they left the sidebar's top row):
                     // ☆ (a room of yours), 🔗 "Copiar link da sala", ⚡ "Webhooks", then "Convidar pessoas"
                     if !conversation && !self.in_smart() {
-                        self.room_actions(ui, p);
+                        let room = ui.available_width() - status_w - tail_w - left_min;
+                        self.room_actions(ui, room, p);
                     }
+                    let tail_from = ui.available_width();
                     // a DM's or a group's search at the bar's end (web RoomHeader: "a DM (no inbox) keeps it here");
                     // a room's is on the bar's left (below)
                     // a DM's and a group's search is in the sidebar's bar now, not here (decocms/chat#1414)
@@ -8305,6 +8380,8 @@ impl App {
                     if !channel {
                         self.call_controls(ui, p);
                     }
+                    let tail = tail_from - ui.available_width();
+                    ui.ctx().data_mut(|d| d.insert_temp(tail_id, tail));
                     // the thread's status (A fazer … Feito): the left-most of the bar's buttons on the right (web #1459,
                     // Gimenes msg 3102); right to left, so it is added last
                     if let Some(e) = &epic {
@@ -8320,6 +8397,10 @@ impl App {
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         // gap-1 between the bar's pieces, gap-2 inside the title
                         ui.spacing_mut().item_spacing.x = 4.0;
+                        // the left side is the room the right side left, nothing past it: the title never runs under
+                        // the status or the buttons
+                        let left = ui.max_rect().intersect(ui.clip_rect());
+                        ui.set_clip_rect(left);
                         // ◧ first in the bar: closes the sidebar, or opens it again (web room-sidebar's layout-left; ⌘\).
                         // Quieter than the bar's other icons until the pointer is on it.
                         let toggle = sidebar_toggle(ui, self.sidebar_open, p);
@@ -8332,7 +8413,11 @@ impl App {
                                 let owner = person(e.owner.as_deref().unwrap_or("")).1;
                                 // web RoomBarTitle `crumb`: no ← on a computer; the room's icon and name, muted, link back
                                 // to its main chat, then › (chevron-right 14, subtle), then the thread
-                                if self.room_crumb(ui, false, p) {
+                                // the room's name: at most CRUMB_SHARE of the bar, and only what the title's first 12
+                                // characters leave (› 18, the face 32, the tile 24 and the gap after the crumb)
+                                let title_min = title_min_w(ui, &e.title) + after_title + 8.0;
+                                let name_room = (ui.available_width() - 4.0 - 18.0 - 32.0 - title_min - 24.0 - 4.0).min(bar.width() * CRUMB_SHARE);
+                                if self.room_crumb(ui, false, name_room, p) {
                                     // always this room's main chat (back() is the browser's history: it went to the place
                                     // before, a thread of another room); a step back can undo
                                     self.go(View::Main);
@@ -8417,7 +8502,7 @@ impl App {
                             // a room's main thread: its icon and name (web RoomBarTitle `roomHeading`, 14/500); the
                             // sidebar has no room row since web #1385
                             None => {
-                                self.room_crumb(ui, true, p);
+                                self.room_crumb(ui, true, 0.0, p);
                             }
                         }
                         // a room's search on the bar's left (Rafael's mockups: "Buscar em <sala>"); the same field and
@@ -8437,8 +8522,10 @@ impl App {
     /// The room's name in the top bar (web RoomBarTitle): its tile (RoomAvatar xs, 20) and its name, 14 px. In a thread
     /// (`main` false) the name is muted, up to 224 px (`max-w-56`), bold while the main chat is unread, with the warning
     /// pencil when the main chat has a draft, and a click goes to the main chat (true). In the main chat it is the
-    /// heading: 14/500 in the foreground, no link.
-    fn room_crumb(&mut self, ui: &mut egui::Ui, main: bool, p: &Palette) -> bool {
+    /// heading: 14/500 in the foreground, no link. In a thread `room` is the most its name may take: it truncates first
+    /// when the bar is short, and under `CRUMB_NAME_MIN` only the tile is left, the name in its tooltip (the thread's
+    /// title keeps its room).
+    fn room_crumb(&mut self, ui: &mut egui::Ui, main: bool, room: f32, p: &Palette) -> bool {
         let Some(id) = self.room_id.clone() else { return false };
         let title = self.room_title();
         let icon = self.rooms.iter().find(|x| x.room_id == id).and_then(|x| x.icon);
@@ -8451,18 +8538,20 @@ impl App {
         } else {
             (ds::weight::REGULAR, p.muted_fg)
         };
-        let max = if main { (ui.available_width() - 28.0).max(40.0) } else { 224.0 - 20.0 - 8.0 - if draft { 14.0 } else { 0.0 } };
-        let mut job = egui::text::LayoutJob::simple_singleline(title, ds::body(weight), ink);
+        let max = if main { (ui.available_width() - 28.0).max(40.0) } else { (224.0_f32 - 20.0 - 8.0 - if draft { 14.0 } else { 0.0 }).min(room) };
+        // a thread's bar too short for a bit of the name: the tile alone
+        let tile_only = !main && max < CRUMB_NAME_MIN;
+        let mut job = egui::text::LayoutJob::simple_singleline(if tile_only { String::new() } else { title.clone() }, ds::body(weight), ink);
         job.wrap = egui::text::TextWrapping::truncate_at_width(max);
         let g = ui.fonts_mut(|f| f.layout_job(job));
         // the tile, px-1 around the name, the pencil
-        let w = 20.0 + 4.0 + g.size().x + 4.0 + if draft { 14.0 } else { 0.0 };
+        let w = if tile_only { 20.0 + if draft { 4.0 + 14.0 } else { 0.0 } } else { 20.0 + 4.0 + g.size().x + 4.0 + if draft { 14.0 } else { 0.0 } };
         let sense = if main { Sense::hover() } else { Sense::click() };
         let (r, resp) = ui.allocate_exact_size(vec2(w, 24.0), sense);
         let tile = egui::Rect::from_min_size(pos2(r.left(), r.center().y - 10.0), Vec2::splat(20.0));
         avatar::paint_room(ui.ctx(), ui.painter(), tile, &self.room_title(), radius::MD, icon.map(|v| (id.as_str(), v)));
         let name_at = pos2(tile.right() + 4.0, r.center().y - g.size().y / 2.0);
-        let name_end = name_at.x + g.size().x;
+        let name_end = if tile_only { tile.right() } else { name_at.x + g.size().x };
         let hover = !main && resp.hovered();
         ui.painter().galley(name_at, g, if hover { p.foreground } else { ink });
         if draft {
@@ -8475,18 +8564,16 @@ impl App {
         }
         self.hits.insert("thread_back".into(), r);
         self.hits.insert("room_home".into(), r);
-        resp.on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(i18n::tr("Voltar pra sala principal")).clicked()
+        let tip = if tile_only { format!("{title} · {}", i18n::tr("Voltar pra sala principal")) } else { i18n::tr("Voltar pra sala principal").to_string() };
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(tip).clicked()
     }
 
     /// The room's actions at the top bar's end (web room-sidebar/RoomActions + the invite): laid right to left, so the
-    /// invite comes first here and ☆ last. The default 32 px ghost icon buttons, 16 px glyphs, muted.
-    fn room_actions(&mut self, ui: &mut egui::Ui, p: &Palette) {
+    /// invite comes first here and ☆ last. The default 32 px ghost icon buttons, 16 px glyphs, muted. `room` is the width
+    /// they may take: where they don't all fit (a narrow bar, the side panel open), the least used go into a "…" menu at
+    /// the group's end, in `BAR_OVERFLOW`'s order, so the thread's title keeps its room (Pamela, deco.chat 56a6e498).
+    fn room_actions(&mut self, ui: &mut egui::Ui, room: f32, p: &Palette) {
         let Some(id) = self.room_id.clone() else { return };
-        let invite = ui.add(ds::button::Button::icon(Icon::UserPlus, i18n::tr("Convidar pessoas")).size(ds::button::Size::Icon).glyph(18.0).tooltip_side(Side::Bottom, 0.0).color(p.muted_fg).hover(p.accent, p.foreground));
-        self.hits.insert("room_invite".into(), invite.rect);
-        if invite.clicked() {
-            self.open_invite();
-        }
         // in a thread the link is the thread's (web #1464, Gimenes msg 3140: thread_link, as the thread menu's item);
         // in the main view, the room's
         // the open thread, its epic read or not yet (web RoomActions takes header.thread)
@@ -8495,31 +8582,70 @@ impl App {
             _ => None,
         };
         let share = if thread.is_some() { "Copiar link da thread" } else { "Copiar link da sala" };
-        for (key, glyph, tip) in [("room_hooks", Icon::Zap, "Webhooks"), ("room_share", Icon::Link, share)] {
-            let b = ui.add(ds::button::Button::icon(glyph, i18n::tr(tip)).size(ds::button::Size::Icon).glyph(16.0).tooltip_side(Side::Bottom, 0.0).color(p.muted_fg).hover(p.accent, p.foreground));
-            self.hits.insert(key.into(), b.rect);
-            if b.clicked() {
-                if key == "room_share" {
-                    match &thread {
-                        Some(t) => self.copy_thread_link(&id, t),
-                        None => self.copy_link(&id),
-                    }
-                } else {
-                    self.open_thread_hooks(&id, "main");
-                }
-            }
-        }
         // ☆ only in a room: not on a thread the Inbox opened beside its list (web #1464, Gimenes msg 3167)
         let beside = self.smart.beside.as_deref() == Some(id.as_str());
         let listed = self.rooms.iter().find(|x| x.room_id == id).filter(|_| !beside);
-        if let Some(on) = listed.map(|x| room_menu::is_favorite(x, self.room_menu.stars.get(&x.room_id).copied())) {
-            let (glyph, tip) = room_menu::star_look(on);
-            let ink = if on { p.warning } else { p.muted_fg };
-            let st = ui.add(ds::button::Button::icon(glyph, i18n::tr(tip)).size(ds::button::Size::Icon).glyph(16.0).tooltip_side(Side::Bottom, 0.0).color(ink).hover(p.accent, if on { p.warning } else { p.foreground }));
-            self.hits.insert("room_favorite".into(), st.rect);
-            if st.clicked() {
-                self.toggle_favorite(&id);
+        let star = listed.map(|x| room_menu::is_favorite(x, self.room_menu.stars.get(&x.room_id).copied()));
+        // right to left: the invite, ⚡, 🔗, ☆
+        let present: Vec<BarAction> = [BarAction::Invite, BarAction::Hooks, BarAction::Share, BarAction::Favorite].into_iter().filter(|a| *a != BarAction::Favorite || star.is_some()).collect();
+        let hidden = bar_overflow(&present, room);
+        let mut pick = None;
+        if !hidden.is_empty() {
+            // "…": what didn't fit, in the bar's order (left to right)
+            let more = ui.add(ds::button::Button::icon(Icon::MoreH, i18n::tr("Mais ações")).size(ds::button::Size::Icon).glyph(16.0).tooltip_side(Side::Bottom, 0.0).color(p.muted_fg).hover(p.accent, p.foreground));
+            self.hits.insert("room_more".into(), more.rect);
+            ds::menu::Dropdown::new(&more).align(ds::float::Align::End).width(224.0).show(|m| {
+                for a in present.iter().rev().filter(|a| hidden.contains(a)) {
+                    let (glyph, tip, ink) = match a {
+                        BarAction::Favorite => {
+                            let (g, t) = room_menu::star_look(star.unwrap_or(false));
+                            (g, t, star.unwrap_or(false).then_some(p.warning))
+                        }
+                        BarAction::Share => (Icon::Link, share, None),
+                        BarAction::Hooks => (Icon::Zap, "Webhooks", None),
+                        BarAction::Invite => (Icon::UserPlus, "Convidar pessoas", None),
+                    };
+                    let item = ds::menu::Item::new(i18n::tr(tip)).icon(glyph);
+                    let item = match ink {
+                        Some(c) => item.icon_color(c),
+                        None => item,
+                    };
+                    let b = m.item(item);
+                    self.hits.insert(format!("room_more_{}", a.key()), b.rect);
+                    if b.clicked() {
+                        pick = Some(*a);
+                    }
+                }
+            });
+        }
+        for a in present.iter().filter(|a| !hidden.contains(a)) {
+            let b = match a {
+                BarAction::Invite => ui.add(ds::button::Button::icon(Icon::UserPlus, i18n::tr("Convidar pessoas")).size(ds::button::Size::Icon).glyph(18.0).tooltip_side(Side::Bottom, 0.0).color(p.muted_fg).hover(p.accent, p.foreground)),
+                BarAction::Hooks | BarAction::Share => {
+                    let (glyph, tip) = if *a == BarAction::Hooks { (Icon::Zap, "Webhooks") } else { (Icon::Link, share) };
+                    ui.add(ds::button::Button::icon(glyph, i18n::tr(tip)).size(ds::button::Size::Icon).glyph(16.0).tooltip_side(Side::Bottom, 0.0).color(p.muted_fg).hover(p.accent, p.foreground))
+                }
+                BarAction::Favorite => {
+                    let on = star.unwrap_or(false);
+                    let (glyph, tip) = room_menu::star_look(on);
+                    let ink = if on { p.warning } else { p.muted_fg };
+                    ui.add(ds::button::Button::icon(glyph, i18n::tr(tip)).size(ds::button::Size::Icon).glyph(16.0).tooltip_side(Side::Bottom, 0.0).color(ink).hover(p.accent, if on { p.warning } else { p.foreground }))
+                }
+            };
+            self.hits.insert(a.key().into(), b.rect);
+            if b.clicked() {
+                pick = Some(*a);
             }
+        }
+        match pick {
+            Some(BarAction::Invite) => self.open_invite(),
+            Some(BarAction::Hooks) => self.open_thread_hooks(&id, "main"),
+            Some(BarAction::Share) => match &thread {
+                Some(t) => self.copy_thread_link(&id, t),
+                None => self.copy_link(&id),
+            },
+            Some(BarAction::Favorite) => self.toggle_favorite(&id),
+            None => {}
         }
     }
 
