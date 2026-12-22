@@ -1113,6 +1113,10 @@ const TABLE: &[(&str, &str)] = &[
     ("Recusar", "Decline"),
     ("{who} te convidou", "{who} invited you"),
     ("quer conversar", "wants to talk"),
+    // agents.rs: "Editar agent"'s picture (web agents/roomCopy.ts agentPicture, agentPictureRemove, agentPictureBad)
+    ("Trocar imagem", "Change picture"),
+    ("Remover imagem", "Remove picture"),
+    ("Use uma imagem PNG, JPEG ou WebP, até 256 KB.", "Use a PNG, JPEG or WebP image, up to 256 KB."),
     // panels.rs: "Nova mensagem"'s requests still waiting (web NewMessage.svelte, home/copy.ts sentList, waitingAnswer)
     ("Enviados", "Sent"),
     ("esperando resposta", "waiting for an answer"),

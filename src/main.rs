@@ -4987,13 +4987,18 @@ fn agent_base(via: &str) -> &'static str {
     }
 }
 
-/// The agent's 40 px tile with the person it speaks for at its corner (20 px, ringed in the background colour).
-fn agent_tile(ui: &mut egui::Ui, via: &str, email: &str, p: &Palette) -> egui::Rect {
+/// The agent's 40 px tile with the person it speaks for at its corner (20 px, ringed in the background colour). Its own
+/// picture (`picture`, a path under the server: api::agent_picture) in the tile's place when it has one (web Message
+/// Avatar kind "agent" `picture`); its kind's mark until it loads or without one.
+fn agent_tile(ui: &mut egui::Ui, via: &str, email: &str, picture: Option<&str>, p: &Palette) -> egui::Rect {
     use ds::avatar::{Shape, Size};
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(Size::Base.side()), Sense::hover());
-    let (glyph, bg, fg) = theme::agent_glyph(via, p);
-    ui.painter().rect_filled(rect, ds::avatar::radius(Shape::Square, Size::Base), bg);
-    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, glyph, FontId::proportional(18.0), fg);
+    let r = ds::avatar::radius(Shape::Square, Size::Base);
+    if !picture.is_some_and(|pic| avatar::paint_picture(ui.ctx(), ui.painter(), rect, pic, r)) {
+        let (glyph, bg, fg) = theme::agent_glyph(via, p);
+        ui.painter().rect_filled(rect, r, bg);
+        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, glyph, FontId::proportional(18.0), fg);
+    }
     let c = rect.right_bottom() + vec2(-4.0, -4.0);
     ui.painter().circle_filled(c, 12.0, p.background);
     avatar::paint(ui.ctx(), ui.painter(), egui::Rect::from_center_size(c, Vec2::splat(20.0)), email);
@@ -9845,7 +9850,7 @@ impl App {
                         let rect = if let Some(b) = &m.bot {
                             bot_tile(ui, &room.room_id, b, 40.0, p)
                         } else if agent {
-                            agent_tile(ui, &via, &email, p)
+                            agent_tile(ui, &via, &email, mention::agent_picture(&room.room_id, m.agent_id.as_deref()).as_deref(), p)
                         } else {
                             let (rect, drawn) = face(ui, &email, 40.0);
                             photo = drawn.then_some(rect);
@@ -10802,10 +10807,14 @@ fn quote_line(ui: &mut egui::Ui, room: &Room, q: Option<&serde_json::Value>, bar
         }
         rows::Face::Bot(b) => paint_bot(ui, tile, &room.room_id, &b, p),
         rows::Face::Agent(kind) => {
-            // the agent's own tile (web Avatar kind "agent", 2xs), as its row's: never its person's face
-            let (glyph, bg, fg) = theme::agent_glyph(&kind, p);
-            painter.rect_filled(tile, 4.0, bg);
-            painter.text(tile.center(), egui::Align2::CENTER_CENTER, glyph, FontId::proportional(9.0), fg);
+            // the agent's own picture when it has one, else its tile (web Avatar kind "agent", 2xs), as its row's:
+            // never its person's face
+            let pic = mention::agent_picture(&room.room_id, q.agent_id());
+            if !pic.is_some_and(|pic| avatar::paint_picture(ui.ctx(), painter, tile, &pic, 4.0)) {
+                let (glyph, bg, fg) = theme::agent_glyph(&kind, p);
+                painter.rect_filled(tile, 4.0, bg);
+                painter.text(tile.center(), egui::Align2::CENTER_CENTER, glyph, FontId::proportional(9.0), fg);
+            }
         }
         rows::Face::Person(email) => {
             avatar::paint(ui.ctx(), painter, tile, &email);

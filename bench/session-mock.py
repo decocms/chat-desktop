@@ -557,6 +557,21 @@ class H(BaseHTTPRequestHandler):
             self.wfile.write(raw)
             self.close_connection = True
             return
+        # an agent's own picture (agents.picture): the room's `agent-avatar/<id>`; in `agents` its roster gives Ana's
+        # claude one, in TEAM her first agent has one
+        if (mode == "agents" or TEAM) and "/agent-avatar/" in self.path:
+            raw = png(64, 64)
+            self.send_response(200)
+            self.send_header("content-type", "image/png")
+            self.send_header("content-length", str(len(raw)))
+            self.send_header("connection", "close")
+            self.end_headers()
+            self.wfile.write(raw)
+            self.close_connection = True
+            return
+        if mode == "agents" and self.path.startswith("/api/books/") and self.path.endswith("/agents"):
+            return self.send(200, {"mine": [], "callable": [], "machines": [], "claude_on": True,
+                                   "roster": [{"agent_id": "a_pic", "email": "ana@example.test", "name": "claude", "kind": "claude", "avatar": 3}]})
         if who != "new":
             return self.send(401, {"error": "unauthenticated"})
         if self.headers.get("upgrade", "").lower() == "websocket":
@@ -846,7 +861,7 @@ def agents_room():
             ("opencode", bia, "Build local passou."), ("claude", ana, AGENT_CODE)]
     return {"t": "state", "me": ana, "book": {"title": "Sala de teste", "owner": ana},
             "messages": [{"id": i + 1, "thread": "main", "author": who, "kind": "agent", "agent_name": kind, "agent_kind": kind,
-                          "ts": now - (8 - i) * 60000, "text": text} for i, (kind, who, text) in enumerate(said)],
+                          "ts": now - (8 - i) * 60000, "text": text, **({"agent_id": "a_pic"} if kind == "claude" else {})} for i, (kind, who, text) in enumerate(said)],
             "epics": [], "members": [ana, bia], "names": {ana: "Ana Teste", bia: "Bia Teste"}, "online": [ana], "doc": ""}
 
 
@@ -1881,7 +1896,7 @@ def team_agents():
     persona = lambda id, name, kind, machine, on, listening, process=None, u=None: {
         "id": id, "name": name, "kind": kind, "machine": "m1", "machine_name": machine, "managed": True, "online": True,
         "on": on, "listening": listening, **({"process": process} if process else {}), **({"usage": u} if u else {})}
-    mine = [persona("a1", "claude", "claude", "MacBook da Ana", True, True, "p1", usage(64, 38, "Max")),
+    mine = [{**persona("a1", "claude", "claude", "MacBook da Ana", True, True, "p1", usage(64, 38, "Max")), "avatar": 3},
             persona("a2", "codex", "codex", "MacBook da Ana", False, False, None, usage(22, 31)),
             persona("a3", "claude-api", "claude", "nuvem", True, True, "p2", usage(8, 12, "Max")),
             persona("a4", "codex-ci", "codex", "servidor CI", False, False, "p3"),

@@ -802,6 +802,12 @@ impl Person {
         self.store.call(&self.origin, |token| api_answer(http()?.post(format!("{}{path}", self.origin)).bearer_auth(token).header("content-type", mime).body(body.clone()).send()?))
     }
 
+    /// A PUT of raw bytes as the person (an agent's picture: `room-agents/<id>/avatar`).
+    pub fn api_put_bytes(&mut self, path: &str, mime: &str, bytes: Vec<u8>) -> Result<Value> {
+        let body = bytes::Bytes::from(bytes);
+        self.store.call(&self.origin, |token| api_answer(http()?.put(format!("{}{path}", self.origin)).bearer_auth(token).header("content-type", mime).body(body.clone()).send()?))
+    }
+
     pub fn api_delete(&mut self, path: &str) -> Result<Value> {
         self.store.call(&self.origin, |token| api_answer(http()?.delete(format!("{}{path}", self.origin)).bearer_auth(token).send()?))
     }

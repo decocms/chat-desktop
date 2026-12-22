@@ -557,6 +557,7 @@ impl Wire {
                 .then(|| m.via.clone())
                 .flatten(),
             bot: crate::api::Bot::of(m.agent_kind.as_deref(), m.agent_id.as_deref(), &m.author),
+            agent_id: m.agent_id.clone().filter(|a| !a.is_empty() && m.kind.as_deref() == Some("agent")),
             answers_ask: m.answers_ask == Some(true),
             mentions: m.refs.as_ref().and_then(|r| r["people"].as_array()).map(|l| l.iter().filter_map(|p| p["email"].as_str().map(String::from)).collect()),
         }
