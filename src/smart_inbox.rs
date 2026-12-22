@@ -305,13 +305,17 @@ enum Speaker<'a> {
     Agent(&'a str),
 }
 
-// ThreadInbox.svelte: the creator is the fallback only until the first message.
+// The row's face is the thread's opener, stable whoever wrote last (web ThreadInbox `inboxCreatorAvatar`,
+// room-sidebar/inbox.ts): its agent's mark when an agent opened it (`creator_agent`, with a creator), else the creator's
+// face. Who wrote last only names the preview ("Pamela:", "claude:"). It was the last author's face: every row a
+// person's agent answered last showed the agent's ✻ (Pamela, deco.chat 2ab5c1c0 m5689).
 fn thread_speaker<'a>(t: &'a InboxThread, me: &str) -> (Speaker<'a>, Option<LastWho>) {
+    let creator = t.creator.as_deref().unwrap_or("");
+    let face = match &t.creator_agent {
+        Some(agent) if !creator.is_empty() => Speaker::Agent(agent.via.as_deref().unwrap_or("")),
+        _ => Speaker::Person(creator),
+    };
     let Some(last) = &t.last else {
-        let face = match &t.creator_agent {
-            Some(agent) => Speaker::Agent(agent.via.as_deref().unwrap_or("")),
-            None => Speaker::Person(t.creator.as_deref().unwrap_or("")),
-        };
         return (face, None);
     };
     let owner = last.author_name.as_deref().filter(|n| !n.is_empty()).unwrap_or_else(|| last.author.split('@').next().unwrap_or(""));
@@ -322,10 +326,10 @@ fn thread_speaker<'a>(t: &'a InboxThread, me: &str) -> (Speaker<'a>, Option<Last
         } else {
             trf("{agent} de {name}", &[("agent", agent), ("name", owner)])
         };
-        (Speaker::Agent(last.via.as_deref().unwrap_or("")), Some(LastWho::Name(name)))
+        (face, Some(LastWho::Name(name)))
     } else {
         let who = if last.author == me { LastWho::You } else { LastWho::Name(owner.to_owned()) };
-        (Speaker::Person(&last.author), Some(who))
+        (face, Some(who))
     }
 }
 

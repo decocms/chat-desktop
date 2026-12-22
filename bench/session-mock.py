@@ -1816,7 +1816,7 @@ def smart_me():
     rooms = [("r-produto", "Produto", 12, "bia@example.test", "Bia Souza", "Sobe hoje o onboarding novo?", 1),
              ("r-design", "Design", 50, "caio@example.test", "Caio Lima", "Subi os ícones novos no Figma", 0),
              ("room-expiry", "deco.chat desktop", 95, me, "Ana Teste", "Bora testar a versão nova", 0),
-             ("r-vendas", "Vendas", 300, "duda@example.test", "Duda Reis", "Proposta enviada pra Acme", 0),
+             ("r-vendas", "Vendas e parcerias", 300, "duda@example.test", "Duda Reis", "Proposta enviada pra Acme", 0),
              ("r-infra", "Infra", 1500, "edu@example.test", "Edu Prado", "Deploy estável", 0)]
     books = [{"id": rid, "title": t, "position": i + 1, "created_at": i, "updated_at": now - ago * 60000, "owner": me,
               "last_human_id": 5, "read_id": 5 - unread, "last_by": by, "last_by_name": name, "last_text": text}
@@ -1845,7 +1845,7 @@ def smart_me():
     waits = [w("r-produto", "Produto", "m31", "e1", "Onboarding novo", "bia@example.test", "@ana sobe hoje?", 12),
              w("r-design", "Design", "t9", "e2", "Ícones do menu", "caio@example.test", "Ícones do menu", 50),
              w("room-expiry", "deco.chat desktop", "a40", "main", None, me, "Posso subir a 1.12?", 95),
-             w("r-vendas", "Vendas", "ee3", "e3", "Proposta Acme", "", "review|4/4", 26 * 60),
+             w("r-vendas", "Vendas e parcerias", "ee3", "e3", "Proposta Acme", "", "review|4/4", 26 * 60),
              w("r-produto", "Produto", "ue1", "e1", "Onboarding novo", "bia@example.test", "", 12)]
     people = [{"email": e, "name": n} for e, n in NAMES.items() if e != me]
     return {"email": me, "name": "Ana Teste", "dm": "dm0000000000000000self", "books": books, "waits": waits,
@@ -1856,14 +1856,16 @@ def smart_threads():
     now = int(time.time() * 1000)
     me = "ana@example.test"
 
-    def t(book, room, thread, title, creator, author, text, ago):
+    # the row's face is its creator's, whoever wrote last: e2 is Caio's, though Ana's claude answered last (deco.chat
+    # 2ab5c1c0 m5689); "Vendas e parcerias · " keeps its " · " before e3's reason
+    def t(book, room, thread, title, creator, author, text, ago, agent=None):
         return {"book_id": book, "room": room, "thread": thread, "title": title, "why": ["wrote"], "creator": creator,
-                "creator_agent": None, "last": {"id": 1, "author": author, "author_name": NAMES.get(author), "kind": None,
-                                                "name": None, "via": None, "text": text},
+                "creator_agent": None, "last": {"id": 1, "author": author, "author_name": NAMES.get(author),
+                                                "kind": agent and "agent", "name": agent, "via": agent, "text": text},
                 "ts": now - ago * 60000, "done": False, "status": "doing", "tasks": {"done": 0, "total": 0}}
     return [t("r-produto", "Produto", "e1", "Onboarding novo", "bia@example.test", "bia@example.test", "@ana sobe hoje?", 12),
-            t("r-design", "Design", "e2", "Ícones do menu", "caio@example.test", "caio@example.test", "Subi os ícones novos no Figma", 50),
-            t("r-vendas", "Vendas", "e3", "Proposta Acme", me, "duda@example.test", "Proposta enviada pra Acme", 300)]
+            t("r-design", "Design", "e2", "Ícones do menu", "caio@example.test", me, "Revisei os ícones novos no Figma", 50, "claude"),
+            t("r-vendas", "Vendas e parcerias", "e3", "Proposta Acme", me, "duda@example.test", "Proposta enviada pra Acme", 300)]
 
 
 def smart_agents():
