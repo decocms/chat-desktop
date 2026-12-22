@@ -1113,6 +1113,9 @@ const TABLE: &[(&str, &str)] = &[
     ("Recusar", "Decline"),
     ("{who} te convidou", "{who} invited you"),
     ("quer conversar", "wants to talk"),
+    // panels.rs: "Nova mensagem"'s requests still waiting (web NewMessage.svelte, home/copy.ts sentList, waitingAnswer)
+    ("Enviados", "Sent"),
+    ("esperando resposta", "waiting for an answer"),
     ("Aceitar", "Accept"),
     ("Recusar {email}", "Decline {email}"),
     ("copiar", "copy"),

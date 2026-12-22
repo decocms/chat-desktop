@@ -2715,6 +2715,44 @@ impl App {
                                     *to = Some(email);
                                 }
                             }
+                            // your requests still waiting (web NewMessage.svelte `waiting`): border-t pt-2, "Enviados"
+                            // (xs medium muted), a row each: face (sm), the email over "esperando resposta", Cancelar
+                            // (ghost xs) = DELETE /api/friends/<email>
+                            let mut cancel = None;
+                            if !self.invites.sent.is_empty() {
+                                ui.add_space(4.0);
+                                let (rule, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+                                ui.painter().hline(rule.x_range(), rule.center().y, egui::Stroke::new(1.0, p.border));
+                                ui.add_space(8.0);
+                                ui.horizontal(|ui| {
+                                    ui.add_space(4.0);
+                                    ui.label(RichText::new(tr("Enviados")).font(crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::MEDIUM)).color(p.muted_fg));
+                                });
+                                ui.add_space(4.0);
+                                let busy = self.nav.busy || self.invites.busy();
+                                for email in &self.invites.sent {
+                                    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
+                                    crate::avatar::paint(ui.ctx(), ui.painter(), egui::Rect::from_center_size(pos2(row.left() + 8.0 + 12.0, row.center().y), Vec2::splat(24.0)), email);
+                                    let label = tr("Cancelar");
+                                    let bw = ui.painter().layout_no_wrap(label.to_string(), crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::MEDIUM), p.foreground).size().x + 16.0;
+                                    let btn = egui::Rect::from_min_size(pos2(row.right() - 8.0 - bw, row.center().y - 12.0), vec2(bw, 24.0));
+                                    if ui.new_child(egui::UiBuilder::new().max_rect(btn)).add(Button::new(label).size(ButtonSize::Xs).variant(crate::ds::button::Variant::Ghost).enabled(!busy)).clicked() {
+                                        cancel = Some(email.clone());
+                                    }
+                                    self.hits.entry("dm_sent_cancel".into()).or_insert(btn);
+                                    let tx = row.left() + 8.0 + 24.0 + 8.0;
+                                    let w = btn.left() - 8.0 - tx;
+                                    for (text, size, c, y) in [(email.clone(), crate::ds::text::SM.size, p.foreground, row.center().y - 8.0), (tr("esperando resposta").to_string(), crate::ds::text::XS.size, p.muted_fg, row.center().y + 9.0)] {
+                                        let mut job = egui::text::LayoutJob::simple_singleline(text, crate::ds::font(size, crate::ds::weight::REGULAR), c);
+                                        job.wrap = egui::text::TextWrapping::truncate_at_width(w);
+                                        let g = ui.fonts_mut(|f| f.layout_job(job));
+                                        ui.painter().galley(pos2(tx, y - g.size().y / 2.0), g, c);
+                                    }
+                                }
+                            }
+                            if let Some(email) = cancel {
+                                self.invite_answer(crate::invites::Key::Dm(email), false);
+                            }
                             if let Some((e, n)) = add {
                                 picked.add(&e, &n);
                                 query.clear();

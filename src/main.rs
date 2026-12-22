@@ -310,7 +310,7 @@ enum Ev {
     Waiting(Vec<api::Wait>),
     Counts(live::ThreadCounts),
     /// Room invites and message requests waiting for your yes (/api/me invites, requests): invites.rs, in the foot.
-    Invites(Vec<invites::Invite>, Vec<invites::Request>),
+    Invites(Vec<invites::Invite>, Vec<invites::Request>, Vec<String>),
     /// Something in a room you don't have open is for you (`/realtime` alert): notify.rs.
     Alert { book: String, title: String, thread: String, unread: bool },
     /// The home's Inbox (`GET /api/inbox` as the person), and why it could not be read.
@@ -378,7 +378,7 @@ fn ev_of(o: live::Out) -> Ev {
         live::Out::Unreachable(on) => Ev::Unreachable(on),
         live::Out::Waiting(w) => Ev::Waiting(w),
         live::Out::Counts(c) => Ev::Counts(c),
-        live::Out::Invites(l, q) => Ev::Invites(l, q),
+        live::Out::Invites(l, q, s) => Ev::Invites(l, q, s),
         live::Out::Alert { book, title, thread, unread } => Ev::Alert { book, title, thread, unread },
         live::Out::HomeInbox(Ok(r)) => Ev::HomeInbox(r),
         live::Out::HomeInbox(Err(e)) => Ev::HomeInboxFailed(e),
@@ -2559,7 +2559,7 @@ impl App {
                     self.recount();
                 }
                 Ev::Counts(c) => self.thread_counts = c,
-                Ev::Invites(l, q) => self.invites.set(l, q),
+                Ev::Invites(l, q, s) => self.invites.set(l, q, s),
                 Ev::Alert { book, title, thread, unread } => self.notify.alert(book, title, thread, unread, here),
                 Ev::HomeInbox(r) if !self.inbox.demo => {
                     self.smart.holding = false;
