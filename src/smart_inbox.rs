@@ -379,6 +379,14 @@ pub fn hold_dm<T>(rows: &mut Vec<T>, key: impl Fn(&T) -> String, current: Option
     hold_open(rows, key, anchor.as_ref());
 }
 
+/// The row to open once `key` left the list drawn as `rows` (`thread_menu::thread_after_done`: under it, else above;
+/// `here`: still in the list) and its place there once `key` is out: the one under it takes the place of the one that
+/// left (as the room's list, main.rs `hold_place`).
+pub fn next_in_place<'a>(rows: &[&'a str], key: &str, here: impl Fn(&str) -> bool) -> Option<Option<(&'a str, usize)>> {
+    let next = crate::thread_menu::thread_after_done(rows, key, &here)?;
+    Some(next.map(|n| (n, rows.iter().take_while(|r| **r != n).filter(|r| **r != key && here(r)).count())))
+}
+
 /// The modal's tabs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
@@ -1312,6 +1320,31 @@ impl App {
         }
     }
 
+    /// The row `key` ("room/thread") open beside the list was marked done and left it: the row under it opens in its
+    /// place, else the one above, else the Inbox's chat (Gui, thread 000df478: done moves on, as in a room's list).
+    pub(crate) fn smart_after_done(&mut self, key: &str) {
+        let mut drawn: Vec<(&String, usize)> = self.smart.drawn.iter().map(|(k, i)| (k, *i)).collect();
+        drawn.sort_by_key(|d| d.1);
+        let rows: Vec<&str> = drawn.iter().map(|d| d.0.as_str()).collect();
+        let here = |k: &str| !self.smart.gone.contains(k) && !self.smart.dismissals.hides(k);
+        match next_in_place(&rows, key, here) {
+            Some(Some((next, place))) => {
+                let (room, thread) = match next.strip_prefix("dm:") {
+                    Some(room) => (room.to_string(), "main".to_string()),
+                    None => next.split_once('/').map(|(r, t)| (r.to_string(), t.to_string())).unwrap_or_default(),
+                };
+                self.smart.beside = (thread != "main").then(|| room.clone());
+                self.smart.hold = Some((next.to_string(), place));
+                self.open_room_at(&room, &thread);
+            }
+            Some(None) | None => {
+                if let Some(id) = self.smart.id.clone() {
+                    self.open_smart(&id);
+                }
+            }
+        }
+    }
+
     /// "Marcar como feita" answered: done, the row leaves the list and the thread open beside it closes with it (the
     /// Inbox again, web `navigate("/?inbox")`); else the web's words to try again.
     pub(crate) fn inbox_done_answered(&mut self, r: Result<Value, String>) {
@@ -1323,9 +1356,7 @@ impl App {
                 self.recount();
                 let open_here = self.room_id.as_deref() == Some(room) && self.view == View::Epic(thread.to_string());
                 if open_here && self.smart.beside.as_deref() == Some(room) {
-                    if let Some(id) = self.smart.id.clone() {
-                        self.open_smart(&id);
-                    }
+                    self.smart_after_done(&format!("{room}/{thread}"));
                 }
                 self.say(tr("Thread marcada como feita"));
             }
@@ -1597,6 +1628,25 @@ mod hold_tests {
         let mut rows = vec!["5", "6"];
         hold_order(&mut rows, |r| r.to_string(), &HashMap::new());
         assert_eq!(rows, ["5", "6"]);
+    }
+
+    /// Gui, thread 000df478: a thread open beside the list archived (⌘⇧E, Marcar como feita) leaves the list and the
+    /// row under it opens in its place; the last one: the row above; nothing left: none.
+    #[test]
+    fn archive_removes_the_open_row_and_opens_the_next_in_its_place() {
+        let drawn = ["r/a", "r/b", "dm:x", "r/d"];
+        let gone = |g: &'static [&'static str]| move |k: &str| !g.contains(&k);
+        let next = next_in_place(&drawn, "r/b", gone(&["r/b"]));
+        assert_eq!(next, Some(Some(("dm:x", 1))));
+        // the list drawn next frame: b out, x held where b was
+        let mut rows: Vec<&str> = drawn.into_iter().filter(|k| *k != "r/b").collect();
+        hold_open(&mut rows, |r| r.to_string(), Some(&("dm:x".to_string(), 1)));
+        assert_eq!(rows, ["r/a", "dm:x", "r/d"]);
+        // a row already archived is skipped; the last one archived: the one above
+        assert_eq!(next_in_place(&drawn, "r/a", gone(&["r/a", "r/b"])), Some(Some(("dm:x", 0))));
+        assert_eq!(next_in_place(&drawn, "r/d", gone(&["r/d"])), Some(Some(("dm:x", 2))));
+        assert_eq!(next_in_place(&["r/a"], "r/a", gone(&["r/a"])), Some(None));
+        assert_eq!(next_in_place(&drawn, "r/z", gone(&[])), None);
     }
 }
 

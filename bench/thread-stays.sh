@@ -4,7 +4,8 @@
 #   bench/thread-stays.sh [theme]      (default light; the build in target/debug, or DECO_APP)
 # Shots in bench/out/thread-stays/<theme>/: before.png (nothing open: newest first, the unread bold), clicked.png
 # ("Relatório de uso semanal" clicked: still the third row, selected, not bold), done.png (⌘⇧E on it: done, muted, and
-# the next row, "Revisar contrato de API", opens selected).
+# the next row, "Revisar contrato de API", opens selected), done-composer.png (⌘⇧E typed in the composer: the same, no
+# code block; Gui, msg 6202: the done row leaves the list, Todas too).
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 APP=${DECO_APP:-$ROOT/target/debug/deco-chat-desktop}
@@ -41,5 +42,6 @@ ALL=wait:90,tap:filter_all,wait:20
 shot before DECO_ROOM=r-produto DECO_PROBE=steps DECO_PROBE_STEPS=$ALL
 shot clicked DECO_ROOM=r-produto DECO_PROBE=steps DECO_PROBE_STEPS=$ALL,tap:epic_row_e3,wait:30,hover:chat_panel,wait:30
 shot done DECO_ROOM=r-produto DECO_PROBE=steps DECO_PROBE_STEPS=$ALL,tap:epic_row_e3,wait:60,cmd-shift:E,wait:30,hover:chat_panel,wait:30
-for f in before clicked done; do [ -s "$OUT/$f.png" ] || { echo "no $f.png (see $OUT/$f)"; fail=1; }; done
+shot done-composer DECO_ROOM=r-produto DECO_PROBE=steps DECO_PROBE_STEPS=$ALL,tap:epic_row_e3,wait:60,tap:composer,wait:10,text:oi,wait:10,cmd-shift:E,wait:30,hover:chat_panel,wait:30
+for f in before clicked done done-composer; do [ -s "$OUT/$f.png" ] || { echo "no $f.png (see $OUT/$f)"; fail=1; }; done
 [ $fail = 0 ] && echo "ok ($OUT)" || { echo "FAILED (see $OUT)"; exit 1; }

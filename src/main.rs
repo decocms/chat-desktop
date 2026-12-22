@@ -7128,6 +7128,9 @@ impl App {
                 }
                 inbox_passes(r, &room, filter) || (held == Some(r.id.as_str()) && filter != "pins")
             })
+            // marked done here: out of the list while it stays done, Todas too (Gui, thread 000df478); the search
+            // still finds it
+            .filter(|r| (searching && !query.is_empty()) || !(r.done && self.smart.gone.contains(&key(&r.id))))
             .collect();
         let in_list: std::collections::HashSet<String> = rows.iter().map(|r| key(&r.id)).collect();
         hold_place(&mut self.thread_hold, open_key, &self.thread_drawn, |k| in_list.contains(k));
