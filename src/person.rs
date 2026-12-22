@@ -210,19 +210,9 @@ pub fn rpc_error(e: &anyhow::Error) -> Option<&RpcError> {
     e.chain().find_map(|c| c.downcast_ref::<RpcError>())
 }
 
-/// The room's answer to a message delete or edit, or a thread delete, it refused (chat#1446): FORBIDDEN (-32001) not
-/// yours, NOT_FOUND (-32002) no such message. The toast's words; None for any other error.
-pub fn refusal_text(method: &str, e: &anyhow::Error) -> Option<&'static str> {
-    use crate::i18n::tr;
-    let code = rpc_error(e)?.code;
-    Some(match (method, code) {
-        ("msg.delete", -32001) => tr("Você só pode apagar suas mensagens e as dos seus agents."),
-        ("msg.edit", -32001) => tr("Você só pode editar suas próprias mensagens."),
-        ("epic.del", -32001) => tr("Outras pessoas já escreveram nessa thread: ela não pode ser apagada."),
-        ("msg.delete" | "msg.edit", -32002) => tr("Essa mensagem não existe mais."),
-        _ => return None,
-    })
-}
+/// The 429 of `/api/rpc` as an `RpcError` message: a code for the log and snackbar.rs `reason` (the snackbar says
+/// "Muitas tentativas. Aguarde um pouco."), never shown as it is.
+pub const RATE_LIMITED: &str = "rate limited (429)";
 
 /// The only socket path the app opens: `/realtime`, with or without its query.
 fn realtime_path(path: &str) -> bool {
@@ -240,6 +230,35 @@ impl std::fmt::Display for Unauthorized {
 }
 
 impl std::error::Error for Unauthorized {}
+
+/// A connection's server wants this person to sign in there first: a 401 whose body says `sign_in: true` (shared
+/// ConnectionError, web apps/api.ts `AppsFailure.signIn`). Not the session's 401: nothing is refreshed or checked, and
+/// the app shows "Entre pra abrir este app" (main.rs app_pane), never "Sua sessão expirou".
+#[derive(Debug)]
+pub struct SignIn(pub String);
+
+impl std::fmt::Display for SignIn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for SignIn {}
+
+/// The app's server asks this person to sign in (`SignIn`), wherever in the error's chain.
+pub fn is_sign_in(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| c.is::<SignIn>())
+}
+
+/// A 401's body read: the app's server asking for its own sign-in (`sign_in: true`), else the session's token refused
+/// (`Unauthorized`: renewed and retried by `Store::call`). web `AppsFailure.sessionDenied` vs `signIn`.
+fn refused_401(body: &Value) -> anyhow::Error {
+    if body["sign_in"] == true {
+        SignIn(body["error"].as_str().unwrap_or("sign in").to_string()).into()
+    } else {
+        Unauthorized.into()
+    }
+}
 
 /// The session is gone for good (`Expired`), wherever in the error's chain.
 pub fn is_expired(e: &anyhow::Error) -> bool {
@@ -589,7 +608,7 @@ impl Store {
 pub fn with<T>(origin: &str, f: impl FnOnce(&mut Person) -> Result<T>) -> Result<T> {
     let mut p = match Person::load(origin) {
         Some(p) => p,
-        None => Person::login(origin)?,
+        None => Person::login(origin, login_begin())?,
     };
     f(&mut p)
 }
@@ -607,7 +626,7 @@ pub fn get_bytes(origin: &str, path: &str) -> Result<Vec<u8>> {
 /// The response, or a 401 as `Unauthorized` (renewed and retried by `Store::call`), or its status as the error.
 fn checked(res: reqwest::blocking::Response) -> Result<reqwest::blocking::Response> {
     if res.status() == reqwest::StatusCode::UNAUTHORIZED {
-        return Err(Unauthorized.into());
+        return Err(refused_401(&res.json().unwrap_or_default()));
     }
     Ok(res.error_for_status()?)
 }
@@ -671,9 +690,15 @@ impl Person {
 
     /// Loopback OAuth (PKCE, dynamic registration), like `deco-chat login`, with scope `person`.
     /// Opens the system browser and waits up to 5 minutes for the redirect. The new session replaces the process's
-    /// (an expired one too): every handle acts with it from now on.
-    pub fn login(origin: &str) -> Result<Self> {
-        let s = login_session(origin)?;
+    /// (an expired one too): every handle acts with it from now on. `attempt` is `login_begin`'s number: once the
+    /// app cancels it or starts another, it ends with `Superseded` and installs nothing.
+    pub fn login(origin: &str, attempt: u64) -> Result<Self> {
+        let s = login_session(origin, attempt)?;
+        // held until it is installed: a "Cancelar" now either comes first (nothing installed) or after (signed in)
+        let a = ATTEMPT.lock().unwrap_or_else(|e| e.into_inner());
+        if a.n != attempt {
+            return Err(Superseded.into());
+        }
         STORE.save(&s)?;
         STORE.install(s);
         Ok(Self { origin: origin.to_string(), store: &STORE })
@@ -719,7 +744,7 @@ impl Person {
                 404 => bail!("o servidor não tem /api/rpc (404)"),
                 // the server's answer, not the network: said as such, not "sem conexão"
                 413 => Err(RpcError { code: -32600, message: "grande demais pra enviar (limite de 64 KB)".into() }.into()),
-                429 => Err(RpcError { code: -32000, message: "muitas chamadas: espere uns segundos e tente de novo".into() }.into()),
+                429 => Err(RpcError { code: -32000, message: RATE_LIMITED.into() }.into()),
                 s if s >= 300 => bail!("/api/rpc: {s}"),
                 _ => Ok(res.json::<Value>()?),
             }
@@ -775,6 +800,12 @@ impl Person {
     pub fn api_post_bytes(&mut self, path: &str, mime: &str, bytes: Vec<u8>) -> Result<Value> {
         let body = bytes::Bytes::from(bytes);
         self.store.call(&self.origin, |token| api_answer(http()?.post(format!("{}{path}", self.origin)).bearer_auth(token).header("content-type", mime).body(body.clone()).send()?))
+    }
+
+    /// A PUT of raw bytes as the person (an agent's picture: `room-agents/<id>/avatar`).
+    pub fn api_put_bytes(&mut self, path: &str, mime: &str, bytes: Vec<u8>) -> Result<Value> {
+        let body = bytes::Bytes::from(bytes);
+        self.store.call(&self.origin, |token| api_answer(http()?.put(format!("{}{path}", self.origin)).bearer_auth(token).header("content-type", mime).body(body.clone()).send()?))
     }
 
     pub fn api_delete(&mut self, path: &str) -> Result<Value> {
@@ -844,18 +875,81 @@ impl Person {
 /// The API's JSON answer, or its `{error}` as the error (a 401 as `Unauthorized`).
 fn api_answer(res: reqwest::blocking::Response) -> Result<Value> {
     let status = res.status();
-    if status == reqwest::StatusCode::UNAUTHORIZED {
-        return Err(Unauthorized.into());
-    }
     let v: Value = res.json().unwrap_or_default();
+    if status == reqwest::StatusCode::UNAUTHORIZED {
+        return Err(refused_401(&v));
+    }
     if !status.is_success() {
         bail!("{}", v["error"].as_str().map_or_else(|| status.to_string(), String::from));
     }
     Ok(v)
 }
 
+/// How long the browser login waits for its redirect (from the last time the browser was opened).
+const LOGIN_WAIT: Duration = Duration::from_secs(300);
+
+/// The browser login in progress (one at a time): its number (moves on cancel and on a new one), its authorize URL
+/// once registered, and when it stops waiting.
+struct Attempt {
+    n: u64,
+    url: Option<String>,
+    until: std::time::Instant,
+}
+
+static ATTEMPT: LazyLock<Mutex<Attempt>> = LazyLock::new(|| Mutex::new(Attempt { n: 0, url: None, until: std::time::Instant::now() }));
+
+/// A login the app cancelled or replaced with a newer one: not an error to show.
+#[derive(Debug)]
+pub struct Superseded;
+
+impl std::fmt::Display for Superseded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("login substituído")
+    }
+}
+
+impl std::error::Error for Superseded {}
+
+/// A new browser login: its number for `Person::login`. Any earlier one ends (`Superseded`), so a late redirect of an
+/// old browser tab finds its port closed and only the latest attempt can sign in.
+pub fn login_begin() -> u64 {
+    let mut a = ATTEMPT.lock().unwrap_or_else(|e| e.into_inner());
+    a.n += 1;
+    a.url = None;
+    a.until = std::time::Instant::now() + LOGIN_WAIT;
+    a.n
+}
+
+/// "Cancelar": the login in progress ends without a word.
+pub fn login_cancel() {
+    let mut a = ATTEMPT.lock().unwrap_or_else(|e| e.into_inner());
+    a.n += 1;
+    a.url = None;
+}
+
+/// "Abrir o navegador de novo": the same authorize URL in the browser again, and the wait starts over.
+/// False while there is no URL yet (still registering): the caller starts a new login instead.
+pub fn login_reopen() -> bool {
+    let url = {
+        let mut a = ATTEMPT.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(url) = a.url.clone() else { return false };
+        a.until = std::time::Instant::now() + LOGIN_WAIT;
+        url
+    };
+    if let Err(e) = crate::open_url(&url) {
+        eprintln!("login: reopen: {e}");
+    }
+    true
+}
+
+/// `attempt` is still the latest login.
+fn current(attempt: u64) -> Result<()> {
+    if ATTEMPT.lock().unwrap_or_else(|e| e.into_inner()).n == attempt { Ok(()) } else { Err(Superseded.into()) }
+}
+
 /// Loopback OAuth (PKCE, dynamic registration) with scope `person`: the browser, then the code for a token.
-fn login_session(origin: &str) -> Result<Session> {
+fn login_session(origin: &str, attempt: u64) -> Result<Session> {
+    current(attempt)?;
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let redirect = format!("http://127.0.0.1:{}/callback", listener.local_addr()?.port());
     let http = http()?;
@@ -876,12 +970,21 @@ fn login_session(origin: &str) -> Result<Session> {
           ("scope", "person offline_access"), ("code_challenge", &challenge),
           ("code_challenge_method", "S256"), ("state", &state)],
     )?;
+    {
+        let mut a = ATTEMPT.lock().unwrap_or_else(|e| e.into_inner());
+        if a.n != attempt {
+            return Err(Superseded.into());
+        }
+        a.url = Some(url.to_string());
+        a.until = std::time::Instant::now() + LOGIN_WAIT;
+    }
     if std::env::var_os("DECO_NO_BROWSER").is_some() {
         println!("LOGIN_URL {url}");
     } else {
         crate::open_url(url.as_str()).context("abrir o navegador")?;
     }
-    let code = wait_for_code(&listener, &state)?;
+    let code = wait_for_code(&listener, &state, attempt)?;
+    current(attempt)?;
     let tok: Value = http
         .post(format!("{origin}/oauth/token"))
         .form(&[("grant_type", "authorization_code"), ("code", &code), ("redirect_uri", &redirect),
@@ -926,11 +1029,20 @@ fn connect(origin: &str, path: &str, token: &str) -> Result<Socket> {
 
 pub type Socket = tungstenite::WebSocket<tungstenite::stream::MaybeTlsStream<std::net::TcpStream>>;
 
-/// Accept connections on the loopback until the browser brings `?code=…&state=…`.
-fn wait_for_code(listener: &TcpListener, state: &str) -> Result<String> {
+/// Accept connections on the loopback until the browser brings `?code=…&state=…` (this login's `state`; a stray or
+/// stale request is answered and the wait goes on), the wait runs out, or the app cancels or replaces `attempt`.
+fn wait_for_code(listener: &TcpListener, state: &str, attempt: u64) -> Result<String> {
     listener.set_nonblocking(true)?;
-    let deadline = std::time::Instant::now() + Duration::from_secs(300);
-    while std::time::Instant::now() < deadline {
+    loop {
+        {
+            let a = ATTEMPT.lock().unwrap_or_else(|e| e.into_inner());
+            if a.n != attempt {
+                return Err(Superseded.into());
+            }
+            if std::time::Instant::now() >= a.until {
+                break;
+            }
+        }
         let (mut s, _) = match listener.accept() {
             Ok(c) => c,
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -949,14 +1061,18 @@ fn wait_for_code(listener: &TcpListener, state: &str) -> Result<String> {
             let _ = s.write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n");
             continue;
         }
-        let (ok, body, out) = match (q("code"), q("state"), q("error")) {
-            (Some(c), Some(st), _) if st == state => (true, crate::i18n::tr("Pronto. Pode voltar pro app."), Ok(c)),
-            (_, _, Some(e)) => (false, crate::i18n::tr("Login cancelado."), Err(anyhow!("login recusado: {e}"))),
-            _ => (false, crate::i18n::tr("Resposta inválida."), Err(anyhow!("callback sem code/state válidos"))),
+        let ours = q("state").is_some_and(|st| st == state);
+        let (ok, body, out) = match (q("code"), q("error")) {
+            (Some(c), _) if ours => (true, crate::i18n::tr("Pronto. Pode voltar pro app."), Some(Ok(c))),
+            (_, Some(e)) if ours => (false, crate::i18n::tr("Login cancelado."), Some(Err(anyhow!("login recusado: {e}")))),
+            // another login's tab (or a broken redirect): this one keeps waiting
+            _ => (false, crate::i18n::tr("Resposta inválida."), None),
         };
         let page = done_page(ok, body);
         let _ = write!(s, "HTTP/1.1 200 OK\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{page}", page.len());
-        return out;
+        if let Some(out) = out {
+            return out;
+        }
     }
     bail!("login não terminou em 5 minutos")
 }
@@ -1078,6 +1194,31 @@ mod tests {
         let (st, _, _) = store("offline", |_| Refresh::Failed(anyhow!("offline")), Me::Ended);
         assert!(!is_expired(&st.call(O, refused).unwrap_err()));
         assert!(!st.expired.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn an_apps_401_with_sign_in_is_not_the_sessions() {
+        // the app's server wants its own sign-in: no refresh, no /api/me, the session stays, the error says SignIn
+        let e = refused_401(&json!({"error": "entre no servidor", "sign_in": true}));
+        assert!(is_sign_in(&e) && !is_unauthorized(&e));
+        let (st, refreshes, checks) = store("signin", renewed, Me::Ended);
+        let e = st.call(O, |_| -> Result<()> { Err(refused_401(&json!({"error": "entre", "sign_in": true}))) }).unwrap_err();
+        assert!(is_sign_in(&e) && !is_expired(&e));
+        assert!(!st.expired.load(Ordering::SeqCst));
+        assert_eq!((refreshes.load(Ordering::SeqCst), checks.load(Ordering::SeqCst)), (0, 0));
+    }
+
+    #[test]
+    fn a_plain_401_is_still_the_sessions() {
+        // no sign_in (or not `true`): the session's 401, the gate runs (a refresh; then /api/me decides)
+        for body in [json!({"error": "unauthenticated"}), json!({"error": "x", "sign_in": false}), Value::Null] {
+            let e = refused_401(&body);
+            assert!(is_unauthorized(&e) && !is_sign_in(&e));
+        }
+        let (st, refreshes, _) = store("plain401", renewed, Me::Ended);
+        let e = st.call(O, |_| -> Result<()> { Err(refused_401(&json!({"error": "unauthenticated"}))) }).unwrap_err();
+        assert!(is_expired(&e) && !is_sign_in(&e));
+        assert_eq!(refreshes.load(Ordering::SeqCst), 1);
     }
 
     #[test]

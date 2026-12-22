@@ -380,10 +380,13 @@ impl App {
             }
             "onb_create" => self.welcome_created(r),
             // the room the welcome ended in: your agent called there (welcome.rs `welcome_land`)
-            "onb_land" => match r {
-                Ok(v) => eprintln!("onboarding: called @{} in {}", v["agent"].as_str().unwrap_or(""), v["room"].as_str().unwrap_or("")),
-                Err(e) => eprintln!("onboarding: could not call your agent in the room: {e}"),
-            },
+            "onb_land" => {
+                match &r {
+                    Ok(v) => eprintln!("onboarding: called @{} in {}", v["agent"].as_str().unwrap_or(""), v["room"].as_str().unwrap_or("")),
+                    Err(e) => eprintln!("onboarding: could not call your agent in the room: {e}"),
+                }
+                self.landing_called(&r);
+            }
             _ => {}
         }
     }

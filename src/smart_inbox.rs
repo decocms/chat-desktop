@@ -6,8 +6,9 @@
 //! flag here: the server decides.
 //!
 //! In that room (`is_id`: "si" + 20 hex, shared/dm.ts isSmartInboxId):
-//! - the sidebar is "Pra você | DMs" (web SmartSidebar, web d38765e6), as a room sidebar's chips (`smart_tabs`, no
-//!   number on them: Pamela, Dec 2026): Pra você one flat
+//! - the sidebar is version B (web SmartSidebar, decocms/chat#1564): the top bar (the search, always open, and +),
+//!   then the pills Pra você, DMs, Não lidas N, Esperando você N and Abertas (list_pills.rs; the three last filter Pra
+//!   você, no ⇅): Pra você one flat
 //!   list, newest first, of the threads you follow (`/api/inbox/threads`, the home's read, kept while the list shows;
 //!   no rooms: being in one is not following its threads) and your DMs and groups, newest first (a red number or bold moves nothing: thread 000df478, df22340d msg 4594,
 //!   decocms/chat#1556);
@@ -15,7 +16,7 @@
 //!   new DM. A thread's row has the face
 //!   of who opened it with its room's icon in the corner, and its unsent draft ("Rascunho: …") over the last line. A
 //!   row opens beside the list (the sidebar stays: `beside`), and keeps its place while open (`hold_open`). The list
-//!   slides in from the side of the tab you went to (200 ms, fading; still with reduced motion). The tab picked is kept
+//!   slides in from the side of the pill you went to (200 ms, fading; still with reduced motion). The pill picked is kept
 //!   for the next launch (`TAB_KEY`, web AppShell `SMART_SIDEBAR_KEY`).
 //! - no Equipe (a room of one person); the Inbox is the conversation "chat" (inbox_chat.rs, decocms/chat#1379): its
 //!   top bar, "chat" pinned on top of both tabs (not a row of either), chat's pills in the chat and the composer
@@ -38,6 +39,7 @@ use crate::ds::radius;
 use crate::i18n::{tr, trf};
 use crate::icons::{self, Icon};
 use crate::inbox::InboxThread;
+use crate::list_pills::{self, InboxPill, ListFilter};
 use crate::jobs::{self, Job};
 use crate::theme::{self, Palette};
 use crate::{App, Cmd, Item, LastWho, Signal, View};
@@ -400,19 +402,10 @@ pub struct Dismissal {
     pub revision: Option<i64>,
 }
 
-/// eframe storage: the sidebar's tab last picked, "dms" or "all" (web AppShell.svelte `SMART_SIDEBAR_KEY`
-/// "vb:smart-sidebar", localStorage: this device's, every account, kept through a sign-out).
+/// eframe storage: the sidebar's pill last picked (list_pills.rs `InboxPill::value`; web AppShell.svelte
+/// `SMART_SIDEBAR_KEY` "vb:smart-sidebar", localStorage: this device's, every account, kept through a sign-out). Read
+/// back with `list_pills::inbox_pill`: an unknown value is Pra você.
 pub const TAB_KEY: &str = "smart_sidebar";
-
-/// The kept tab (web AppShell `smartPick`): DMs only when "dms" was saved; nothing saved or anything else is Pra você.
-pub fn kept_dms(v: Option<&str>) -> bool {
-    v == Some("dms")
-}
-
-/// What `TAB_KEY` keeps for the tab shown (web `pickSmart`).
-pub fn tab_value(dms: bool) -> &'static str {
-    if dms { "dms" } else { "all" }
-}
 
 /// The rows dismissed here ("room/thread"), as the web's `dismissals` (inbox.ts `dismiss`, `confirmFollowing`): out of
 /// the list while pending or confirmed; a failed dismissal lets its row back at once; a confirmed one lets it back
@@ -467,6 +460,18 @@ impl Dismissals {
     }
 }
 
+/// The home's landing on the Inbox room (web `smartLanding`): opening, or failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Landing {
+    Opening,
+    Failed,
+}
+
+/// Where the home's `/` goes (web AppShell `homeInbox`): with a person session and a room, the Inbox room; else the home.
+pub fn lands_on_inbox(live: bool, rooms: usize) -> bool {
+    live && rooms > 0
+}
+
 /// The Inbox's state in the app.
 #[derive(Default)]
 pub struct Smart {
@@ -474,13 +479,16 @@ pub struct Smart {
     pub id: Option<String>,
     /// A cube click waits for the server's answer to know where to go.
     pub want: bool,
+    /// The home's `/` with rooms (web AppShell `smartLanding`): the Inbox room opening ("Abrindo o Inbox…"), or why
+    /// it could not ("Não foi possível abrir o Inbox.", Tentar de novo), drawn in the home's place (panels.rs `home`).
+    pub landing: Option<Landing>,
     /// `POST /api/smart-inbox` on its way.
     pub asking: bool,
-    /// The sidebar shows the DMs (else Todas).
-    pub dms: bool,
+    /// The sidebar's pill (version B, list_pills.rs): Pra você, DMs, Não lidas, Esperando você or Abertas.
+    pub pill: InboxPill,
     /// The room of a thread opened from Todas: the list stays beside it (web `?inbox=1`) while it is open.
     pub beside: Option<String>,
-    /// The last tab switch (seconds) and whether the list comes in from the right: it slides in, fading.
+    /// The last pill switch (seconds) and whether the list comes in from the right: it slides in, fading.
     pub switched: Option<(f64, bool)>,
     /// The row open beside the list and where it was drawn when it opened (`hold_open`).
     pub hold: Option<(String, usize)>,
@@ -544,25 +552,6 @@ fn segmented(ui: &mut egui::Ui, r: Rect, labels: &[&str], chosen: usize, salt: &
     hit
 }
 
-/// The sidebar's tabs, "Pra você" and "DMs" (Pamela, Dec 2026: the pattern of a room's sidebar, not a segmented
-/// control): the room's filter chips (main.rs `filter_chip`), two separate pills from `at`, the chosen one inverted.
-/// No number on them: what is unread is on its row. Answers the tab clicked (never the one chosen) and the bar's rect.
-pub(crate) fn smart_tabs(ui: &mut egui::Ui, at: egui::Pos2, h: f32, dms: bool, p: &Palette) -> (Option<bool>, Rect) {
-    let mut x = at.x;
-    let mut bar = Rect::NOTHING;
-    let mut hit = None;
-    for (i, label) in [tr("Pra você"), tr("DMs")].into_iter().enumerate() {
-        let on = (i == 1) == dms;
-        let resp = crate::filter_chip(ui, pos2(x, at.y), h, label, on, egui::Id::new(("smart_tab", i)), p);
-        x = resp.rect.right() + 4.0;
-        bar = bar.union(resp.rect);
-        if resp.clicked() && !on {
-            hit = Some(i == 1);
-        }
-    }
-    (hit, bar)
-}
-
 /// A bordered card (rounded-surface border bg-card).
 fn card_frame(p: &Palette) -> egui::Frame {
     egui::Frame::new().fill(p.card).stroke(Stroke::new(1.0, p.border)).corner_radius(radius::SURFACE).inner_margin(egui::Margin::same(12))
@@ -608,6 +597,14 @@ impl App {
         if !self.live && self.smart.id.is_none() {
             return if self.nav.home { self.leave_home() } else { self.go_home(false) };
         }
+        // out of your DMs: the DM or group you had open last, at its thread (Viktor, 2026-12-21; resume.rs)
+        if let Some((room, thread)) = self.resume_convo() {
+            self.smart.want = false;
+            self.open_at(&room, &thread);
+            // a thread gone or done there gives way to the DM's main (main.rs resume_frame)
+            self.resumed = (thread != "main").then_some((room, thread));
+            return;
+        }
         match self.smart.id.clone() {
             Some(id) => {
                 self.open_smart(&id);
@@ -615,6 +612,42 @@ impl App {
             }
             None => self.smart.want = true,
         }
+        self.smart_ask();
+    }
+
+    /// The home's `/` (the "Caixa de entrada" row, a `/` link): with rooms, the Inbox room (web #1352: no old landing),
+    /// "Abrindo o Inbox…" in the home's place while the server names it; with none (or offline), the home.
+    pub(crate) fn home_route(&mut self, briefing: bool) {
+        self.go_home(briefing);
+        if !lands_on_inbox(self.live, self.rooms.len()) {
+            self.smart.landing = None;
+            return;
+        }
+        match self.smart.id.clone() {
+            Some(id) => {
+                self.smart.landing = None;
+                self.smart.want = false;
+                self.open_smart(&id);
+            }
+            None => {
+                self.smart.landing = Some(Landing::Opening);
+                self.smart.want = true;
+            }
+        }
+        self.smart_ask();
+    }
+
+    /// Off the home while the Inbox was opening: its answer takes nobody anywhere.
+    pub(crate) fn drop_landing(&mut self) {
+        if self.smart.landing.take().is_some() {
+            self.smart.want = false;
+        }
+    }
+
+    /// "Tentar de novo" under "Não foi possível abrir o Inbox.".
+    pub(crate) fn landing_retry(&mut self) {
+        self.smart.landing = Some(Landing::Opening);
+        self.smart.want = true;
         self.smart_ask();
     }
 
@@ -650,7 +683,9 @@ impl App {
     /// The server's answer (panels.rs nav_frame).
     pub(crate) fn smart_answered(&mut self, r: Result<Value, String>) {
         self.smart.asking = false;
-        let want = std::mem::take(&mut self.smart.want);
+        // a landing left behind (another room opened meanwhile) goes nowhere
+        let landing = self.smart.landing.take().is_some();
+        let want = std::mem::take(&mut self.smart.want) && (!landing || self.nav.home);
         let (status, id) = match &r {
             Ok(v) => (v["status"].as_u64().unwrap_or(0), v["body"]["id"].as_str().filter(|id| is_id(id)).map(String::from)),
             Err(e) => {
@@ -672,7 +707,10 @@ impl App {
                 } else if status != 0 {
                     eprintln!("POST /api/smart-inbox: {status}");
                 }
-                if want {
+                if want && landing && status != 403 && status != 404 {
+                    // the home's `/`: why, and Tentar de novo, in the home's place
+                    self.smart.landing = Some(Landing::Failed);
+                } else if want {
                     self.go_home(false);
                 }
             }
@@ -688,7 +726,7 @@ impl App {
         if !self.smart.started && self.live {
             if let Ok(v) = std::env::var("DECO_SMART") {
                 self.smart.started = true;
-                self.smart.dms = v == "dms";
+                self.smart.pill = list_pills::inbox_pill(Some(v.as_str()));
                 self.smart.modal = match v.as_str() {
                     "agents" => Some(Tab::Agents),
                     "usage" => Some(Tab::Usage),
@@ -710,7 +748,7 @@ impl App {
 
     /// Todas shows (the home's Inbox read, live.rs `In::Home`, feeds it).
     pub(crate) fn smart_reads(&self) -> bool {
-        !self.nav.home && self.smart_sidebar_here() && !self.smart.dms
+        !self.nav.home && self.smart_sidebar_here() && self.smart.pill != InboxPill::Dms
     }
 
     /// The sidebar is the Inbox's (Pra você | DMs): in the Inbox, in a DM or group once the Inbox is known, and beside a
@@ -720,47 +758,61 @@ impl App {
             || (self.smart.id.is_some() && self.room_id.as_deref().is_some_and(|id| self.is_conversation(id) || self.smart.beside.as_deref() == Some(id)) && !self.nav.home)
     }
 
-    /// The sidebar's list part (web SmartSidebar): the chips Pra você | DMs (`smart_tabs`, a room sidebar's look, no
-    /// number), the + of a new DM on both tabs; then the list picked, sliding in from the side of the tab you went to.
+    /// The sidebar's list part (web SmartSidebar, version B, decocms/chat#1564): the top bar (`list_top_bar`: the search,
+    /// always open, then the + of a new DM), the pills Pra você, DMs, Não lidas N, Esperando você N and Abertas
+    /// (list_pills.rs), then the list picked, sliding in from the side of the pill you went to. Words in the search put
+    /// its results in the list's place: the open DM or group's (the Search pane), else the Inbox's.
     pub(crate) fn smart_nav(&mut self, ui: &mut egui::Ui, area: Rect, p: &Palette) {
         let head = Rect::from_min_max(area.min, pos2(area.right(), area.top() + 52.0));
-        // + then 🔍, 30 pt as the chips, 12 in from the edge: search is always the bar's last button (decocms/chat#1402,
-        // #1414, #1429). Its scope: the open DM or group, else the Inbox (a thread the Inbox opened too).
-        let search_r = Rect::from_center_size(pos2(area.right() - 12.0 - 15.0, head.center().y), Vec2::splat(30.0));
-        let plus = search_r.translate(vec2(-32.0, 0.0));
         let current = self.room_id.clone();
         let convo = current.as_deref().is_some_and(|id| self.is_conversation(id));
-        let ptr = egui::CursorIcon::PointingHand;
-        if self.inbox_search {
-            self.sidebar_search_open(ui, area, head, p);
-        } else {
-            // 12 in from the sidebar's edge and 30 high, as a room's chips (main.rs `sidebar`)
-            let (tab, seg) = smart_tabs(ui, pos2(area.left() + 12.0, head.center().y - 15.0), 30.0, self.smart.dms, p);
-            self.hits.insert("smart_tabs".into(), seg);
-            if let Some(dms) = tab {
-                self.smart.dms = dms;
-                let now = ui.input(|i| i.time);
-                self.smart.switched = (!crate::ds::motion::reduce_motion()).then_some((now, self.smart.dms));
-            }
-            self.hits.insert("new_dm".into(), plus);
-            let pr = ui.interact(plus, egui::Id::new("smart_new_dm"), Sense::click()).on_hover_cursor(ptr);
-            self.hits.insert("smart_new_dm".into(), plus);
-            if pr.hovered() {
-                ui.painter().rect_filled(plus, radius::LG, p.sidebar_accent);
-            }
-            icons::paint(ui.painter(), Rect::from_center_size(plus.center(), Vec2::splat(16.0)), Icon::Plus, 16.0, p.foreground);
-            if crate::ds::tooltip::DsTooltip::ds_tooltip(pr, tr("Nova mensagem")).clicked() {
-                self.nav.dialog = Some(crate::panels::Dialog::NewDm { query: String::new(), to: None, text: String::new(), picked: Default::default() });
-            }
-            self.sidebar_search_button(ui, search_r, convo, p);
+        let was_searching = self.inbox_search;
+        let bar = Rect::from_min_max(pos2(area.left() + 12.0, head.top()), pos2(area.right() - 12.0, head.bottom()));
+        let label = if convo { tr("Buscar na conversa") } else { tr("Buscar no Inbox") };
+        let (searching, plus) = self.list_top_bar(ui, bar, label, Some(("smart_new_dm", tr("Nova mensagem"))), p);
+        if plus.is_some_and(|r| r.clicked()) {
+            self.nav.dialog = Some(crate::panels::Dialog::NewDm { query: String::new(), to: None, text: String::new(), picked: Default::default() });
         }
+        self.hits.insert("new_dm".into(), self.hits.get("smart_new_dm").copied().unwrap_or(Rect::NOTHING));
+        self.hits.insert("smart_search".into(), self.hits.get("room_search").copied().unwrap_or(Rect::NOTHING));
+        if searching || was_searching {
+            self.sidebar_search_sync(ui.ctx(), searching);
+        }
+        self.inbox_search = searching;
         ui.painter().hline(area.x_range(), head.bottom() - 0.5, Stroke::new(1.0, p.border));
-        // "chat", the Inbox, pinned on top of both tabs (inbox_chat.rs, web ChatPinned)
-        let top = head.bottom() + 8.0;
+        let facts = self.pra_voce_facts();
+        let mut top = head.bottom() + 8.0;
+        if !searching {
+            let row = Rect::from_min_max(pos2(area.left() + 12.0, top), pos2(area.right() - 12.0, top + crate::PILL_H));
+            let counts = list_pills::counts(facts.values());
+            let pills: Vec<crate::Pill> = list_pills::INBOX_PILLS
+                .iter()
+                .map(|pill| {
+                    let (label, tip, count) = match pill {
+                        InboxPill::All => ("Pra você", "Threads que esperam por você", None),
+                        InboxPill::Dms => ("DMs", "Suas mensagens diretas e grupos", None),
+                        InboxPill::Unread => ("Não lidas", "Só o que tem novidade para você", Some(counts.unread)),
+                        InboxPill::Waiting => ("Esperando você", "Pedem algo a você", Some(counts.waiting)),
+                        InboxPill::Open => ("Abertas", "Threads abertas, sem as DMs", None),
+                    };
+                    crate::Pill { key: pill.value(), label: tr(label), tip: tr(tip), count }
+                })
+                .collect();
+            self.hits.insert("smart_tabs".into(), row);
+            if let Some(i) = crate::list_pills(ui, row, &pills, self.smart.pill.value(), "smart", &mut self.hits, p) {
+                let (from, to) = (list_pills::INBOX_PILLS.iter().position(|x| *x == self.smart.pill).unwrap_or(0), i);
+                self.smart.pill = list_pills::INBOX_PILLS[i];
+                let now = ui.input(|i| i.time);
+                self.smart.switched = (!crate::ds::motion::reduce_motion()).then_some((now, to > from));
+            }
+            top = row.bottom() + 8.0;
+        }
+        // "chat", the Inbox, pinned on top of every pill
         let pinned = self.chat_pinned(ui, Rect::from_min_max(pos2(area.left(), top), area.max), p);
-        let list = Rect::from_min_max(pos2(area.left(), top + pinned), area.max);
-        let mut list = self.welcome_dm_row(ui, list, p); // your DM with @chat, under the pinned Inbox (welcome.rs)
-        // the tab switch: 0.75rem from the tab's side to its place in 200 ms, ease-out, fading in (web #12852)
+        // one "chat" row (decocms/chat 88c30e5a): the pinned Inbox stands for your DM with @chat too, so the welcome's DM
+        // row is not drawn under it (it was, and a new account saw two "chat" rows)
+        let mut list = Rect::from_min_max(pos2(area.left(), top + pinned), area.max);
+        // the pill switch: 0.75rem from the pill's side to its place in 200 ms, ease-out, fading in (web #12852)
         let mut lui = ui.new_child(egui::UiBuilder::new().id_salt("smart_list").max_rect(list));
         lui.set_clip_rect(list.intersect(ui.clip_rect()));
         if let Some((at, right)) = self.smart.switched {
@@ -775,17 +827,46 @@ impl App {
             }
         }
         // searching the Inbox: its results in place of the list (web InboxList `searching`)
-        if self.inbox_search
+        if searching
             && let Some(inbox) = self.inbox_search_room()
         {
             return self.inbox_search_results(&mut lui, list, &inbox, p);
         }
-        if self.smart.dms {
+        if self.smart.pill == InboxPill::Dms {
             return self.dm_nav_in(&mut lui, list, current.as_deref(), false, p);
         }
-        self.conversas_list(&mut lui, list, p);
+        self.conversas_list(&mut lui, list, list_pills::inbox_filter(self.smart.pill), &facts, p);
     }
 
+    /// Pra você's rows (`todas`) and their facts for the pills (web AppShell `smartCounts`, InboxNav `filter`): a
+    /// thread is unread when bold or red, waits on you when it asks you, open (it is not done: `todas` has none); a DM
+    /// or group is unread when bold or red, waits on you when red, never open. By row key.
+    fn pra_voce_facts(&self) -> HashMap<String, list_pills::Facts> {
+        let threads: Vec<InboxThread> = self.inbox.data.as_ref().and_then(|d| d.for_you.clone()).unwrap_or_default();
+        let (dms, groups) = (inbox_dms(&self.dms, self.own_dm_ref.as_ref(), &self.me), self.groups.clone());
+        let sent = self.smart.sent.iter().map(|(k, (at, _))| (k.clone(), *at)).collect();
+        let current = self.room_id.as_deref();
+        let mut rows = todas(&threads, &self.waits, crate::groups::conversations(&dms, &groups), &sent);
+        rows.retain(|c| !self.smart.gone.contains(&c.key()) && !self.smart.dismissals.hides(&c.key()));
+        rows.iter()
+            .map(|c| {
+                let at = c.at_sent(&sent);
+                let f = match c {
+                    Conv::Thread(t) => {
+                        let ask = crate::inbox_ask::inbox_ask(self.waits.iter().filter(|w| w.book_id == t.book_id && w.thread == t.thread)).is_some();
+                        list_pills::thread_facts(at, self.thread_bold(t), thread_unread(&self.thread_counts, t), ask, false)
+                    }
+                    Conv::Convo(cv) => {
+                        let r = cv.room();
+                        let here = current == Some(r.room_id.as_str());
+                        let red = if r.unread.as_deref() == Some("human") { r.new_messages.max(1) as u64 } else { 0 };
+                        list_pills::conversation_facts(at, red, crate::live::row_unread(r, here))
+                    }
+                };
+                (c.key(), f)
+            })
+            .collect()
+    }
 
     /// The sidebar bar's 🔍 (last button), with its scope's tooltip; a click or "/" opens the field over the bar.
     pub(crate) fn sidebar_search_button(&mut self, ui: &mut egui::Ui, search_r: Rect, convo: bool, p: &Palette) {
@@ -812,17 +893,26 @@ impl App {
     /// the chat, as a room's (convo_search.rs); anywhere else (the Inbox, a thread it opened) they search the Inbox
     /// room, with the results in the sidebar (`inbox_search_results`, web #1429). Closing it gives the column back.
     pub(crate) fn sidebar_search_open(&mut self, ui: &mut egui::Ui, area: Rect, head: Rect, p: &Palette) {
-        let field = Rect::from_min_max(pos2(area.left() + 12.0, head.center().y - 18.0), pos2(area.right() - 12.0, head.center().y + 18.0));
-        self.inbox_search = self.sidebar_search_field(ui, field, p);
+        let field = Rect::from_min_max(pos2(area.left() + 12.0, head.center().y - 16.0), pos2(area.right() - 12.0, head.center().y + 16.0));
+        // open while it has words or the keyboard; Esc (or leaving it empty) gives the bar back
+        let words = self.sidebar_search_field(ui, field, tr("Buscar na conversa"), p);
+        self.inbox_search = words || ui.memory(|m| m.has_focus(egui::Id::from("search")));
+        self.sidebar_search_sync(ui.ctx(), self.inbox_search);
+    }
+
+    /// The search's words go to its scope (web AppShell `smartSearchRoom`): the open DM or group's Search pane beside
+    /// the chat (convo_search.rs), else the Inbox room's results in the sidebar (`inbox_search_results`, web #1429).
+    /// No words: the column back.
+    pub(crate) fn sidebar_search_sync(&mut self, ctx: &egui::Context, searching: bool) {
         let inbox = self.inbox_search_room();
         let pane = inbox.is_none();
         let room = inbox.or_else(|| self.room_id.clone()).unwrap_or_default();
         let f = self.csearch.of(&room);
-        let next = if self.inbox_search { crate::convo_search::Filter { text: self.inbox_query.clone(), person: f.person.clone() } } else { Default::default() };
+        let next = if searching { crate::convo_search::Filter { text: self.inbox_query.clone(), person: f.person.clone() } } else { Default::default() };
         if next != f && !room.is_empty() {
             self.convo_search_set_in(&room, next, pane);
         }
-        self.convo_search_frame(ui.ctx());
+        self.convo_search_frame(ctx);
     }
 
     /// The room the sidebar's 🔍 searches when it is the Inbox's (web AppShell `smartSearchRoom`): the Inbox room,
@@ -850,7 +940,9 @@ impl App {
         self.smart.sent.iter().map(|(k, (at, _))| (k.clone(), *at)).collect()
     }
 
-    fn conversas_list(&mut self, ui: &mut egui::Ui, list: Rect, p: &Palette) {
+    /// Pra você's list (web InboxNav), through the pill's `filter` (Não lidas, Esperando você, Abertas; `facts` by row
+    /// key, `pra_voce_facts`), newest first; the open row is never left out.
+    fn conversas_list(&mut self, ui: &mut egui::Ui, list: Rect, filter: ListFilter, facts: &HashMap<String, list_pills::Facts>, p: &Palette) {
         let mut lui = ui.new_child(egui::UiBuilder::new().id_salt("smart_conversas").max_rect(list));
         lui.set_clip_rect(list.intersect(ui.clip_rect()));
         let threads: Vec<InboxThread> = self.inbox.data.as_ref().and_then(|d| d.for_you.clone()).unwrap_or_default();
@@ -865,6 +957,15 @@ impl App {
         let sent = self.sent_now();
         let mut rows = todas(&threads, &self.waits, crate::groups::conversations(&dms, &groups), &sent);
         rows.retain(|c| !self.smart.gone.contains(&c.key()) && !self.smart.dismissals.hides(&c.key()));
+        // the row open beside the list keeps the place it was drawn at when it opened, however it opened, until
+        // another opens (web threadInbox.ts openPlace / keepOpen): a new message in it would move it while you read it
+        let open_key = match (&current.0, &current.1) {
+            (Some(r), View::Epic(t)) => Some(format!("{r}/{t}")),
+            (Some(r), _) => Some(format!("dm:{r}")),
+            _ => None,
+        };
+        // the pill's filter, newest first (web arrangeList): the open row is never left out
+        let mut rows = list_pills::arrange(rows, filter, |c| facts.get(&c.key()).copied().unwrap_or(list_pills::Facts { at: c.at_sent(&sent), ..Default::default() }), |c| open_key.as_deref() == Some(c.key().as_str()));
         // no row before the Inbox's first page (web ThreadInbox `loading`, decocms/chat#1516): the DMs alone would draw
         // rows that the page then moves; while a page is on its way, the order drawn last stays (`hold_order`)
         let loading = self.inbox.data.is_none() && self.inbox.error.is_none();
@@ -874,13 +975,6 @@ impl App {
         if self.smart.holding {
             hold_order(&mut rows, Conv::key, &self.smart.drawn);
         }
-        // the row open beside the list keeps the place it was drawn at when it opened, however it opened, until
-        // another opens (web threadInbox.ts openPlace / keepOpen): a new message in it would move it while you read it
-        let open_key = match (&current.0, &current.1) {
-            (Some(r), View::Epic(t)) => Some(format!("{r}/{t}")),
-            (Some(r), _) => Some(format!("dm:{r}")),
-            _ => None,
-        };
         self.smart.hold = open_place(self.smart.hold.take(), open_key.as_deref(), &self.smart.drawn);
         hold_open(&mut rows, Conv::key, self.smart.hold.as_ref());
         self.smart.drawn = rows.iter().enumerate().map(|(i, c)| (c.key(), i)).collect();
@@ -901,7 +995,13 @@ impl App {
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
                     ui.add_space(16.0);
-                    ui.label(egui::RichText::new(tr("Nada por aqui ainda.")).color(p.muted_fg));
+                    let empty = match filter {
+                        ListFilter::Unread => "Nada novo agora.",
+                        ListFilter::Waiting => "Nada esperando você agora.",
+                        ListFilter::Open => "Nenhuma thread aberta.",
+                        ListFilter::All => "Nada por aqui ainda.",
+                    };
+                    ui.label(egui::RichText::new(tr(empty)).color(p.muted_fg));
                 });
             }
             // a row whose place changed slides there (web InboxList's flipList, as the room's list: flip.rs)
@@ -1406,17 +1506,16 @@ mod sent_tests {
     }
 
     #[test]
-    fn the_tab_is_kept_as_the_webs() {
-        // web AppShell `smartPick`: "dms" is DMs, nothing or anything else Pra você
-        assert!(!kept_dms(None));
-        assert!(!kept_dms(Some("all")));
-        assert!(!kept_dms(Some("unread")));
-        assert!(kept_dms(Some("dms")));
-        for dms in [false, true] {
-            assert_eq!(kept_dms(Some(tab_value(dms))), dms);
+    fn the_pill_is_kept_as_the_webs() {
+        // web AppShell `inboxPill(localStorage.getItem(SMART_SIDEBAR_KEY))`: "dms" and the other pills come back, anything
+        // else is Pra você
+        use crate::list_pills::{INBOX_PILLS, InboxPill, inbox_pill};
+        assert_eq!(inbox_pill(None), InboxPill::All);
+        assert_eq!(inbox_pill(Some("todas")), InboxPill::All);
+        assert_eq!(inbox_pill(Some("dms")), InboxPill::Dms);
+        for pill in INBOX_PILLS {
+            assert_eq!(inbox_pill(Some(pill.value())), pill);
         }
-        assert_eq!(tab_value(true), "dms");
-        assert_eq!(tab_value(false), "all");
     }
 
     #[test]
@@ -1448,5 +1547,17 @@ mod sent_tests {
         // max only: a read with a newer time keeps it
         let late = HashMap::from([("r1/a".to_string(), 1)]);
         assert_eq!(keys(&late), ["r1/a", "r1/b", "r1/c"]);
+    }
+}
+
+#[cfg(test)]
+mod landing_tests {
+    use super::*;
+
+    #[test]
+    fn slash_lands_on_the_inbox_only_with_a_session_and_a_room() {
+        assert!(lands_on_inbox(true, 3));
+        assert!(!lands_on_inbox(true, 0), "no room yet: the home");
+        assert!(!lands_on_inbox(false, 3), "no person session: the home");
     }
 }

@@ -70,8 +70,7 @@ standalone "deco.chat Desktop.app" (`v0.x` releases, `release.sh`, its self-upda
   permissions it granted (notifications are kept by bundle id; microphone etc. are asked again) and Keychain items
   made by the old signature would ask for access: so keep the session in its 0600 file (person.rs) until then.
 - By hand: Actions → Release → Run workflow. `dry_run` (default on) only builds: the files are in the run's artifacts
-  (`app-<system>`); `calls` on with it builds with `--features calls` (a private build to try calls, never a
-  release). Off, on `main`, it publishes the version if it is new. A pull request that changes the release
+  (`app-<system>`); every build has calls (`--features calls`, release.yml `CALLS`). Off, on `main`, it publishes the version if it is new. A pull request that changes the release
   files (release.yml, `scripts/bins.ts`, `scripts/plan.ts`, bundle.sh, package.sh, the .wxs) or
   `Cargo.toml` (a version bump) runs it as a dry run; its plan also prints what the schedule would do now.
 - How people get it: decocms/chat's `/api/tray/latest` (5-minute edge cache) answers the newest of this repo's
@@ -154,6 +153,15 @@ In this repo:
   server's `flags` from `/api/me` (decocms/chat `src/flags.ts`; adding a flag there is a core change).
   No local flags: the pinned rooms (`src/convos.rs`) are on for everyone; `DECO_ACTIVE_CONVOS=0` turns them off for a
   scripted run (the parity benches set it), `=hover` holds the first tile's panel open.
+- Local signoff (`gh ci-ok`, [decocms/gh-ci-ok](https://github.com/decocms/gh-ci-ok)): the `ci-ok` commit status is
+  green when either Actions or your machine ran the checks. Push, then `gh ci-ok` runs `.github/ci-ok.yml` (`cargo
+  build --all-targets` and `cargo test --all-targets` with warnings as errors). It refuses a dirty tree or an unpushed
+  HEAD, cancels the `CI` runs for the commit at start, and posts `ci-ok` = success or failure at the end (`gh ci-ok
+  rerun` hands a failed commit back to Actions). In `ci.yml`, the `gate` job skips the `build` matrix when `ci-ok` is
+  already success or a local run is alive, and the `ci-ok-post` job posts success when the jobs passed. A local run builds
+  only your own system: the other systems' `cfg(target_os)` code is not compiled. After a change to that code, let
+  Actions run (do not sign off locally). `ci-ok` is the check that branch protection will require. Trust: anyone with
+  write access can post a status; the description says who signed off.
 - Gaps: the parity bench, the probes and the memory bench are not in CI (they need a decocms/chat checkout). `main` has
   no branch protection, so nothing stops a red merge. cubic does not review a push that rewrites the branch: after a
   rebase or force push, start a manual review from cubic's link on the PR.
@@ -256,6 +264,13 @@ In this repo:
   Checks before a send as the web's submit: uploads done, the reply still there, ≤ 4000 characters; errors in the web's
   words (`outbox::error_text` = composer/model.ts composerError). A failed upload's card has "Tentar novamente" (the
   bytes are kept until the room has the file); ⌘V of files copied in Finder attaches them (arboard `file_list`).
+- `src/new_thread.rs`: "Nova thread" (decocms/chat#1572/#1577/#1580), one dialog from the Inbox's + menu, a room's +
+  and ⌘N (Ctrl+N off a Mac). The Inbox and ⌘N open it with a room picker in the header (Recentes ⌘1–9, Outras salas,
+  ⌘↑/⌘↓); a room's + fixes the room. Its field is the room's own composer (composer.rs `composer` with `App::launching`).
+  Enter = `epic` + `msg`, then open; ⌘Enter = make and stay ("Thread criada em X · Abrir"); Esc keeps a draft per room.
+  `DECO_NEW_THREAD_DEMO=inbox|picker|room` draws it; screenshots.sh `new-thread-mention*`. Divergence (Viktor, Dec
+  2026): the web opens it with ⌥⌘N because a page cannot take ⌘N; the app takes ⌘N, and on a Mac ⌥⌘N works too (not
+  Ctrl+Alt+N off a Mac: AltGr+N types a letter on some layouts).
 - `src/thread_menu.rs`: also ⌘⇧E (Ctrl+Shift+E off a Mac), the web's RoomHeader key: the open thread is done, or open again
   (the same `row_status` as the menu, its notice). Nothing in the main thread; the composer keeps it for its code block.
   The status pill's tooltip and the menu's status item show the keys.
@@ -334,8 +349,9 @@ In this repo:
   Sends have a lane of their own in live.rs (never behind `thread.open` / `doc.get` / `older`), and a failed or slow
   (≥ 10 s) send, and each one shown as "Não enviada", goes to the log (`send: …`). A failure that may not have landed (offline, lost answer, conflict) stays as
   "Não enviada · Tentar de novo · Apagar" (retry = same client_id: never a duplicate; a new one after an idempotency
-  conflict), retried once by itself when the room is live again; a refusal for good (blocked, invalid) goes back to an
-  empty composer with its reason. Kept across launches (eframe storage `outbox`). A text over 4000 characters
+  conflict), retried once by itself when the room is live again; a refusal for good (blocked, invalid, any reason) stays
+  there too, even with the composer empty: never back in the composer, which stays as it is (Pamela #4624); a known
+  refusal's sentence (`snackbar::REFUSALS`) is the hover of "Não enviada". Kept across launches (eframe storage `outbox`). A text over 4000 characters
   (`TEXT_LIMIT`, the server's MESSAGE_TEXT_LIMIT, which cuts longer texts) is never sent as text: as Discord's
   message.txt, Enviar uploads it as `mensagem.md` / `message.md` (`composer::long_text_file`, the attachment path) and
   the message goes with that file and no text once the upload is ready (`Composer::auto_send`; a failed upload stays a
@@ -484,14 +500,20 @@ In this repo:
   (no `brand-lime-tint` token here) and the morning sun takes the warning colour. Probes (`DECO_INBOX_DEMO=1`):
   `home_inbox_briefing` (a button lights its row), `home_inbox_back` (⌘[), `home_inbox_esc` (Esc).
 - The new Inbox (`src/smart_inbox.rs`; Pamela, Dec 2026; the web's smart Inbox, decocms/chat#1238/#1254/#1267/#1270,
-  with no client flag: the server decides). The rail's cube sends `POST /api/smart-inbox` as the person (saved session
+  with no client flag: the server decides). Out of your DMs, the rail's cube first reopens the DM or group you had open
+  last, at its thread (`src/resume.rs`, eframe `last_convo`; Viktor, 2026-12-21, decocms/chat#1573); in a DM, a group, the
+  Inbox or beside its list, or when the Inbox or @chat was the last one, it opens the Inbox. A room opened by itself
+  (the rail, the lists, the switcher, search) reopens the thread you left there (`room_views`; a link, a DM, a group
+  and the room on screen open on main; a thread gone or done gives way to main once the room answers). This overrides
+  web #1514/#1522 (this app's #328) on the computer only. The rail's cube sends `POST /api/smart-inbox` as the person (saved session
   only) on every click, as the web's open does: it answers your Inbox room's id (`si` + 20 hex) and asks your agents for
   the day's review there (server side, at most once a day). With the id known (kept in the account's `cache`) the room
   opens at once and the POST still goes; a 403/404 forgets it and the cube is the old home again (also with no person
-  session, or no id and no answer). In that room: the sidebar is "Pra você | DMs" (`smart_nav`, also in a DM or group
-  once the Inbox is known; the label is the web's, en "For you"). The tabs are a room sidebar's chips, not a segmented
-  control (Pamela, Dec 2026: `smart_tabs` draws main.rs `filter_chip`, two pills apart, 30 high, 13 px, 8 either side,
-  the chosen one inverted), with no number on them (what is unread is on its row and on the rail's cube). Pra você one
+  session, or no id and no answer). In that room: the sidebar's pills are Pra você, DMs, Não lidas N, Esperando você N and Abertas
+  (`smart_nav`, also in a DM or group once the Inbox is known; version B, list_pills.rs). Each is main.rs `filter_chip`,
+  the web's FilterChip at its desktop size: 26 high (`PILL_H`), 11 px, 8 either side, the chosen one inverted, 4 apart;
+  the row scrolls sideways when they do not fit (trackpad or wheel), each edge with more pills past it fading into the
+  sidebar (desktop#392 drew them 28 high at 13 px: they ran past the sidebar's edge, cut mid-pill; Pamela, df22340d). Pra você one
   list, newest first, of your open threads (`/api/inbox/threads`, the home's
   read, asked while it shows: `smart_reads`) and your rooms (thread rows: the opener's face with the room's icon in its
   corner, "Sala · Nome: texto", time, the red number of its waits; a thread that waits on you says why in the
@@ -653,7 +675,14 @@ In this repo:
 - `src/doc_edit.rs`: the doc pane's bar as the web's (title, "Ao vivo ⌄" / "v3 ⌄" versions, whose menu says each one whole, ✎ edit (⤢ is the side panel column header's), ⋯ room/thread
   doc and Decisões). Editing is plain Markdown text; it saves as the person by `room.command` (`doc {text, epic}` 400 ms after the
   last key, then `doc.get`), the web's plain-text path. A change from elsewhere over unsent edits is a conflict banner
-  (Usar o atual / Manter o meu). Versions: `doc.versions` / `doc.version`; an old one opens read-only with Ver na conversa
+  (Usar o atual / Manter o meu). A click on the preview's text opens the editor with the caret on the clicked
+  character, its line kept under the pointer (the web's; Pamela's mock "doc-copiar", Dec 2026): md.rs records the
+  preview's labels while the pane draws (`record_doc`), doc_edit.rs `click_offset` maps the label's character back to
+  the Markdown line (`shown_chars`, `source_at`, `line_in`; unit-tested). Links, tasks, cards, apps and the Inbox's
+  "Hoje" keep their own click; no edit for a non-member, an old version or Decisões (`doc_editable`). The hover shows
+  a text cursor and a light outline. ⌘A in the editor is egui's TextEdit select all (the doc only). The bar's copy
+  button (left of ✎, shown while the pointer is over the pane; hit `doc_copy`) copies the whole doc as Markdown, ✓
+  "Copiado" for 1.5 s; not in ⋯. The desktop has no "agent is writing the doc" state, so that guard is the web's only. Versions: `doc.versions` / `doc.version`; an old one opens read-only with Ver na conversa
   (its moment in the doc's own conversation: `version_message`), Restaurar (after a confirm) and Voltar ao atual.
   `src/doc_text.rs`: the editor's Markdown as the web's CodeMirror draws it (marks dimmed, headings bold and
   underlined, links…), laid out from `md::field_marks` line by line; CommitMono has no bold, so bold is drawn twice.
@@ -722,7 +751,8 @@ In this repo:
   <computer>", and a switch → `POST /api/books/<id>/delivery
   {on, persona|agent|machine}` as the person (optimistic, then `/agents` read again). "Adicionar agent" (and "Conectar
   outro", the foot's "Conectar" with no agent and no computer, and Equipe's "+ Conectar agent") opens "Conectar agent"
-  as an egui Modal (`add_wizard`; 464 wide, ×; Pamela's v3): three ways, each one short line and its action
+  as an egui Modal (`add_wizard`, drawn from `overlays` so it opens with the sidebar closed too, probe
+  `team_connect_sidebar_closed`; 464 wide, ×; Pamela's v3): three ways, each one short line and its action
   (`connect_way`). No seu computador: a 40 pt row per computer (`cards`, the web's wizardCards: no sandboxes, usable
   first; laptop + online dot, name, its agents "Claude Code · Codex" or offline / nenhum agent instalado, faded and not
   clickable; one agent: a click picks it, more: a click unfolds a row per agent), the setup command
@@ -736,7 +766,7 @@ In this repo:
   is the one way in. Computers are never listed in the
   popover (AgentFoot since chat #587; they are the wizard's step 1 cards): only your agents and the room's sandboxes, with
   their switches; no agent and no sandbox = the foot's "Conectar", which opens the wizard. The foot's line is AgentFoot's (ouvindo · N%, trabalhando only while one of your messages is `doing`,
-  Abrindo o Claude Code…, computador offline, desligado nesta sala), plus "Claude Code não está instalado" (red dot) when an
+  Abrindo o {client}… (Abrindo seu agent… when the kinds are mixed or unknown, web `openingClient`), computador offline, desligado nesta sala), plus "Claude Code não está instalado" (red dot) when an
   agent of yours is on and its computer's `kinds` lack its kind, or all are off and one went off with `off_reason`
   `missing` (decocms/chat CLI 1.10.180): never "Abrindo…" for an agent its computer cannot open. A row whose switch
   went off with a reason (`off_reason`, `off_detail`) shows the web's message in red on its second line ("desligou"
@@ -748,7 +778,7 @@ In this repo:
   recent rooms). A star right under the home cube (Gui, 2026-12-16) opens and closes their folder; it stays as you
   left it (eframe storage `pins_closed`, open when never set, `DECO_PINS=closed|open` for a run; opening it reads the
   threads ahead with `via=folder`). Open: the star and the tiles in one rounded block (an open folder's look: 48 wide,
-  rounded 16, sidebar-accent); closed: only the star (the selected bar on it when the room on screen is starred). One
+  rounded 17, sidebar-accent, tiles 6 apart); closed: only the star (the selected bar on it when the room on screen is starred). One
   tile per starred room, as many as you star (tiles past the window's height are not drawn; the
   room stays in its rail place), in the order of the stars (/api/me `favorite_at`; a star clicked and not confirmed yet,
   `room_menu.stars`, wins). The star: the room's name (`toggle_favorite`) or the room's menu. Never a DM. Each tile
@@ -794,9 +824,9 @@ In this repo:
   stands alone, an empty folder is not drawn), the moves (combine, place, take out, new folder, step), `drop_intent`
   (a tile's middle half = together, its quarters = before/after; inside an open folder's box = among its rooms) and the
   `POST /api/rail` body (the whole rail), `drop_folder` (Excluir: its rooms in its place and order), `next_tint`, `label`
-  (a folder's one name: its own, else its first room's). folders.rs draws it: closed, a 36 pt tile in sidebar-accent with the first four
-  rooms 2×2 (12 pt marks) and their signals summed (news pill, red number, call); open, a 48 pt block (rounded 16,
-  sidebar-accent) with the folder icon in its tint over its rooms, 200 ms open/close; open, the head shows no signals and
+  (a folder's one name: its own, else its first room's). folders.rs draws it: closed, a 36 pt tile (radius 11, as a room's) in sidebar-accent with the first four
+  rooms 2×2 (13 pt marks, radius 4, padding 4, gap 2) and their signals summed (news pill, red number, call); open, a 48 pt block (rounded 17 = 11 + its 6 of padding,
+  sidebar-accent, rooms 6 apart) with the folder icon in its tint over its rooms, 200 ms open/close; open, the head shows no signals and
   each room its own, as a loose room's (its pill on the rail's edge, outside the block: the block clips only above and
   below, `folder_clip`, as the web's list is `overflow-visible`). Click toggles (open ids per device:
   eframe storage `rail_open`, the web's localStorage); double click or F2 over it: its name field beside it
@@ -843,6 +873,20 @@ In this repo:
   `WIDE_MIN_WINDOW` (rail + sidebar 272 + chat 320 + doc 260) the rail draws its icons and the choice waits for a wider
   window; turning names on in such a window asks it to grow to that width. `DECO_PROBE=rail_names` clicks the button
   (+ DECO_SCREENSHOT for the picture). Without names: the cube, the pinned rooms' tiles and the foot buttons.
+- `src/snackbar.rs`: the warnings standard (chat-ux `guia-texto-de-erro.md`, web = desktop): connection and background
+  errors in the catalogue's words, one at a time, over the composer (16 above it, centred; the window's foot without one),
+  the web's call toast to the pixel (CallStage.svelte `data-call-toast`: 40 high, ≤ 420, rounded-xl, bg foreground, 16 px
+  wifi-off / info-circle, 14/500, "Tentar de novo" rounded-full bg muted, ✕ 28). The socket down or /api/me failing
+  (`offline || unreachable`) for 2 s: "Sem conexão. Reconectando…" until back (its "Tentar de novo" = `Cmd::Reconnect`, the
+  socket without its backoff), then "Conectado." 2 s; a card's or a permission's answer that failed: "Resposta não
+  enviada." 8 s, "Tentar de novo" sends that answer again (same client_id, `App::answers`); a 429 (`person::RATE_LIMITED`):
+  "Muitas tentativas. Aguarde um pouco." 4 s, no button; a refusal the room gives for a known reason (`REFUSALS`, the
+  web's `features/snackbar/refusals.ts`, chat-ux guide §6: "Você só pode apagar…"): its own sentence 8 s, no button, and
+  the same sentence in the delete dialog, the edit box and the sidebar's line (`failure_text`); anything else
+  (`App::warn`): "Não deu certo." 8 s. The raw error
+  (`sala: …`, reqwest's words) goes to the log (`warn: …`) and `App::error` (the bench's checks), never on screen; nothing
+  red under the composer but the composer's own line (`comp.error`). Not the room menu's pill. `DECO_SNACK_DEMO=conn|back|
+  answer|rate|generic` draws one (screenshots). Tests: the reason → copy mapping and the timing.
 - `src/room_menu.rs`: a room's menu and dialogs as the web's (RoomMenu.svelte, AppNavigationDialogs.svelte,
   TintPicker): right click on a rail room → Marcar como lido (only with news or a wait; `POST /api/books/<id>/read`, the
   dot goes at once), Editar sala…, Mover para pasta ▸ and Reordenar ▸ (folders.rs), Favoritar sala / Tirar dos favoritos (`POST /favorite`, not a DM), Copiar link da sala (`<origin>/b/<id>`, then the web's
@@ -1297,21 +1341,27 @@ In this repo:
   changed, pane closed, editing, an app in the pane) drops the webview and keeps the HTML (`sweep_doc_apps`, `park`).
   Kept apps (doc's, the pane's room app; the room `stash` too) are stamped with the id of the room's newest
   `apps/<name>.json|html` when they load (`App::app_files`, from the live state's `files` + `fileAdd`: `Extra::files`);
-  a room state with another id (a re-upload) drops the doc's one (it loads anew, webview rebuilt) and reopens the pane's
-  (`reload_changed_apps`, no request of its own). Not live (/mcp polling): no file list, so no reload until reopened.
+  a room state with another id (a re-upload) drops the doc's one (it loads anew, webview rebuilt) and reopens the pane's,
+  expanded if it was (`reload_changed_apps`, no request of its own). The file beside the chat (`Side::File`, an HTML
+  page or any file) follows a newer upload of its name the same way (`viewer::follow_upload`, the web's
+  file-viewer/side.ts `follow`; an older version opened on purpose stays until the next upload). An agent's HTML upload
+  and its `open_file` send this person `openSide` (decocms/chat src/agent.ts `openMade`): the open room shows that file
+  beside the chat, once, if it came in the last 30 s (live.rs `open_side`). `filesPatch` (a deleted message's files)
+  takes them out of the list. Not live (/mcp polling): no file list, so no reload until reopened.
   "▶ Abrir" stays only when fetching or building the embed fails. Bench states `docapp-light`/`docapp-dark`. Every doc, with
   dashboards or embedded apps too, opens at half the room. Doc pane frame time: ~0.3 ms in release (`DECO_BENCH=1`).
-- Calls (phase 1: join and leave a room's call, two-way audio, mute), as the web's web/features/call against the same
+- Calls (join and leave a room's call, two-way audio, mute, shared screens: the others' and mine), as the web's web/features/call against the same
   server: decocms/chat's `/api/books/<id>/call/{join,tracks,answer,close,leave}` as the person (src/calls.ts: the Worker
   holds the Cloudflare Realtime SFU's secret), the room's `call` event (`/realtime` live, for the rooms shown and the
   call you are in), `call.get` (every 30 s and after a reconnect/resync while in a call) and the commands `call.mute`,
-  `call.beat` (every 30 s: the room drops a session silent for 150 s), `call.usage`, `call.leave`. Who: /api/me
-  `flags.calls` (decocms/chat `NATIVE_CALLS`, off by default; missing = off), or `DECO_CALLS=1` in a scripted run.
+  `call.beat` (every 30 s: the room drops a session silent for 150 s), `call.usage`, `call.leave`. Who: everyone, as
+  the web (RoomScene `callReady`: the room's state has a `call`, i.e. the server has calls on); /api/me `flags.calls`
+  is no longer read.
   `src/call/mod.rs` (always built): the event read leniently, the view, session.ts's `planTracks` and `withDtx`.
   `src/call/api.rs`: the routes (`Api` trait; `Http` over person.rs). `src/call/hub.rs`: the app's one call (it outlives
   the room on screen; joining another room's call leaves the first) and session.ts's state machine (join: mic, room
   session, PeerConnection, push the mic with DTX asked and 32 kbps, then in: mute + beat said, sync pulls the others'
-  `mic` and `screenaudio`; a pulled track the SFU didn't give is asked again in 3 s; the room no longer listing your
+  `mic`, `screenaudio` and the one `screen` watched; a pulled track the SFU didn't give is asked again in 3 s; the room no longer listing your
   session = dropped; an epoch drops late steps; leave = the route, else `call.leave`), on a thread of its own, with
   the commands on an ordered sender thread; libwebrtc's callbacks only send it a message. Its tests run it against a
   loopback stand-in of the routes in every CI build. `src/call/media.rs` (cargo feature `calls`): LiveKit's `libwebrtc`
@@ -1319,13 +1369,32 @@ In this repo:
   through the platform ADM with AEC/NS/AGC on; macOS asks the microphone permission (AVCaptureDevice; Info.plist's
   NSMicrophoneUsageDescription, written by bundle.sh only when APP_FEATURES has calls), refused or no input device = the "Não consegui usar o microfone." card with
   "Libere o acesso em Ajustes do Sistema" (Windows: Configurações). Scripted runs never open a device: the voice is
-  `DECO_CALL_AUDIO=<16-bit WAV>` (looped) or silence, nothing is played. `src/call_ui.rs`: the top bar's phone
-  ("Iniciar chamada" / "Ligar para {name}" after the tabs while the call is empty; the green phone with the count before
+  `DECO_CALL_AUDIO=<16-bit WAV>` (looped) or silence, nothing is played. Shared screens (session.ts's one-screen rule):
+  the room's right pane `Side::Screen` ("Tela de {name}", a pick of whose when several share, the picture fitted on
+  black) opens by itself when a share starts while you look at the call's room with nothing beside the chat, from the
+  panel's monitor or the green phone, and closes when nobody shares; the `screen` track is pulled only while the pane was
+  drawn in the last second (else none, as the web's hidden tab: every `screenaudio` still comes; drawn, only the one
+  shown's), and `hub::Handle::watch` says whose ("" = the first). media.rs decodes it on the engine's runtime
+  (`NativeVideoStream`, one-frame queue, I420 → RGBA) into the hub's one-frame slot; the pane takes the newest at 30 fps
+  (frames dropped, never queued). `call.usage` counts video bytes too. My screen (session.ts `share`/`stopShare`): the
+  panel's share button; macOS uses the system's picker (ScreenCaptureKit; the Screen Recording permission is asked
+  first, `CGRequestScreenCaptureAccess`), Windows/Linux a list of screens and windows (`DesktopCapturer`, read on a
+  thread; Wayland lists nothing: libwebrtc's portal needs its `glib-main-loop` feature, not on). Alone in the call there is no share ("Só você está na call…"); the capture
+  thread (30 fps, BGRA → I420, down to 1080p) feeds a screencast `NativeVideoSource` pushed as `screen` with DTX'd
+  answer, 2.5 Mbps, 30 fps, `MaintainResolution`; the route's 409 = "O limite de tela deste mês acabou…" with "Abrir
+  Google Meet" (the local offer rolled back); stopped by the button, when nobody else is left, after 20 reports in a row
+  under 50 KB sent (10 minutes: "Sua tela parou…"), or when the capture ends; stopping closes its mid with the names
+  `screen`/`screenaudio`. A capture that fails = "Não consegui compartilhar a tela." (macOS: "Libere o acesso em Ajustes
+  do Sistema", Privacy_ScreenCapture). No screen sound is sent (the web excludes system audio too). Scripted runs never
+  capture a real screen: a moving test picture. `src/call_ui.rs`: the top bar's "Call"
+  (RoomHeader: phone + "Call", the label hidden on a narrow bar, after the tabs while the call is empty; where the room's
+  calls are recorded, `callRecorded`, a menu: "Iniciar chamada" / "Ligar para {name}" and "Call sem gravar", `norec=1`);
+  a call line of a call on that you are not in has "Entrar na call" (CallLine.svelte); the green phone with the count before
   them, "Entrar na call: …" / "Voltar para a call"), the sidebar's "Na call · n" row with faces and "Entrar na call"
   above the threads (not in a DM), and the panel over the foot (Na call / Conectando… / Reconectando…, where, Sair da
-  call, the microphone, who is in it), or what ended the call. Built without the feature, a join opens the room in the
-  browser. Quitting hangs up (3 s at most). `DECO_CALL_DEMO=joining|in|muted|reconnecting|mic|failed|dropped` draws a
-  call with no call (screenshots). Ringing (web ring.ts, IncomingCall.svelte, CallLine.svelte): the server rings the
+  call, the microphone, my share, the monitor while someone shares, who is in it; why a share stopped under them), or
+  what ended the call. Built without the feature, a join opens the room in the browser. Quitting hangs up (3 s at most). Ringing (web ring.ts,
+  IncomingCall.svelte, CallLine.svelte): the server rings the
   other person of a DM by itself when its call starts (src/book.ts ringStart, 30 s); `/realtime` `ring {book, from?,
   until?, name?}` (no `from` = that room stopped ringing) for any room → `call::ring_notice`: one ring at a time, the
   newest wins, gone at `until`, on its stop notice, or on Atender/Recusar. A card in the window's top-right corner
@@ -1334,15 +1403,19 @@ In this repo:
   and every 3 s while it rings (the Som switch's; a muted room rings too, as the web), a banner while the window isn't
   focused (notify.rs `ring`; the server's own `alert` for the ring is dropped). Atender joins the DM's call through the
   hub (without the feature: the room in the browser, where it still rings) and opens the DM; Recusar is
-  `POST /api/books/<id>/call/decline` (`Api::decline`; a failure only logged, as the web ignores it). All behind `flags.calls`.
-  `DECO_CALL_DEMO=ring` draws ana ringing. `deco-chat-desktop call-engine` builds an SFU-shaped PeerConnection and prints its
+  `POST /api/books/<id>/call/decline` (`Api::decline`; a failure only logged, as the web ignores it).
+  `DECO_CALL_DEMO=joining|in|muted|reconnecting|mic|failed|dropped|screen|sharing|limit|ring|start|start-menu` draws a
+  call with no call (screenshots; `screen`: ana's screen, a still slide, in the pane of the room open; `sharing`: yours
+  shared; `limit`: the share's budget spent; `ring`: ana ringing; `start`/`start-menu`: the room's call empty, the top
+  bar's Call and its menu).
+  `deco-chat-desktop call-engine` builds an SFU-shaped PeerConnection and prints its
   offer; `examples/call_loopback.rs` connects two in one process (tone or `--wav`; the real mic only with `--mic`; `--apm`).
   Build: `scripts/webrtc.sh <target>` fetches the prebuilt libwebrtc of the locked crate (livekit/rust-sdks
   `webrtc-a545de4`) and checks its pinned SHA-256; give its path as `LK_CUSTOM_WEBRTC` (else webrtc-sys downloads it
   unchecked). `build.rs` adds `-ObjC` on macOS; Windows needs `RUSTFLAGS=-C target-feature=+crt-static`; Linux clang ≥ 21
-  (`CC`/`CXX`) and glib headers. `.github/workflows/calls.yml` tests and builds it on the three systems; release.yml
-  has the same steps behind `CALLS: "false"` (releases ship without it until it is done; `APP_FEATURES=calls` for
-  bundle.sh / package.sh). `bun bench/call.ts` (needs `DECO_BENCH_SFU_APP_ID` / `DECO_BENCH_SFU_TOKEN`, else it says
+  (`CC`/`CXX`) and glib headers (and links GLib/GIO for screen capture: build.rs). `.github/workflows/calls.yml` tests and builds it on the three systems; release.yml
+  has the same steps behind `CALLS: "true"` (releases ship with calls since 2026-12-21; `APP_FEATURES=calls` for
+  bundle.sh / package.sh; the binary grows ~14 MB on macOS, ~20 MB on Windows and Linux, calls.yml's SIZE line). `bun bench/call.ts` (needs `DECO_BENCH_SFU_APP_ID` / `DECO_BENCH_SFU_TOKEN`, else it says
   SKIP): the web (ana, a WAV for a mic) and this app (bia, `DECO_PROBE=write_call_audio`) in one call, each must hear the
   other; mute and Sair checked on `call.get`.
 
@@ -1388,8 +1461,8 @@ In this repo:
 - Not yet: message history (owner), task delete and due
   date, the emoji picker's category jump bar, sticky headers and Recentes, a pending/unconfirmed state on interactive answers.
 - Uploads, new rooms, DMs, invites and pins need the person session on the server (decocms/chat#656), like posts.
-- Arquivos without a person session (read_room) lists the files of the messages read, not the room's whole list; no
-  "Enviar" on Linux (no file picker). People without
+- Arquivos without a person session (read_room) lists the files of the messages read, not the room's whole list; on
+  Linux the file picker is zenity's or kdialog's (src/pick.rs; neither installed: no dialog). People without
   a person session has no presence, org switch, agents or row actions (read_room has none). People's writes have no
   "Aguardando confirmação…" / unconfirmed state (the web's 20 s/10 s session timers): an error shows, success is the
   room's next members event.
@@ -1404,10 +1477,13 @@ In this repo:
   animation, "Adicionando…" instead of the spinner, the web's "did not listen in a minute" watch on the new agent's row
   is not there, and the web's foot is an accordion now (the desktop keeps its popover).
 - Dates ("Hoje", weekdays) stay Portuguese.
-- Calls (phase 1, feature `calls`, off in releases): audio only (no camera, screen, stage, recording consent,
-  hold music, transcript or the call lines' "Entrar": PR #57 draws the call lines); default devices only (no picker, no
-  device change mid-call); "Voltar para a call" opens the call's room (no stage); a call always starts recorded where the
-  room records (no "Call sem gravar"); libwebrtc giving up on the connection ends the call (the web keeps it until the
+- Calls (feature `calls`, in releases): audio and screens (no camera, no people grid or full screen stage,
+  recording consent, hold music or transcript); the
+  screen pane is half the room (no ⤢, no preview of my own share) and a minimized window keeps receiving the screen
+  until something repaints it; sharing sends no sound, the share list has no thumbnails, Wayland has nothing to share, the macOS picker and the
+  Screen Recording prompt were never run by hand (CI captures nothing real) and a permission given takes effect only
+  after the app restarts (macOS's rule); default devices only (no picker, no device change mid-call);
+  "Voltar para a call" opens the call's room (the screen pane when someone shares); libwebrtc giving up on the connection ends the call (the web keeps it until the
   room drops it); the bench needs an SFU app's credentials, so CI checks the engine and the state machine, not a real call.
 - Emoji in text: a sequence the font draws as several glyphs (👨‍👩‍👧, 🇧🇷) is drawn one emoji wide and the rest of its
   line slides left, but wrapping, the caret and selection keep the font's wider spacing after it; emoji in code
@@ -1449,8 +1525,8 @@ In this repo:
     is the system's (no full-size content view). Agent marks/arrows come from the system's symbols font
     (`install_fonts`: Segoe UI Symbol, DejaVu Sans). The tray icon is the app icon, grey when signed out (the macOS
     template PNGs are black and nothing tints them).
-  - Linux only: the composer's "Anexar arquivo" picker and Ctrl+V of an image do nothing (egui-winit drops it; drag
-    and drop works), and a second launch is a second process (with a menu core both run).
+  - Linux only: the open dialog is the desktop's own through `zenity` or `kdialog` (src/pick.rs), nothing when neither
+    is installed; Ctrl+V of an image does nothing (egui-winit drops it; drag and drop works), and a second launch is a second process (with a menu core both run).
   - Windows: room apps in WebView2 (needs the Edge WebView2 runtime: Windows 11 has it; the .msi doesn't bundle it),
     but a doc's inline app stays its "▶ Abrir" button (no clipping view: `apps::Clip`), and screenshots have no webview
     pixels. The core runs with CREATE_NO_WINDOW; release builds have no console (`windows_subsystem`). `src/win.rs` is
@@ -1660,6 +1736,16 @@ DECO_BENCH_WEB=<decocms/chat checkout with node_modules> bun bench/parity.ts [--
 - `mask: { web: [selectors], desk: [marks] }`: painted out on both pictures (times, photos and avatars, a caret, live
   counts, scrollbars). `known: "<why>"`: a gap written down, reported ⚠️ and not failing; drop it when the check passes
   (the report says so).
+- `room: "waits"`: the check runs in the seed's second room, at a thread with ana's task in review (a `t` wait for
+  her): the waits bar over the composer (`waits.*`, src/waitbar.rs). `deskEnv: { DECO_WAITBAR: "open" }` opens its
+  pill into the bar, as the web's `webState` clicks it. A mention's `m` wait needs the server's LLM pass, which the
+  local Worker does not run, so the seed uses a task.
+- The waits bar's interactions (not pixels): `DECO_BIN=<copy of the debug build> DECO_BENCH_PORT=<yours> bun
+  bench/waitbar.ts [--only <check>]`. A room with ana's task in review (`t`) and ana's request her agent is blocked on
+  (MCP `ack` status blocked: `b`); each check runs the app with `DECO_PROBE` (probe.rs clicks the pill, then Aprovar,
+  Devolver, Outra coisa…, Esc, Feito then Desfazer, Feito alone, Feito then out of the thread), `wait_verdict`
+  (waitbar.rs) judges what the bar did and when, and the bench reads the server after (the task's status, ana's waits
+  in /api/me). The wait is put back before each check; the Worker stops at the end unless `--keep`.
 - To add a check: mark the rect where the desktop draws it (`parity::mark`, beside the web's selector in a comment),
   add `{ name, web, desk?, mask?, … }` to `bench/parity.checks.ts`, run `bun bench/parity.ts --only <name>` and look at
   `side.png` (web | desktop | diff: red differs, yellow is anti-aliasing or within the shift, grey masked).

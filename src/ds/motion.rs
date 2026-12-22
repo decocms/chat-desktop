@@ -266,3 +266,36 @@ mod linux_tests {
         assert!(!super::linux_reduced(None, None), "not known: motion plays");
     }
 }
+
+#[cfg(test)]
+mod guard {
+    /// Every egui animation with its own duration (egui's `animation_time` is already 0 with reduced motion, but an
+    /// explicit time is not) says what it does with reduced motion on the same call: 0 s, or a `still` picture.
+    #[test]
+    fn every_timed_animation_stills_with_reduced_motion() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut stack = vec![dir];
+        let mut bad = vec![];
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p);
+                    continue;
+                }
+                if p.extension().is_none_or(|x| x != "rs") {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&p).unwrap();
+                for (i, line) in text.lines().enumerate() {
+                    let timed = ["animate_bool_with_time", "animate_value_with_time"].iter().any(|f| line.contains(&format!("{f}(")) || line.contains(&format!("{f}_and_easing(")));
+                    let still = ["reduce_motion()", "reduce {", "still"].iter().any(|w| line.contains(w));
+                    if timed && !still && !line.trim_start().starts_with("//") {
+                        bad.push(format!("{}:{}", p.display(), i + 1));
+                    }
+                }
+            }
+        }
+        assert!(bad.is_empty(), "animations that ignore reduced motion: {bad:?}");
+    }
+}

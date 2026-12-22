@@ -1158,8 +1158,11 @@ impl App {
         let id = if id == "r-new" { self.rooms.iter().find(|r| r.title == title).map_or(id, |r| r.room_id.clone()) } else { id };
         self.welcome_keep(lines, Outcome::Completed);
         self.open_room(&id);
+        // "Sua sala está pronta" over the room (landing.rs); a scripted "Rever onboarding" calls nobody: @chat's card
+        let posts = !(forced && !crate::cache_on());
+        self.landing_start(&id, &title, &idea, agent.clone().filter(|_| posts));
         let Some((kind, name)) = agent else { return };
-        if forced && !crate::cache_on() {
+        if !posts {
             return; // a scripted "Rever onboarding" posts nothing
         }
         let kickoff = |n: &str| {
@@ -1177,6 +1180,8 @@ impl App {
             let here = pe.get(&format!("/api/books/{room}/agents"))?;
             let seat = crate::agents::yours(&here).into_iter().find(|a| a["kind"] == kind);
             let mut called = name.clone();
+            // your agent can open here: a seat of yours, or one added on a computer of yours (else the request waits)
+            let mut reach = seat.is_some();
             match seat {
                 Some(a) => {
                     called = a["name"].as_str().unwrap_or(&name).to_string();
@@ -1190,12 +1195,13 @@ impl App {
                     if let Some(m) = machine {
                         let made = pe.api_post(&format!("/api/books/{room}/room-agents"), json!({"machine": m, "kind": kind, "name": name}))?;
                         called = made["name"].as_str().unwrap_or(&name).to_string();
+                        reach = true;
                     }
                 }
             }
             let text = texts.iter().find(|(n, _)| *n == called).map(|(_, t)| t.clone()).unwrap_or_else(|| texts[0].1.replace(&format!("@{name}"), &format!("@{called}")));
             pe.post(&room, "main", &text, &[])?;
-            Ok(json!({"room": room, "agent": called}))
+            Ok(json!({"room": room, "agent": called, "reach": reach}))
         });
     }
 

@@ -1,6 +1,9 @@
-//! An @mention's card, as the web's (decocms/chat web/features/profile/CardPopover.svelte, #966 "Cards on click"): a
-//! click on a mention chip opens it under the chip, a second click, Esc or a press outside it closes it; a hover opens
-//! nothing (the chip only underlines). A person's is the
+//! A person's or an agent's card, as the web's (decocms/chat web/features/profile/CardPopover.svelte, #966 "Cards on
+//! click"): a click on a mention chip, or on a message's avatar or author name (main.rs), opens it under what was
+//! clicked; a second click, Esc or a press outside it closes it; a hover opens nothing (the chip only underlines).
+//! An agent's card says what the room knows of it (`agent_live`, web agentLive.ts: on/off, working, its task, its
+//! plan's usage with the account's email · plan, its context, machine, last seen) and its person's face at the foot
+//! opens their card over it. A person's is the
 //! holographic trading card (ProfileCard.svelte: their face, name, title, @handle, a badge per axis, "Ver perfil →"),
 //! with "Mandar mensagem" under it; an agent's is its own card in the same shell (AgentCard.svelte: its mark, @full
 //! name, kind and its person). The person's numbers come from `GET /auth/profile/<email>` as the person (cached a
@@ -390,24 +393,39 @@ fn open_id() -> Id {
     Id::new("mention_card")
 }
 
-/// One mention chip this frame (md::label): `anchor` its first row's box, `clicked` a click on it, `dm` whether a DM
-/// can be opened from here. Draws its card while open, under the chip (`side=bottom align=start sideOffset=6`);
-/// returns the href a click in the card asks for.
+/// The slot of the card an agent's card opens over itself (its person's face at the foot: web AgentCard
+/// `ownerTrigger`, a CardPopover of its own).
+fn owner_id() -> Id {
+    Id::new("mention_card_owner")
+}
+
+/// One trigger this frame (a mention chip, md::label; a message's avatar or author name, main.rs): `anchor` its box,
+/// `clicked` a click on it, `dm` whether a DM can be opened from here. Draws its card while open, under the trigger
+/// (`side=bottom align=start sideOffset=6`); returns the href a click in the card asks for.
 pub fn card_on_click(ui: &Ui, key: Id, anchor: Rect, clicked: bool, who: &Who, dm: bool) -> Option<String> {
-    let ctx = ui.ctx();
-    let mut open: Option<Id> = ctx.data(|d| d.get_temp(open_id())).flatten();
+    let out = card_in(ui.ctx(), open_id(), key, anchor, clicked, who, dm);
+    if ui.ctx().data(|d| d.get_temp::<Option<Id>>(open_id())).flatten().is_none() {
+        // no card up: the person's card an agent's card opened goes with it
+        ui.ctx().data_mut(|d| d.insert_temp::<Option<Id>>(owner_id(), None));
+    }
+    out
+}
+
+/// `card_on_click` in one slot (one card open per slot).
+fn card_in(ctx: &Context, slot: Id, key: Id, anchor: Rect, clicked: bool, who: &Who, dm: bool) -> Option<String> {
+    let mut open: Option<Id> = ctx.data(|d| d.get_temp(slot)).flatten();
     open = next_open(open, key, clicked, false);
     let mut out = None;
     if open == Some(key) {
         let anchor = Anchor { rect: anchor, side: Side::Bottom, align: Align::Start, offset: 6.0 };
         // PopoverContent `w-72 border-0 bg-transparent p-0 shadow-none`: the card brings its own look
         let surface = Surface { fill: Color32::TRANSPARENT, border: None, radius: radius::XL3, pad: Vec2::ZERO, shadows: vec![], min_width: 0.0, width: Some(WIDTH) };
-        let shown = float::show(ctx, Id::new(("mention_card", who)), anchor, &surface, |ui| card(ui, who, dm));
+        let shown = float::show(ctx, Id::new((slot, who)), anchor, &surface, |ui| card(ui, who, dm));
         out = shown.inner;
-        // a press on the chip itself is its toggle, not "outside" (float::show leaves the anchor out)
+        // a press on the trigger itself is its toggle, not "outside" (float::show leaves the anchor out)
         open = next_open(open, key, false, shown.dismissed || out.is_some());
     }
-    ctx.data_mut(|d| d.insert_temp(open_id(), open));
+    ctx.data_mut(|d| d.insert_temp(slot, open));
     out
 }
 
@@ -434,8 +452,20 @@ mod holo {
     pub const SHADOW: Color32 = Color32::from_rgba_premultiplied(44, 22, 88, 140);
 }
 
+/// Whether `who`'s card has "Gerenciar" (CardPopover `botId`): a channel bot's, not a webhook's nor a person's agent.
+pub fn manages(who: &Who) -> bool {
+    matches!(who, Who::Agent { owner, .. } if channel_bot(owner))
+}
+
 /// The card for `who` (CardPopover's content); the href a click asks for.
 fn card(ui: &mut Ui, who: &Who, dm: bool) -> Option<String> {
+    if let Who::Agent { owner, name } = who
+        && !bot_owner(owner)
+    {
+        // its own height: 5:7 at least, taller when what the room knows of it does not fit (the web's aspect-ratio
+        // keeps the content's minimum height)
+        return agent_live_card(ui, owner, name, dm);
+    }
     let (rect, _) = ui.allocate_exact_size(vec2(WIDTH, HEIGHT), Sense::hover());
     let mut out = None;
     match who {
@@ -449,12 +479,24 @@ fn card(ui: &mut Ui, who: &Who, dm: bool) -> Option<String> {
             Some(None) => {}
         },
         Who::Agent { owner, name } if bot_owner(owner) => bot_card(ui, rect, owner, name),
-        Who::Agent { owner, name } => agent_card(ui, rect, owner, name),
+        Who::Agent { .. } => {} // a person's agent: agent_live_card, above
         Who::System => system_card(ui, rect),
+    }
+    // a channel bot's card: "Gerenciar" where a person's has "Mandar mensagem" (CardPopover `botId`): any member may
+    // manage a bot
+    if manages(who) {
+        ui.add_space(8.0);
+        let b = Button::new(tr("Gerenciar")).size(Size::Sm).full_width().show(ui);
+        ui.ctx().data_mut(|d| d.insert_temp(Id::new("bot_manage_rect"), b.rect));
+        if b.clicked() {
+            out = Some(crate::md::MANAGE_BOT_HREF.to_string());
+        }
     }
     if let (Who::Person(email), true) = (who, dm) {
         ui.add_space(8.0);
-        if Button::new(tr("Mandar mensagem")).size(Size::Sm).full_width().show(ui).clicked() {
+        let b = Button::new(tr("Mandar mensagem")).size(Size::Sm).full_width().show(ui);
+        CARD_DM.with(|f| f.set(Some(b.rect)));
+        if b.clicked() {
             out = Some(format!("{}{email}", crate::md::DM_HREF));
         }
     }
@@ -464,12 +506,16 @@ fn card(ui: &mut Ui, who: &Who, dm: bool) -> Option<String> {
 /// The shell (ProfileCard's outer div): `rounded-3xl` 160° gradient holo-from → holo-to, `ring-1 ring-holo-line`, its
 /// purple drop shadow. The foil, lines, sparkles and glare that follow the pointer are not drawn.
 fn shell(ui: &Ui, rect: Rect) {
-    let painter = ui.painter();
-    painter.add(Shape::Rect(
-        egui::epaint::RectShape::filled(rect.translate(vec2(0.0, 30.0)).shrink(24.0), radius::XL3, holo::SHADOW).with_blur_width(ds::elevation::blur_width(60.0)),
-    ));
-    painter.add(gradient(rect, radius::XL3, 160.0, holo::FROM, holo::TO));
-    painter.rect_stroke(rect, radius::XL3, Stroke::new(1.0, holo::LINE), StrokeKind::Outside);
+    ui.painter().add(Shape::Vec(shell_shapes(rect)));
+}
+
+/// `shell`'s shapes, for a card that knows its height only after its content.
+fn shell_shapes(rect: Rect) -> Vec<Shape> {
+    vec![
+        Shape::Rect(egui::epaint::RectShape::filled(rect.translate(vec2(0.0, 30.0)).shrink(24.0), radius::XL3, holo::SHADOW).with_blur_width(ds::elevation::blur_width(60.0))),
+        gradient(rect, radius::XL3, 160.0, holo::FROM, holo::TO),
+        Shape::Rect(egui::epaint::RectShape::stroke(rect, radius::XL3, Stroke::new(1.0, holo::LINE), StrokeKind::Outside)),
+    ]
 }
 
 /// A rounded rect filled with CSS `linear-gradient(<deg>, from, to)`: a fan over its outline, each point coloured by
@@ -645,26 +691,30 @@ fn system_card(ui: &mut Ui, rect: Rect) {
     painter.galley(pos2(inner.center().x, y), about, holo::FOREGROUND);
 }
 
-/// AgentCard: its mark, `@<handle>-<name>`, its kind, and "de @handle" with its person's face at the foot.
-fn agent_card(ui: &mut Ui, rect: Rect, owner: &str, name: &str) {
+/// AgentCard with what `/a/<id>` says (`full`, `kind`) and its `large` size (the page's: p-6, a size-20 mark, text-xl);
+/// the foot's rect (its person's face and "de @handle", which the page links to their profile) and their handle.
+pub fn agent_card_with(ui: &mut Ui, rect: Rect, owner: &str, name: &str, full: Option<&str>, kind: Option<&str>, large: bool) -> (Rect, String) {
     shell(ui, rect);
     let painter = ui.painter().clone();
-    let inner = rect.shrink(16.0);
+    let inner = rect.shrink(if large { 24.0 } else { 16.0 });
+    let side = if large { 80.0 } else { 64.0 };
     // the person's handle: their profile's, else the room's, else the email's local part (ownerHandle)
     let handle = match profile(ui.ctx(), owner) {
         Some(Some(p)) => p.handle,
         _ => crate::md::handle_of(owner).unwrap_or_else(|| crate::composer::fold(owner.split('@').next().unwrap_or(owner))),
     };
     // AgentMark xl tinted: size-16 rounded-[1.125rem], its glyph text-3xl
-    let tile = Rect::from_center_size(pos2(inner.center().x, inner.top() + 8.0 + 32.0), Vec2::splat(64.0));
-    let (glyph, bg, fg) = theme::agent_glyph(name, theme::of(ui.ctx()));
+    let via = kind.unwrap_or(name);
+    let tile = Rect::from_center_size(pos2(inner.center().x, inner.top() + 8.0 + side / 2.0), Vec2::splat(side));
+    let (glyph, bg, fg) = theme::agent_glyph(via, theme::of(ui.ctx()));
     painter.rect_filled(tile, crate::ds::avatar::radius(crate::ds::avatar::Shape::Square, crate::ds::avatar::Size::Xl), bg);
-    painter.text(tile.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(30.0), fg);
-    let full = crate::composer::fold(&format!("{handle}-{name}"));
-    let t = fit(ui, &format!("@{full}"), 18.0, weight::SEMIBOLD, holo::FOREGROUND, inner.width());
+    painter.text(tile.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(if large { 36.0 } else { 30.0 }), fg);
+    // `full ?? agentFullName(name, handle)`
+    let full = full.map_or_else(|| crate::composer::fold(&format!("{handle}-{name}")), str::to_string);
+    let t = fit(ui, &format!("@{full}"), if large { 20.0 } else { 18.0 }, weight::SEMIBOLD, holo::FOREGROUND, inner.width());
     let y = tile.bottom() + 4.0 + 8.0;
     painter.galley(pos2(inner.center().x - t.size().x / 2.0, y + (24.0 - t.size().y) / 2.0), t.clone(), holo::FOREGROUND);
-    let k = text(ui, kind_label(name), 11.0, weight::REGULAR, holo::MUTED);
+    let k = text(ui, kind_label(via), 11.0, weight::REGULAR, holo::MUTED);
     painter.galley(pos2(inner.center().x - k.size().x / 2.0, y + 24.0 + 4.0), k.clone(), holo::MUTED);
     // the foot: a 20 px face, gap-1.5, "de @handle" text-xs muted
     let by = text(ui, trf("de @{owner}", &[("owner", &handle)]), 12.0, weight::REGULAR, holo::MUTED);
@@ -673,4 +723,569 @@ fn agent_card(ui: &mut Ui, rect: Rect, owner: &str, name: &str) {
     let cy = inner.bottom() - 10.0;
     crate::avatar::paint(ui.ctx(), &painter, Rect::from_center_size(pos2(left + 10.0, cy), Vec2::splat(20.0)), owner);
     painter.galley(pos2(left + 26.0, cy - by.size().y / 2.0), by.clone(), holo::MUTED);
+    (Rect::from_min_size(pos2(left, cy - 10.0), vec2(total, 20.0)), handle)
+}
+
+// ---- what the room knows about an agent (web profile/agentLive.ts) ----
+
+/// An agent's "doing" ack, as its card reads it: whose (email, @name), on which message, its note, when.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AckSeen {
+    pub email: String,
+    pub name: String,
+    pub status: String,
+    pub msg_id: i64,
+    pub note: Option<String>,
+    pub ts: i64,
+}
+
+/// The open room's side of every agent card in it (web AgentRoom, RoomScene provides it): its agents read
+/// (`GET /api/books/<id>/agents`), you, the agents' acks and the thread of each acked message.
+#[derive(Clone, Debug, Default)]
+struct RoomAgents {
+    data: Value,
+    me: String,
+    acks: Vec<AckSeen>,
+    threads: HashMap<i64, String>,
+}
+
+thread_local! {
+    static ROOM: std::cell::RefCell<RoomAgents> = std::cell::RefCell::new(RoomAgents::default());
+}
+
+/// Set by main.rs before it draws a room's messages: what the agent cards in it read (none outside a room).
+pub fn set_room_agents(data: Option<&Value>, me: &str, acks: Vec<AckSeen>, threads: HashMap<i64, String>) {
+    ROOM.with(|r| *r.borrow_mut() = RoomAgents { data: data.cloned().unwrap_or(Value::Null), me: me.to_lowercase(), acks, threads });
+}
+
+/// An agent's own picture in the room being drawn (api::agent_picture on the agents `set_room_agents` was given).
+pub fn agent_picture(room: &str, agent_id: Option<&str>) -> Option<String> {
+    ROOM.with(|r| crate::api::agent_picture(room, agent_id, Some(&r.borrow().data)))
+}
+
+thread_local! {
+    static OWNER_FOOT: std::cell::Cell<Option<Rect>> = const { std::cell::Cell::new(None) };
+    static CARD_DM: std::cell::Cell<Option<Rect>> = const { std::cell::Cell::new(None) };
+}
+
+/// The person's face at the foot of the agent card drawn since the last call (a probe's target).
+pub fn take_owner_foot() -> Option<Rect> {
+    OWNER_FOOT.with(|f| f.take())
+}
+
+/// A person's card's "Mandar mensagem" drawn since the last call (a probe's target).
+pub fn take_card_dm() -> Option<Rect> {
+    CARD_DM.with(|f| f.take())
+}
+
+/// A "doing" ack older than this is not current work (web DOING_MS).
+const DOING_MS: i64 = 20 * 60_000;
+
+/// What the room already knows about one agent (web AgentLive): no request of its own; None when the room says
+/// nothing of it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AgentLive {
+    /// Its kind (claude, codex…) or the model it reported: picks its mark.
+    pub kind: Option<String>,
+    /// The model its process reports; None = no process here.
+    pub model: Option<String>,
+    pub sandbox: bool,
+    /// Its switch here; None = not said (another person's agent: on while it runs).
+    pub on: Option<bool>,
+    pub listening: bool,
+    pub working: bool,
+    /// (tokens, window).
+    pub context: Option<(f64, f64)>,
+    /// Its machine's name (only your own agents say it).
+    pub machine: Option<String>,
+    pub seen_at: Option<i64>,
+    /// Its last "doing" ack, still fresh: (note, message, thread).
+    pub task: Option<(Option<String>, i64, String)>,
+    /// Its client's plan usage on its machine (your own agents only); Null when unknown.
+    pub usage: Value,
+}
+
+fn same(a: &Value, b: &str) -> bool {
+    a.as_str().is_some_and(|a| a.eq_ignore_ascii_case(b))
+}
+
+/// web agentLive: the agent `owner`/`name` in the room's agents read `data`, its acks and `now` (ms).
+pub fn agent_live(data: &Value, acks: &[AckSeen], threads: &HashMap<i64, String>, me: &str, now: i64, owner: &str, name: &str) -> Option<AgentLive> {
+    if !data.is_object() {
+        return None;
+    }
+    let list = |k: &str| data[k].as_array().cloned().unwrap_or_default();
+    let row = list("callable").into_iter().find(|r| same(&r["email"], owner) && r["name"] == name);
+    let agents = list("agents");
+    let process = agents
+        .iter()
+        .find(|a| row.as_ref().is_some_and(|r| r["process"].is_string() && a["id"] == r["process"]))
+        .or_else(|| agents.iter().find(|a| same(&a["email"], owner) && a["name"] == name))
+        .cloned();
+    let mine = if owner.eq_ignore_ascii_case(me) {
+        list("mine").into_iter().find(|a| row.as_ref().is_some_and(|r| r["id"].is_string() && a["id"] == r["id"]) || a["name"] == name)
+    } else {
+        None
+    };
+    if row.is_none() && process.is_none() && mine.is_none() {
+        return None;
+    }
+    let pick = |k: &str| -> Value {
+        [row.as_ref(), mine.as_ref(), process.as_ref()].into_iter().flatten().map(|v| &v[k]).find(|v| !v.is_null()).cloned().unwrap_or(Value::Null)
+    };
+    let s = |v: &Value| v.as_str().map(String::from);
+    let machine_id = pick("machine");
+    let ack = acks.iter().filter(|a| a.email.eq_ignore_ascii_case(owner) && a.name == name).max_by_key(|a| a.ts);
+    let task = ack
+        .filter(|a| a.status == "doing" && now - a.ts < DOING_MS)
+        .map(|a| (a.note.clone().filter(|n| !n.is_empty()), a.msg_id, threads.get(&a.msg_id).cloned().unwrap_or_else(|| "main".into())));
+    let field = |v: Option<&Value>, k: &str| v.map(|v| &v[k]).filter(|v| !v.is_null()).cloned();
+    let listening = [row.as_ref(), mine.as_ref(), process.as_ref()].into_iter().flatten().find_map(|v| v["listening"].as_bool()).unwrap_or(false);
+    let on = row.as_ref().and_then(|r| r["on"].as_bool()).or_else(|| mine.as_ref().and_then(|m| m["on"].as_bool())).or(process.as_ref().map(|_| true));
+    let context = field(row.as_ref(), "context").or_else(|| field(process.as_ref(), "context")).and_then(|c| Some((c["tokens"].as_f64()?, c["window"].as_f64()?)));
+    let machine = mine
+        .as_ref()
+        .and_then(|m| s(&m["machine_name"]))
+        .or_else(|| list("machines").iter().find(|m| !machine_id.is_null() && m["id"] == machine_id).and_then(|m| s(&m["name"])));
+    Some(AgentLive {
+        kind: s(&pick("kind")).or_else(|| process.as_ref().and_then(|p| s(&p["who"]))),
+        model: process.as_ref().and_then(|p| s(&p["who"])),
+        sandbox: row.as_ref().is_some_and(|r| r["source"] == "sandbox"),
+        on,
+        listening,
+        working: mine.as_ref().is_some_and(|m| m["working"] == true) || task.is_some(),
+        context,
+        machine,
+        seen_at: process.as_ref().and_then(|p| p["seen_at"].as_i64()),
+        task,
+        usage: mine.as_ref().map_or(Value::Null, |m| m["usage"].clone()),
+    })
+}
+
+/// web contextPercent: 0–100, rounded.
+pub fn context_percent(tokens: f64, window: f64) -> u8 {
+    if tokens.is_finite() && window.is_finite() && window > 0.0 { (tokens / window * 100.0).round().clamp(0.0, 100.0) as u8 } else { 0 }
+}
+
+// ---- its plan usage (web agents/model.ts usageMeters, agents/planPace.ts) ----
+
+const HOUR: i64 = 3_600_000;
+/// Usage older than this reads as stale: dimmed, no projection.
+const USAGE_STALE: i64 = HOUR;
+
+/// What a meter's projection concludes (web PlanPace).
+#[derive(Clone, Debug, PartialEq)]
+pub enum PaceState {
+    /// About this many percent left at the reset.
+    Left(i64),
+    On,
+    /// Out of plan at about this time (epoch ms).
+    Out(i64),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlanPace {
+    /// The share of the window that had passed when the usage was read (0–100).
+    pub pace: f64,
+    pub state: PaceState,
+}
+
+/// One window's length, how long it runs before a projection means something, the step its end is rounded to.
+fn window_of(five: bool) -> (i64, i64, i64) {
+    if five { (5 * HOUR, HOUR, HOUR / 6) } else { (7 * 24 * HOUR, 24 * HOUR, HOUR) }
+}
+
+/// web planPace: one window (`pct`, `resets_at` in seconds) read at `at` (ms).
+pub fn plan_pace(five: bool, pct: f64, resets_at: i64, at: i64, now: i64) -> Option<PlanPace> {
+    let (length, first, step) = window_of(five);
+    let reset = resets_at * 1000;
+    let passed = at - (reset - length);
+    if resets_at == 0 || reset <= now || passed < first || passed >= length || (now - at).abs() > USAGE_STALE || pct >= 100.0 {
+        return None;
+    }
+    let pace = passed as f64 / length as f64 * 100.0;
+    let end = pct / pace * 100.0;
+    if end > 105.0 {
+        let out = (reset - length) as f64 + passed as f64 * 100.0 / pct;
+        if out <= now as f64 {
+            return None;
+        }
+        let near = (out / step as f64).round() as i64 * step;
+        return Some(PlanPace { pace, state: PaceState::Out(if near > now { near } else { near + step }) });
+    }
+    if end >= 95.0 {
+        return Some(PlanPace { pace, state: PaceState::On });
+    }
+    let by = if pace < 50.0 { 5.0 } else { 1.0 };
+    Some(PlanPace { pace, state: PaceState::Left((((100.0 - end) / by).round() * by) as i64) })
+}
+
+/// One meter (web UsageMeter): 5 hours or the week, % used, its reset as text, its pace.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Meter {
+    pub five: bool,
+    pub pct: f64,
+    pub resets: String,
+    pub pace: Option<PlanPace>,
+}
+
+/// "14:05" / "02:05 PM" (toLocaleTimeString 2-digit).
+fn clock(t: &chrono::DateTime<chrono::Local>, en: bool) -> String {
+    use chrono::Timelike;
+    if en {
+        let (h, ap) = match t.hour() {
+            0 => (12, "AM"),
+            h @ 1..=11 => (h, "AM"),
+            12 => (12, "PM"),
+            h => (h - 12, "PM"),
+        };
+        format!("{h:02}:{:02} {ap}", t.minute())
+    } else {
+        format!("{:02}:{:02}", t.hour(), t.minute())
+    }
+}
+
+/// web usageMeters: 5 hours then the week, each only while its window has not reset; how old the reading is
+/// ("5 min", "2 h", "3 d") and whether it is stale. None when no meter is left.
+pub fn usage_meters(usage: &Value, now: i64, en: bool) -> Option<(Vec<Meter>, String, bool)> {
+    use chrono::{Datelike, TimeZone};
+    let at = usage["at"].as_i64()?;
+    let win = |k: &str| usage.get(k).filter(|w| w.is_object()).map(|w| (w["pct"].as_f64().unwrap_or(0.0), w["resets_at"].as_f64().unwrap_or(0.0) as i64));
+    let old = ["five_hour", "seven_day"].iter().filter_map(|k| win(k)).any(|(_, r)| r != 0 && r * 1000 <= at);
+    let meters: Vec<Meter> = ["five_hour", "seven_day"]
+        .iter()
+        .filter_map(|k| {
+            let five = *k == "five_hour";
+            let (pct, r) = win(k)?;
+            if r != 0 && r * 1000 < now {
+                return None;
+            }
+            let resets = match chrono::Local.timestamp_millis_opt(r * 1000).single().filter(|_| r != 0) {
+                None => String::new(),
+                Some(t) if five => clock(&t, en),
+                Some(t) => {
+                    let d = t.weekday().num_days_from_monday() as usize;
+                    let day = if en { ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][d] } else { ["seg", "ter", "qua", "qui", "sex", "sáb", "dom"][d] };
+                    format!("{day} {}", clock(&t, en))
+                }
+            };
+            let pct = pct.clamp(0.0, 100.0);
+            let pace = if old { None } else { plan_pace(five, pct, r, at, now) };
+            Some(Meter { five, pct, resets, pace })
+        })
+        .collect();
+    if meters.is_empty() {
+        return None;
+    }
+    let ms = (now - at).max(0);
+    let min = (ms as f64 / 60_000.0).round() as i64;
+    let age = if min < 60 {
+        format!("{} min", min.max(1))
+    } else if min < 48 * 60 {
+        format!("{} h", (min as f64 / 60.0).round())
+    } else {
+        format!("{} d", (min as f64 / 1440.0).round())
+    };
+    Some((meters, age, ms > USAGE_STALE))
+}
+
+/// web outWhen: "às 15h", "à 1h30" / "at 3 PM"; the week's with its day ("quinta às 15h", "Thursday at 3 PM").
+pub fn out_when(five: bool, out: i64, en: bool) -> String {
+    use chrono::{TimeZone, Timelike};
+    let Some(t) = chrono::Local.timestamp_millis_opt(out).single() else { return String::new() };
+    let (h, m) = (t.hour(), t.minute());
+    let time = if en {
+        let (h12, ap) = match h {
+            0 => (12, "AM"),
+            1..=11 => (h, "AM"),
+            12 => (12, "PM"),
+            _ => (h - 12, "PM"),
+        };
+        if m > 0 { format!("at {h12}:{m:02} {ap}") } else { format!("at {h12} {ap}") }
+    } else {
+        format!("{} {h}h{}", if h < 2 { "à" } else { "às" }, if m > 0 { format!("{m:02}") } else { String::new() })
+    };
+    if five { time } else { format!("{} {time}", crate::smart_inbox::weekday(out, en)) }
+}
+
+/// A meter's projection in one sentence (web AgentCard paceText).
+fn pace_text(five: bool, pace: &PlanPace) -> String {
+    match pace.state {
+        PaceState::Left(left) => trf("No ritmo atual, sobra cerca de {left}%", &[("left", &left.to_string())]),
+        PaceState::Out(out) => trf("No ritmo atual, acaba {when}", &[("when", &out_when(five, out, english()))]),
+        PaceState::On => tr("No ritmo").to_string(),
+    }
+}
+
+/// The account a usage belongs to (web AgentCard `account`): its email and plan ("Max", from the account, else
+/// Codex's plan_type), capitalized.
+pub fn usage_account(usage: &Value) -> Option<(String, Option<String>)> {
+    let a = usage.get("account").filter(|a| a.is_object())?;
+    let email = a["email"].as_str()?.to_string();
+    let plan = a["plan"].as_str().or(usage["plan"].as_str()).filter(|p| !p.is_empty()).map(|p| {
+        let mut c = p.chars();
+        c.next().map_or_else(String::new, |f| f.to_uppercase().collect::<String>() + c.as_str())
+    });
+    Some((email, plan))
+}
+
+/// AgentCard (web profile/AgentCard.svelte): its mark (turning while it works), `@<handle>-<name>`, its kind and
+/// model, the account its usage belongs to (email · plan), then what the room knows (`agent_live`): on/off and
+/// listening/working, what it is doing now (a click goes to that message), its plan's usage (5 h, week: reset,
+/// percent, the pace mark and the projection), its context, its machine and when it was seen; at the foot its person's
+/// face and "de @handle", whose own card a click opens over this one. The card is 5:7, taller when that does not fit.
+/// The href a click asks for.
+fn agent_live_card(ui: &mut Ui, owner: &str, name: &str, dm: bool) -> Option<String> {
+    let rect = Rect::from_min_size(ui.cursor().min, vec2(WIDTH, HEIGHT));
+    let back = ui.painter().add(Shape::Noop);
+    let painter = ui.painter().clone();
+    let inner = rect.shrink(16.0);
+    let w = inner.width();
+    let now = crate::live_ui::now_ms();
+    let en = english();
+    let live = ROOM.with(|r| {
+        let r = r.borrow();
+        agent_live(&r.data, &r.acks, &r.threads, &r.me, now, owner, name)
+    });
+    // the person's handle: their profile's, else the room's, else the email's local part (ownerHandle)
+    let handle = match profile(ui.ctx(), owner) {
+        Some(Some(p)) => p.handle,
+        _ => crate::md::handle_of(owner).unwrap_or_else(|| crate::composer::fold(owner.split('@').next().unwrap_or(owner))),
+    };
+    let via = live.as_ref().and_then(|l| l.kind.clone()).unwrap_or_else(|| name.to_string());
+    // AgentMark xl tinted: size-16 rounded-[1.125rem], its glyph text-3xl
+    let tile = Rect::from_center_size(pos2(inner.center().x, inner.top() + 8.0 + 32.0), Vec2::splat(64.0));
+    let (glyph, bg, fg) = theme::agent_glyph(&via, theme::of(ui.ctx()));
+    painter.rect_filled(tile, 18.0, bg);
+    painter.text(tile.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(30.0), fg);
+    let full = crate::composer::fold(&format!("{handle}-{name}"));
+    let t = fit(ui, &format!("@{full}"), 18.0, weight::SEMIBOLD, holo::FOREGROUND, w);
+    let mut y = tile.bottom() + 4.0 + 8.0;
+    painter.galley(pos2(inner.center().x - t.size().x / 2.0, y + (24.0 - t.size().y) / 2.0), t.clone(), holo::FOREGROUND);
+    y += 24.0 + 4.0;
+    // the kind (a sandbox's says so) and the model its process reports
+    let kind = if live.as_ref().is_some_and(|l| l.sandbox) { tr("sandbox").to_string() } else { kind_label(&via).to_string() };
+    let line = match live.as_ref().and_then(|l| l.model.as_deref()) {
+        Some(m) => format!("{kind} · {}", crate::live_ui::pretty_model(m)),
+        None => kind.clone(),
+    };
+    let center_line = |s: &str, y: f32| {
+        let g = fit(ui, s, 11.0, weight::REGULAR, holo::MUTED, w);
+        painter.galley(pos2(inner.center().x - g.size().x / 2.0, y), g, holo::MUTED);
+    };
+    center_line(&line, y);
+    y += 16.5 + 4.0;
+    // data-agent-usage-account: "email · Plan", whoever looks (the owner's decision)
+    let usage = live.as_ref().map_or(Value::Null, |l| l.usage.clone());
+    if let Some((email, plan)) = usage_account(&usage) {
+        center_line(&plan.map_or_else(|| email.clone(), |p| format!("{email} · {p}")), y);
+        y += 16.5 + 4.0;
+    }
+    y += 12.0 - 4.0; // the sections' mt-3
+    let mut out = None;
+    // a section: `rounded-lg bg-holo-line ring-1 ring-holo-line px-2 py-1.5`
+    let section = |y: f32, h: f32| {
+        let r = Rect::from_min_size(pos2(inner.left(), y), vec2(w, h));
+        painter.rect(r, radius::LG, holo::LINE, Stroke::new(1.0, holo::LINE), StrokeKind::Outside);
+        r
+    };
+    let bar = |r: Rect, pct: f64, tone: Color32| {
+        painter.rect_filled(r, 1.0, holo::LINE);
+        painter.rect_filled(Rect::from_min_size(r.min, vec2(r.width() * (pct / 100.0).clamp(0.0, 1.0) as f32, r.height())), 1.0, tone);
+    };
+    let c = ds::colors(ui.ctx());
+    if let Some(l) = &live {
+        // data-agent-state: the dot (brand while it listens) and "ligado · ouvindo"
+        let r = section(y, 28.0);
+        painter.circle_filled(pos2(r.left() + 8.0 + 4.0, r.center().y), 4.0, if l.listening { c.brand } else { c.muted_foreground });
+        let state = format!(
+            "{} · {}",
+            if l.on == Some(false) { tr("desligado") } else { tr("ligado") },
+            if l.working { tr("trabalhando") } else if l.listening { tr("ouvindo") } else { tr("parado") }
+        );
+        let g = fit(ui, &state, 12.0, weight::REGULAR, holo::FOREGROUND, w - 30.0);
+        painter.galley(pos2(r.left() + 22.0, r.center().y - g.size().y / 2.0), g, holo::FOREGROUND);
+        y = r.bottom() + 6.0;
+        // data-agent-task: "Fazendo agora" and its note (two lines at most); a click goes to the message
+        if let Some((note, msg, _thread)) = &l.task {
+            let text = note.clone().unwrap_or_else(|| format!("#{msg}"));
+            let mut job = egui::text::LayoutJob::simple(text, ds::font(12.0, weight::REGULAR), holo::FOREGROUND, w - 16.0);
+            job.wrap.max_rows = 2;
+            let g = ui.painter().layout_job(job);
+            let r = section(y, 12.0 + 16.5 + g.size().y);
+            let resp = ui.interact(r, Id::new(("agent_card_task", owner, name)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            painter.galley(pos2(r.left() + 8.0, r.top() + 6.0), fit(ui, tr("Fazendo agora"), 11.0, weight::REGULAR, holo::MUTED, w - 16.0), holo::MUTED);
+            let at = pos2(r.left() + 8.0, r.top() + 6.0 + 16.5);
+            if resp.hovered() {
+                painter.hline(at.x..=at.x + g.size().x.min(w - 16.0), at.y + 15.0, Stroke::new(1.0, holo::FOREGROUND));
+            }
+            painter.galley(at, g, holo::FOREGROUND);
+            if resp.clicked() {
+                out = Some(format!("#m{msg}"));
+            }
+            y = r.bottom() + 6.0;
+        }
+        // data-agent-usage-section: "Uso", then each meter
+        if let Some((meters, _age, stale)) = usage_meters(&usage, now, en) {
+            let heights: Vec<f32> = meters.iter().map(|m| 16.5 + 4.0 + 2.0 + if m.pace.is_some() { 4.0 + 16.5 } else { 0.0 }).collect();
+            let h = 12.0 + 16.5 + heights.iter().map(|h| h + 6.0).sum::<f32>();
+            let r = section(y, h);
+            let fade = |col: Color32| if stale { col.gamma_multiply(0.6) } else { col };
+            let mut my = r.top() + 6.0;
+            painter.galley(pos2(r.left() + 8.0, my), text(ui, tr("Uso"), 11.0, weight::SEMIBOLD, holo::FOREGROUND), holo::FOREGROUND);
+            my += 16.5 + 6.0;
+            let iw = w - 16.0;
+            for (m, mh) in meters.iter().zip(&heights) {
+                let label = if m.five { tr("5h") } else { tr("Semana") };
+                let label = if m.resets.is_empty() { label.to_string() } else { format!("{label} · {}", trf("renova {when}", &[("when", &m.resets)])) };
+                let pct = text(ui, format!("{}%", m.pct.round()), 11.0, weight::REGULAR, fade(holo::FOREGROUND));
+                painter.galley(pos2(r.right() - 8.0 - pct.size().x, my), pct.clone(), fade(holo::FOREGROUND));
+                painter.galley(pos2(r.left() + 8.0, my), fit(ui, &label, 11.0, weight::REGULAR, fade(holo::MUTED), iw - pct.size().x - 8.0), fade(holo::MUTED));
+                let b = Rect::from_min_size(pos2(r.left() + 8.0, my + 16.5 + 4.0), vec2(iw, 2.0));
+                bar(b, m.pct, fade(c.brand));
+                if let Some(pace) = &m.pace {
+                    // data-agent-usage-pace: a 2×6 mark where the window's time is
+                    let x = b.left() + b.width() * (pace.pace / 100.0) as f32;
+                    painter.rect_filled(Rect::from_min_size(pos2(x, b.top() - 2.0), vec2(2.0, 6.0)), 1.0, fade(holo::FOREGROUND));
+                    let g = fit(ui, &pace_text(m.five, pace), 11.0, weight::REGULAR, fade(holo::FOREGROUND), iw);
+                    painter.galley(pos2(b.left(), b.bottom() + 4.0), g, fade(holo::FOREGROUND));
+                }
+                my += mh + 6.0;
+            }
+            y = r.bottom() + 6.0;
+        }
+        // data-agent-context-section: "Contexto" and its percent, its bar
+        if let Some((tokens, window)) = l.context {
+            let pct = context_percent(tokens, window);
+            let r = section(y, 12.0 + 16.5 + 4.0 + 2.0);
+            painter.galley(pos2(r.left() + 8.0, r.top() + 6.0), text(ui, tr("Contexto"), 11.0, weight::SEMIBOLD, holo::FOREGROUND), holo::FOREGROUND);
+            let g = text(ui, format!("{pct}%"), 11.0, weight::REGULAR, holo::MUTED);
+            painter.galley(pos2(r.right() - 8.0 - g.size().x, r.top() + 6.0), g, holo::MUTED);
+            bar(Rect::from_min_size(pos2(r.left() + 8.0, r.top() + 6.0 + 16.5 + 4.0), vec2(w - 16.0, 2.0)), pct as f64, c.brand_purple);
+            y = r.bottom() + 6.0;
+        }
+        // data-agent-machine: "MacBook da Ana · visto há 5 min"
+        let seen = l.seen_at.map(|t| trf("visto há {ago}", &[("ago", &crate::live_ui::ago(t))]));
+        let parts: Vec<String> = [l.machine.clone(), seen].into_iter().flatten().collect();
+        if !parts.is_empty() {
+            painter.galley(pos2(inner.left(), y), fit(ui, &parts.join(" · "), 11.0, weight::REGULAR, holo::MUTED, w), holo::MUTED);
+            y += 16.5 + 6.0;
+        }
+    }
+    // the foot's pt-3 under what is above it (y is past the last gap-1.5), then the 20 px foot and p-4
+    let height = (y - 6.0 + 12.0 + 20.0 + 16.0 - rect.top()).max(HEIGHT);
+    let rect = Rect::from_min_size(rect.min, vec2(WIDTH, height));
+    ui.painter().set(back, Shape::Vec(shell_shapes(rect)));
+    ui.allocate_exact_size(rect.size(), Sense::hover());
+    let inner = rect.shrink(16.0);
+    // the foot: a 20 px face, gap-1.5, "de @handle" text-xs muted; a click opens the person's card over this one
+    let by = text(ui, trf("de @{owner}", &[("owner", &handle)]), 12.0, weight::REGULAR, holo::MUTED);
+    let total = 20.0 + 6.0 + by.size().x;
+    let left = inner.center().x - total / 2.0;
+    let cy = inner.bottom() - 10.0;
+    let foot = Rect::from_min_size(pos2(left, cy - 10.0), vec2(total, 20.0));
+    let ui_painter = ui.painter().clone();
+    crate::avatar::paint(ui.ctx(), &ui_painter, Rect::from_center_size(pos2(left + 10.0, cy), Vec2::splat(20.0)), owner);
+    ui_painter.galley(pos2(left + 26.0, cy - by.size().y / 2.0), by.clone(), holo::MUTED);
+    let resp = ui.interact(foot, Id::new(("agent_card_owner", owner, name)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    OWNER_FOOT.with(|f| f.set(Some(foot)));
+    let person = Who::Person(owner.to_string());
+    card_in(ui.ctx(), owner_id(), resp.id, foot, resp.clicked(), &person, dm).or(out)
+}
+
+#[cfg(test)]
+mod bot_card_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// The room's agents read as the web's agentLive reads it: your claude-2 (a process, your `mine` with usage), and
+    /// Bia's claude (callable, on, no process).
+    fn room_read(now: i64) -> Value {
+        json!({
+            "callable": [
+                {"id": "a1", "email": "ana@x.test", "source": "agent", "name": "claude-2", "kind": "claude", "on": true, "listening": true, "process": "p1", "machine": "m1", "context": {"tokens": 50000, "window": 200000}},
+                {"id": "a2", "email": "bia@x.test", "source": "agent", "name": "claude", "kind": "claude", "on": true, "listening": false}
+            ],
+            "agents": [{"id": "p1", "email": "ana@x.test", "name": "claude-2", "who": "claude-opus-4-5", "listening": true, "seen_at": now - 120_000, "machine": "m1"}],
+            "mine": [{"id": "a1", "name": "claude-2", "kind": "claude", "machine": "m1", "machine_name": "MacBook da Ana", "on": true, "listening": true, "working": false,
+                      "usage": {"at": now, "five_hour": {"pct": 18, "resets_at": now / 1000 + 7200}, "account": {"email": "ana@x.test", "plan": "max"}}}],
+            "machines": [{"id": "m1", "name": "MacBook (machines)"}]
+        })
+    }
+
+    #[test]
+    fn an_agents_card_reads_what_the_room_knows_as_the_web() {
+        let now = 1_800_000_000_000i64;
+        let data = room_read(now);
+        let ack = |status: &str, ago: i64| AckSeen { email: "ana@x.test".into(), name: "claude-2".into(), status: status.into(), msg_id: 42, note: Some("Abrindo o PR".into()), ts: now - ago };
+        let threads = HashMap::from([(42, "e1".to_string())]);
+        let mine = agent_live(&data, &[ack("doing", 60_000)], &threads, "ana@x.test", now, "ana@x.test", "claude-2").expect("known");
+        assert_eq!((mine.kind.as_deref(), mine.model.as_deref()), (Some("claude"), Some("claude-opus-4-5")));
+        assert_eq!((mine.on, mine.listening, mine.working), (Some(true), true, true), "a fresh doing ack is work");
+        assert_eq!(mine.context, Some((50000.0, 200000.0)));
+        assert_eq!(mine.machine.as_deref(), Some("MacBook da Ana"), "your own machine's name from `mine`");
+        assert_eq!(mine.seen_at, Some(now - 120_000));
+        assert_eq!(mine.task, Some((Some("Abrindo o PR".into()), 42, "e1".into())));
+        assert_eq!(usage_account(&mine.usage), Some(("ana@x.test".into(), Some("Max".into()))));
+        // a doing ack older than 20 min is no current work
+        let stale = agent_live(&data, &[ack("doing", 21 * 60_000)], &threads, "ana@x.test", now, "ana@x.test", "claude-2").unwrap();
+        assert_eq!((stale.task, stale.working), (None, false));
+        // someone else's agent: no `mine` (no usage, no machine), no process (no model, not seen)
+        let bia = agent_live(&data, &[], &threads, "ana@x.test", now, "bia@x.test", "claude").unwrap();
+        assert_eq!((bia.on, bia.listening, bia.model, bia.usage.is_null(), bia.machine), (Some(true), false, None, true, None));
+        // an agent the room doesn't know, or no read at all
+        assert_eq!(agent_live(&data, &[], &threads, "ana@x.test", now, "caio@x.test", "claude"), None);
+        assert_eq!(agent_live(&Value::Null, &[], &threads, "ana@x.test", now, "ana@x.test", "claude-2"), None);
+    }
+
+    #[test]
+    fn usage_meters_and_pace_are_the_webs() {
+        let h = 3_600_000i64;
+        let now = 1_800_000_000_000i64;
+        // 5 h: 2 h 30 in (half), 20 % used → ends at 40 %: "sobra cerca de 60 %" (steps of 1 from half on)
+        let reset = (now + 150 * 60_000) / 1000;
+        let p = plan_pace(true, 20.0, reset, now, now).unwrap();
+        assert!((p.pace - 50.0).abs() < 1e-9);
+        assert_eq!(p.state, PaceState::Left(60));
+        // on pace (95–105 %), out of plan (> 105 %), nothing in the first hour or for a stale reading
+        assert_eq!(plan_pace(true, 49.0, reset, now, now).unwrap().state, PaceState::On);
+        assert!(matches!(plan_pace(true, 80.0, reset, now, now).unwrap().state, PaceState::Out(t) if t > now && t % (h / 6) == 0));
+        assert_eq!(plan_pace(true, 10.0, (now + 270 * 60_000) / 1000, now, now), None, "the window just started");
+        assert_eq!(plan_pace(true, 20.0, reset, now - 2 * h, now), None, "read more than an hour ago");
+        assert_eq!(plan_pace(true, 100.0, reset, now, now), None, "already used up");
+        // the meters: a window already reset is left out; how old the reading is
+        let usage = json!({"at": now - 5 * 60_000, "five_hour": {"pct": 18, "resets_at": now / 1000 + 7200}, "seven_day": {"pct": 41, "resets_at": now / 1000 - 60}});
+        let (meters, age, stale) = usage_meters(&usage, now, false).unwrap();
+        assert_eq!((meters.len(), meters[0].five, meters[0].pct, age.as_str(), stale), (1, true, 18.0, "5 min", false));
+        assert_eq!(meters[0].resets.len(), 5, "HH:MM");
+        assert_eq!(usage_meters(&json!({"at": now}), now, false), None);
+        assert!(usage_meters(&json!({"at": now - 2 * h, "five_hour": {"pct": 1, "resets_at": now / 1000 + 60}}), now, false).unwrap().2, "older than an hour: stale");
+    }
+
+    #[test]
+    fn out_when_and_the_account_line_are_the_webs() {
+        use chrono::TimeZone;
+        let t = chrono::Local.with_ymd_and_hms(2026, 12, 17, 15, 0, 0).unwrap().timestamp_millis(); // a Thursday
+        assert_eq!(out_when(true, t, false), "às 15h");
+        assert_eq!(out_when(false, t, false), "quinta às 15h");
+        assert_eq!(out_when(true, t, true), "at 3 PM");
+        assert_eq!(out_when(false, t + 30 * 60_000, true), "Thursday at 3:30 PM");
+        let one = chrono::Local.with_ymd_and_hms(2026, 12, 17, 1, 5, 0).unwrap().timestamp_millis();
+        assert_eq!(out_when(true, one, false), "à 1h05");
+        // the plan from the account, else Codex's plan_type; no account, no line
+        assert_eq!(usage_account(&json!({"account": {"email": "a@x"}, "plan": "plus"})), Some(("a@x".into(), Some("Plus".into()))));
+        assert_eq!(usage_account(&json!({"account": {"email": "a@x"}})), Some(("a@x".into(), None)));
+        assert_eq!(usage_account(&json!({"five_hour": {}})), None);
+        assert_eq!(context_percent(50000.0, 200000.0), 25);
+        assert_eq!(context_percent(1.0, 0.0), 0);
+    }
+
+    #[test]
+    fn a_channel_bots_card_has_gerenciar() {
+        let agent = |owner: &str| Who::Agent { owner: owner.into(), name: "x".into() };
+        assert!(manages(&agent("bot-0123456789abcdef@channel.invalid")));
+        assert!(!manages(&agent("hook-1@webhook.invalid")));
+        assert!(!manages(&agent("ana@example.test")));
+        assert!(!manages(&Who::Person("ana@example.test".into())));
+    }
 }

@@ -91,6 +91,8 @@ icons! {
     MoreH,
     Flag,
     Bell,
+    /// untitled-ui layers-two-01: "Nova thread" (web NewMessage's row, new_thread.rs).
+    LayersTwo,
     /// untitled-ui bell-off-01: a room whose notifications are quiet (mute.rs).
     BellOff,
     /// The web's chevron-selector-vertical (a picker's ⌃⌄).
@@ -103,13 +105,19 @@ icons! {
     Moon,
     /// untitled-ui volume-max (the call badge's speaker).
     Volume,
+    VolumeX,
     /// untitled-ui phone, phone-hang-up and microphone-off-01: a room's call (CallControls, CallSidebarRow,
     /// CallPanel). PR #57's call lines add a `Phone` of their own: fold the two together when both are in.
     CallPhone,
     HangUp,
     MicOff,
+    /// untitled-ui video-recorder-off: "Call sem gravar" (RoomHeader's call menu).
+    VideoRecorderOff,
     /// The web's app-laptop and untitled-ui cloud-01 (the agent picker's Computador / Nuvem).
     Laptop,
+    /// untitled-ui monitor-01: a shared screen in a call (CallPanel's "Ver a tela") and sharing mine (CallStage's
+    /// share button uses the same icon).
+    Monitor,
     Cloud,
     /// untitled-ui link-external-01 (a doc app's "Abrir no painel Apps").
     LinkExternal,
@@ -133,6 +141,8 @@ icons! {
     /// untitled-ui link-01, archive, log-out-01, switch-vertical-01, camera-01 (the room menu, the edit dialog's
     /// icon badge).
     Link,
+    /// untitled-ui mail-01: the welcome's end, "Convidar por e-mail" (web WelcomeLanding.svelte).
+    Mail,
     /// untitled-ui star-01: a room out of / in your Favoritos (web FavoriteStar, `fill` currentColor when on).
     Star,
     StarFilled,
@@ -183,6 +193,10 @@ icons! {
     /// (brief.rs).
     CornerDownRight,
     ChevronUp,
+    /// untitled-ui info-circle and wifi-off (wifi-off from @untitledui/icons 0.0.23, not in the web's set): the
+    /// snackbar's icon (snackbar.rs, web CallStage.svelte's toast).
+    InfoCircle,
+    WifiOff,
 }
 
 /// Where an icon's pixels come from.
@@ -272,6 +286,7 @@ impl Icon {
             Icon::MoreH => svg!("dots-horizontal"),
             Icon::Flag => svg!("flag-01"),
             Icon::Bell => svg!("bell-01"),
+            Icon::LayersTwo => svg!("layers-two-01"),
             Icon::BellOff => svg!("bell-off-01"),
             Icon::ChevronsUpDown => svg!("chevron-selector-vertical"),
             Icon::Contrast => svg!("contrast-01"),
@@ -279,9 +294,12 @@ impl Icon {
             Icon::Sunset => svg!("sunset"),
             Icon::Moon => svg!("moon-01"),
             Icon::Volume => svg!("volume-max"),
+            Icon::VolumeX => svg!("volume-x"),
             Icon::CallPhone => svg!("phone"),
             Icon::HangUp => svg!("phone-hang-up"),
             Icon::MicOff => svg!("microphone-off-01"),
+            Icon::Monitor => svg!("monitor-01"),
+            Icon::VideoRecorderOff => svg!("video-recorder-off"),
             Icon::Laptop => svg!("app-laptop"),
             Icon::Cloud => svg!("cloud-01"),
             Icon::LinkExternal => svg!("link-external-01"),
@@ -295,6 +313,7 @@ impl Icon {
             Icon::Lock => svg!("lock-01"),
             Icon::Poll => svg!("bar-chart-square-02"),
             Icon::Link => svg!("link-01"),
+            Icon::Mail => svg!("mail-01"),
             Icon::Star => svg!("star-01"),
             Icon::StarFilled => filled!("star-01"),
             Icon::Archive => svg!("archive"),
@@ -327,6 +346,8 @@ impl Icon {
             Icon::Device => svg!("phone-01"),
             Icon::CornerDownRight => svg!("corner-down-right"),
             Icon::ChevronUp => svg!("chevron-up"),
+            Icon::InfoCircle => svg!("info-circle"),
+            Icon::WifiOff => svg!("wifi-off"),
         }
     }
 

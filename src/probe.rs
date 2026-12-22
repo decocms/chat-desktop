@@ -246,6 +246,8 @@ impl Probe {
             "last_tab_keys" => Some([wait(90), tap("people_button_close"), wait(20), steps(key(Key::Enter, Modifiers::NONE)), wait(30)].concat()),
             "narrow_panel_keys" => Some([wait(30), steps(key(Key::Enter, Modifiers::NONE)), wait(20), steps(key(Key::Escape, Modifiers::NONE)), wait(20)].concat()),
             "dock_same_width" => Some([wait(30), tap("doc_button"), wait(40), tap("people_button"), wait(40)].concat()),
+            // Equipe's "+ Conectar agent" with the sidebar closed (no foot drawn) opens the dialog
+            "team_connect_sidebar_closed" => Some([wait(90), tap("sidebar_toggle"), wait(30), tap("people_button"), wait(60), tap("team_connect"), wait(10)].concat()),
             "composer_emoji_picker" => Some([tap("emoji_button"), wait(3), tap("emoji_first"), wait(3)].concat()),
             // composer states for DECO_SCREENSHOT side by side with the web (no verdict: the picture is the check)
             "shot_composer_focus" => Some([wait(30), tap("composer"), wait(3)].concat()),
@@ -323,6 +325,15 @@ impl Probe {
             // a briefing button lights its row in the list while the pointer is on it
             "home_inbox_briefing" => Some([vec![Step::Hover("briefing_action_1")], wait(4)].concat()),
             "home_inbox_toast" => Some([tap("home_card_1"), wait(3), tap("home_ack"), wait(3)].concat()),
+            // the waits bar (waitbar.rs, bench/waitbar.ts): the pill opens the bar, then one of its actions; a t wait's
+            // Aprovar, Devolver, Outra coisa…, Esc; a b wait's Feito then Desfazer, Feito alone, Feito then out of the thread
+            "write_waitbar_approve" => Some([tap("wait_pill"), wait(3), tap("wait_action_0"), wait(3)].concat()),
+            "write_waitbar_return" => Some([tap("wait_pill"), wait(3), tap("wait_action_1"), wait(3)].concat()),
+            "waitbar_other" => Some([tap("wait_pill"), wait(3), tap("wait_action_2"), wait(3)].concat()),
+            "waitbar_esc" => Some([tap("wait_pill"), wait(3), steps(key(Key::Escape, Modifiers::NONE)), wait(3)].concat()),
+            "write_waitbar_undo" => Some([tap("wait_pill"), wait(3), tap("wait_action_1"), wait(3), tap("wait_undo"), wait(3)].concat()),
+            "write_waitbar_feito" => Some([tap("wait_pill"), wait(3), tap("wait_action_1"), wait(3)].concat()),
+            "write_waitbar_leave" => Some([tap("wait_pill"), wait(3), tap("wait_action_1"), wait(3), tap("thread_back"), wait(3)].concat()),
             // an expired session (person.rs Expired): "Entrar de novo" over the composer runs the login (DECO_NO_BROWSER:
             // the test answers the loopback callback) and the room goes live again without a relaunch
             "session_relogin" => Some([tap("session_relogin"), wait(3)].concat()),
@@ -349,7 +360,7 @@ impl Probe {
             "older_keeps_place" => messages.map(|m| [steps(wheel(m, vec2(0.0, 30000.0))), wait(30)].concat()),
             // the room inbox's states, for screenshots (DECO_PROBE + DECO_SCREENSHOT): Fixados open, the search open,
             // a thread's status menu (with DECO_EPIC)
-            "pins_open" => Some([tap("pins_toggle"), wait(2)].concat()),
+            "pins_open" => Some([tap("filter_pins"), wait(2)].concat()),
             // the chat's small lines (notices.rs, system_line.rs): the issues open by a click, the system row's popover
             "notices_open" => Some([tap("notice_issue"), wait(3)].concat()),
             "system_open" => Some([tap("system_line"), wait(30)].concat()),
@@ -358,8 +369,8 @@ impl Probe {
             // the DS dialog with its description (ds/dialog.rs), left open for the picture
             "new_room_open" => Some([tap("rail_new"), wait(3)].concat()),
             // the sidebar's Fixados: a right click on the first pin, then Desafixar in its menu
-            "pins_unpin" => Some([tap("pins_toggle"), wait(2), vec![Step::Hover("pin_row"), Step::Secondary], wait(3), tap("pin_unpin"), wait(3)].concat()),
-            "pins_panel" => Some([tap("pins_toggle"), wait(1), tap("pins_add"), wait(3), tap("pin_url"), text("https://example.com"), wait(2), tap("pin_submit"), wait(3)].concat()),
+            "pins_unpin" => Some([tap("filter_pins"), wait(2), vec![Step::Hover("pin_row"), Step::Secondary], wait(3), tap("pin_unpin"), wait(3)].concat()),
+            "pins_panel" => Some([tap("filter_pins"), wait(1), tap("pins_add"), wait(3), tap("pin_url"), text("https://example.com"), wait(2), tap("pin_submit"), wait(3)].concat()),
             // Ctrl held: Tab, Tab, Shift+Tab, release → the room after the current one (switcher.rs)
             "room_switcher" => {
                 let ctrl = Modifiers::CTRL;
@@ -371,7 +382,7 @@ impl Probe {
             // question; a pinned app's row in the sidebar opens it
             "write_app_post" => hits.contains_key("app_ready").then(|| [tap("app_allow"), wait(30)].concat()),
             // Fixados sits behind the sidebar's pin button
-            "app_pin_opens" => Some([tap("pins_toggle"), wait(3), tap("pin_app"), wait(30)].concat()),
+            "app_pin_opens" => Some([tap("filter_pins"), wait(3), tap("pin_app"), wait(30)].concat()),
             // Apps: the top bar's button, then the room app's row once the list has it
             "apps_panel" => Some([tap("apps_button"), wait(3), tap("room_app"), wait(30)].concat()),
             "write_rail_folder" => script.clone().map(|s| [steps(s), wait(10)].concat()),

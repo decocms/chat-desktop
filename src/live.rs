@@ -127,6 +127,9 @@ pub fn history_seq() -> u64 {
     HISTORY_SEQ.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Numbers each `openSide`, so the app shows each one once (live.rs `openSide`, main.rs `reload_changed_apps`).
+static OPEN_SIDE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// What the room socket knows beyond read_room.
 #[derive(Clone, Debug, Default)]
 pub struct Extra {
@@ -169,6 +172,9 @@ pub struct Extra {
     /// The room's members (emails) and its owner: task owners to pick, who may close a poll.
     pub members: Vec<String>,
     pub owner: String,
+    /// Archived for everyone (shared/room.ts BookMetaSchema `archived`, the `meta` event): when (ms) and the email of
+    /// the member who did it. The room is read-only: the banner and the composer's place say so (web RoomScene).
+    pub archived: Option<(i64, String)>,
     /// The room's decision log and reminders (shared/room.ts DecisionSchema, ReminderSchema), as sent.
     pub decisions: Vec<Value>,
     pub reminders: Vec<Value>,
@@ -195,6 +201,9 @@ pub struct Extra {
     /// Your "Aprovar sempre" rules in this room ({tool, host?, hits?, last_at?}; state and event `approveRules`, sent to
     /// you alone). None: a server without them.
     pub approve_rules: Option<Vec<Value>>,
+    /// The last `openSide` (an agent's `open_file` for this person): its number (`OPEN_SIDE_SEQ`), when it came, and
+    /// the file. main.rs `reload_changed_apps` shows it beside the chat once, if it is fresh.
+    pub open_side: Option<(u64, Instant, Value)>,
 }
 
 impl Extra {
@@ -326,6 +335,8 @@ struct Wire {
     doc_version: Option<Value>,
     #[serde(skip)]
     history: HashMap<i64, (u64, Vec<Value>)>,
+    #[serde(skip)]
+    open_side: Option<(u64, Instant, Value)>,
     #[serde(default)]
     full: Vec<String>,
     /// Each thread's message count (state `counts`): an inbox row with none loaded says "N respostas".
@@ -363,6 +374,17 @@ struct Book {
     title: String,
     #[serde(default)]
     owner: String,
+    #[serde(default)]
+    archived: Option<BookArchived>,
+}
+
+/// The room's `archived` (shared/roomArchive.ts RoomArchived).
+#[derive(Deserialize, Serialize, Clone, Default, Debug, PartialEq)]
+struct BookArchived {
+    #[serde(default)]
+    at: f64,
+    #[serde(default)]
+    by: String,
 }
 
 #[derive(Deserialize, Serialize, Clone)]
@@ -535,6 +557,7 @@ impl Wire {
                 .then(|| m.via.clone())
                 .flatten(),
             bot: crate::api::Bot::of(m.agent_kind.as_deref(), m.agent_id.as_deref(), &m.author),
+            agent_id: m.agent_id.clone().filter(|a| !a.is_empty() && m.kind.as_deref() == Some("agent")),
             answers_ask: m.answers_ask == Some(true),
             mentions: m.refs.as_ref().and_then(|r| r["people"].as_array()).map(|l| l.iter().filter_map(|p| p["email"].as_str().map(String::from)).collect()),
         }
@@ -620,6 +643,7 @@ impl Wire {
                 polls: self.polls.clone(),
                 members: self.members.clone(),
                 owner: self.book.owner.clone(),
+                archived: self.book.archived.as_ref().map(|a| (a.at as i64, a.by.clone())),
                 decisions: self.decisions.clone(),
                 reminders: self.reminders.clone(),
                 suggestions: self.suggestions.clone(),
@@ -638,6 +662,7 @@ impl Wire {
                 files_n: self.files_n.map(|n| n as usize),
                 files_all: self.files_all,
                 approve_rules: self.approve_rules.clone(),
+                open_side: self.open_side.clone(),
             }),
             state: None,
         }
@@ -708,10 +733,20 @@ impl Wire {
                     }
                 }
             }
-            "meta" => match p["title"].as_str() {
-                Some(t) => self.book.title = t.into(),
-                None => return false,
-            },
+            "meta" => {
+                // the room archived for everyone, or restored (null): the banner and the composer follow
+                let archived = p.get("archived").map(|a| serde_json::from_value::<BookArchived>(a.clone()).ok());
+                match (p["title"].as_str(), archived) {
+                    (Some(t), a) => {
+                        self.book.title = t.into();
+                        if let Some(a) = a {
+                            self.book.archived = a;
+                        }
+                    }
+                    (None, Some(a)) => self.book.archived = a,
+                    (None, None) => return false,
+                }
+            }
             "poll" => {
                 let id = p["poll"]["id"].as_str().unwrap_or("").to_string();
                 self.polls.insert(id, p["poll"].clone());
@@ -763,6 +798,11 @@ impl Wire {
                 self.files.append(&mut changed);
                 self.files.sort_by(|a, b| b["ts"].as_f64().unwrap_or(0.0).total_cmp(&a["ts"].as_f64().unwrap_or(0.0)));
                 self.files_n = p["filesN"].as_f64().or(self.files_n);
+            }
+            // an agent's `open_file` for this person: the file beside the chat (web room-scope openSideFile)
+            "openSide" => {
+                let seq = OPEN_SIDE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                self.open_side = Some((seq, Instant::now(), p["file"].clone()));
             }
             "decisions" => self.decisions = get(&p["decisions"]).unwrap_or_default(),
             "reminders" => self.reminders = get(&p["reminders"]).unwrap_or_default(),
@@ -1060,11 +1100,10 @@ fn me_outs(me: &Value, seen: &HashMap<String, i64>) -> Vec<Out> {
     vec![
         Out::Waiting(waits.iter().filter_map(|w| serde_json::from_value(w.clone()).ok()).collect()),
         Out::Counts(thread_counts(&me["counts"], &waits)),
-        Out::Invites(crate::invites::parse(me)),
+        { let (invites, requests, sent) = crate::invites::parse(me); Out::Invites(invites, requests, sent) },
         Out::Folders(me["folders"].as_array().map(|l| l.iter().filter_map(|f| serde_json::from_value(f.clone()).ok()).collect()).unwrap_or_default()),
         Out::Rooms(rooms(&books, seen, &needs)),
         Out::Contacts(contacts(me)),
-        Out::Flags(me["flags"].clone()),
         Out::Dms { own, own_ref, talked, groups: groups(me, seen, &needs), archived: me["archived_dms"].as_u64().unwrap_or(0) as u32 },
     ]
 }
@@ -1210,7 +1249,6 @@ fn room_ref(b: &Value, seen: &HashMap<String, i64>, needs: &HashMap<String, u32>
         favorite_at: b["favorite_at"].as_f64().filter(|t| *t > 0.0),
         group: crate::groups::is_group_row(b),
         agent_on: crate::api::is_flag(&b["agent_on"]),
-        posted_at: b["posted_at"].as_f64().filter(|t| *t > 0.0),
         room_id: id,
         hidden: None,
     }
@@ -1258,8 +1296,8 @@ pub enum Out {
     Waiting(Vec<crate::api::Wait>),
     /// /api/me `counts` per room and thread (`thread_counts`): the red number on a thread's row in the room.
     Counts(ThreadCounts),
-    /// /api/me's room invites waiting for your yes (invites.rs).
-    Invites(Vec<crate::invites::Invite>),
+    /// /api/me's room invites and message requests waiting for your yes (invites.rs).
+    Invites(Vec<crate::invites::Invite>, Vec<crate::invites::Request>, Vec<String>),
     /// `/realtime` `alert {book}`: something in a room you don't have open is for you (a mention, a DM, your agent
     /// asks; sent with the web push, src/book.ts notify). The room's title (DMs too, which the rail leaves out).
     Alert { book: String, title: String, thread: String, unread: bool },
@@ -1293,8 +1331,6 @@ pub enum Out {
     /// `/realtime` `ring` (shared/person.ts): a DM's call rings you, or that room's ring stopped (call/mod.rs
     /// `ring_notice` reads it), whichever room it is.
     Ring(Value),
-    /// /api/me's `flags` (decocms/chat src/flags.ts): who may use calls in this app.
-    Flags(Value),
     /// Someone types in a room's thread or stopped (`/realtime` live `typingStart` / `typingEnd`), or wrote a new
     /// message there, which ends their typing (`start` false). typing.rs keeps who shows.
     Typing { book: String, by: String, thread: String, start: bool, message: bool },
@@ -1316,6 +1352,8 @@ enum In {
     Warm(Vec<String>),
     /// Read /api/me again now.
     Me,
+    /// Connect the socket again now when it is down (its backoff starts over).
+    Reconnect,
     /// The home opened (read the Inbox now, and again on each change) or closed (stop).
     Home(bool),
     /// The window is seen (focused, not minimized) or not: `room.here`'s `visible`, sent at once when it changes.
@@ -1386,6 +1424,11 @@ impl Live {
     /// Read /api/me again (the rail), as the web does when its tab comes back.
     pub fn me(&self) {
         let _ = self.tx.send(In::Me);
+    }
+
+    /// The snackbar's "Tentar de novo" on "Sem conexão": a socket that is down connects now, not at its backoff.
+    pub fn reconnect(&self) {
+        let _ = self.tx.send(In::Reconnect);
     }
 
     /// The home opened (its Inbox is read now and on each `me` change) or closed.
@@ -1989,8 +2032,9 @@ impl<F: Fn(Out)> Worker<F> {
                 None if composer_send(&cmd) => {
                     (self.on)(Out::Sent(cmd["client_id"].as_str().unwrap_or_default().into(), Err("offline".into())))
                 }
-                // ponytail: no queue while the room is not read yet (the web's also refuses); say so and let the person retry.
-                None => (self.on)(Out::Failed(room, "sem conexão com a sala agora: tente de novo".into())),
+                // no queue while the room is not read yet (the web's also refuses): "offline", the snackbar says it
+                // in the catalogue's words (snackbar.rs)
+                None => (self.on)(Out::Failed(room, "offline".into())),
             },
             In::WorkOlder { thread, before } => {
                 if let Some(v) = self.work.as_ref().filter(|v| v.thread == thread && !v.complete.contains(&thread)) {
@@ -2021,6 +2065,11 @@ impl<F: Fn(Out)> Worker<F> {
                 }
             }
             In::Me => self.me_due = Some(Instant::now()),
+            In::Reconnect => {
+                if self.rt.sock.is_none() {
+                    self.rt.retry_now();
+                }
+            }
             In::CallRoom(room) => {
                 self.call_due = room.as_ref().map(|_| Instant::now());
                 self.call_room = room;
@@ -2178,11 +2227,11 @@ impl<F: Fn(Out)> Worker<F> {
                     if !a.report {
                         trace(None, || format!("{} {}: {e:#}", a.method, a.room));
                     } else {
-                        (self.on)(Out::Failed(a.room.clone(), match (crate::person::refusal_text(&a.method, &e), crate::person::rpc_error(&e)) {
-                            // a delete or edit the room refused (not yours, gone): a clear line (chat#1446)
-                            (Some(t), _) => t.into(),
-                            (None, Some(r)) => format!("sala: {}", r.message),
-                            (None, None) => "sem conexão com a sala agora: tente de novo".into(),
+                        // the server's words and the network's: for the log; the snackbar says the catalogue's, a
+                        // known refusal (not yours, gone: chat#1446) in its own sentence (snackbar.rs REFUSALS)
+                        (self.on)(Out::Failed(a.room.clone(), match crate::person::rpc_error(&e) {
+                            Some(r) => r.message.clone(),
+                            None => format!("offline: {e:#}"),
                         }));
                     }
                 }
@@ -2486,13 +2535,10 @@ impl<F: Fn(Out)> Worker<F> {
                         (v.wire, v.base, v.saved) = (None, None, None);
                         (self.on)(Out::NoAccess(v.id.clone()));
                     } else if !v.peek && v.tries == 3 && !offline {
+                        // raw, for the log: the snackbar says "Não deu certo." (snackbar.rs), never the server's words
                         (self.on)(Out::Error(match crate::person::rpc_error(&e) {
-                            Some(r) => format!("sala: {}", r.message),
-                            // the network or the server: words, not reqwest's; cleared by the room's next state
-                            None => {
-                                eprintln!("room read: {e:#}");
-                                crate::i18n::tr("Não consegui abrir a sala. Tentando de novo…").to_string()
-                            }
+                            Some(r) => format!("room read: {}", r.message),
+                            None => format!("room read: {e:#}"),
                         }));
                     }
                 }

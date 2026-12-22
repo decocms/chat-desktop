@@ -50,6 +50,8 @@ pub enum Side {
     /// The search results (convo_search.rs, web RoomSearch): opened by a conversation's top bar field or a room's
     /// sidebar search.
     Search,
+    /// A screen shared in the app's call (call_ui.rs; the web's call stage with a screen on it).
+    Screen,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -99,6 +101,12 @@ pub struct Nav {
     /// Apps: the room's `/api/books/<id>/connections` ({connections}) and the room its reads were asked for.
     pub connections: Option<(String, Value)>,
     pub apps_for: Option<String>,
+    /// Apps: "Conectar app", "Remover" and "Sair" (connections.rs).
+    pub connect: crate::connections::Connect,
+    /// People's "Bots" (bots.rs).
+    pub bots: crate::bots::Bots,
+    /// A live pin's window (live_frame.rs).
+    pub live_frame: Option<crate::live_frame::LiveFrame>,
     pub(crate) app_shares: HashMap<crate::app_share::Target, crate::app_share::Status>,
     /// A read failed: no new ones before this (then asked again; they were never asked again, and the foot said "não
     /// conectado" until another room was opened).
@@ -162,6 +170,9 @@ impl Nav {
             agents_for: None,
             agents_reads: Default::default(),
             connections: None,
+            connect: Default::default(),
+            bots: Default::default(),
+            live_frame: None,
             apps_for: None,
             app_shares: HashMap::new(),
             read_after: None,
@@ -310,6 +321,8 @@ impl App {
         self.company_frame(ctx);
         for (job, r) in self.nav.jobs.drain() {
             match job {
+                // Nova thread's composer (new_thread.rs): its own files
+                Job::Upload(id) if id >= crate::composer::LAUNCHER_UPLOADS => self.new_thread_uploaded(id, r),
                 Job::Upload(id) => {
                     self.comp.uploaded(id, r);
                     if self.comp.auto_send() {
@@ -333,6 +346,7 @@ impl App {
                     });
                 }
                 Job::Write("reminder") => self.reminder_saved(r),
+                Job::Write("new_thread") => self.new_thread_answered(r),
                 Job::Write(kind @ ("decision_del" | "reminder_cmd")) => self.board_answered(kind, r),
                 Job::Write("file_pin") => self.file_pin_answered(r),
                 Job::Write("guide") => self.guide_opened(r),
@@ -342,9 +356,12 @@ impl App {
                 Job::Write(kind) if crate::access::answers(kind) => self.access_answered(kind, r),
                 Job::Write(kind @ ("org_rooms" | "org_join" | "org_seen")) => self.company_answered(kind, r),
                 Job::Write(kind @ ("onb_rooms" | "onb_join" | "onb_create" | "onb_inbox" | "onb_agents" | "onb_add" | "onb_land")) => self.onboarding_answered(kind, r),
+                Job::Write("land_invite") => self.landing_invited(r),
                 Job::Write(kind @ ("rail" | "rail_folder" | "rail_read")) => self.rail_wrote(kind, r),
                 Job::Write(kind) if crate::room_menu::answers(kind) => self.room_wrote(kind, r),
                 Job::Write(kind) if crate::settings::answers(kind) => self.settings_answered(kind, r),
+                Job::Write(kind) if crate::connections::answers(kind) => self.connections_answered(kind, r),
+                Job::Write(kind) if crate::bots::answers(kind) => self.bots_answered(kind, r),
                 Job::App(generation) => self.app_answered(generation, r),
                 Job::Forward(step) => self.forward_answered(step, r),
                 Job::Ask(scope) => self.ask_sent(&scope, r),
@@ -353,6 +370,7 @@ impl App {
                     self.nav.notice = r.is_err().then(|| tr("Não foi possível concluir. Tente novamente.").into());
                 }
                 Job::AppShare(target, action) => self.app_share_answered(target, action, r),
+                Job::Write("wait_resolve" | "wait_command") => self.wait_wrote(r),
                 Job::Resolve(items) => {
                     if let Err(e) = &r {
                         eprintln!("error: resolve: {e}");
@@ -424,11 +442,12 @@ impl App {
                         Err(e) => self.nav.org_err = Some(e),
                     }
                 }
-                Job::Write(kind @ ("delivery" | "persona" | "claude" | "agent_remove" | "agent_rename")) => {
+                Job::Write(kind @ ("delivery" | "persona" | "claude" | "agent_remove" | "agent_rename" | "agent_avatar")) => {
                     self.nav.busy = false;
                     self.nav.wrote = Some((kind, r.as_ref().err().cloned()));
-                    // A failed remove says why (the row comes back with the re-read).
-                    if kind == "agent_remove" {
+                    // A failed remove says why (the row comes back with the re-read); so does ⌘K's "Ligar agent" (palette.rs
+                    // `agent_on`; /api/me puts its agent_on back).
+                    if kind == "agent_remove" || kind == "claude" {
                         self.nav.notice = r.as_ref().err().cloned();
                     }
                     self.picker_wrote(kind, r.as_ref().err().map(String::as_str));
@@ -507,6 +526,8 @@ impl App {
                 }
             }
         }
+        // ⌘N (Ctrl+N; the web's ⌥⌘N too): "Nova thread" from anywhere, with the room picker (web AppShell `newThreadKey`)
+        self.new_thread_key(ctx);
         // ⌘⇧K in the composer is its link shortcut (mdkeys.rs), not the search
         let in_composer = ctx.memory(|m| m.has_focus(egui::Id::from("composer")));
         let k = ctx.input_mut(|i| !(i.modifiers.shift && in_composer) && i.consume_key(egui::Modifiers::COMMAND, egui::Key::K));
@@ -530,12 +551,17 @@ impl App {
         self.forward_picker(ctx, p);
         self.dialogs(ctx, p);
         self.broadcast_compose_ui(ctx, p);
+        // "Nova thread" (the Inbox's + menu, a room's +, ⌘N): one dialog over any page (new_thread.rs)
+        self.new_thread_ui(ctx, p);
         crate::native_app::full_table(ctx, p);
         self.invite_dialog(ctx, p);
         self.relogin_dialog(ctx, p);
         self.core_failed_dialog(ctx, p);
+        // "Conectar agent" (agents.rs): here, not in the sidebar foot, which is not drawn while the sidebar is closed
+        self.add_wizard(ctx, p);
         self.smart_agents_modal(ctx, p);
         self.room_overlays(ctx, p);
+        self.snackbar(ctx, p);
     }
 
     /// The core (the bundled CLI's `watch` and its herdr-core `hc`) ended right after it started (tray.rs `core_end`):
@@ -710,6 +736,34 @@ impl App {
     /// arquivos…" (⌘K), a 420 px column with the ask box ("O que vamos resolver?") over the Inbox's tabs (Pra você,
     /// Menções, Tarefas: inbox.rs), and on the right the item open (or the tab's empty state). Without a person session
     /// (the CLI only) the list is the rooms with news and the right asks you to sign in.
+    /// Web smartLandingView: PaneLoading ("Abrindo o Inbox…", one spinner in the middle, the label for screen
+    /// readers) or, failed, ErrorState (max-w-md, centered: rounded-control, destructive/20 border on destructive/10,
+    /// p-5, the alert-triangle 16 in destructive, the title medium, Tentar de novo outline sm).
+    fn landing_view(&mut self, ui: &mut egui::Ui, pane: egui::Rect, landing: crate::smart_inbox::Landing, p: &Palette) {
+        let painter = ui.painter().clone();
+        if landing == crate::smart_inbox::Landing::Opening {
+            ui.ctx().request_repaint();
+            let turn = crate::ds::spinner::angle(ui.input(|i| i.time), crate::ds::motion::reduce_motion());
+            crate::ds::spinner::paint(&painter, pane.center(), 20.0, p.muted_fg, turn);
+            let r = ui.interact(egui::Rect::from_center_size(pane.center(), Vec2::splat(20.0)), egui::Id::new("smart_landing"), Sense::hover());
+            crate::ds::name(&r, tr("Abrindo o Inbox…"));
+            self.hits.insert("smart_landing_opening".into(), r.rect);
+            return;
+        }
+        let w = (pane.width() - 32.0).min(448.0);
+        let card = egui::Rect::from_center_size(pane.center(), vec2(w, 96.0));
+        painter.rect(card, radius::CONTROL, p.bad.gamma_multiply(0.10), Stroke::new(1.0, p.bad.gamma_multiply(0.20)), egui::StrokeKind::Inside);
+        icons::paint(&painter, egui::Rect::from_min_size(card.min + vec2(20.0, 22.0), Vec2::splat(16.0)), Icon::AlertTriangle, 16.0, p.bad);
+        let left = card.left() + 20.0 + 16.0 + 12.0;
+        painter.text(pos2(left, card.top() + 20.0), Align2::LEFT_TOP, tr("Não foi possível abrir o Inbox."), crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::MEDIUM), p.foreground);
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_max(pos2(left, card.top() + 48.0), card.max - vec2(20.0, 20.0))));
+        let b = child.add(crate::ds::button::Button::new(tr("Tentar de novo")).variant(crate::ds::button::Variant::Outline).size(crate::ds::button::Size::Sm));
+        self.hits.insert("smart_landing_retry".into(), b.rect);
+        if b.clicked() {
+            self.landing_retry();
+        }
+    }
+
     pub(crate) fn home(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let full = ui.max_rect();
         self.hits.insert("home".into(), full);
@@ -734,6 +788,12 @@ impl App {
             if let Some(id) = clicked {
                 self.foot_update_click(&id);
             }
+        }
+        // `/` with rooms: the Inbox room opening, or why it could not (web AppShell smartLandingView), in the home's place
+        if let Some(landing) = self.smart.landing {
+            let pane = egui::Rect::from_min_max(pos2(side.right(), full.top()), full.max);
+            self.landing_view(ui, pane, landing, p);
+            return;
         }
         // the bar: the search (opens ⌘K)
         let bar = egui::Rect::from_min_max(pos2(side.right(), full.top()), pos2(full.right(), full.top() + 52.0));
@@ -809,16 +869,15 @@ impl App {
             let g = ui.fonts_mut(|f| f.layout_job(job));
             painter.galley(pos2(right.center().x, right.center().y - 24.0), g, p.muted_fg);
             // the Inbox (asks, mentions, tasks) is read as the person: sign in to see it
-            let label = if self.login.waiting { tr("Continue no navegador para entrar…") } else { tr("Entrar para ver sua Inbox") };
+            let label = if self.login.waiting { tr("Abrir o navegador de novo") } else { tr("Entrar para ver sua Inbox") };
             let g = painter.layout_no_wrap(label.into(), semibold(crate::ds::text::SM.size), p.primary_fg);
             let b = egui::Rect::from_center_size(right.center() + vec2(0.0, 40.0), vec2(g.size().x + 32.0, 36.0));
             let br = ui.interact(b, egui::Id::new("home_login"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             painter.rect_filled(b, radius::MD, if br.hovered() { crate::theme::mix(p.primary, p.background, 0.15) } else { p.primary });
             painter.galley(b.center() - g.size() / 2.0, g, p.primary_fg);
             self.hits.insert("home_login".into(), b);
-            if br.clicked() && !self.login.waiting {
-                (self.login.waiting, self.login.error) = (true, None);
-                self.tx.send(Cmd::Login).ok();
+            if br.clicked() {
+                self.login_act(if self.login.waiting { crate::login::Act::Reopen } else { crate::login::Act::Login });
             }
         }
     }
@@ -1404,7 +1463,7 @@ impl App {
         let focused = !leaving && self.inbox.ring && self.inbox.cursor.as_deref() == Some(c.key.as_str());
         // the keyboard's row takes the hover's fill (no ring: the web's ring-2 is clipped to four corners there, a bug
         // not copied), fading in and out in 120 ms
-        let lit = ui.ctx().animate_bool_with_time_and_easing(egui::Id::new(("home_focus", &c.key)), focused, 0.12, egui::emath::easing::cubic_out);
+        let lit = ui.ctx().animate_bool_with_time_and_easing(egui::Id::new(("home_focus", &c.key)), focused, if crate::ds::motion::reduce_motion() { 0.0 } else { 0.12 }, egui::emath::easing::cubic_out);
         // a briefing button or name points at it: bg-highlight (web InboxRow `lit`)
         let lit_by_briefing = self.inbox.light.as_deref() == Some(c.key.as_str());
         if selected {
@@ -1742,6 +1801,7 @@ impl App {
     pub(crate) fn inbox_frame(&mut self, ctx: &egui::Context) {
         self.work_frame(ctx);
         self.smart_frame();
+        self.resume_frame();
         if self.nav.home != self.home_told {
             self.home_told = self.nav.home;
             // Conversas (smart_inbox.rs) reads the same list while it shows
@@ -1813,6 +1873,13 @@ impl App {
     /// Quitting inside ✓'s Undo window: what it held goes to the server now, before the process ends (the web's
     /// Inbox sends it as it closes).
     pub(crate) fn resolve_on_exit(&mut self) {
+        // the room bar's ✓ Feito still in its Desfazer window (waitbar.rs) goes too
+        if let Some(u) = self.wbar.undo.take().filter(|_| self.probe.is_none()) {
+            let body = json!({"book_id": u.book_id, "ref": u.r#ref, "thread": u.thread});
+            if let Err(e) = crate::person::saved(&jobs::origin(), |pe| pe.api_post("/api/waits/resolve", body)) {
+                eprintln!("error: resolve on quit: {e:#}");
+            }
+        }
         let Some(items) = self.inbox.flush() else { return };
         if self.inbox.demo || self.probe.is_some() {
             return;
@@ -1837,6 +1904,10 @@ impl App {
             self.file_side(ui, f, p);
             return true;
         }
+        if side == Side::Screen {
+            self.call_screen_pane(ui, full.shrink2(vec2(16.0, 12.0)), p);
+            return true;
+        }
         // People: the web's p-2 member list; the others keep the pane's 16 × 12 margins
         // the scroll spans the pane's width, its side margins a content margin: the wheel scrolls it over them too
         let (mx, my) = match side {
@@ -1854,7 +1925,7 @@ impl App {
                 Side::Files => self.files_pane(ui, p),
                 Side::Apps => self.apps_pane(ui, p),
                 Side::Reminders => self.reminders_pane(ui, p),
-                Side::File(_) => {}
+                Side::File(_) | Side::Screen => {}
                 Side::Browser => self.browser_pane(ui, p),
                 Side::Search => self.convo_search_pane(ui, p),
             }
@@ -1868,9 +1939,10 @@ impl App {
     fn apps_pane(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let (Some(room), Some(id)) = (self.room.clone(), self.room_id.clone()) else { return };
         // once per room: the whole file list (the state has the newest 12) and the connections, as the person
-        if self.nav.apps_for.as_deref() != Some(id.as_str()) && self.nav.read_after.is_none_or(|t| std::time::Instant::now() >= t) {
+        // (asked once the room is live: a pane open as the room loads asks when its state comes, not never)
+        if self.nav.apps_for.as_deref() != Some(id.as_str()) && room.live.is_some() && self.nav.read_after.is_none_or(|t| std::time::Instant::now() >= t) {
             self.nav.apps_for = Some(id.clone());
-            if room.live.is_some() {
+            {
                 self.room_cmd(json!({"t": "files.get"}));
                 let rid = id.clone();
                 self.nav.jobs.write(Job::Read("connections"), jobs::origin(), move |pe| Ok(json!({"room": rid, "v": pe.get(&format!("/api/books/{rid}/connections"))?})));
@@ -1882,14 +1954,29 @@ impl App {
             Some((r, v)) if *r == id => v["connections"].as_array().cloned().unwrap_or_default(),
             _ => vec![],
         };
-        pane_header(ui, "Apps", Some(apps.len() + conns.len()), p);
-        if apps.is_empty() && conns.is_empty() {
-            // PaneEmpty with the Apps tab's icon and its ask (web AppsPanel.svelte); no "Conectar app" here yet
+        let empty = apps.is_empty() && conns.is_empty();
+        // the header's "Conectar app" (outline sm) once there is something; empty, the PaneEmpty's own
+        ui.horizontal(|ui| {
+            pane_header(ui, "Apps", Some(apps.len() + conns.len()), p);
+            if !empty {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_space(12.0); // the pane's clip cuts the button's right edge otherwise
+                    self.connect_button(ui, true);
+                });
+            }
+        });
+        if empty && self.nav.connect.form.is_none() {
+            // PaneEmpty with the Apps tab's icon, its ask and "Conectar app" (web AppsPanel.svelte)
             let ask = tr("Faz um app de enquete pra esta sala, pra gente votar.");
             if crate::pane::empty(ui, Icon::Poll, tr("Nenhum app ainda"), tr("Ferramentas pequenas que vivem nesta sala: uma enquete, um painel, um tracker. Seu Claude pode fazer uma, ou você conecta um app que já usa."), None, Some(ask)).ask {
                 self.ask_claude(ui.ctx(), ask);
             }
+            ui.vertical_centered(|ui| self.connect_button(ui, false));
             return;
+        }
+        self.connect_form(ui, &id, p);
+        if let Some(e) = self.nav.connect.error.clone() {
+            ui.add(egui::Label::new(RichText::new(e).size(crate::ds::text::SM.size).color(p.destructive)).wrap());
         }
         let name = |e: &str| room.live.as_ref().map_or_else(|| e.split('@').next().unwrap_or(e).to_string(), |l| l.name(e));
         let (mut open, mut copy) = (None, None);
@@ -1902,6 +1989,7 @@ impl App {
             });
         };
         // one row: a 36 tile (the pane's icon, or the app's initial), name, the line under it, › on hover
+        let mut hits: Vec<(String, egui::Rect)> = vec![];
         let mut row = |ui: &mut egui::Ui, hit: &str, tile: Result<Icon, String>, title: &str, sub: &str| {
             let w = ui.available_width();
             let (r, resp) = ui.allocate_exact_size(vec2(w, 52.0), Sense::click());
@@ -1927,7 +2015,7 @@ impl App {
             if hover {
                 icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(r.right() - 16.0, r.center().y), Vec2::splat(16.0)), Icon::ChevronRight, 16.0, p.muted_fg);
             }
-            self.hits.entry(hit.into()).or_insert(r);
+            hits.push((hit.into(), r));
             resp.on_hover_cursor(egui::CursorIcon::PointingHand)
         };
         if !apps.is_empty() {
@@ -1950,6 +2038,7 @@ impl App {
             let scope = if c["scope"] == "me" { tr("minha") } else { tr("da sala") };
             ui.label(RichText::new(format!("{} · {scope}", c["title"].as_str().unwrap_or(""))).size(crate::ds::text::XS.size).color(p.muted_fg));
             ui.label(RichText::new(format!("{} · {}", c["host"].as_str().unwrap_or(""), name(c["owner"].as_str().unwrap_or("")))).size(crate::ds::text::XS.size).color(p.muted_fg));
+            self.connection_actions(ui, &id, c, p);
             // the web's connectionApps: each tool once; its screens when it has any
             let mut all: Vec<&Value> = vec![];
             for a in c["apps"].as_array().into_iter().flatten() {
@@ -1972,6 +2061,9 @@ impl App {
                     open = Some((c["id"].as_str().map(String::from), tool.to_string()));
                 }
             }
+        }
+        for (hit, r) in hits {
+            self.hits.entry(hit).or_insert(r);
         }
         if let Some((conn, tool)) = open {
             self.open_app_in(conn, &tool);
@@ -2020,7 +2112,7 @@ impl App {
                 // a page or a PDF goes to its webview as it is
                 return land(Landed::Raw(std::sync::Arc::new(bytes)));
             }
-            if ::image::guess_format(&bytes).is_ok() {
+            if ::image::guess_format(&bytes).is_ok() || image {
                 // ponytail: one texture for the thumbnail and the viewer, capped at 1600 px
                 return match emoji::decode_max(&bytes, 1600) {
                     Some(i) => land(Landed::Image(i)),
@@ -2075,6 +2167,7 @@ impl App {
             }
             files::Kind::Audio if audio::SUPPORTED && !self.nav.unplayable.contains(&id) => self.audio_player(ui, f, p),
             files::Kind::Image if self.image_preview(ui, f, p) => {}
+            files::Kind::Video => self.video_inline(ui, f, p),
             files::Kind::Audio => {
                 // a format the system can't play: its card, which opens it in the system's app
                 let (body, act) = self.file_card(ui, ("file_card", &id), file_icon, &name, &files::meta(f), (&[download], None), p);
@@ -2265,6 +2358,65 @@ impl App {
 
     /// The audio's player (web: the browser's `<audio controls>`, 300 wide; iOS AudioChip): play/pause, the time and
     /// the track (a click seeks), on the card's grey; under it "name · 22 KB" in 12, underlined, which downloads it.
+    /// A video in the message (web Attachments `data-message-video`: `max-w-[min(420px,100%)]`, `max-h-[320px]`,
+    /// rounded-control with its border, then "name · KB" to download it). Its frame with ▶ until a click; then it
+    /// plays there, in the sandboxed file webview (viewer.rs `INLINE`, apps.rs `open_file`: the player with its
+    /// controls). One plays at a time; a message no longer drawn takes its video away. Linux (no webview): the
+    /// system's player.
+    pub(crate) fn video_inline(&mut self, ui: &mut egui::Ui, f: &Value, p: &Palette) {
+        let id = f["id"].as_str().unwrap_or("").to_string();
+        let name = files::file_name(f);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 4.0; // space-y-1
+            let w = ui.available_width().min(420.0);
+            let (r, resp) = ui.allocate_exact_size(vec2(w, (w * 9.0 / 16.0).min(320.0)), Sense::click());
+            self.hits.entry("message_video".into()).or_insert(r);
+            let playing = self.nav.viewer.playing.as_deref() == Some(id.as_str());
+            let stage = crate::ds::tokens::LIGHT.call_stage;
+            ui.painter().rect_filled(r, radius::CONTROL, stage);
+            ui.painter().rect_stroke(r, radius::CONTROL, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+            if playing {
+                self.want_file(f);
+                match self.nav.files.get(&id) {
+                    Some(FileData::Raw(_)) => {
+                        let hidden = !ui.clip_rect().contains_rect(r);
+                        let mime = f["type"].as_str().unwrap_or("video/mp4").to_string();
+                        self.nav.viewer.wants[crate::viewer::INLINE] = Some(crate::viewer::WebWant { id: id.clone(), mime, rect: r.shrink(1.0), own: vec![ui.layer_id()], hidden });
+                    }
+                    Some(FileData::Failed(_)) => {
+                        let fg = crate::ds::tokens::LIGHT.call_muted_foreground;
+                        ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, tr("Não deu para carregar"), crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), fg);
+                    }
+                    _ => {
+                        let turn = crate::ds::spinner::angle(ui.input(|i| i.time), false);
+                        crate::ds::spinner::paint(ui.painter(), r.center(), 20.0, crate::ds::tokens::LIGHT.call_foreground, turn);
+                        ui.ctx().request_repaint();
+                    }
+                }
+            } else {
+                // ▶ in a 48 px round button on the stage
+                let b = egui::Rect::from_center_size(r.center(), Vec2::splat(48.0));
+                let fill = if resp.hovered() { crate::ds::tokens::LIGHT.call_button_hover } else { crate::ds::tokens::LIGHT.call_button };
+                ui.painter().circle_filled(b.center(), 24.0, fill);
+                icons::paint(ui.painter(), b, Icon::Play, 22.0, crate::ds::tokens::LIGHT.call_foreground);
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(tr("Tocar")).clicked() {
+                    if cfg!(target_os = "linux") {
+                        self.open_file(f);
+                    } else {
+                        self.nav.viewer.playing = Some(id.clone());
+                        self.want_file(f);
+                    }
+                }
+            }
+            // "name · KB": a link that downloads it
+            let label = format!("{name} · {}", files::kb(f["size"].as_f64().unwrap_or(0.0)));
+            let l = ui.add(egui::Label::new(RichText::new(label).size(crate::ds::text::XS.size).color(p.foreground).underline()).sense(Sense::click()));
+            if l.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                self.save_file(f);
+            }
+        });
+    }
+
     pub(crate) fn audio_player(&mut self, ui: &mut egui::Ui, f: &Value, p: &Palette) {
         let c = crate::ds::colors(ui.ctx());
         let id = f["id"].as_str().unwrap_or("").to_string();
@@ -2420,6 +2572,7 @@ impl App {
             Dialog::Pin { .. } => (tr("Fixar um link"), ""),
         };
         let mut new_broadcast = false;
+        let mut new_thread = false;
         let modal = DsDialog::new("nav_dialog").title(title).description(about).show(ctx, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             match &mut d {
@@ -2460,6 +2613,23 @@ impl App {
                 Dialog::NewDm { query, to, text, picked } => {
                     match to.clone() {
                         None => {
+                            // web NewMessage's "Nova thread" row first (layers-two-01, decocms/chat#1572), its keys
+                            // (⌘N) on the right: the launcher with the room picker (new_thread.rs)
+                            let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
+                            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                            if resp.hovered() {
+                                ui.painter().rect_filled(row, radius::MD, p.accent);
+                            }
+                            icons::paint(ui.painter(), egui::Rect::from_center_size(pos2(row.left() + 18.0, row.center().y), Vec2::splat(20.0)), Icon::LayersTwo, 20.0, p.foreground);
+                            let g = ui.painter().layout_no_wrap(tr("Nova thread").to_string(), crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), p.foreground);
+                            ui.painter().galley(pos2(row.left() + 40.0, row.center().y - g.size().y / 2.0), g, p.foreground);
+                            let kg = ui.painter().layout_no_wrap(crate::new_thread::SHORTCUT.into(), crate::ds::font(crate::ds::text::XS2.size, crate::ds::weight::REGULAR), p.muted_fg);
+                            let kr = egui::Rect::from_min_max(pos2(row.right() - 10.0 - kg.size().x - 12.0, row.center().y - 10.0), pos2(row.right() - 10.0, row.center().y + 10.0));
+                            crate::palette::kbd(ui, kr, crate::new_thread::SHORTCUT, p);
+                            self.hits.insert("new_thread_row".into(), row);
+                            if resp.clicked() && !self.nav.busy {
+                                new_thread = true;
+                            }
                             // web NewMessage's "Novo comunicado" row on top (bell-01): one message to many people,
                             // each in their DM with you (broadcast_compose.rs)
                             let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
@@ -2584,6 +2754,44 @@ impl App {
                                     *to = Some(email);
                                 }
                             }
+                            // your requests still waiting (web NewMessage.svelte `waiting`): border-t pt-2, "Enviados"
+                            // (xs medium muted), a row each: face (sm), the email over "esperando resposta", Cancelar
+                            // (ghost xs) = DELETE /api/friends/<email>
+                            let mut cancel = None;
+                            if !self.invites.sent.is_empty() {
+                                ui.add_space(4.0);
+                                let (rule, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+                                ui.painter().hline(rule.x_range(), rule.center().y, egui::Stroke::new(1.0, p.border));
+                                ui.add_space(8.0);
+                                ui.horizontal(|ui| {
+                                    ui.add_space(4.0);
+                                    ui.label(RichText::new(tr("Enviados")).font(crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::MEDIUM)).color(p.muted_fg));
+                                });
+                                ui.add_space(4.0);
+                                let busy = self.nav.busy || self.invites.busy();
+                                for email in &self.invites.sent {
+                                    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
+                                    crate::avatar::paint(ui.ctx(), ui.painter(), egui::Rect::from_center_size(pos2(row.left() + 8.0 + 12.0, row.center().y), Vec2::splat(24.0)), email);
+                                    let label = tr("Cancelar");
+                                    let bw = ui.painter().layout_no_wrap(label.to_string(), crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::MEDIUM), p.foreground).size().x + 16.0;
+                                    let btn = egui::Rect::from_min_size(pos2(row.right() - 8.0 - bw, row.center().y - 12.0), vec2(bw, 24.0));
+                                    if ui.new_child(egui::UiBuilder::new().max_rect(btn)).add(Button::new(label).size(ButtonSize::Xs).variant(crate::ds::button::Variant::Ghost).enabled(!busy)).clicked() {
+                                        cancel = Some(email.clone());
+                                    }
+                                    self.hits.entry("dm_sent_cancel".into()).or_insert(btn);
+                                    let tx = row.left() + 8.0 + 24.0 + 8.0;
+                                    let w = btn.left() - 8.0 - tx;
+                                    for (text, size, c, y) in [(email.clone(), crate::ds::text::SM.size, p.foreground, row.center().y - 8.0), (tr("esperando resposta").to_string(), crate::ds::text::XS.size, p.muted_fg, row.center().y + 9.0)] {
+                                        let mut job = egui::text::LayoutJob::simple_singleline(text, crate::ds::font(size, crate::ds::weight::REGULAR), c);
+                                        job.wrap = egui::text::TextWrapping::truncate_at_width(w);
+                                        let g = ui.fonts_mut(|f| f.layout_job(job));
+                                        ui.painter().galley(pos2(tx, y - g.size().y / 2.0), g, c);
+                                    }
+                                }
+                            }
+                            if let Some(email) = cancel {
+                                self.invite_answer(crate::invites::Key::Dm(email), false);
+                            }
                             if let Some((e, n)) = add {
                                 picked.add(&e, &n);
                                 query.clear();
@@ -2664,6 +2872,10 @@ impl App {
         if new_broadcast {
             close = true;
             self.open_broadcast(None);
+        }
+        if new_thread {
+            close = true;
+            self.open_new_thread(crate::new_thread::Target::Inbox);
         }
         if modal.close {
             close = true;
@@ -2766,7 +2978,7 @@ impl App {
             "notices_open" => out(!self.open_notices.is_empty(), format!("notices open: {}", self.open_notices.len())),
             "system_open" => out(self.hits.contains_key("system_popover"), format!("system row's popover: {:?}", self.hits.get("system_popover"))),
             "pins_open" => out(self.hits.contains_key("pins_add"), format!("Fixados open: {}", self.hits.contains_key("pins_add"))),
-            "inbox_search_open" => out(self.inbox_search, format!("search open: {}", self.inbox_search)),
+            "inbox_search_open" => out(self.hits.contains_key("room_search"), format!("search field: {}", self.hits.contains_key("room_search"))),
             "new_room_open" => out(matches!(self.nav.dialog, Some(Dialog::NewRoom { .. })), format!("dialog: {}", self.nav.dialog.is_some())),
             "status_menu" => out(self.hits.contains_key("status_done"), format!("menu open: {}", self.hits.contains_key("status_done"))),
             "pins_panel" => out(self.nav.swallowed.as_deref().is_some_and(|s| s.starts_with("pin ")), format!("write: {:?}", self.nav.swallowed)),

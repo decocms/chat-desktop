@@ -4,6 +4,8 @@
 # On main (and "Run workflow"): package the app on Windows and Linux with stand-in CLI/hc files (scripts/package.sh,
 # as the release runs it) and, on Linux, draw the window once under Xvfb (its PNG is in the run's artifacts) and the
 # main screens with sample data (scripts/screenshots.sh: the `screenshots` artifacts). Releases nothing.
+# ci-ok (https://github.com/decocms/gh-ci-ok): `gate` skips `build` when the PR head already has the `ci-ok` status
+# (a local `gh ci-ok` run passed, or is running), and the `ci-ok` job posts `ci-ok` = success when the jobs passed.
 name: CI
 on:
   pull_request:
@@ -12,11 +14,25 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# One run per ref: a newer push (to a PR or to main) cancels the older run, so a burst of merges doesn't queue a run
+# per commit on the org's runners.
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
+  gate:
+    runs-on: ubuntu-latest
+    permissions:
+      statuses: read
+    outputs:
+      skip: ${{ steps.gate.outputs.skip }}
+    steps:
+      - id: gate
+        uses: decocms/gh-ci-ok/gate@v1
+
   build:
+    needs: gate
+    if: needs.gate.outputs.skip != 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -127,3 +143,15 @@ jobs:
             linux.png
           if-no-files-found: ignore
           retention-days: 7
+
+  # The one status for branch protection to require: posted by `gh ci-ok` (local) or here. Never posts failure.
+  ci-ok-post:
+    needs: [gate, build, package]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      statuses: write
+    steps:
+      - uses: decocms/gh-ci-ok/post@v1
+        with:
+          needs: ${{ toJSON(needs) }}

@@ -19,6 +19,8 @@ pub mod input;
 pub mod menu;
 pub mod motion;
 pub mod popover;
+pub mod radio;
+pub mod slider;
 pub mod select;
 pub mod separator;
 pub mod spinner;

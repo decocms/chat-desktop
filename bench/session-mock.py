@@ -247,6 +247,24 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         n = int(self.headers.get("content-length") or 0)
         raw = self.rfile.read(n)
+        # the runner's POST /folder: a path outside the home is refused as the runner does
+        if TEAM and self.path.startswith("/folder?"):
+            log(f"POST {self.path} {raw.decode()}")
+            path = (json.loads(raw or b"{}").get("path") or "")
+            if not path.startswith("~/"):
+                return self.send(400, {"error": "outside"})
+            return self.send(200, {"folder": "/Users/ana" + path[1:], "running": True})
+        if mode == "midia" and self.path.startswith("/api/books/") and self.path.endswith("/bots"):
+            # Adicionar bot: the token and the signing secret come once; "deploy" is a person's, so the bot is @deploy-bot
+            log(f"POST {self.path} {raw.decode()}")
+            body = json.loads(raw or b"{}")
+            name = body.get("name", "")
+            made = {"id": "fedcba9876543210", "name": name + "-bot" if name == "deploy" else name, "url": body.get("url", ""),
+                    "created_by": "ana@example.test", "created_at": int(time.time() * 1000), "status": "active", "avatar_url": None,
+                    "token": "dct_3f9a1c7e5b2d4086a1e9c3b7d5f2a804", "signing_secret": "whsec_7c2e9b4a1f6d3058e2c7a9b1d4f6e830"}
+            if name == "deploy":
+                made["asked"] = "deploy"
+            return self.send(200, made)
         if mode == "boards" and self.path.startswith("/api/books/") and self.path.endswith("/files"):
             name = unquote(self.headers.get("x-filename") or "")
             log(f"POST {self.path} {self.who()} {name} {self.headers.get('content-type')} {raw.decode()}")
@@ -375,6 +393,11 @@ class H(BaseHTTPRequestHandler):
             log(f"POST /api/smart-inbox {self.who()}")
             if self.who() != "new":
                 return self.send(401, {"error": "unauthenticated"})
+            # the home's landing states: the answer late (SMART_SLOW: "Abrindo o Inbox…") or failed (SMART_FAIL)
+            if os.environ.get("SMART_SLOW"):
+                time.sleep(30)
+            if os.environ.get("SMART_FAIL"):
+                return self.send(500, {"error": "internal"})
             return self.send(200, {"id": SMART_ID})
         if mode == "menus" and self.path.startswith("/api/") and self.path != "/api/rpc":
             # what the room menu, the folder menu and the dialogs save: logged with its body, taken (MENUS_REFUSE: 403)
@@ -487,7 +510,7 @@ class H(BaseHTTPRequestHandler):
             elif method == "room.get" and mode == "quote":
                 result = quote_room()
             elif method == "room.get" and mode == "linhas":
-                result = rows_room()
+                result = notices_room() if (call.get("params") or {}).get("room") == "r-avisos" else rows_room()
             elif method == "room.get" and mode == "broadcast":
                 result = broadcast_room((call.get("params") or {}).get("room", ""))
             elif method == "room.get" and mode == "foryou":
@@ -503,6 +526,9 @@ class H(BaseHTTPRequestHandler):
                           "epics": [], "members": ["ana@example.test", "bia@example.test"],
                           "names": {"ana@example.test": "Ana Teste", "bia@example.test": "Bia Teste"},
                           "online": ["ana@example.test"], "doc": "# Sala de teste\n\nDe volta, ao vivo."}
+                # a room archived for everyone (shared/roomArchive.ts): the banner and the read-only composer
+                if (call.get("params") or {}).get("room") == "room-archived":
+                    result["book"]["archived"] = {"at": now - 2 * 86400000, "by": "bia@example.test"}
             elif method == "room.here":
                 result = {"online": TEAM_ONLINE if TEAM and (call.get("params") or {}).get("room") == "r-produto" else ["ana@example.test"]}
             elif method == "room.command":
@@ -532,6 +558,10 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         who = self.who()
         log(f"GET {self.path} {who}")
+        # the runner's /where (no session: it is local) (DECO_RUNNER=origin): this computer is m1, the room's folder the empty one it made
+        if TEAM and self.path.startswith("/where?"):
+            return self.send(200, {"folder": "/Users/ana/deco-chat/produto", "home": "/Users/ana", "how": "slug", "machine": "m1",
+                                   "suggestions": ["/Users/ana/Projects/site", "/Users/ana/Projects/app-produto", "/Users/ana/work/api"]})
         # X's pictures come without the session (tweets.rs asks them as the web's <img>)
         if mode == "midia" and self.path.startswith("/tweet-pic/"):
             raw = png(64, 64) if self.path.endswith("avatar") else png(480, 270)
@@ -543,6 +573,21 @@ class H(BaseHTTPRequestHandler):
             self.wfile.write(raw)
             self.close_connection = True
             return
+        # an agent's own picture (agents.picture): the room's `agent-avatar/<id>`; in `agents` its roster gives Ana's
+        # claude one, in TEAM her first agent has one
+        if (mode == "agents" or TEAM) and "/agent-avatar/" in self.path:
+            raw = png(64, 64)
+            self.send_response(200)
+            self.send_header("content-type", "image/png")
+            self.send_header("content-length", str(len(raw)))
+            self.send_header("connection", "close")
+            self.end_headers()
+            self.wfile.write(raw)
+            self.close_connection = True
+            return
+        if mode == "agents" and self.path.startswith("/api/books/") and self.path.endswith("/agents"):
+            return self.send(200, {"mine": [], "callable": [], "machines": [], "claude_on": True,
+                                   "roster": [{"agent_id": "a_pic", "email": "ana@example.test", "name": "claude", "kind": "claude", "avatar": 3}]})
         if who != "new":
             return self.send(401, {"error": "unauthenticated"})
         if self.headers.get("upgrade", "").lower() == "websocket":
@@ -593,9 +638,15 @@ class H(BaseHTTPRequestHandler):
                                    "author": {"name": "deco.cx", "handle": "deco_cx", "avatar": f"{base}/tweet-pic/avatar"},
                                    "media": [{"kind": "photo", "url": f"{base}/tweet-pic/a", "width": 960, "height": 540},
                                              {"kind": "photo", "url": f"{base}/tweet-pic/b", "width": 960, "height": 540}]})
+        if mode == "midia" and self.path.startswith("/api/books/") and self.path.endswith("/bots"):
+            return self.send(200, {"bots": [{"id": "0123456789abcdef", "name": "deploys", "created_by_name": "Ana Teste", "created_at": int(time.time() * 1000) - 30 * 86_400_000}]})
         if mode == "midia" and self.path.startswith("/api/books/") and "/files/" in self.path:
             size = {"f-larga": (960, 540), "f-alta": (300, 600), "f-pequena": (120, 80)}.get(self.path.rsplit("/", 1)[-1])
             raw, ctype = (png(*size), "image/png") if size else (b"nota de teste", "text/plain")
+            if self.path.endswith("/f-avif"):
+                raw, ctype = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "picture.avif"), "rb").read(), "image/avif"
+            if self.path.endswith("/f-video"):
+                raw, ctype = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "video.mp4"), "rb").read(), "video/mp4"
             self.send_response(200)
             self.send_header("content-type", ctype)
             self.send_header("content-length", str(len(raw)))
@@ -663,6 +714,8 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, team_agents())
         if MISSING and self.path == "/api/books/r-produto/agents":
             return self.send(200, missing_agents())
+        if mode == "threads" and self.path.startswith("/api/books/") and self.path.endswith("/agents"):
+            return self.send(200, threads_agents())
         if mode == "groups" and self.path.startswith("/api/books/") and self.path.endswith("/org"):
             return self.send(200, {"domain": "example.test", "org": None})
         if mode in ("groups", "threads", "busca", "forward") and self.path.startswith("/api/inbox"):
@@ -697,11 +750,26 @@ class H(BaseHTTPRequestHandler):
         if self.path == "/api/archived" and mode == "menus":
             with lock:
                 return self.send(200, menus_archived())
+        if mode == "boards" and self.path.startswith("/api/books/") and self.path.endswith(("/org", "/agents")):
+            return self.send(200, {} if self.path.endswith("/org") else {"agents": []})
+        if self.path.startswith("/api/books/") and "/connections/" in self.path and "/ui?" in self.path:
+            # apps.signin: the app's server wants you signed in there (ConnectionError `sign_in`), not the session's 401
+            return self.send(401, {"error": "entre no rituals.example.com", "sign_in": True})
+        if self.path.startswith("/api/books/") and self.path.endswith("/connections"):
+            return self.send(200, {"connections": [
+                {"id": "a1b2c3d4e5f6", "title": "Rituals", "host": "rituals.example.com", "scope": "room", "owner": "ana@example.com",
+                 "mine": True, "signed_in": True, "tools": [{"name": "board"}, {"name": "list"}],
+                 "apps": [{"tool": "board", "title": "Quadro", "description": "O quadro de rituais da semana", "screen": True}]}]})
         if self.path.startswith("/api/books/") and self.path.endswith("/sandboxes"):
             return self.send(200, {"connected": True, "claude": False, "sandboxes": [
                 {"id": "sb1", "name": "api", "vm_id": "vm1", "ready": True, "state": "running", "created_at": now - day, "rate": 0.13, "cost": 2.47},
                 {"id": "sb2", "name": None, "vm_id": "vm2", "ready": False, "state": "paused", "created_at": now - 2 * day, "rate": 0.0, "cost": 0.0,
                  "cost_unknown": True, "error": "setup: npm install falhou", "log": "$ npm install\nnpm ERR! network"}]})
+        if self.path.startswith("/auth/agent/"):
+            # AgentResult (the /a/<id> page); `a_none`: not found
+            if self.path.endswith("/a_none"):
+                return self.send(404, {"error": "not found"})
+            return self.send(200, {"id": self.path.rsplit("/", 1)[-1], "name": "claude", "full": "ana-claude", "kind": "claude", "owner": "ana@example.test"})
         if self.path.startswith("/auth/profile/"):
             return self.send(200, {"handle": "ana", "name": "Ana Teste", "avatar": None, "public": True, "self": True,
                                    "since": now - 90 * day,
@@ -809,7 +877,7 @@ def agents_room():
             ("opencode", bia, "Build local passou."), ("claude", ana, AGENT_CODE)]
     return {"t": "state", "me": ana, "book": {"title": "Sala de teste", "owner": ana},
             "messages": [{"id": i + 1, "thread": "main", "author": who, "kind": "agent", "agent_name": kind, "agent_kind": kind,
-                          "ts": now - (8 - i) * 60000, "text": text} for i, (kind, who, text) in enumerate(said)],
+                          "ts": now - (8 - i) * 60000, "text": text, **({"agent_id": "a_pic"} if kind == "claude" else {})} for i, (kind, who, text) in enumerate(said)],
             "epics": [], "members": [ana, bia], "names": {ana: "Ana Teste", bia: "Bia Teste"}, "online": [ana], "doc": ""}
 
 
@@ -828,7 +896,11 @@ def rows_room():
             (ana, "Preparei o orçamento.", {}),
             (bia, "Conferi a planilha: os totais batem.", {"kind": "agent", "agent_name": "claude", "agent_kind": "claude"}),
             (caio, "Boa, obrigado.", {"reply_to": 9}), (caio, "@room reunião às 15h.", {}), (bia, "Vi aqui, está bom.", {"reply_to": 8}),
-            (caio, "@ana confere a planilha também?", {}), (bia, "Posso fechar com o fornecedor hoje?", {})]
+            (caio, "@ana confere a planilha também?", {}), (bia, "Posso fechar com o fornecedor hoje?", {}),
+            # a reply to an agent's ```card fence: its quote names the agent, with its tile, and reads the card's title
+            (bia, "```card\n" + json.dumps({"type": "Card", "title": "🚀 b82c8a2 · Inbox sem banner", "children": []}, ensure_ascii=False) + "\n```",
+             {"kind": "agent", "agent_name": "claude", "agent_kind": "claude"}),
+            (ana, "teste", {"reply_to": 15})]
     msgs = [{"id": i + 1, "thread": "main", "author": who, "ts": now - (30 - i) * 60000, "text": text, **extra}
             for i, (who, text, extra) in enumerate(main)]
     f = lambda fid, name, kind, ago: {"id": fid, "name": name, "type": kind, "size": 2048, "author": bia, "ts": now - ago * 60000}
@@ -840,8 +912,40 @@ def rows_room():
     return {"t": "state", "me": ana, "book": {"title": "Sala de teste", "owner": ana}, "messages": msgs,
             "epics": [{"id": "e1", "title": "Escolher o domínio", "status": "doing", "owner": caio, "created": now - 10 * 60000, "from_msg": 3,
                        "tasks": []}],
-            "counts": {"main": 14, "e1": 3}, "countsAt": 22,
+            "counts": {"main": 16, "e1": 3}, "countsAt": 22,
             "members": [ana, bia, caio], "names": {ana: "Ana Teste", bia: "Bia Teste", caio: "Caio Teste"}, "online": [ana], "doc": ""}
+
+
+def notices_room():
+    """r-avisos (Gui, Dec 18): @vibe's reminders of two names every 15 min (one folded system line per run, as the web),
+    a message with a thread between them, and the smart Inbox's "Revisão do dia" (a person's reminder whose text is a
+    mention link) that an agent's thread started from."""
+    now = int(time.time() * 1000)
+    ana, hugo = "ana@example.test", "hugo@example.test"
+    names = ("sincronizar-web-apps", "loop-operacional-3h")
+    msgs, at = [], now - 300 * 60000
+
+    def add(author, text, **k):
+        msgs.append({"id": len(msgs) + 1, "thread": "main", "author": author, "ts": at, "text": text, **k})
+        return len(msgs)
+
+    for i in range(12):
+        add("ai", f"⏰ **{names[i % 2]}** · lembrete de Ana\n\nRodar o loop.", tag="reminder")
+        at += 15 * 60000
+    hugo_id = add(hugo, "@ana os apps não carregam no Windows, dá uma olhada?")
+    at += 10 * 60000
+    for i in range(4):
+        add("ai", f"⏰ **{names[i % 2]}** · lembrete de Ana\n\nRodar o loop.", tag="reminder")
+        at += 15 * 60000
+    review = add(ana, "Revisão do dia [@ana-claude](https://chat.decocms.com/a/a_0123456789)", tag="reminder")
+    msgs.append({"id": 30, "thread": "e2", "author": ana, "kind": "agent", "agent_name": "claude", "ts": at + 60000, "text": "Bom dia! 3 coisas precisam de você."})
+    msgs.append({"id": 31, "thread": "e1", "author": ana, "kind": "agent", "agent_name": "claude", "ts": at - 60 * 60000, "text": "Olhando."})
+    return {"t": "state", "me": ana, "book": {"title": "Sala de avisos", "owner": ana}, "messages": msgs,
+            "epics": [{"id": "e1", "title": "Apps da sala: não carregam no Windows", "status": "doing", "owner": ana, "created": now - 100 * 60000,
+                       "from_msg": hugo_id, "tasks": [{"id": "t1", "title": "Reproduzir", "done": True}, {"id": "t2", "title": "Corrigir", "done": False}]},
+                      {"id": "e2", "title": "Day start: 18/12", "status": "doing", "owner": ana, "created": at, "from_msg": review, "tasks": []}],
+            "counts": {"main": len(msgs) - 2, "e1": 1, "e2": 1}, "countsAt": 31,
+            "members": [ana, hugo], "names": {ana: "Ana Teste", hugo: "Hugo Teste"}, "online": [ana], "doc": ""}
 
 
 def asks_room(room):
@@ -1024,6 +1128,13 @@ def midia_room(room):
         said = [{**at(1), "author": bia, "text": "Uma larga", "files": [f("f-larga", "larga.png")]},
                 {**at(2), "author": ana, "text": "Uma alta e uma pequena", "files": [f("f-alta", "alta.png"), f("f-pequena", "pequena.png")]},
                 {**at(3), "author": bia, "text": "E um arquivo", "files": [f("f-nota", "relatorio-de-teste.pdf", "application/pdf")]}]
+    elif room == "r-bot":
+        # a channel bot's line (profile.bot-card: its picture and name open its card, "Gerenciar")
+        said = [{**at(1), "author": "bot-0123456789abcdef@channel.invalid", "kind": "agent", "agent_name": "deploys", "agent_kind": "channel",
+                 "text": "Deploy de produção concluído."}, {**at(2), "author": bia, "text": "Valeu, bot!"}]
+    elif room == "r-video":
+        said = [{**at(1), "author": bia, "text": "O vídeo da demo", "files": [{"id": "f-video", "name": "demo.mp4", "type": "video/mp4", "size": 18_000}]},
+                {**at(2), "author": ana, "text": "Ficou ótimo! E a capa em AVIF:", "files": [{"id": "f-avif", "name": "capa.avif", "type": "image/avif", "size": 2_000}]}]
     else:
         cards = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "cards.stored.json")))
         card = cards["table" if room == "r-tabela" else "area"]
@@ -1092,11 +1203,9 @@ def rail_me():
         ("r-agente", "Agente", 14, 11, 20, 3, None, True, None, ["e7"]),
         ("r-eventos", "Eventos", 15, 4, 0, 4, None, False, None, []),
     ]
-    # the rail's "+N" (decocms/chat /api/me `agent_on`, `posted_at`): RH stays by its agent, Lab and Eventos (your last
-    # line 3 days and 30 h ago) and Globex (in Clientes) have nothing going on: quiet, behind "+2" and the folder's "+1"
-    hour = 3600000
-    extra = {"r-rh": {"agent_on": 1}, "r-lab": {"posted_at": now - 72 * hour}, "r-eventos": {"posted_at": now - 30 * hour},
-             "r-globex": {"posted_at": None}}
+    # the rail's active rooms (decocms/chat#1592, /api/me `agent_on`): RH stays by its agent; Lab and Eventos (loose)
+    # and Globex (in Clientes) have nothing going on: quiet, behind "Outras salas (2)" and the folder's "+1"
+    extra = {"r-rh": {"agent_on": 1}}
     books, waits, counts = [], [], {}
     for rid, title, pos, human, agent, read, folder, busy, call, threads in rooms:
         books.append({"id": rid, "title": title, "position": pos, "created_at": pos, "updated_at": now - pos * 60000,
@@ -1118,8 +1227,16 @@ def menus_archived():
             ("a-site", "Site antigo", None, 40, False), ("a-caio", "Caio Teste", None, 9, True)]
     for k in list(MENUS_RESTORED):
         MENUS_RESTORED[k] -= 1
+    # archived for everyone (shared/roomArchive.ts): the company's (one you are not in) and one more of yours
+    org = [("a-vendas", "Vendas 2025", "bia@example.test", "Bia Souza", "bia@example.test,caio@example.test,dani@example.test", False, 12),
+           ("a-lancamento", "Lançamento", "ana@example.test", "Ana Lima", "ana@example.test,bia@example.test", True, 2)]
+    mine = [("a-offsite", "Offsite", "caio@example.test", "Caio Teste", "ana@example.test", True, 5)]
+    forall = lambda rs: [{"id": i, "title": t, "folder": None, "summary": None, "updated_at": now, "archived_at": now - d * 86400000,
+                          "members": m, "archived_by": by, "archived_by_name": name, "member": member, "icon": None}
+                         for i, t, by, name, m, member, d in rs if MENUS_RESTORED.get(i, 1) > 0]
     return {"books": [{"id": i, "title": t, "folder": None, "summary": s, "updated_at": now, "archived_at": now - d * 86400000,
-                       "members": "ana@example.test", "dm": dm, "group": False} for i, t, s, d, dm in rows if MENUS_RESTORED.get(i, 1) > 0]}
+                       "members": "ana@example.test", "dm": dm, "group": False} for i, t, s, d, dm in rows if MENUS_RESTORED.get(i, 1) > 0],
+            "org": forall(org), "rooms": forall(mine), "domain": "example.test"}
 
 
 MENUS_RESTORED = {}
@@ -1800,7 +1917,7 @@ def team_agents():
     persona = lambda id, name, kind, machine, on, listening, process=None, u=None: {
         "id": id, "name": name, "kind": kind, "machine": "m1", "machine_name": machine, "managed": True, "online": True,
         "on": on, "listening": listening, **({"process": process} if process else {}), **({"usage": u} if u else {})}
-    mine = [persona("a1", "claude", "claude", "MacBook da Ana", True, True, "p1", usage(64, 38, "Max")),
+    mine = [{**persona("a1", "claude", "claude", "MacBook da Ana", True, True, "p1", usage(64, 38, "Max")), "avatar": 3},
             persona("a2", "codex", "codex", "MacBook da Ana", False, False, None, usage(22, 31)),
             persona("a3", "claude-api", "claude", "nuvem", True, True, "p2", usage(8, 12, "Max")),
             persona("a4", "codex-ci", "codex", "servidor CI", False, False, "p3"),
@@ -1850,6 +1967,23 @@ def missing_agents():
 
 
 BROADCAST_ME = broadcast_me() if mode == "broadcast" else None
+def threads_agents():
+    """GET /api/books/<id>/agents for mode threads: Ana's claude-2 runs on her MacBook (a process listening, its
+    context, her Claude Max account's 5 hours and week), for the agent's card (scripts/screenshots.sh `card-agent*`)."""
+    now = time.time()
+    ana = "ana@example.test"
+    usage = {"five_hour": {"pct": 18, "resets_at": int(now + 3 * 3600)}, "seven_day": {"pct": 41, "resets_at": int(now + 3 * 86400)},
+             "at": int(now * 1000), "account": {"email": ana, "plan": "max"}}
+    return {"callable": [{"id": "a1", "email": ana, "source": "agent", "name": "claude-2", "kind": "claude", "on": True,
+                          "listening": True, "process": "p1", "machine": "m1", "context": {"tokens": 84000, "window": 200000}}],
+            "agents": [{"id": "p1", "email": ana, "name": "claude-2", "who": "claude-opus-4-5", "listening": True,
+                        "seen_at": int(now * 1000) - 120000, "machine": "m1"}],
+            "mine": [{"id": "a1", "name": "claude-2", "kind": "claude", "machine": "m1", "machine_name": "MacBook da Ana",
+                      "on": True, "listening": True, "working": False, "usage": usage}],
+            "machines": [{"id": "m1", "name": "MacBook da Ana", "online": True}],
+            "roster": [], "claude_on": True}
+
+
 SMART_ME = smart_me() if mode == "smart" else None
 SMART_THREADS = smart_threads() if mode == "smart" else None
 BUSCA_ME = busca_me() if mode == "busca" else None

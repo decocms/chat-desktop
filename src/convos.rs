@@ -159,7 +159,7 @@ impl App {
         let step = 46.0;
         // ponytail: tiles past the window's room are not drawn (the room stays in the rail's list); a scroll if people
         // star that many
-        let room_for = ((ui.ctx().content_rect().bottom() - cube.y - 220.0) / step).floor().max(1.0) as usize;
+        let room_for = ((ui.ctx().content_rect().bottom() - cube.y - 220.0) / crate::folders::FOLDER_STEP).floor().max(1.0) as usize;
         let tiles: Vec<RoomRef> = pinned(&self.rooms, &self.room_menu.stars, |id| self.is_conversation(id)).into_iter().take(room_for).cloned().collect();
         let n = tiles.len();
         if n == 0 {
@@ -168,12 +168,12 @@ impl App {
         }
         // the star right under the cube, the tiles under the star
         let star_c = pos2(cube.x, cube.y + step);
-        let center = |i: usize| pos2(cube.x, star_c.y + step * (i + 1) as f32);
+        let center = |i: usize| pos2(cube.x, star_c.y + crate::folders::FOLDER_STEP * (i + 1) as f32);
         let open = !self.convos.closed;
-        // the block: an open folder's (48 wide, rounded 16, sidebar-accent), around the star and the tiles; closed: none
+        // the block: an open folder's (48 wide, rounded 17, sidebar-accent), around the star and the tiles; closed: none
         let block = Rect::from_min_max(pos2(cube.x - 24.0, star_c.y - 24.0), pos2(cube.x + 24.0, if open { center(n - 1).y + 24.0 } else { star_c.y + 24.0 }));
         if open {
-            ui.painter().rect_filled(block, radius::SURFACE, p.sidebar_accent);
+            ui.painter().rect_filled(block, crate::folders::OPEN_RADIUS, p.sidebar_accent);
         }
         let here = !self.nav.home && self.room_id.as_deref().is_some_and(|id| tiles.iter().any(|r| r.room_id == id));
         let star_tile = Rect::from_center_size(star_c, Vec2::splat(36.0));
@@ -198,7 +198,8 @@ impl App {
         }
         if !open {
             self.convos.room = None;
-            return block.bottom() + 4.0 - (cube.y + 20.5);
+            // closed, the block is only the star's 36 pt button (web: no padding): the rule 8 under it
+            return star_tile.bottom() - (cube.y + 20.0);
         }
         let mut hot = None;
         let mut go = None;
@@ -234,8 +235,8 @@ impl App {
         if let Some(g) = self.convos_panel(ui.ctx(), block, edge + self.rail_ui.width, hot, &titles, p).or(go) {
             self.open_room_at(&g.0, &g.1);
         }
-        // the rail's rule sits 20.5 under the cube's centre; now 4 under the block
-        block.bottom() + 4.0 - (cube.y + 20.5)
+        // the rail's rule sits 8 under the cube's button (its centre + 20); now 8 under the block
+        block.bottom() - (cube.y + 20.0)
     }
 
     /// The hover panel: opens on the frame the pointer enters a tile, no fade, ⌘K's surface (`palette::frame`) over the

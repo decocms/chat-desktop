@@ -221,10 +221,6 @@ pub struct RoomRef {
     /// (`1`; absent or 0 from an older server = no). The rail keeps such a room in sight (rail.rs `is_active_room`).
     #[serde(default, deserialize_with = "flag")]
     pub agent_on: bool,
-    /// Live (/api/me `posted_at`): when you last wrote a message here (ms since the epoch); None = never recorded (or an
-    /// older server). Written in the last 24 h keeps the room in sight on the rail.
-    #[serde(default)]
-    pub posted_at: Option<f64>,
     /// What the room's notification level hides from its marks (mute.rs), put back when the level changes.
     #[serde(skip)]
     pub hidden: Option<Hidden>,
@@ -383,6 +379,9 @@ pub struct Message {
     /// a system, its own name (`via`), its picture and the BOT tag, never "de <pessoa>".
     #[serde(default)]
     pub bot: Option<Bot>,
+    /// Live only: an agent's seat (`a_…`), whose own picture the room's roster may have (`agent_picture`).
+    #[serde(default)]
+    pub agent_id: Option<String>,
     /// It answers a question of an agent (live `answers_ask`): not a request for the queue.
     #[serde(default)]
     pub answers_ask: bool,
@@ -409,6 +408,30 @@ impl Bot {
             "channel" => Some(Bot { picture: channel_bot_id(author).map(|b| format!("bot-avatar/{b}")) }),
             _ => None,
         }
+    }
+}
+
+/// An agent's own picture (web shared/avatar.ts agentAvatarUrl, lib/components/avatar.ts agentPictureOf): its path,
+/// `/api/books/<room>/agent-avatar/<id>?v=<version>`, when the room's agents (`GET /api/books/<room>/agents`: `roster`,
+/// `roster_removed`, and your own `mine`) give it a version; None draws its kind's tile. The chat and its quotes use it.
+pub fn agent_picture(room: &str, agent_id: Option<&str>, agents: Option<&Value>) -> Option<String> {
+    let id = agent_id.filter(|a| !a.is_empty())?;
+    let agents = agents?;
+    let version = [("roster", "agent_id"), ("roster_removed", "agent_id"), ("mine", "id")]
+        .iter()
+        .flat_map(|(list, key)| agents[*list].as_array().into_iter().flatten().filter(move |r| r[*key].as_str() == Some(id)))
+        .find_map(|r| r["avatar"].as_f64().filter(|v| *v > 0.0))?;
+    Some(agent_avatar_path(room, id, Some(version as u64)))
+}
+
+/// `/api/books/<room>/agent-avatar/<id>` (web agentAvatarUrl), `?v=<version>` when it has one: where the picture is
+/// read, and (without `?v`, under `room-agents/<id>/avatar`) where it is changed.
+pub fn agent_avatar_path(room: &str, id: &str, version: Option<u64>) -> String {
+    let enc = crate::person::url_encode;
+    let path = format!("/api/books/{}/agent-avatar/{}", enc(room), enc(id));
+    match version {
+        Some(v) => format!("{path}?v={v}"),
+        None => path,
     }
 }
 

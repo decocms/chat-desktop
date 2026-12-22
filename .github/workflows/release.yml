@@ -60,10 +60,6 @@ on:
         description: "deco-chat CLI version (npm @decocms/chat, x.y.z); empty = npm's latest"
         required: false
         default: ""
-      calls:
-        description: "Build with native calls (--features calls). Only with dry_run: a private build, never a release"
-        type: boolean
-        default: false
 permissions:
   contents: read
   actions: read # plan.ts: did an automatic run fail lately
@@ -128,10 +124,11 @@ jobs:
     env:
       APP_VERSION: ${{ needs.plan.outputs.version }}
       DECO_CLI_VERSION: ${{ needs.plan.outputs.cli }}
-      # Native calls (AGENTS.md "Calls"): off in releases until the feature is done. "true" fetches the pinned
-      # libwebrtc and builds with --features calls (bundle.sh / package.sh read APP_FEATURES). The `calls` input turns it
-      # on for a dry run only (a private build in the run's artifacts); pushes, schedules and publishing runs stay off.
-      CALLS: ${{ (inputs.calls && inputs.dry_run) && 'true' || 'false' }}
+      # Native calls (AGENTS.md "Calls"): on in every build since 2026-12-21 (Gimenes, "Puxa calls para o desktop
+      # agora"). Fetches the pinned libwebrtc (scripts/webrtc.sh) and builds with --features calls (bundle.sh /
+      # package.sh read APP_FEATURES; bundle.sh adds NSMicrophoneUsageDescription). The same steps calls.yml runs on
+      # the three systems. "false" here takes it out of the releases again.
+      CALLS: "true"
       # Only whether the secrets exist (the secrets themselves go to the macOS steps that use them, nowhere else).
       MAC_CERT: ${{ secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_CERTIFICATE_PASSWORD != '' }}
       MAC_NOTARY: ${{ (secrets.APPLE_API_KEY_P8 != '' && secrets.APPLE_API_KEY != '' && secrets.APPLE_API_ISSUER != '') || (secrets.APPLE_ID != '' && secrets.APPLE_PASSWORD != '' && secrets.APPLE_TEAM_ID != '') }}
@@ -147,9 +144,8 @@ jobs:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: release-${{ matrix.target }}
-          # a calls build compiles with other flags (RUSTFLAGS, clang): it must not fill the releases' cache
-          save-if: ${{ env.CALLS != 'true' }}
+          # a calls build compiles with other flags (RUSTFLAGS, clang): a cache of its own
+          key: release-${{ matrix.target }}-${{ env.CALLS == 'true' && 'calls' || 'plain' }}
       - name: Packaging tools (Windows WiX, Linux appimagetool)
         if: runner.os != 'macOS'
         run: |

@@ -23,8 +23,6 @@ use std::time::{Duration, Instant};
 
 /// FILES_CONFIRMATION_TIMEOUT: how long the list or a pin may take before the pane says it was not confirmed.
 const CONFIRM: Duration = Duration::from_secs(10);
-/// Opening the system's file picker: macOS and Windows only (as the composer's "Anexar arquivo").
-const CAN_PICK: bool = cfg!(any(target_os = "macos", windows));
 /// A tile's image is decoded at most this big; the viewer reads the file again at its own size.
 const THUMB: u32 = 480;
 
@@ -317,15 +315,12 @@ impl App {
     /// "Enviar": the picked files go to the open thread's composer (the web's `attach`).
     fn pick_for_room(&mut self, ctx: &egui::Context) {
         let Some(room) = self.room_id.clone() else { return };
-        #[cfg(any(target_os = "macos", windows))]
         let picked = if self.probe.is_some() {
             // a scripted run opens no system dialog: DECO_PICK=<path> is what it picks
             std::env::var_os("DECO_PICK").map(std::path::PathBuf::from).into_iter().collect()
         } else {
-            crate::os::pick_files()
+            crate::pick::files()
         };
-        #[cfg(not(any(target_os = "macos", windows)))]
-        let picked: Vec<std::path::PathBuf> = vec![];
         for path in picked {
             self.comp.add_path(&self.nav.jobs, ctx, &room, &path);
         }
@@ -389,7 +384,7 @@ impl App {
         let total = room.live.as_ref().and_then(|l| l.files_n).unwrap_or(all.len());
         let head = pane_header(ui, tr("Arquivos"), Some(total), p);
         let (mut pick, mut go, mut open, mut pin) = (false, None, None, None);
-        if !all.is_empty() && CAN_PICK {
+        if !all.is_empty() {
             let b = Button::new(tr("Enviar")).leading(Icon::Upload).variant(Variant::Outline).size(Size::Sm);
             let size = b.measure(ui);
             let r = over(ui, Rect::from_min_size(pos2(head.right() - size.x - 1.0, head.top() + 1.0), size), b);
@@ -432,7 +427,7 @@ impl App {
                 Icon::Paperclip,
                 tr("Nenhum arquivo ainda"),
                 tr("Tudo que for compartilhado nesta sala fica aqui: imagens, PDFs, áudios, HTML. Você também pode colar ou arrastar no chat."),
-                CAN_PICK.then(|| (Icon::Upload, tr("Enviar arquivo"))),
+                Some((Icon::Upload, tr("Enviar arquivo"))),
                 Some(ask),
             );
             if let Some(r) = got.at {

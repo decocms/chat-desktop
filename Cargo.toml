@@ -1,6 +1,6 @@
 [package]
 name = "deco-chat-desktop"
-version = "1.11.182"
+version = "1.11.184"
 license = "MIT"
 edition = "2024"
 
@@ -39,7 +39,7 @@ tray-icon = { version = "0.25", default-features = false }
 # Already in the tree through eframe: scripted runs open as an accessory app (main.rs, macOS), and examples/webview.rs.
 winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
 # Calls (phase 0 spike): Google's libwebrtc through LiveKit's wrapper, used only as a WebRTC engine against the
-# Cloudflare Realtime SFU (no LiveKit server). Off by default: normal and release builds don't pull it.
+# Cloudflare Realtime SFU (no LiveKit server). Off by default (cargo build, CI); release.yml builds with it (CALLS).
 libwebrtc = { version = "0.4.2", optional = true }
 # The async runtime libwebrtc's API needs (offer/answer/stats are futures); tokio is already in the tree via reqwest.
 tokio = { version = "1", optional = true, features = ["rt-multi-thread", "macros", "time", "sync"] }
@@ -54,8 +54,8 @@ calls = ["dep:libwebrtc", "dep:tokio", "dep:tokio-stream"]
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSEvent", "NSMenu", "NSMenuItem", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSWindow", "NSResponder", "NSRunningApplication", "NSView", "NSApplication", "NSDockTile", "NSSound", "NSScreen", "NSColor", "NSColorSpace", "NSButton", "NSControl", "NSWorkspace", "NSAccessibility"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSArray", "NSURL", "NSString", "NSGeometry", "NSBundle", "NSError", "NSNotification", "NSOperation", "NSLocale"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "block2", "NSEvent", "NSMenu", "NSMenuItem", "NSOpenPanel", "NSSavePanel", "NSPanel", "NSWindow", "NSResponder", "NSRunningApplication", "NSView", "NSApplication", "NSDockTile", "NSSound", "NSScreen", "NSColor", "NSColorSpace", "NSButton", "NSControl", "NSWorkspace", "NSAccessibility", "NSImage", "NSImageRep", "NSGraphicsContext", "objc2-core-graphics"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "block2", "NSArray", "NSURL", "NSString", "NSGeometry", "NSBundle", "NSError", "NSNotification", "NSOperation", "NSLocale", "NSData", "NSDictionary"] }
 # The main queue (mac.rs place_traffic_lights puts the window's buttons back after AppKit's layout). Already in the
 # tree through glutin; no new crate.
 dispatch2 = { version = "0.3", default-features = false, features = ["std"] }
@@ -68,6 +68,7 @@ objc2-user-notifications = { version = "0.3", default-features = false, features
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFString", "CFAttributedString", "CFDictionary", "CFArray", "CFCGTypes"] }
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGContext", "CGBitmapContext", "CGColorSpace", "CGImage"] }
 objc2-core-text = { version = "0.3", default-features = false, features = ["std", "objc2-core-graphics", "CTFont", "CTLine", "CTRun", "CTStringAttributes", "CTFontDescriptor"] }
+objc2-local-authentication = { version = "0.3", default-features = false, features = ["std", "block2", "LAContext", "LAError"] }
 
 # Room apps' webview (apps.rs): WKWebView on macOS, WebView2 on Windows; none on Linux (apps.rs `nowebview`).
 [target.'cfg(not(target_os = "linux"))'.dependencies]

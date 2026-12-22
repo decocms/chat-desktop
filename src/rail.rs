@@ -65,39 +65,45 @@ pub fn shape_of(rooms: &[RoomRef], folders: &[Folder]) -> Shape {
     entries.into_iter().map(|(_, i)| i).collect()
 }
 
-/// How long a message of yours keeps a room in sight on the rail: 24 h.
-pub const POSTED_WINDOW_MS: i64 = 24 * 60 * 60 * 1000;
-
-/// A room the rail shows as it is (Pamela's "+N", Dec 2026): your agent is on there (/api/me `agent_on`), it is starred
-/// (`star`: a click not confirmed yet, else `favorite_at`), it has news or a red number (`unread`, `waits`, and what a
-/// quiet level hid from them, `hidden`: Pamela, Dec 2026, a muted room does not notify but its news keeps it in sight,
-/// as on the web), it is the room open (`open`), or you wrote there in the last 24 h (`posted_at`). Any other room is quiet: it waits behind its list's "+N". Fields an older server lacks
-/// read as no.
-pub fn is_active_room(r: &RoomRef, open: Option<&str>, star: Option<bool>, now_ms: i64) -> bool {
+/// A room the rail shows as it is (decocms/chat#1592, Gui Dec 2026: the sidebar is the rooms where your agent is on):
+/// your agent is on there (/api/me `agent_on`), it is starred (`star`: a click not confirmed yet, else `favorite_at`),
+/// it has news or a red number (`unread`, `waits`, and what a quiet level hid from them, `hidden`: Pamela, Dec 2026, a
+/// muted room does not notify but its news keeps it in sight, as on the web), or it is the room open (`open`). No "you
+/// wrote here lately" window (#1546 had 24 h; #1592 dropped it). Any other room is quiet: in a folder it waits behind
+/// the folder's "+N", outside folders behind "Outras salas (N)". Fields an older server lacks read as no.
+pub fn is_active_room(r: &RoomRef, open: Option<&str>, star: Option<bool>) -> bool {
     r.agent_on
         || star.unwrap_or(r.favorite_at.is_some())
         || r.unread.is_some()
         || r.waits > 0
         || r.hidden.as_ref().is_some_and(|h| h.any())
         || open == Some(r.room_id.as_str())
-        || r.posted_at.is_some_and(|t| (now_ms as f64 - t) < POSTED_WINDOW_MS as f64)
 }
 
-/// One list of rooms (a folder's, or the rail's loose ones) as drawn: its active rooms in their order, every room when
-/// `expanded`, and how many are quiet (the "+N" chip's number; 0 = no chip). Never reorders.
+/// One folder's rooms as drawn: its active rooms in their order, every room when `expanded`, and how many are quiet
+/// (the "+N" chip's number; 0 = no chip). Never reorders.
 pub fn split_quiet<'a, T>(rooms: &'a [T], active: impl Fn(&T) -> bool, expanded: bool) -> (Vec<&'a T>, usize) {
     let quiet = rooms.iter().filter(|r| !active(r)).count();
     (rooms.iter().filter(|r| expanded || active(r)).collect(), quiet)
 }
 
-/// The rail's root items as drawn: every folder, and the loose rooms `split_quiet` keeps (their quiet count is the
-/// one chip at the end of the list). The shape itself keeps every room: drags and saves work on it, never on this.
-pub fn visible_roots<'a>(items: &[&'a Item], active: impl Fn(&str) -> bool, expanded: bool) -> (Vec<&'a Item>, usize) {
-    let (shown, quiet) = split_quiet(items, |i| match i {
-        Item::Room(id) => active(id),
-        Item::Folder { .. } => true,
-    }, expanded);
-    (shown.into_iter().copied().collect(), quiet)
+/// The rail's root items as drawn: every folder and the active loose rooms; and the quiet loose rooms' ids in rail
+/// order ("Outras salas (N)" opens ⌘K with only them, palette.rs `only`). The shape itself keeps every room: drags and
+/// saves work on it, never on this.
+pub fn visible_roots<'a>(items: &[&'a Item], active: impl Fn(&str) -> bool) -> (Vec<&'a Item>, Vec<String>) {
+    let mut quiet = vec![];
+    let shown = items
+        .iter()
+        .copied()
+        .filter(|i| match i {
+            Item::Room(id) if !active(id) => {
+                quiet.push(id.clone());
+                false
+            }
+            _ => true,
+        })
+        .collect();
+    (shown, quiet)
 }
 
 /// What POST /api/rail takes: `{"items": [{"room"}|{"folder","rooms"}]}`.
@@ -499,23 +505,23 @@ pub fn clean_name(raw: &str) -> Option<String> {
 mod tests {
     use super::*;
 
-    const NOW: i64 = 1_800_000_000_000;
-    const HOUR: f64 = 3_600_000.0;
-
     fn room(id: &str) -> RoomRef {
         RoomRef { room_id: id.into(), title: id.into(), ..Default::default() }
     }
 
     fn active(r: &RoomRef) -> bool {
-        is_active_room(r, Some("open"), None, NOW)
+        is_active_room(r, Some("open"), None)
     }
 
     #[test]
     fn a_room_with_nothing_going_on_is_quiet() {
-        // what an older server sends: no agent_on, no posted_at
+        // what an older server sends: no agent_on
         let r: RoomRef = serde_json::from_value(json!({"room_id": "r", "title": "R"})).unwrap();
-        assert!(!r.agent_on && r.posted_at.is_none());
+        assert!(!r.agent_on);
         assert!(!active(&r));
+        // a message of yours no longer keeps a room (#1592 dropped #1546's 24 h window): /api/me's posted_at is ignored
+        let wrote: RoomRef = serde_json::from_value(json!({"room_id": "r", "title": "R", "posted_at": 1})).unwrap();
+        assert!(!active(&wrote));
     }
 
     #[test]
@@ -531,8 +537,8 @@ mod tests {
     fn a_star_keeps_it_and_a_click_wins() {
         let starred = RoomRef { favorite_at: Some(1.0), ..room("r") };
         assert!(active(&starred));
-        assert!(!is_active_room(&starred, None, Some(false), NOW), "unstarred a moment ago");
-        assert!(is_active_room(&room("r"), None, Some(true), NOW), "starred a moment ago");
+        assert!(!is_active_room(&starred, None, Some(false)), "unstarred a moment ago");
+        assert!(is_active_room(&room("r"), None, Some(true)), "starred a moment ago");
     }
 
     #[test]
@@ -570,15 +576,7 @@ mod tests {
     #[test]
     fn the_open_room_is_always_shown() {
         assert!(active(&room("open")));
-        assert!(!is_active_room(&room("open"), None, None, NOW));
-    }
-
-    #[test]
-    fn your_message_keeps_it_for_a_day() {
-        assert!(active(&RoomRef { posted_at: Some(NOW as f64 - 2.0 * HOUR), ..room("r") }));
-        assert!(active(&RoomRef { posted_at: Some(NOW as f64 - 23.9 * HOUR), ..room("r") }));
-        assert!(!active(&RoomRef { posted_at: Some(NOW as f64 - 24.0 * HOUR), ..room("r") }));
-        assert!(!active(&RoomRef { posted_at: Some(NOW as f64 - 72.0 * HOUR), ..room("r") }));
+        assert!(!is_active_room(&room("open"), None, None));
     }
 
     #[test]
@@ -610,7 +608,7 @@ mod tests {
     }
 
     #[test]
-    fn loose_rooms_hide_folders_stay_and_the_shape_keeps_everything() {
+    fn loose_quiet_rooms_go_to_outras_salas_folders_stay_and_the_shape_keeps_everything() {
         let shape: Shape = vec![
             Item::Room("a".into()),
             Item::Folder { id: "f".into(), rooms: vec!["x".into(), "y".into()] },
@@ -620,11 +618,10 @@ mod tests {
         let items: Vec<&Item> = shape.iter().collect();
         let quiet_ids = ["a", "b", "x", "y"];
         let is_active = |id: &str| !quiet_ids.contains(&id);
-        let (shown, quiet) = visible_roots(&items, is_active, false);
+        let (shown, quiet) = visible_roots(&items, is_active);
         assert_eq!(shown.iter().map(|i| i.id()).collect::<Vec<_>>(), ["f", "open"]);
-        assert_eq!(quiet, 2);
-        let (shown, _) = visible_roots(&items, is_active, true);
-        assert_eq!(shown.iter().map(|i| i.id()).collect::<Vec<_>>(), ["a", "f", "open", "b"]);
+        // "Outras salas (2)": the loose quiet ones in rail order, never a folder's
+        assert_eq!(quiet, ["a", "b"]);
         // a drop placed among the rooms shown still saves the whole rail: the quiet rooms are not lost
         let next = place_root(&shape, "open", Some("f"));
         assert_eq!(flat(&next), ["a", "open", "x", "y", "b"]);

@@ -170,7 +170,9 @@ impl App {
     /// "chat" pinned on top of the Inbox's list (web ChatPinned), in `area`'s top; answers the height it took.
     pub(crate) fn chat_pinned(&mut self, ui: &mut egui::Ui, area: Rect, p: &Palette) -> f32 {
         let en = crate::i18n::english();
-        let selected = self.in_smart() && self.view == crate::View::Main && !self.nav.home;
+        // your DM with @chat (welcome.rs) has no row of its own here: open, it selects this one
+        let welcome_dm = self.room_id.as_deref() == Some(crate::welcome::DM_ID);
+        let selected = (self.in_smart() && self.view == crate::View::Main && !self.nav.home) || welcome_dm;
         let row_ref = self.inbox_row().cloned();
         let pin = pinned(row_ref.as_ref(), en);
         let now = crate::live_ui::now_ms();

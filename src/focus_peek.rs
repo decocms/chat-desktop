@@ -63,10 +63,8 @@ impl App {
     /// The line over the floating composer, its bottom at `above`'s; the box it took, when it shows.
     pub(crate) fn focus_peek(&mut self, ui: &mut Ui, above: Rect) -> Option<Rect> {
         let room = self.room.clone()?;
-        let thread = match &self.view {
-            crate::View::Main => "main".to_string(),
-            crate::View::Epic(id) => id.clone(),
-        };
+        // the thread the floating composer writes to: under the room's doc, main (web composerThread)
+        let thread = self.composer_thread();
         let key = (room.room_id.clone(), thread.clone());
         let now = crate::live_ui::now_ms();
         if self.peek.key.as_ref() != Some(&key) {
