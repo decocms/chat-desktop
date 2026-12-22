@@ -6916,12 +6916,12 @@ impl App {
                     // room's foot has them
                     let update = self.foot_update();
                     if update.is_some() || self.foot_cards_height() > 0.0 {
-                        let foot = panels::home_foot_rect(l, r, full.bottom(), update.as_ref(), self.foot_cards_height());
+                        let foot = panels::home_foot_rect(ui.ctx(), l, r, full.bottom(), update.as_ref(), self.foot_cards_height());
                         let (row, account) = panels::home_foot(ui, foot, "update_row", &self.me, update.as_ref(), p);
                         if account {
                             self.open_settings();
                         }
-                        self.foot_cards(ui, foot.left(), foot.right(), foot.top() + panels::update_space(update.as_ref()), p);
+                        self.foot_cards(ui, foot.left(), foot.right(), foot.top() + panels::update_space(ui.ctx(), update.as_ref(), foot.width()), p);
                         if let Some((rect, clicked)) = row {
                             self.hits.insert("update_row".into(), rect);
                             if let Some(id) = clicked {
@@ -6939,7 +6939,7 @@ impl App {
                 let smart = self.smart_sidebar_here();
                 if smart || dm.is_some() {
                     let id = dm.unwrap_or_default();
-                    let update_h = panels::update_space(self.foot_update().as_ref()) + self.foot_cards_height();
+                    let update_h = panels::update_space(ui.ctx(), self.foot_update().as_ref(), r - l) + self.foot_cards_height();
                     let account_h = if chat_channel::is_id(&id) { 52.0 } else { 102.0 };
                     let foot = egui::Rect::from_min_max(pos2(l, full.bottom() - 8.0 - account_h - update_h), pos2(r, full.bottom() - 8.0));
                     self.sidebar_foot(ui, foot, &room, p);
@@ -7080,7 +7080,7 @@ impl App {
                 let pins_open = self.filter == "pins";
                 // the foot: your agent and you, in a muted card
                 // the update row (tray.rs) goes on top of it: 48 + 2
-                let update_h = panels::update_space(self.foot_update().as_ref()) + self.foot_cards_height();
+                let update_h = panels::update_space(ui.ctx(), self.foot_update().as_ref(), r - l) + self.foot_cards_height();
                 let foot = egui::Rect::from_min_max(pos2(l, full.bottom() - 8.0 - 102.0 - update_h), pos2(r, full.bottom() - 8.0));
                 self.sidebar_foot(ui, foot, &room, p);
                 // the call you are in, over the foot (CallPanel)
@@ -7649,7 +7649,7 @@ impl App {
         // "Pronto · Reiniciar agora" (update_ui.rs; a click goes to the menu's update line)
         let mut top = foot.top();
         if let Some(v) = self.foot_update() {
-            let h = update_ui::card_height(&v);
+            let h = update_ui::card_height(ui.ctx(), &v, foot.width() - 8.0);
             let row = egui::Rect::from_min_size(pos2(foot.left() + 4.0, top + 4.0), vec2(foot.width() - 8.0, h));
             top += h + 2.0;
             self.hits.insert("update_row".into(), row);

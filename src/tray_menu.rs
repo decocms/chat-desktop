@@ -63,12 +63,13 @@ pub enum Line {
 /// What the foot's card and the panel draw for the update (main.rs `update_card`), from the menu's state.
 #[derive(Clone, Debug, PartialEq)]
 pub enum View {
-    /// A newer version: "Nova versão · Clique pra atualizar" (`id`: the item a click sends).
-    Offer { id: String },
+    /// A newer version: "Nova versão · Clique pra atualizar" (`id`: the item a click sends), and what is new in it
+    /// (`notes`: up to 3 bullets, updater.rs `notes_between`; empty: the card as before).
+    Offer { id: String, notes: Vec<String> },
     /// Downloading: `frac` of it (None while the size is unknown), `verifying` once all of it is here.
     Downloading { version: String, frac: Option<f32>, got: u64, total: u64, verifying: bool },
     /// "Pronto · Reiniciar agora", `later` once "Depois" was clicked (the foot's card steps aside; the menu keeps it).
-    Ready { version: String, later: bool },
+    Ready { version: String, later: bool, notes: Vec<String> },
     Applying,
     /// The download failed: "Tentar de novo".
     Failed,
@@ -142,6 +143,8 @@ pub struct Menu {
     pub staged: String,
     /// "Depois" was clicked on the ready card.
     pub later: bool,
+    /// What is new, release by release (the feed's `notes`, updater.rs), for the card's bullets.
+    pub notes: Vec<crate::updater::Note>,
 }
 
 fn item(id: &str, label: impl Into<String>) -> Item {
@@ -170,6 +173,7 @@ impl Menu {
             verifying: false,
             staged: String::new(),
             later: false,
+            notes: Vec::new(),
         }
     }
 
@@ -420,11 +424,17 @@ impl Menu {
     pub fn view(&self) -> Option<View> {
         match self.line {
             Line::Downloading => Some(View::Downloading { version: self.latest.clone(), frac: self.frac(), got: self.got, total: self.total, verifying: self.verifying }),
-            Line::Staged => Some(View::Ready { version: self.staged.clone(), later: self.later }),
+            Line::Staged => Some(View::Ready { version: self.staged.clone(), later: self.later, notes: self.notes_to(&self.staged) }),
             Line::Applying => Some(View::Applying),
             Line::Failed(Why::Download) => Some(View::Failed),
-            _ => crate::tray::update_item(std::slice::from_ref(&self.update_line())).map(|i| View::Offer { id: i.id.clone() }),
+            _ => crate::tray::update_item(std::slice::from_ref(&self.update_line()))
+                .map(|i| View::Offer { id: i.id.clone(), notes: if self.behind() { self.notes_to(&self.latest) } else { Vec::new() } }),
         }
+    }
+
+    /// The bullets of an update from this app to `to` (every version skipped counts), in the UI's language.
+    fn notes_to(&self, to: &str) -> Vec<String> {
+        crate::updater::notes_between(&self.notes, &self.app, to, crate::i18n::english())
     }
 
     /// Time passes: "Atualizado" goes back to "Procurar atualizações".
