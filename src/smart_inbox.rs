@@ -807,8 +807,16 @@ impl App {
             }
             top = row.bottom() + 8.0;
         }
-        // "chat", the Inbox, pinned on top of every pill
-        let pinned = self.chat_pinned(ui, Rect::from_min_max(pos2(area.left(), top), area.max), p);
+        // the search's words, case and accents ignored: on the DMs pill, and in a DM or group (whose messages the Search
+        // pane beside it searches), they find the list's conversations by name in place (`groups::matches`)
+        let query = if searching { crate::inbox::fold(self.inbox_query.trim()) } else { String::new() };
+        let by_name = !query.is_empty() && (self.smart.pill == InboxPill::Dms || self.inbox_search_room().is_none());
+        // "chat", the Inbox, pinned on top of every pill (while finding by name, only when its name is found)
+        let pinned = if by_name && !crate::inbox::fold(crate::inbox_chat::NAME).contains(&query) {
+            0.0
+        } else {
+            self.chat_pinned(ui, Rect::from_min_max(pos2(area.left(), top), area.max), p)
+        };
         // one "chat" row (decocms/chat 88c30e5a): the pinned Inbox stands for your DM with @chat too, so the welcome's DM
         // row is not drawn under it (it was, and a new account saw two "chat" rows)
         let mut list = Rect::from_min_max(pos2(area.left(), top + pinned), area.max);
@@ -828,14 +836,15 @@ impl App {
         }
         // searching the Inbox: its results in place of the list (web InboxList `searching`)
         if searching
+            && !by_name
             && let Some(inbox) = self.inbox_search_room()
         {
             return self.inbox_search_results(&mut lui, list, &inbox, p);
         }
         if self.smart.pill == InboxPill::Dms {
-            return self.dm_nav_in(&mut lui, list, current.as_deref(), false, p);
+            return self.dm_nav_in(&mut lui, list, current.as_deref(), false, &query, p);
         }
-        self.conversas_list(&mut lui, list, list_pills::inbox_filter(self.smart.pill), &facts, p);
+        self.conversas_list(&mut lui, list, list_pills::inbox_filter(self.smart.pill), &facts, &query, p);
     }
 
     /// Pra você's rows (`todas`) and their facts for the pills (web AppShell `smartCounts`, InboxNav `filter`): a
@@ -942,7 +951,9 @@ impl App {
 
     /// Pra você's list (web InboxNav), through the pill's `filter` (Não lidas, Esperando você, Abertas; `facts` by row
     /// key, `pra_voce_facts`), newest first; the open row is never left out.
-    fn conversas_list(&mut self, ui: &mut egui::Ui, list: Rect, filter: ListFilter, facts: &HashMap<String, list_pills::Facts>, p: &Palette) {
+    /// `query` (folded; empty: no search) keeps the rows whose name has it: a thread by its title, a DM or group as
+    /// `groups::matches`.
+    fn conversas_list(&mut self, ui: &mut egui::Ui, list: Rect, filter: ListFilter, facts: &HashMap<String, list_pills::Facts>, query: &str, p: &Palette) {
         let mut lui = ui.new_child(egui::UiBuilder::new().id_salt("smart_conversas").max_rect(list));
         lui.set_clip_rect(list.intersect(ui.clip_rect()));
         let threads: Vec<InboxThread> = self.inbox.data.as_ref().and_then(|d| d.for_you.clone()).unwrap_or_default();
@@ -978,6 +989,13 @@ impl App {
         self.smart.hold = open_place(self.smart.hold.take(), open_key.as_deref(), &self.smart.drawn);
         hold_open(&mut rows, Conv::key, self.smart.hold.as_ref());
         self.smart.drawn = rows.iter().enumerate().map(|(i, c)| (c.key(), i)).collect();
+        // the search finds by name after the order is held, so the open row keeps its place for when the words go
+        if !query.is_empty() {
+            rows.retain(|c| match c {
+                Conv::Thread(t) => crate::inbox::fold(&t.title).contains(query),
+                Conv::Convo(cv) => crate::groups::matches(cv, query),
+            });
+        }
         let drafts: Vec<Option<String>> = rows
             .iter()
             .map(|c| match c {
@@ -995,12 +1013,12 @@ impl App {
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
                     ui.add_space(16.0);
-                    let empty = match filter {
+                    let empty = if !query.is_empty() { "Nenhuma conversa com esse nome." } else { match filter {
                         ListFilter::Unread => "Nada novo agora.",
                         ListFilter::Waiting => "Nada esperando você agora.",
                         ListFilter::Open => "Nenhuma thread aberta.",
                         ListFilter::All => "Nada por aqui ainda.",
-                    };
+                    } };
                     ui.label(egui::RichText::new(tr(empty)).color(p.muted_fg));
                 });
             }
