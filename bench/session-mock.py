@@ -393,6 +393,11 @@ class H(BaseHTTPRequestHandler):
             log(f"POST /api/smart-inbox {self.who()}")
             if self.who() != "new":
                 return self.send(401, {"error": "unauthenticated"})
+            # the home's landing states: the answer late (SMART_SLOW: "Abrindo o Inbox…") or failed (SMART_FAIL)
+            if os.environ.get("SMART_SLOW"):
+                time.sleep(30)
+            if os.environ.get("SMART_FAIL"):
+                return self.send(500, {"error": "internal"})
             return self.send(200, {"id": SMART_ID})
         if mode == "menus" and self.path.startswith("/api/") and self.path != "/api/rpc":
             # what the room menu, the folder menu and the dialogs save: logged with its body, taken (MENUS_REFUSE: 403)

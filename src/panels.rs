@@ -735,6 +735,34 @@ impl App {
     /// arquivos…" (⌘K), a 420 px column with the ask box ("O que vamos resolver?") over the Inbox's tabs (Pra você,
     /// Menções, Tarefas: inbox.rs), and on the right the item open (or the tab's empty state). Without a person session
     /// (the CLI only) the list is the rooms with news and the right asks you to sign in.
+    /// Web smartLandingView: PaneLoading ("Abrindo o Inbox…", one spinner in the middle, the label for screen
+    /// readers) or, failed, ErrorState (max-w-md, centered: rounded-control, destructive/20 border on destructive/10,
+    /// p-5, the alert-triangle 16 in destructive, the title medium, Tentar de novo outline sm).
+    fn landing_view(&mut self, ui: &mut egui::Ui, pane: egui::Rect, landing: crate::smart_inbox::Landing, p: &Palette) {
+        let painter = ui.painter().clone();
+        if landing == crate::smart_inbox::Landing::Opening {
+            ui.ctx().request_repaint();
+            let turn = crate::ds::spinner::angle(ui.input(|i| i.time), crate::ds::motion::reduce_motion());
+            crate::ds::spinner::paint(&painter, pane.center(), 20.0, p.muted_fg, turn);
+            let r = ui.interact(egui::Rect::from_center_size(pane.center(), Vec2::splat(20.0)), egui::Id::new("smart_landing"), Sense::hover());
+            crate::ds::name(&r, tr("Abrindo o Inbox…"));
+            self.hits.insert("smart_landing_opening".into(), r.rect);
+            return;
+        }
+        let w = (pane.width() - 32.0).min(448.0);
+        let card = egui::Rect::from_center_size(pane.center(), vec2(w, 96.0));
+        painter.rect(card, radius::CONTROL, p.bad.gamma_multiply(0.10), Stroke::new(1.0, p.bad.gamma_multiply(0.20)), egui::StrokeKind::Inside);
+        icons::paint(&painter, egui::Rect::from_min_size(card.min + vec2(20.0, 22.0), Vec2::splat(16.0)), Icon::AlertTriangle, 16.0, p.bad);
+        let left = card.left() + 20.0 + 16.0 + 12.0;
+        painter.text(pos2(left, card.top() + 20.0), Align2::LEFT_TOP, tr("Não foi possível abrir o Inbox."), crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::MEDIUM), p.foreground);
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_max(pos2(left, card.top() + 48.0), card.max - vec2(20.0, 20.0))));
+        let b = child.add(crate::ds::button::Button::new(tr("Tentar de novo")).variant(crate::ds::button::Variant::Outline).size(crate::ds::button::Size::Sm));
+        self.hits.insert("smart_landing_retry".into(), b.rect);
+        if b.clicked() {
+            self.landing_retry();
+        }
+    }
+
     pub(crate) fn home(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let full = ui.max_rect();
         self.hits.insert("home".into(), full);
@@ -759,6 +787,12 @@ impl App {
             if let Some(id) = clicked {
                 self.foot_update_click(&id);
             }
+        }
+        // `/` with rooms: the Inbox room opening, or why it could not (web AppShell smartLandingView), in the home's place
+        if let Some(landing) = self.smart.landing {
+            let pane = egui::Rect::from_min_max(pos2(side.right(), full.top()), full.max);
+            self.landing_view(ui, pane, landing, p);
+            return;
         }
         // the bar: the search (opens ⌘K)
         let bar = egui::Rect::from_min_max(pos2(side.right(), full.top()), pos2(full.right(), full.top() + 52.0));

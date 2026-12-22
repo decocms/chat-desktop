@@ -1113,6 +1113,9 @@ const TABLE: &[(&str, &str)] = &[
     ("Recusar", "Decline"),
     ("{who} te convidou", "{who} invited you"),
     ("quer conversar", "wants to talk"),
+    // smart_inbox.rs / panels.rs: the home's `/` opening the Inbox room (web AppShell smartLandingView)
+    ("Abrindo o Inbox…", "Opening the Inbox…"),
+    ("Não foi possível abrir o Inbox.", "Couldn't open the Inbox."),
     // bots.rs: People's "Bots" (web hooks/BotsSection.svelte, application/copy.ts)
     ("Bots", "Bots"),
     ("Adicionar bot", "Add bot"),

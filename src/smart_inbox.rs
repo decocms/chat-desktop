@@ -460,6 +460,18 @@ impl Dismissals {
     }
 }
 
+/// The home's landing on the Inbox room (web `smartLanding`): opening, or failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Landing {
+    Opening,
+    Failed,
+}
+
+/// Where the home's `/` goes (web AppShell `homeInbox`): with a person session and a room, the Inbox room; else the home.
+pub fn lands_on_inbox(live: bool, rooms: usize) -> bool {
+    live && rooms > 0
+}
+
 /// The Inbox's state in the app.
 #[derive(Default)]
 pub struct Smart {
@@ -467,6 +479,9 @@ pub struct Smart {
     pub id: Option<String>,
     /// A cube click waits for the server's answer to know where to go.
     pub want: bool,
+    /// The home's `/` with rooms (web AppShell `smartLanding`): the Inbox room opening ("Abrindo o Inbox…"), or why
+    /// it could not ("Não foi possível abrir o Inbox.", Tentar de novo), drawn in the home's place (panels.rs `home`).
+    pub landing: Option<Landing>,
     /// `POST /api/smart-inbox` on its way.
     pub asking: bool,
     /// The sidebar's pill (version B, list_pills.rs): Pra você, DMs, Não lidas, Esperando você or Abertas.
@@ -600,6 +615,42 @@ impl App {
         self.smart_ask();
     }
 
+    /// The home's `/` (the "Caixa de entrada" row, a `/` link): with rooms, the Inbox room (web #1352: no old landing),
+    /// "Abrindo o Inbox…" in the home's place while the server names it; with none (or offline), the home.
+    pub(crate) fn home_route(&mut self, briefing: bool) {
+        self.go_home(briefing);
+        if !lands_on_inbox(self.live, self.rooms.len()) {
+            self.smart.landing = None;
+            return;
+        }
+        match self.smart.id.clone() {
+            Some(id) => {
+                self.smart.landing = None;
+                self.smart.want = false;
+                self.open_smart(&id);
+            }
+            None => {
+                self.smart.landing = Some(Landing::Opening);
+                self.smart.want = true;
+            }
+        }
+        self.smart_ask();
+    }
+
+    /// Off the home while the Inbox was opening: its answer takes nobody anywhere.
+    pub(crate) fn drop_landing(&mut self) {
+        if self.smart.landing.take().is_some() {
+            self.smart.want = false;
+        }
+    }
+
+    /// "Tentar de novo" under "Não foi possível abrir o Inbox.".
+    pub(crate) fn landing_retry(&mut self) {
+        self.smart.landing = Some(Landing::Opening);
+        self.smart.want = true;
+        self.smart_ask();
+    }
+
     fn open_smart(&mut self, id: &str) {
         if self.room_id.as_deref() != Some(id) || self.nav.home {
             self.open_room(id);
@@ -632,7 +683,9 @@ impl App {
     /// The server's answer (panels.rs nav_frame).
     pub(crate) fn smart_answered(&mut self, r: Result<Value, String>) {
         self.smart.asking = false;
-        let want = std::mem::take(&mut self.smart.want);
+        // a landing left behind (another room opened meanwhile) goes nowhere
+        let landing = self.smart.landing.take().is_some();
+        let want = std::mem::take(&mut self.smart.want) && (!landing || self.nav.home);
         let (status, id) = match &r {
             Ok(v) => (v["status"].as_u64().unwrap_or(0), v["body"]["id"].as_str().filter(|id| is_id(id)).map(String::from)),
             Err(e) => {
@@ -654,7 +707,10 @@ impl App {
                 } else if status != 0 {
                     eprintln!("POST /api/smart-inbox: {status}");
                 }
-                if want {
+                if want && landing && status != 403 && status != 404 {
+                    // the home's `/`: why, and Tentar de novo, in the home's place
+                    self.smart.landing = Some(Landing::Failed);
+                } else if want {
                     self.go_home(false);
                 }
             }
@@ -1491,5 +1547,17 @@ mod sent_tests {
         // max only: a read with a newer time keeps it
         let late = HashMap::from([("r1/a".to_string(), 1)]);
         assert_eq!(keys(&late), ["r1/a", "r1/b", "r1/c"]);
+    }
+}
+
+#[cfg(test)]
+mod landing_tests {
+    use super::*;
+
+    #[test]
+    fn slash_lands_on_the_inbox_only_with_a_session_and_a_room() {
+        assert!(lands_on_inbox(true, 3));
+        assert!(!lands_on_inbox(true, 0), "no room yet: the home");
+        assert!(!lands_on_inbox(false, 3), "no person session: the home");
     }
 }
