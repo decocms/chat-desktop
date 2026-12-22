@@ -184,6 +184,8 @@ for theme in $THEMES; do
       call-recording) shot call-recording "$theme" rail DECO_ROOM=room-expiry DECO_CALL_DEMO=in DECO_CALL_REC=recording DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:call_panel_open,wait:30 ;;
       call-consent) shot call-consent "$theme" rail DECO_ROOM=room-expiry DECO_CALL_DEMO=in DECO_CALL_REC=ask DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:call_panel_open,wait:30 ;;
       call-unrecorded) shot call-unrecorded "$theme" rail DECO_ROOM=room-expiry DECO_CALL_DEMO=in DECO_CALL_REC=unrecorded DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:call_panel_open,wait:30 ;;
+      # Mais opções in a recorded room's call: "Transcrição ao vivo nesta sala", on
+      call-transcript) shot call-transcript "$theme" rail DECO_ROOM=room-expiry DECO_CALL_DEMO=in DECO_CALL_REC=recording DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:call_more,wait:30 ;;
       call-ring) shot call-ring "$theme" rail DECO_ROOM=room-expiry DECO_CALL_DEMO=ring ;;
       call-screen) shot call-screen "$theme" rail DECO_ROOM=room-expiry DECO_CALL_DEMO=screen ;;
       call-sharing) shot call-sharing "$theme" rail DECO_ROOM=room-expiry DECO_CALL_DEMO=sharing ;;
