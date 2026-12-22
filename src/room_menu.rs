@@ -149,18 +149,22 @@ pub fn delete_path(id: &str) -> String {
 }
 
 /// The server's answer to "Apagar sala": deleted, or the short line the confirm shows. 400 (a DM or a group) and 403
-/// (not the owner) say why in the server's words; 404 with the server's words = the room is already gone; a 404
+/// (not the owner) say why in our words (the server's go to the log); 404 with the server's words = the room is
+/// already gone ("Esta sala não existe mais."); a 404
 /// without them, a 405 or a 2xx that isn't the route's `{ok: true}` = a server without the route yet (before
 /// decocms/chat#1147 is deployed).
 pub fn delete_answer(status: u16, body: &Value) -> Result<(), String> {
     let said = body["error"].as_str().filter(|e| !e.trim().is_empty()).map(String::from);
+    if let Some(e) = &said {
+        eprintln!("room delete: {status} {e}");
+    }
     match status {
         200..=299 if body["ok"] == true => Ok(()),
-        400 => Err(said.unwrap_or_else(|| tr("Uma conversa não pode ser apagada, só arquivada.").into())),
-        403 => Err(said.unwrap_or_else(|| tr("Só o dono da sala pode apagar a sala.").into())),
-        404 if said.as_deref().is_some_and(|e| e != "not found") => Err(said.unwrap_or_default()),
+        400 => Err(tr("Uma conversa não pode ser apagada, só arquivada.").into()),
+        403 => Err(tr("Só o dono da sala pode apagar a sala.").into()),
+        404 if said.as_deref().is_some_and(|e| e != "not found") => Err(tr("Esta sala não existe mais.").into()),
         200..=299 | 404 | 405 => Err(tr("Este servidor ainda não apaga salas.").into()),
-        _ => Err(said.unwrap_or_else(|| tr("Não deu certo. Tente de novo.").into())),
+        _ => Err(crate::snackbar::failure_text(said.as_deref().unwrap_or(""), "Não deu para apagar a sala.").into()),
     }
 }
 
@@ -244,14 +248,14 @@ pub fn room_link(origin: &str, id: &str) -> String {
     format!("{}/b/{id}", origin.trim_end_matches('/'))
 }
 
-/// The web's homeIssue for a write's refusal: what the server said, else a plain line.
-pub(crate) fn issue(e: &str) -> String {
+/// The web's homeIssue for a write's refusal, through the error translator (snackbar.rs `failure_text`): a 403 is
+/// "Você não tem permissão para isso.", a known refusal its sentence, else `action` ("Não deu para <ação>."). Never the
+/// server's words.
+pub(crate) fn issue(e: &str, action: &'static str) -> String {
     if e.contains("403") || e.to_lowercase().contains("forbidden") {
-        tr("Você não tem permissão pra isso.").into()
-    } else if e.trim().is_empty() {
-        tr("Não deu certo. Tente de novo.").into()
+        tr("Você não tem permissão para isso.").into()
     } else {
-        e.to_string()
+        crate::snackbar::failure_text(e, action).into()
     }
 }
 
@@ -469,7 +473,12 @@ impl App {
                 self.follow(t);
                 self.tx.send(Cmd::Me).ok();
             }
-            _ => self.say(r.err().map(|e| issue(&e)).unwrap_or_else(|| tr("Não deu pra abrir o guia.").into())),
+            _ => {
+                if let Err(e) = &r {
+                    eprintln!("guide: {e}");
+                }
+                self.say(r.err().map(|e| issue(&e, "Não deu para abrir o guia.")).unwrap_or_else(|| tr("Não deu para abrir o guia.").into()))
+            }
         }
     }
 
@@ -489,7 +498,10 @@ impl App {
     pub(crate) fn room_wrote(&mut self, kind: &str, r: Result<Value, String>) {
         self.nav.busy = false;
         let ok = r.is_ok();
-        let err = r.as_ref().err().map(|e| issue(e));
+        if let Err(e) = &r {
+            eprintln!("{kind}: {e}");
+        }
+        let err = r.as_ref().err().map(|e| issue(e, crate::snackbar::write_action(kind)));
         match (kind, self.room_menu.dialog.as_mut()) {
             ("room_icon", Some(RoomDialog::Edit { icon_busy, error, .. })) => (*icon_busy, *error) = (false, err.clone()),
             ("room_tint", Some(RoomDialog::Edit { id, tint_busy, error, tint_was, .. })) => {
@@ -693,7 +705,10 @@ impl App {
                                     let id = id.clone();
                                     self.person_write("room_icon", format!("{id} png"), move |pe| pe.api_post_bytes(&format!("/api/books/{id}/icon"), "image/png", png));
                                 }
-                                Err(e) => *error = Some(issue(&e)),
+                                Err(e) => {
+                                    eprintln!("room icon: {e}");
+                                    *error = Some(tr("Não deu para abrir a imagem.").into());
+                                }
                             }
                         }
                     }

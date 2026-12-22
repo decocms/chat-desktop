@@ -238,7 +238,7 @@ impl App {
             };
             line(ui, row.title.clone(), crate::ds::body(crate::ds::weight::MEDIUM), p.foreground, rect.center().y - 8.0);
             let (sub, c) = if self.invites.failed.as_ref() == Some(&row.key) {
-                (tr("Não deu certo. Tente de novo.").to_string(), p.destructive)
+                (tr("Não deu para responder ao convite.").to_string(), p.destructive)
             } else {
                 (row.sub.clone(), p.muted_fg)
             };

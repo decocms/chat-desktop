@@ -18,7 +18,8 @@
 //!   abrir.
 //!   Each row that leaves folds into a one-line receipt; the end is one muted line ("Fim da triagem · …").
 //! - Concluir and Adiar wait 5 s with "Desfazer" before they reach the server; a newer action, or leaving, sends the
-//!   waiting one at once. A failure puts the rows back with "Não deu certo. Tente de novo.".
+//!   waiting one at once. A failure puts the rows back with "Não deu para atualizar as threads." ("Não deu para
+//!   lembrar." for a reminder).
 //!
 //! The routes are the web's (no new endpoint): Concluir = `POST /api/books/<id>/threads/<epic>/done` for each thread
 //! (404: done already) and `POST /api/waits/resolve-many` for its waits; Adiar = `POST /api/smart-inbox/snooze
@@ -410,8 +411,8 @@ pub struct View {
     pub asking: Option<String>,
     /// "Enviar" on its way.
     pub sending: bool,
-    /// "Não deu certo. Tente de novo."
-    pub error: bool,
+    /// The action that failed ("Não deu para atualizar as threads.", "Não deu para lembrar."), under the rows.
+    pub error: Option<&'static str>,
     /// `DECO_BRIEF` ran.
     preset: bool,
 }
@@ -424,7 +425,7 @@ impl View {
 
     fn later_at(&mut self, label: String, keys: Vec<String>, receipts: Vec<Receipt>, op: Op, now: Instant, inline: bool) -> Option<Pending> {
         let flushed = self.pending.take();
-        self.error = false;
+        self.error = None;
         self.local.gone.extend(keys.iter().cloned());
         self.local.receipts.extend(receipts.iter().cloned());
         self.pending = Some(Pending { label, keys, receipts, op, due: now + UNDO, inline });
@@ -649,7 +650,8 @@ const COPY: &[(&str, &str)] = &[
     ("{n} concluídas", "{n} completed"),
     ("Adiada até amanhã", "Snoozed until tomorrow"),
     ("Desfazer", "Undo"),
-    ("Não deu certo. Tente de novo.", "That didn't work. Try again."),
+    ("Não deu para atualizar as threads.", "Couldn't update the threads."),
+    ("Não deu para lembrar.", "Couldn't send the reminder."),
     ("em lote", "in a batch"),
     ("concluída", "completed"),
     ("adiada até amanhã", "snoozed until tomorrow"),
@@ -1007,7 +1009,7 @@ impl App {
                 Some(Sent::Undoable { view, keys, receipts }) if !ok => {
                     if let Some(v) = b.views.get_mut(&view) {
                         v.put_back(&keys, &receipts);
-                        v.error = true;
+                        v.error = Some("Não deu para atualizar as threads.");
                     }
                 }
                 Some(Sent::Remind { view, key, title, who }) => {
@@ -1016,7 +1018,7 @@ impl App {
                         if ok {
                             v.reminded(&key, &title, &who);
                         } else {
-                            v.error = true;
+                            v.error = Some("Não deu para lembrar.");
                         }
                     }
                 }
@@ -1145,8 +1147,8 @@ impl App {
                 }
             });
         }
-        if v.error {
-            ui.label(egui::RichText::new(say(en, "Não deu certo. Tente de novo.")).color(p.destructive));
+        if let Some(e) = v.error {
+            ui.label(egui::RichText::new(say(en, e)).color(p.destructive));
         }
         if out.start {
             out.send.extend(v.start_triage(b));
@@ -1163,7 +1165,7 @@ impl App {
         }
         if let Some((rkey, title, who, op)) = out.remind {
             v.sending = true;
-            v.error = false;
+            v.error = None;
             self.brief.send(Sent::Remind { view: key.clone(), key: rkey, title, who }, op, &ctx);
         }
         self.brief.views.insert(key, v);
@@ -1420,7 +1422,7 @@ impl App {
                 let br = Rect::from_center_size(pos2(top.right() - 12.0 - rw / 2.0, top.center().y), vec2(rw, Size::Sm.height()));
                 self.hits.insert(format!("brief_remind_{i}"), br);
                 if place(ui, br, ("remind", &s.key), bt).clicked() {
-                    (v.asking, v.error) = (Some(s.key.clone()), false);
+                    (v.asking, v.error) = (Some(s.key.clone()), None);
                 }
             }
             if let (Some(gal), Some(who)) = (confirm_text, s.who.as_ref()) {

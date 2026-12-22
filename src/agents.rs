@@ -998,8 +998,8 @@ impl App {
         self.nav.agents_for = None;
         // "Trocar imagem" / "Remover imagem": the dialog stays; a refusal says so in it
         if kind == "agent_avatar" {
-            if let (Some(_), Some(w)) = (err, self.picker.wizard.as_mut()) {
-                w.error = Some(tr("Não deu certo. Tente de novo.").into());
+            if let (Some(e), Some(w)) = (err, self.picker.wizard.as_mut()) {
+                w.error = Some(crate::snackbar::log_text(kind, e, "Não deu para trocar a imagem.").into());
             }
             return;
         }
@@ -1029,7 +1029,7 @@ impl App {
                         } else if e.contains("lowercase") {
                             tr("Use letras minúsculas, números e -.")
                         } else {
-                            tr("Não deu certo. Tente de novo.")
+                            crate::snackbar::log_text(kind, e, if kind == "agent_rename" { "Não deu para renomear o agent." } else { "Não deu para salvar o agent." })
                         }
                         .into(),
                     );

@@ -152,7 +152,7 @@ impl Archive {
     fn check(&mut self, now: f64) -> bool {
         let Some(at) = self.ok_at else { return false };
         if now - at >= GIVE_UP {
-            self.settle(UNCONFIRMED.into());
+            self.settle(issue(UNCONFIRMED, "Não deu para restaurar a sala."));
             return false;
         }
         let due = CHECKS.get(self.checked).is_some_and(|s| now - at >= *s);
@@ -163,19 +163,26 @@ impl Archive {
     fn answered(&mut self, kind: &str, r: &Result<Value, String>, now: f64) {
         match (kind, r) {
             ("settings_archived", Ok(v)) => self.accept(parse(v)),
-            ("settings_archived", Err(e)) => (self.loading, self.error) = (false, e.clone()),
+            ("settings_archived", Err(e)) => {
+                eprintln!("archived: {e}");
+                (self.loading, self.error) = (false, issue(e, "Não deu para carregar as salas arquivadas."));
+            }
             // only while its restore waits: one that comes late would bring the room back
             ("settings_archived_check", Ok(v)) if self.pending.is_some() => self.accept(parse(v)),
             ("settings_restore", Ok(_)) if self.pending.is_some() => self.ok_at = Some(now),
-            ("settings_restore", Err(e)) if self.pending.is_some() => self.settle(e.clone()),
+            ("settings_restore", Err(e)) if self.pending.is_some() => {
+                eprintln!("restore: {e}");
+                self.settle(issue(e, "Não deu para restaurar a sala."));
+            }
             _ => {}
         }
     }
 }
 
 /// The web's homeIssue.
-fn issue(e: &str) -> String {
-    if e == UNCONFIRMED { tr("Ainda não recebi a confirmação. Confira antes de tentar de novo.").into() } else { crate::room_menu::issue(e) }
+/// The words `error` keeps (never the server's: the translator's, snackbar.rs).
+fn issue(e: &str, action: &'static str) -> String {
+    if e == UNCONFIRMED { tr("Ainda não recebi a confirmação. Confira antes de tentar de novo.").into() } else { crate::room_menu::issue(e, action) }
 }
 
 enum Act {
@@ -382,7 +389,7 @@ impl App {
             y += put(ui, pos2(left, y), line(ui, tr("Nada arquivado."), 14.0, 24.0, false, p.foreground, w)) + 24.0;
         }
         if !a.error.is_empty() {
-            y += put(ui, pos2(left, y), line(ui, &issue(&a.error), 14.0, 24.0, false, p.destructive, w)) + 24.0;
+            y += put(ui, pos2(left, y), line(ui, &a.error, 14.0, 24.0, false, p.destructive, w)) + 24.0;
             let retry = Button::new(tr("Tentar novamente")).variant(Variant::Outline).enabled(!a.loading);
             let at = Rect::from_min_size(pos2(left, y), retry.measure(ui));
             let r = ui.put(at, retry);

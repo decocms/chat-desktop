@@ -184,7 +184,7 @@ pub struct Expired;
 
 impl std::fmt::Display for Expired {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(crate::i18n::tr("Sua sessão expirou. Entre de novo pra continuar."))
+        f.write_str(crate::i18n::tr("Sua sessão terminou. Entre de novo."))
     }
 }
 
@@ -1066,7 +1066,7 @@ fn wait_for_code(listener: &TcpListener, state: &str, attempt: u64) -> Result<St
             (Some(c), _) if ours => (true, crate::i18n::tr("Pronto. Pode voltar pro app."), Some(Ok(c))),
             (_, Some(e)) if ours => (false, crate::i18n::tr("Login cancelado."), Some(Err(anyhow!("login recusado: {e}")))),
             // another login's tab (or a broken redirect): this one keeps waiting
-            _ => (false, crate::i18n::tr("Resposta inválida."), None),
+            _ => (false, crate::i18n::tr("Não deu para entrar."), None),
         };
         let page = done_page(ok, body);
         let _ = write!(s, "HTTP/1.1 200 OK\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{page}", page.len());

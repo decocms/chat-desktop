@@ -266,7 +266,7 @@ impl App {
                 let g = ui.fonts_mut(|f| f.layout_job(job));
                 ui.painter().galley(pos2(text_l, top + 20.0), g, p.muted_fg);
                 if failed {
-                    ui.painter().text(pos2(text_l, top + 36.0 + 8.0), Align2::LEFT_CENTER, tr("Não deu certo. Tente de novo."), crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.destructive);
+                    ui.painter().text(pos2(text_l, top + 36.0 + 8.0), Align2::LEFT_CENTER, tr("Não deu para entrar na sala."), crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.destructive);
                 }
             }
         });

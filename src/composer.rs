@@ -188,8 +188,11 @@ impl PollForm {
         match outcome {
             Outcome::Refused => {
                 self.sent = None;
-                let words = if error.trim().is_empty() { crate::unconfirmed::poll_text(Phase::Error).unwrap_or_default() } else { error };
-                self.error = Some(words.to_string());
+                // a known refusal's sentence, else the action (snackbar.rs, the translator); the room's words: the log
+                if !error.trim().is_empty() {
+                    eprintln!("poll.create: {error}");
+                }
+                self.error = Some(crate::snackbar::failure_text(error, "Não deu para criar a votação.").to_string());
             }
             Outcome::Ok => {
                 if let Some(s) = self.sent.as_mut() {
@@ -967,7 +970,11 @@ impl Composer {
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         match std::fs::read(path) {
             Ok(bytes) => self.add(jobs, ctx, room, name, bytes),
-            Err(e) => self.error = Some(format!("{name}: {e}")),
+            Err(e) => {
+                // the system's words ("No such file or directory (os error 2)") go to the log
+                eprintln!("attach {name}: {e}");
+                self.error = Some(tr("Não deu para abrir o arquivo.").to_string());
+            }
         }
     }
 
@@ -3048,13 +3055,14 @@ mod tests {
     }
 
     #[test]
-    fn refused_says_the_room_words_and_may_go_again() {
+    fn refused_says_the_action_never_the_room_words_and_may_go_again() {
         let (mut f, now) = (sent(), Instant::now());
         f.answered(Outcome::Refused, "poll invalid", &HashMap::new(), ME, now);
         assert_eq!(f.action.phase(), Phase::Error);
-        assert_eq!(f.error.as_deref(), Some("poll invalid"));
+        let said = Some(crate::i18n::tr("Não deu para criar a votação."));
+        assert_eq!(f.error.as_deref(), said);
         f.review();
-        assert_eq!(f.error.as_deref(), Some("poll invalid"), "review is for unconfirmed only");
+        assert_eq!(f.error.as_deref(), said, "review is for unconfirmed only");
         assert!(f.start("Qual?".into(), vec!["a".into(), "b".into()], Default::default()));
     }
 }

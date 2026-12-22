@@ -70,14 +70,15 @@ pub fn pin_error(e: anyhow::Error) -> anyhow::Error {
     anyhow::anyhow!(pin_kind(&e))
 }
 
-/// What the Fixados say for a pin write that didn't go (PinnedItems.svelte); any other error as it came.
+/// What the Fixados say for a pin write that didn't go (PinnedItems.svelte); any other error through the translator
+/// (snackbar.rs: a known refusal's sentence, else the action), never as it came.
 pub fn pin_text(kind: &str) -> String {
     let t = |s: &'static str| crate::i18n::tr(s).to_string();
     match kind {
         "offline" => t("Sem conexão. Seu rascunho foi mantido."),
         "unconfirmed" => t("Ainda não recebi confirmação. Confira os fixados antes de tentar de novo."),
-        "rejected" => t("Não deu pra atualizar os fixados. Tente de novo."),
-        e => e.to_string(),
+        "rejected" => t("Não deu para atualizar os fixados."),
+        e => crate::snackbar::log_text("pin", e, "Não deu para atualizar os fixados.").to_string(),
     }
 }
 
@@ -293,7 +294,7 @@ pub fn poll_text(phase: Phase) -> Option<&'static str> {
         Phase::Idle => None,
         Phase::Pending => Some("Enviando…"),
         Phase::Unconfirmed => Some("Ainda sem confirmação. Confira a sala antes de enviar novamente."),
-        Phase::Error => Some("Não foi possível concluir. Tente novamente."),
+        Phase::Error => Some("Não deu para atualizar a votação."),
     }
 }
 
@@ -328,7 +329,7 @@ mod tests {
         assert_eq!(of(&anyhow::anyhow!("error sending request")), Outcome::Lost);
         assert_eq!(pin_kind(&rpc("bad pin")), "rejected");
         assert_eq!(pin_kind(&anyhow::anyhow!("/api/rpc: 500")), "unconfirmed");
-        assert_eq!(pin_text("weird"), "weird");
+        assert_eq!(pin_text("weird"), crate::i18n::tr("Não deu para atualizar os fixados."), "never the raw words");
     }
 
     fn key() -> Key {

@@ -136,7 +136,11 @@ impl App {
                         live.placed = live.rect;
                         live.shown = true;
                     }
-                    Err(e) => live.failed = Some(e.to_string()),
+                    Err(e) => {
+                        // the webview's own words go to the log; the window says what failed
+                        eprintln!("live frame {}: {e}", live.href);
+                        live.failed = Some(crate::i18n::tr("Não deu para abrir esta página.").to_string());
+                    }
                 }
             }
             let Some(v) = &live.view else { return };

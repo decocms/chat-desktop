@@ -262,6 +262,23 @@ enum Cmd {
     Typing { room: String, cmd: serde_json::Value },
 }
 
+impl Cmd {
+    /// What it does, as its failure says it: "Não deu para <ação>." (an i18n.rs key; snackbar.rs is the translator).
+    fn action(&self) -> &'static str {
+        match self {
+            Cmd::Inbox | Cmd::Home(_) | Cmd::InboxMore(_) | Cmd::InboxDone | Cmd::Pins(_) | Cmd::RoomForYou(_) => "Não deu para carregar as salas.",
+            Cmd::Room(_) | Cmd::Saved(..) | Cmd::Older { .. } | Cmd::Thread(_) | Cmd::Warm(_) | Cmd::Work(_) | Cmd::WorkOlder { .. } => "Não deu para carregar a sala.",
+            Cmd::Post { .. } => "Não deu para enviar a mensagem.",
+            Cmd::App { .. } | Cmd::DocWeb { .. } | Cmd::Tool(..) | Cmd::Spec { .. } => "Não deu para abrir o app.",
+            Cmd::File { .. } => "Não deu para carregar o arquivo.",
+            Cmd::RoomCmd { cmd, .. } => snackbar::action_of(cmd["t"].as_str().unwrap_or("")),
+            Cmd::Write { .. } => "Não deu para salvar a tarefa.",
+            Cmd::Login(_) => "Não deu para entrar.",
+            Cmd::Reconnect | Cmd::Me | Cmd::Visible(_) | Cmd::Forget | Cmd::CallRoom(_) | Cmd::Typing { .. } => "Não deu para conectar.",
+        }
+    }
+}
+
 enum Ev {
     /// The home's open item's room at its thread (live.rs `Out::Work`).
     Work(Room),
@@ -287,13 +304,14 @@ enum Ev {
     Tool(native_app::Call, Option<String>, Result<serde_json::Value, String>),
     Spec { name: String, key: Option<String>, r: Result<serde_json::Value, String> },
     File { key: Option<String>, r: Result<String, String> },
-    Error(String),
+    /// A call that failed: the action it was ("Não deu para <ação>.", the snackbar's line) and its raw words (the log's).
+    Error(&'static str, String),
     /// The open room refused you (live.rs `Out::NoAccess`): the room's screen says so instead of its skeleton.
     NoAccess(String),
     /// A command the live room took (its room, its method).
     Done(String, String),
-    /// A command or post that didn't go (its room, why): that room's composer stops "sending".
-    Failed(String, String),
+    /// A command or post that didn't go (its room, its method, why): that room's composer stops "sending".
+    Failed(String, String, String),
     /// The answer to a thread's delete, restore or rename (live.rs `Out::Epic`).
     Epic { room: String, method: String, id: String, failed: Option<thread_actions::Failure>, revision: Option<i64>, error: String },
     /// A room's agents changed ("*" = any): People reads them again.
@@ -367,10 +385,10 @@ fn ev_of(o: live::Out) -> Ev {
         live::Out::Dms { own, own_ref, talked, groups, archived } => Ev::Dms(own, own_ref, talked, groups, archived),
         live::Out::Presence { people, all } => Ev::Presence(people, all),
         live::Out::Folders(f) => Ev::Folders(f),
-        live::Out::Error(e) => Ev::Error(e),
+        live::Out::Error(e) => Ev::Error("Não deu para carregar a sala.", e),
         live::Out::NoAccess(r) => Ev::NoAccess(r),
         live::Out::Done(room, m) => Ev::Done(room, m),
-        live::Out::Failed(room, e) => Ev::Failed(room, e),
+        live::Out::Failed(room, method, e) => Ev::Failed(room, method, e),
         live::Out::Epic { room, method, id, failed, revision, error } => Ev::Epic { room, method, id, failed, revision, error },
         live::Out::Left(c) => Ev::Left(c),
         live::Out::Sent(c, r) => Ev::Sent(c, r),
@@ -426,6 +444,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Sender<Ev>, Receiver<Ev>) {
             let (client, origin, ev_tx, ctx) = (client.clone(), origin.clone(), ev_tx.clone(), ctx.clone());
             std::thread::spawn(move || {
                 for cmd in fetch_rx {
+                    let action = cmd.action();
                     let r = match cmd {
                         Cmd::App { room, name, conn } => match apps::fetch_app(&client, &origin, &room, conn.as_deref(), &name) {
                             Ok((html, tool)) => Ok(Ev::App { name, html, tool }),
@@ -454,7 +473,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Sender<Ev>, Receiver<Ev>) {
                         Cmd::Write { room, tool, args } => client.call(tool, args).map(|_| Ev::Posted(room)),
                         _ => continue, // only the fetches come here
                     };
-                    let _ = ev_tx.send(r.unwrap_or_else(|e| Ev::Error(format!("{e:#}"))));
+                    let _ = ev_tx.send(r.unwrap_or_else(|e| Ev::Error(action, format!("{e:#}"))));
                     ctx.request_repaint();
                 }
             });
@@ -610,6 +629,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Sender<Ev>, Receiver<Ev>) {
                 }
                 (cmd, _) => cmd,
             };
+            let action = r.action();
             let r = match r {
                 Cmd::Inbox => client
                     .call("inbox", json!({}))
@@ -666,6 +686,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Sender<Ev>, Receiver<Ev>) {
                 },
                 // not live: `room.command` over /api/rpc on this thread
                 Cmd::RoomCmd { room, cmd } => {
+                    let method = cmd["t"].as_str().unwrap_or("").to_string();
                     let epic = live::epic_answer(&cmd).map(|id| (cmd["t"].as_str().unwrap_or("").to_string(), id));
                     let out = person::with(&origin, |p| p.command_revision(&room, cmd));
                     // a thread's delete, restore or rename: its own answer, never the "Failed" banner
@@ -681,15 +702,15 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Sender<Ev>, Receiver<Ev>) {
                     Ok(match out {
                         Ok(_) => Ev::Posted(room),
                         // a delete or edit the room refused (not yours, gone): the server's words, which the snackbar
-                        // says in the person's (snackbar.rs REFUSALS), else "Não deu certo."
-                        Err(e) => Ev::Failed(room, person::rpc_error(&e).map_or_else(|| format!("{e:#}"), |r| r.message.clone())),
+                        // says in the person's (snackbar.rs REFUSALS), else the action that failed (by its method)
+                        Err(e) => Ev::Failed(room, method, person::rpc_error(&e).map_or_else(|| format!("{e:#}"), |r| r.message.clone())),
                     })
                 }
                 // handled above (the fetches on their own thread)
                 Cmd::Older { .. } | Cmd::Thread(_) | Cmd::Warm(_) | Cmd::Saved(..) | Cmd::Me | Cmd::Reconnect | Cmd::Home(_) | Cmd::Visible(_) | Cmd::InboxMore(_) | Cmd::InboxDone | Cmd::Pins(_) | Cmd::RoomForYou(_) | Cmd::Work(_) | Cmd::WorkOlder { .. } | Cmd::Forget | Cmd::CallRoom(_) | Cmd::Typing { .. } => continue,
                 Cmd::App { .. } | Cmd::DocWeb { .. } | Cmd::Tool(..) | Cmd::Spec { .. } | Cmd::File { .. } | Cmd::Write { .. } => continue,
             };
-            send(r.unwrap_or_else(|e| Ev::Error(format!("{e:#}"))));
+            send(r.unwrap_or_else(|e| Ev::Error(action, format!("{e:#}"))));
         }
     });
     // ponytail: inbox poll every 15 s (4 calls/min, flat); upgrade to the wss hub
@@ -1735,7 +1756,7 @@ impl App {
                 Some(room) => {
                     self.tx.send(Cmd::Spec { room, name: name.into(), key: None }).ok();
                 }
-                None => self.warn(format!("app nativo desconhecido: {name}")),
+                None => self.warn("Não deu para abrir o app.", format!("app nativo desconhecido: {name}")),
             },
         }
     }
@@ -2495,7 +2516,7 @@ impl App {
             if let Ev::Room(r) = &mut ev {
                 self.thread_acts.apply(r, Instant::now());
             }
-            if let Ev::Error(e) = &ev {
+            if let Ev::Error(_, e) = &ev {
                 eprintln!("error: {e}");
             }
             if let Ev::Room(r) = &ev {
@@ -2556,7 +2577,10 @@ impl App {
                 Ev::Unreachable(on) => self.unreachable = on,
                 Ev::Expired(true) => self.outbox.offline(),
                 Ev::Expired(false) => (self.login.waiting, self.login.error) = (false, None),
-                Ev::LoginFailed(e) => (self.login.waiting, self.login.error) = (false, Some(e)),
+                Ev::LoginFailed(e) => {
+                    eprintln!("login: {e}"); // the bar says "Não deu para entrar.", never these words
+                    (self.login.waiting, self.login.error) = (false, Some(e));
+                }
                 Ev::Waiting(w) => {
                     self.notify.waits(&w, here);
                     self.wbar.keep_listed(&w);
@@ -2590,8 +2614,7 @@ impl App {
                 Ev::HomeInboxLoading => self.smart.holding = !self.inbox.demo,
                 Ev::HomeInboxFailed(e) => {
                     self.smart.holding = false;
-                    eprintln!("error: {e}");
-                    self.inbox.error = Some(outbox::readable(e));
+                    self.inbox.error = Some(outbox::readable(e, "Não deu para carregar a caixa de entrada."));
                 }
                 Ev::Name(n) => self.my_name = n,
                 Ev::MeCopy(me) => (self.me_copy, self.copy_at) = (me, live_ui::now_ms()),
@@ -2720,11 +2743,11 @@ impl App {
                 Ev::Epic { room, method, id, failed, error, .. } if actions::WAITED.contains(&method.as_str()) => {
                     let id = id.parse().unwrap_or_default();
                     // a room you left meanwhile keeps no box: the failure is said all the same, on the snackbar, from
-                    // the room's words (a known refusal in its own sentence, else "Não deu certo.")
+                    // the room's words (a known refusal in its own sentence, else the action that failed)
                     let mut said = actions::Acts::default().answered(&method, id, failed, &error);
                     self.in_room(&room, false, |a| said = a.acts.answered(&method, id, failed, &error));
                     if said.is_some() {
-                        self.warn(if error.is_empty() { method.clone() } else { error.clone() });
+                        self.warn(snackbar::action_of(&method), if error.is_empty() { method.clone() } else { error.clone() });
                     }
                 }
                 // a reaction's answer, by its chip: refused rolls back (and shakes), ok / lost wait for the room's copy
@@ -2774,7 +2797,7 @@ impl App {
                         (Some(k), None) => {
                             self.doc_apps.insert(k, DocApp::Missing);
                         }
-                        (None, _) => self.warn(e),
+                        (None, _) => self.warn("Não deu para abrir o app.", e),
                     },
                 },
                 Ev::DocWeb { room, name, r } => {
@@ -2821,17 +2844,17 @@ impl App {
                     }
                 }
                 // the session is over: that conversation's text comes back, the composer's bar says so
-                Ev::Failed(room, e) if person::expired() && e.ends_with(&person::Expired.to_string()) => {
+                Ev::Failed(room, _, e) if person::expired() && e.ends_with(&person::Expired.to_string()) => {
                     self.in_room(&room, true, |a| a.sending = false);
                     self.outbox.offline();
                 }
-                Ev::Failed(room, e) => {
+                Ev::Failed(room, method, e) => {
                     self.in_room(&room, true, |a| a.sending = false);
-                    self.warn(e);
+                    self.warn(snackbar::action_of(&method), e);
                 }
                 // the session is over: the composer's bar says so, not the error of each call that met it
-                Ev::Error(e) if person::expired() && e.ends_with(&person::Expired.to_string()) => self.outbox.offline(),
-                Ev::Error(e) if self.login.waiting => {
+                Ev::Error(_, e) if person::expired() && e.ends_with(&person::Expired.to_string()) => self.outbox.offline(),
+                Ev::Error(_, e) if self.login.waiting => {
                     self.login.waiting = false;
                     self.login.error = Some(e);
                 }
@@ -2845,13 +2868,13 @@ impl App {
                     }
                     self.no_access = Some(r);
                 }
-                Ev::Error(e) => {
+                Ev::Error(action, e) => {
                     self.sending = false;
                     self.undo_to = None; // a "Desfazer" that failed: no later epic.del takes you anywhere
                     if self.app.as_ref().is_some_and(|a| a.html.is_none()) {
                         self.app = None; // the app failed to load: back to the doc
                     }
-                    self.warn(e);
+                    self.warn(action, e);
                 }
             }
         }
@@ -2968,7 +2991,7 @@ impl App {
                 eprintln!("answer {client}: {e}");
                 self.error = Some(e.clone());
                 let retry = sent.map(|(room, cmd)| snackbar::Retry::Command { room, cmd });
-                self.snack.failure(&e, true, retry, Instant::now());
+                self.snack.failure(&e, None, true, retry, Instant::now());
             }
             return;
         }
@@ -8898,7 +8921,7 @@ impl App {
                             a.since = Instant::now();
                         }
                         Err(e) => {
-                            self.warn(format!("app: {e}"));
+                            self.warn("Não deu para abrir o app.", format!("app: {e}"));
                             self.app = None;
                         }
                     },

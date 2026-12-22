@@ -70,7 +70,8 @@ pub enum FileData {
     Text(String),
     /// A page or a PDF, as it came: its webview serves these bytes (viewer.rs).
     Raw(std::sync::Arc<Vec<u8>>),
-    Failed(String),
+    /// It could not be read (why: the log's): the viewer says "Esta prévia não está disponível.".
+    Failed,
 }
 
 /// What a file job decoded on its own thread, picked up by `file_data` (no base64 or image decoding on the UI's).
@@ -334,7 +335,10 @@ impl App {
                 Job::File(id) => {
                     let data = match r {
                         Ok(v) => file_data(ctx, &id, &v, &self.nav.landed),
-                        Err(e) => FileData::Failed(e),
+                        Err(e) => {
+                            eprintln!("file {id}: {e}"); // the viewer says "Esta prévia não está disponível."
+                            FileData::Failed
+                        }
                     };
                     self.nav.files.insert(id, data);
                 }
@@ -342,7 +346,10 @@ impl App {
                 Job::Save(_) => {
                     self.notice = Some(match r {
                         Ok(v) => (trf("Salvo em Downloads: {name}", &[("name", v["name"].as_str().unwrap_or(""))]), Instant::now() + Duration::from_secs(4)),
-                        Err(e) => (trf("Não deu para baixar: {e}", &[("e", &e)]), Instant::now() + Duration::from_secs(6)),
+                        Err(e) => {
+                            eprintln!("download: {e}");
+                            (tr("Não deu para baixar o arquivo.").to_string(), Instant::now() + Duration::from_secs(6))
+                        }
                     });
                 }
                 Job::Write("reminder") => self.reminder_saved(r),
@@ -367,7 +374,10 @@ impl App {
                 Job::Ask(scope) => self.ask_sent(&scope, r),
                 Job::Write("approve_rule") => {
                     self.nav.busy = false;
-                    self.nav.notice = r.is_err().then(|| tr("Não foi possível concluir. Tente novamente.").into());
+                    if let Err(e) = &r {
+                        eprintln!("approve_rule: {e}");
+                    }
+                    self.nav.notice = r.is_err().then(|| tr("Não deu para criar a regra.").into());
                 }
                 Job::AppShare(target, action) => self.app_share_answered(target, action, r),
                 Job::Write("wait_resolve" | "wait_command") => self.wait_wrote(r),
@@ -439,7 +449,7 @@ impl App {
                                 self.nav.org = Some((room, v));
                             }
                         }
-                        Err(e) => self.nav.org_err = Some(e),
+                        Err(e) => self.nav.org_err = Some(crate::snackbar::log_text("org", &e, "Não deu para salvar a mudança.").into()),
                     }
                 }
                 Job::Write(kind @ ("delivery" | "persona" | "claude" | "agent_remove" | "agent_rename" | "agent_avatar")) => {
@@ -447,7 +457,7 @@ impl App {
                     self.nav.wrote = Some((kind, r.as_ref().err().cloned()));
                     // A failed remove says why (the row comes back with the re-read).
                     if kind == "agent_remove" {
-                        self.nav.notice = r.as_ref().err().cloned();
+                        self.nav.notice = r.as_ref().err().map(|e| crate::snackbar::log_text(kind, e, "Não deu para remover o agent.").into());
                     }
                     self.picker_wrote(kind, r.as_ref().err().map(String::as_str));
                 }
@@ -474,9 +484,10 @@ impl App {
                         // the web's groupFailed (a 400 says fewer than two people, a network error the same)
                         Err(e) if kind == "group" => {
                             eprintln!("POST /api/groups: {e}");
-                            self.nav.notice = Some(tr("Não deu para criar o grupo. Tente de novo.").into());
+                            self.nav.notice = Some(tr("Não deu para criar o grupo.").into());
                         }
-                        Err(e) => self.nav.notice = Some(e),
+                        // never the server's words: a known refusal's sentence, else the action (snackbar.rs)
+                        Err(e) => self.nav.notice = Some(crate::snackbar::log_text(kind, &e, crate::snackbar::write_action(kind)).into()),
                         Ok(v) => {
                             self.nav.notice = None;
                             match kind {
@@ -1056,7 +1067,7 @@ impl App {
                 notice_line(ui, tr("Não deu pra resolver agora. Tente de novo."), p);
             }
             if self.inbox.data.is_none() && self.inbox.error.is_some() {
-                notice_line(ui, tr("Não foi possível carregar a caixa de entrada."), p);
+                notice_line(ui, tr("Não deu para carregar a caixa de entrada."), p);
                 if button(ui, tr("Tentar de novo"), false, p).clicked() {
                     self.tx.send(Cmd::Home(true)).ok();
                 }
@@ -2259,7 +2270,7 @@ impl App {
             s.stop();
         }
         // a fetch that failed is asked again in the next room, not kept under the file id
-        self.nav.files.retain(|_, d| !matches!(d, FileData::Failed(_)));
+        self.nav.files.retain(|_, d| !matches!(d, FileData::Failed));
         // what is known by file id alone (the copies on disk stay, under their room)
         self.nav.sounds.clear();
         self.nav.sound_seen.clear();
@@ -2320,7 +2331,10 @@ impl App {
                     }
                 }
             }
-            Local::Failed(e) if open => self.notice = Some((trf("Não deu para abrir: {e}", &[("e", e)]), Instant::now() + Duration::from_secs(6))),
+            Local::Failed(e) if open => {
+                eprintln!("open file: {e}");
+                self.notice = Some((tr("Não deu para abrir o arquivo.").to_string(), Instant::now() + Duration::from_secs(6)));
+            }
             Local::Failed(_) | Local::Loading => {}
         }
         self.nav.local.insert(id, local);
@@ -2382,7 +2396,7 @@ impl App {
                         let mime = f["type"].as_str().unwrap_or("video/mp4").to_string();
                         self.nav.viewer.wants[crate::viewer::INLINE] = Some(crate::viewer::WebWant { id: id.clone(), mime, rect: r.shrink(1.0), own: vec![ui.layer_id()], hidden });
                     }
-                    Some(FileData::Failed(_)) => {
+                    Some(FileData::Failed) => {
                         let fg = crate::ds::tokens::LIGHT.call_muted_foreground;
                         ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, tr("Não deu para carregar"), crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), fg);
                     }
@@ -3318,7 +3332,10 @@ fn file_data(ctx: &egui::Context, id: &str, content: &Value, landed: &std::sync:
         return match landed.lock().ok().and_then(|mut m| m.remove(id)) {
             Some(Landed::Raw(bytes)) => FileData::Raw(bytes),
             Some(Landed::Image(i)) => FileData::Image(ctx.load_texture(format!("file-{id}"), i, egui::TextureOptions::LINEAR)),
-            None => FileData::Failed("não deu para ler o arquivo".into()),
+            None => {
+                eprintln!("file {id}: not landed");
+                FileData::Failed
+            }
         };
     }
     let parts = content.as_array().cloned().unwrap_or_default();

@@ -202,7 +202,7 @@ impl Board {
             (d.name, d.fixed) = (name.into(), true);
         }
         if read["ok"] != true {
-            self.issue = Some(read["error"].as_str().filter(|e| !e.is_empty()).unwrap_or("failed").into());
+            self.issue = Some(schedule_text(read["error"].as_str().unwrap_or("")));
             return;
         }
         self.saved = Some(name.into());
@@ -213,17 +213,23 @@ impl Board {
 }
 
 /// A failed write in the web's words (`issueText`): no connection, no answer in time, else what the server said.
-fn issue_text(e: &anyhow::Error) -> String {
+/// A write's failure in the person's words: unconfirmed, the session over, else the translator's (snackbar.rs: a known
+/// refusal's sentence, else `action`). The room's and the network's words go to the log.
+fn issue_text(e: &anyhow::Error, action: &'static str) -> String {
     let net = e.chain().find_map(|c| c.downcast_ref::<reqwest::Error>());
     match person::rpc_error(e).map(|r| r.message.as_str()) {
-        Some("offline" | "disconnected") => tr("sem conexão").into(),
         Some("timeout" | "unconfirmed") => tr(UNCONFIRMED).into(),
-        Some(said) => said.into(),
+        Some(said) => crate::snackbar::log_text("board", said, action).into(),
         None if net.is_some_and(|n| n.is_timeout()) => tr(UNCONFIRMED).into(),
-        None if net.is_some_and(|n| n.is_connect() || n.is_request()) => tr("sem conexão").into(),
         None if person::is_expired(e) => person::Expired.to_string(),
-        None => format!("{}", e.root_cause()),
+        None => crate::snackbar::log_text("board", &format!("{e:#}"), action).into(),
     }
+}
+
+/// A reminder's schedule the server could not read (`read.error`, src/book.ts `nextFire`): its sentence, never the
+/// server's words.
+fn schedule_text(raw: &str) -> String {
+    crate::snackbar::log_text("reminder", raw, "Não deu para salvar o lembrete.").into()
 }
 
 fn decisions(app: &App) -> Vec<Value> {
@@ -380,7 +386,8 @@ impl App {
         let origin = jobs::origin();
         self.nav.jobs.run(Job::Write(kind), move || {
             let out = person::with(&origin, |pe| pe.command(&room, cmd));
-            Ok(json!({"id": id, "seq": seq, "error": out.err().map(|e| issue_text(&e))}))
+            let action = if kind == "decision_del" { "Não deu para apagar a decisão." } else { "Não deu para salvar o lembrete." };
+            Ok(json!({"id": id, "seq": seq, "error": out.err().map(|e| issue_text(&e, action))}))
         });
     }
 
@@ -657,6 +664,8 @@ impl App {
             }
             ui.add_space(28.0);
             if let Some(e) = error {
+                // the room's words for why it stopped: a known one's sentence, else "Lembrete não enviado" (no raw text)
+                let e = crate::snackbar::refusal_text(e).map_or_else(|| tr("Lembrete não enviado"), tr);
                 let g = lines(ui, e, body.clone(), 20.0, c.destructive, w - 24.0);
                 let (r, _) = ui.allocate_exact_size(vec2(w, g.size().y), Sense::hover());
                 self.hits.insert("rem_error".into(), r);
@@ -821,7 +830,7 @@ impl App {
             let mut a = json!({"room": room, "name": name, "text": text, "up": up, "form": form});
             match out {
                 Ok(v) => a["reminder"] = v["reminder"].clone(),
-                Err(e) => a["error"] = json!(issue_text(&e)),
+                Err(e) => a["error"] = json!(issue_text(&e, "Não deu para salvar o lembrete.")),
             }
             Ok(a)
         });

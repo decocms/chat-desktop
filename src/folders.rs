@@ -846,7 +846,8 @@ impl App {
                 self.tx.send(crate::Cmd::Me).ok();
             }
             ("rail_folder", Err(e)) => {
-                self.say(trf("Não deu pra salvar a pasta: {e}", &[("e", &e)]));
+                // the folder's menu closed: the snackbar says it, the raw words go to the log
+                self.warn("Não deu para salvar a pasta.", format!("{kind}: {e}"));
                 self.tx.send(crate::Cmd::Me).ok();
             }
             ("rail_read", Err(e)) => {
@@ -854,9 +855,9 @@ impl App {
                 self.tx.send(crate::Cmd::Me).ok();
             }
             (_, Err(e)) => {
-                eprintln!("error: {kind}: {e}");
                 self.rail_ui.local = None;
-                self.error = Some(trf("Não deu pra salvar o rail: {e}", &[("e", &e)]));
+                // the rail went back to what it was: the snackbar says so (it was never drawn before)
+                self.warn("Não deu para salvar a ordem das salas.", format!("{kind}: {e}"));
             }
         }
     }
