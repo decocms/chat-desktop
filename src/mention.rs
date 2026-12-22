@@ -758,6 +758,11 @@ pub fn set_room_agents(data: Option<&Value>, me: &str, acks: Vec<AckSeen>, threa
     ROOM.with(|r| *r.borrow_mut() = RoomAgents { data: data.cloned().unwrap_or(Value::Null), me: me.to_lowercase(), acks, threads });
 }
 
+/// An agent's own picture in the room being drawn (api::agent_picture on the agents `set_room_agents` was given).
+pub fn agent_picture(room: &str, agent_id: Option<&str>) -> Option<String> {
+    ROOM.with(|r| crate::api::agent_picture(room, agent_id, Some(&r.borrow().data)))
+}
+
 thread_local! {
     static OWNER_FOOT: std::cell::Cell<Option<Rect>> = const { std::cell::Cell::new(None) };
     static CARD_DM: std::cell::Cell<Option<Rect>> = const { std::cell::Cell::new(None) };

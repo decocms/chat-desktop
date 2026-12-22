@@ -160,6 +160,8 @@ pub struct Quote {
     /// read_room's names for `kind` and `via` (an agent's line).
     from_agent: Option<String>,
     agent_name: Option<String>,
+    /// An agent's seat: its own picture, when the roster has one (api::agent_picture).
+    agent_id: Option<String>,
 }
 
 /// A text that opens with a ```card fence, with the fence as the card's title (its top `title`, else its root's
@@ -198,6 +200,11 @@ impl Quote {
             q.via = q.via.or(q.agent_name.take().filter(|n| !n.is_empty()));
         }
         q
+    }
+
+    /// The quoted agent's seat (`a_…`), for its own picture.
+    pub fn agent_id(&self) -> Option<&str> {
+        self.agent_id.as_deref()
     }
 
     pub fn face(&self) -> Face {
@@ -255,7 +262,7 @@ impl Quote {
 /// The `reply_quote` of `m`. `from`: a bot's is its own name (api::bot_from).
 pub fn quote_of(m: &Message, from: &str) -> Value {
     json!({"id": m.id, "from": from, "text": m.text, "by_agent": m.by_agent, "via": m.via, "kind": m.from_agent, "tag": m.tag,
-        "files": m.files.iter().filter_map(|f| f["name"].as_str()).collect::<Vec<_>>(), "poll": m.poll.is_some(), "bot": m.bot})
+        "files": m.files.iter().filter_map(|f| f["name"].as_str()).collect::<Vec<_>>(), "poll": m.poll.is_some(), "bot": m.bot, "agent_id": m.agent_id})
 }
 
 /// How many messages `thread` has (web messageCount): the room's count, and the ones that came after it.

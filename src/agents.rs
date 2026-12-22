@@ -831,7 +831,7 @@ impl App {
                     x += 24.0;
                     put(ui, &mut x, picked.map_or("", |c| c.name.as_str()), crate::md::semibold(crate::ds::text::SM.size), p.foreground);
                     ui.add_space(16.0);
-                    add |= name_field(ui, &mut w, width, p);
+                    add |= name_field(ui, &mut w, width, None, p).0;
                     if let Some(x) = local {
                         ui.add_space(16.0);
                         self.hits.extend(folder_field(ui, &mut w, x, width, false, p));
@@ -852,7 +852,18 @@ impl App {
                 // the pencil of one of your agents (AgentAddWizard `edit`): its name, Salvar
                 Step::Edit => {
                     heading(ui, tr("Editar agent"), tr("O nome é o @ dele em todas as salas."));
-                    add |= name_field(ui, &mut w, width, p);
+                    // its picture left of the name (AgentAddWizard `data-agent-picture`): the tile opens the file
+                    // picker, the trash removes it
+                    let kind = editing.as_ref().and_then(|x| x["kind"].as_str()).unwrap_or_default().to_string();
+                    let version = editing.as_ref().and_then(|x| x["avatar"].as_f64()).filter(|v| *v > 0.0).map(|v| v as u64);
+                    let aid = w.edit.clone().unwrap_or_default();
+                    let path = version.map(|v| crate::api::agent_avatar_path(&room, &aid, Some(v)));
+                    let pic_busy = busy || w.saving.is_some();
+                    let (enter, pic) = name_field(ui, &mut w, width, Some(Picture { kind: &kind, path: path.as_deref(), busy: pic_busy }), p);
+                    add |= enter;
+                    if let Some(pic) = pic {
+                        self.agent_picture(&mut w, &room, &aid, pic);
+                    }
                     if let Some(x) = local {
                         ui.add_space(16.0);
                         self.hits.extend(folder_field(ui, &mut w, x, width, hand, p));
@@ -985,6 +996,13 @@ impl App {
     /// an error shows in it (the web's words for 409 and 400).
     pub(crate) fn picker_wrote(&mut self, kind: &str, err: Option<&str>) {
         self.nav.agents_for = None;
+        // "Trocar imagem" / "Remover imagem": the dialog stays; a refusal says so in it
+        if kind == "agent_avatar" {
+            if let (Some(_), Some(w)) = (err, self.picker.wizard.as_mut()) {
+                w.error = Some(tr("Não deu certo. Tente de novo.").into());
+            }
+            return;
+        }
         if kind != "persona" && kind != "agent_rename" {
             return;
         }
@@ -1103,18 +1121,110 @@ fn folder_field(ui: &mut egui::Ui, w: &mut Wizard, x: &crate::runner::Where, wid
     hits
 }
 
-/// The dialog's name field (step 2 and "Editar agent"): "Nome", the field with its @, the rule and the error. True
-/// when Enter was pressed in it.
-fn name_field(ui: &mut egui::Ui, w: &mut Wizard, width: f32, p: &Palette) -> bool {
+/// "Editar agent"'s picture beside the name: the agent's kind (its tile without a picture), its picture's path, busy.
+struct Picture<'a> {
+    kind: &'a str,
+    path: Option<&'a str>,
+    busy: bool,
+}
+
+/// What was asked of the picture: a new one (the file picker), or none.
+#[derive(Debug, PartialEq)]
+enum Pic {
+    Change,
+    Remove,
+}
+
+/// A picture the room takes for an agent (web hooks/api.ts avatarProblem): PNG, JPEG or WebP by its first bytes, up to
+/// 256 KB; its content type, or None.
+fn picture_type(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() > 256 * 1024 {
+        return None;
+    }
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+impl App {
+    /// "Trocar imagem" (a file picked: `PUT /api/books/<room>/room-agents/<id>/avatar`, the bytes as they are) or
+    /// "Remover imagem" (`DELETE` there), as AgentAddWizard `setPicture`; the room's agents are read again after.
+    fn agent_picture(&mut self, w: &mut Wizard, room: &str, aid: &str, pic: Pic) {
+        let path = format!("/api/books/{}/room-agents/{}/avatar", crate::person::url_encode(room), crate::person::url_encode(aid));
+        w.error = None;
+        match pic {
+            Pic::Remove => {
+                self.person_write("agent_avatar", format!("{room} {aid}"), move |pe| pe.api_delete(&path));
+            }
+            Pic::Change => {
+                #[cfg(any(target_os = "macos", windows))]
+                let picked = crate::os::pick_files().into_iter().next();
+                #[cfg(not(any(target_os = "macos", windows)))]
+                let picked: Option<std::path::PathBuf> = None;
+                let Some(file) = picked else { return };
+                let bytes = std::fs::read(&file).unwrap_or_default();
+                match picture_type(&bytes) {
+                    Some(mime) => {
+                        self.person_write("agent_avatar", format!("{room} {aid}"), move |pe| pe.api_put_bytes(&path, mime, bytes));
+                    }
+                    None => w.error = Some(tr("Use uma imagem PNG, JPEG ou WebP, até 256 KB.").into()),
+                }
+            }
+        }
+    }
+}
+
+/// The dialog's name field (step 2 and "Editar agent"): "Nome", the field with its @ (and, editing, the agent's
+/// picture before it), the rule and the error. True when Enter was pressed in it; what was asked of the picture.
+fn name_field(ui: &mut egui::Ui, w: &mut Wizard, width: f32, picture: Option<Picture>, p: &Palette) -> (bool, Option<Pic>) {
     ui.label(egui::RichText::new(tr("Nome")).size(crate::ds::text::XS.size).color(p.muted_fg));
     ui.add_space(6.0);
     let id = egui::Id::new("add_agent_name");
-    let field = egui::TextEdit::singleline(&mut w.name)
-        .id(id)
-        .desired_width(width)
-        .margin(egui::Margin { left: 28, right: 10, top: 8, bottom: 8 })
-        .font(crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR));
-    let resp = ui.add(field);
+    let mut pic = None;
+    let resp = ui
+        .horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let mut left = width;
+            if let Some(pc) = &picture {
+                // AgentLogo md (32), rounded-lg; the trash (icon-sm, ghost) only when it has a picture
+                let (tile, r) = ui.allocate_exact_size(Vec2::splat(32.0), if pc.busy || !CAN_PICK { Sense::hover() } else { Sense::click() });
+                let r = r.on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(tr("Trocar imagem"));
+                if !pc.path.is_some_and(|path| crate::avatar::paint_picture(ui.ctx(), ui.painter(), tile, path, 8.0)) {
+                    let (glyph, bg, fg) = theme::agent_glyph(pc.kind, p);
+                    ui.painter().rect_filled(tile, 8.0, bg);
+                    ui.painter().text(tile.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(15.0), fg);
+                }
+                if r.clicked() {
+                    pic = Some(Pic::Change);
+                }
+                left -= 40.0;
+                if pc.path.is_some() {
+                    let (b, r) = ui.allocate_exact_size(Vec2::splat(28.0), if pc.busy { Sense::hover() } else { Sense::click() });
+                    let r = r.on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(tr("Remover imagem"));
+                    if r.hovered() {
+                        ui.painter().rect_filled(b, radius::MD, p.accent);
+                    }
+                    icons::paint(ui.painter(), b, Icon::Trash, 16.0, if r.hovered() { p.foreground } else { p.muted_fg });
+                    if r.clicked() {
+                        pic = Some(Pic::Remove);
+                    }
+                    left -= 36.0;
+                }
+            }
+            let field = egui::TextEdit::singleline(&mut w.name)
+                .id(id)
+                .desired_width(left)
+                .margin(egui::Margin { left: 28, right: 10, top: 8, bottom: 8 })
+                .font(crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR));
+            ui.add(field)
+        })
+        .inner;
     ui.painter().text(pos2(resp.rect.left() + 12.0, resp.rect.center().y), Align2::LEFT_CENTER, "@", FontId::proportional(14.0), p.muted_fg);
     if std::mem::take(&mut w.focus) {
         resp.request_focus();
@@ -1131,8 +1241,11 @@ fn name_field(ui: &mut egui::Ui, w: &mut Wizard, width: f32, p: &Palette) -> boo
         ui.add_space(6.0);
         ui.label(egui::RichText::new(e).size(crate::ds::text::XS.size).color(p.destructive));
     }
-    enter
+    (enter, pic)
 }
+
+/// Systems with a file picker (files_pane.rs's).
+const CAN_PICK: bool = cfg!(any(target_os = "macos", windows));
 
 /// The setup command "No seu computador" copies (setup.sh installs the app and its CLI on a Mac or Linux).
 fn setup_command(origin: &str) -> String {
@@ -1429,6 +1542,28 @@ pub fn working(room: &crate::api::Room, now_ms: i64) -> Vec<(String, Option<Stri
 #[cfg(test)]
 mod tests {
     use super::opening_client;
+
+    #[test]
+    fn an_agent_picture_is_png_jpeg_or_webp_up_to_256_kb() {
+        use super::picture_type;
+        assert_eq!(picture_type(b"\x89PNG\r\n\x1a\nrest"), Some("image/png"));
+        assert_eq!(picture_type(&[0xFF, 0xD8, 0xFF, 0xE0, 0]), Some("image/jpeg"));
+        assert_eq!(picture_type(b"RIFF\0\0\0\0WEBPVP8 "), Some("image/webp"));
+        assert_eq!(picture_type(b"GIF89a"), None, "a GIF is not taken");
+        let mut big = b"\x89PNG\r\n\x1a\n".to_vec();
+        big.resize(256 * 1024 + 1, 0);
+        assert_eq!(picture_type(&big), None, "over 256 KB");
+    }
+
+    #[test]
+    fn the_agent_picture_comes_from_the_roster_version() {
+        use crate::api::agent_picture;
+        let v = serde_json::json!({"roster": [{"agent_id": "a_1", "avatar": 7}, {"agent_id": "a_2", "avatar": null}], "mine": [{"id": "a_3", "avatar": 2}]});
+        assert_eq!(agent_picture("r1", Some("a_1"), Some(&v)).as_deref(), Some("/api/books/r1/agent-avatar/a_1?v=7"));
+        assert_eq!(agent_picture("r1", Some("a_2"), Some(&v)), None, "no version: its kind's tile");
+        assert_eq!(agent_picture("r1", Some("a_3"), Some(&v)).as_deref(), Some("/api/books/r1/agent-avatar/a_3?v=2"));
+        assert_eq!(agent_picture("r1", None, Some(&v)), None);
+    }
 
     #[test]
     fn opening_names_one_known_client() {
