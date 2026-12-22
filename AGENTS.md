@@ -851,23 +851,23 @@ In this repo:
   `DECO_PROBE=write_rail_folder` (drag the first lone room onto the first folder, checked on the server's /api/me).
   A room with a colour (`tint`) sits on a block of it (22 %, 6 pt around the tile, rounded 18); neighbours of one colour
   share one block (`rail::runs`).
-- The rail's active rooms (decocms/chat#1592, Gui Dec 2026: the sidebar is the rooms where your agent is on; on Pamela's
-  "+N"): the rail shows the rooms with something going on for you and folds the rest. Active (rail.rs `is_active_room`,
-  unit-tested): your agent is on there (/api/me `agent_on`, 1 = one of your agents has a live seat switched on,
-  decocms/chat room_agents.on_), starred (a click not confirmed yet wins), news or a red number (also in a muted room: its
-  level stops the alerts, not the news, Pamela Dec 2026 as the web; the tile then shows the edge pill and the bold name,
-  its red number stays hidden; mute.rs `Hidden::news`), or the room open. No "you wrote here in 24 h" window (#1546 had
-  it, #1592 dropped it). A server without `agent_on`: it reads as no. Rooms with news and no agent stay in their place.
-  Inside an open folder its active rooms keep their order and a chip "+N" (36 × 28, dashed, the count; tooltip "N salas
-  sem atividade") ends it; a click shows every room in its place and the chip becomes a muted chevron-up ("Recolher
-  salas sem atividade") that folds them again (per run, in memory, `RailUi::more`). The loose rooms have one "+N" at the
-  end of the list ("Outras salas (N)" on hover) that opens ⌘K with only those rooms (palette.rs `only`: one group named
-  "Outras salas (N)", rail order, no cap, no recents, no server search), each with "Ligar agent" (the room header's
-  switch, `POST /api/books/:id/claude {on: true}`, palette.rs `agent_on`) or "✓ Ligado"; once on, the room joins the
-  rail. A closed folder's tile still draws its first four rooms and sums the signals of all of them. Only the drawing
-  hides: the shape (drags, Reordenar, `POST /api/rail`) keeps every room. Hits `rail_more`, `rail_more_<folder>`,
-  `palette_agent_<i>`; prints: screenshots.sh `rail-more`, `rail-more-open`, `rail-others`, `rail-others-on`
-  (session-mock.py `rail`: RH by its agent, Lab and Eventos loose and quiet, Globex in Clientes).
+- The rail's active rooms (decocms/chat#1592, Gui: the rail is the rooms where your agent is on; on Pamela's "+N" of
+  Dec 2026): the rail shows the rooms with something going on for you and folds the rest. Active (rail.rs
+  `is_active_room`, web railActivity.ts `isActiveRoom`, unit-tested): your agent is on there (/api/me `agent_on`, 1 = one
+  of your agents has a live seat switched on, decocms/chat room_agents.on_), starred (a click not confirmed yet wins),
+  news or a red number (also in a muted room: its level stops the alerts, not the news, Pamela Dec 2026 as the web; the
+  tile then shows the edge pill and the bold name, its red number stays hidden; mute.rs `Hidden::news`), or the room
+  open. No "you wrote here in the last 24 h" (Gui's mock). A server without `agent_on`: it reads as no. Inside an open
+  folder its active rooms keep their order and a chip "+N" (36 × 28, dashed, the count; tooltip "N salas sem
+  atividade") ends it; a click shows every room in its place and the chip becomes a muted chevron-up ("Recolher salas
+  sem atividade") that folds them again (`rail::split_quiet`, per run, in memory: `RailUi::more`). The quiet loose rooms
+  are one "Outras salas (N)" chip at the end of the rail (`rail::visible_roots`): it opens ⌘K with only them
+  (palette.rs `Search::open_only`, web search.ts `only`: no recents or server search, one group "Outras salas (N)"),
+  each row with "Ligar agent" (`POST /api/books/<id>/claude {on: true}`, room_menu.rs `agent_on`) or "✓ Ligado"; once
+  on, the room joins the rail. A closed folder's tile still draws its first four rooms and sums the signals of all of
+  them. Only the drawing hides: the shape (drags, Reordenar, `POST /api/rail`) keeps every room. Hits `rail_more`,
+  `rail_more_<folder>`, `palette_agent_switch_<i>`; prints: screenshots.sh `rail-more`, `rail-more-open`, `rail-others`
+  (session-mock.py `rail`: Lab and Eventos loose, Globex in Clientes).
 - The rail with names (Slack's sidebar, Hugo Dec 2026; the web has it too): the rail's foot button (align-left, not the sidebar's layout-left; under +,
   hit `rail_names`) or ⌘⇧D / Ctrl+Shift+D widens it to 232 pt (`folders::WIDE_W`) with each room's, folder's and new
   DM's name beside its tile (`live_ui::rail_name`: news from people semibold, the open one on the inbox rows' highlight,

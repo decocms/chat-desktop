@@ -287,7 +287,6 @@ const TABLE: &[(&str, &str)] = &[
     ("{n} sala sem atividade", "{n} quiet room"),
     ("{n} salas sem atividade", "{n} quiet rooms"),
     ("Recolher salas sem atividade", "Hide quiet rooms"),
-    // the rail's loose "+N" and the ⌘K it opens (palette.rs `only`), web RailQuiet / SearchPalette (decocms/chat#1592)
     ("Outras salas ({n})", "Other rooms ({n})"),
     ("Marcar pasta como lida", "Mark folder as read"),
     ("Renomear pasta", "Rename folder"),

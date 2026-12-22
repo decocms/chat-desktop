@@ -75,7 +75,7 @@ pub struct RailUi {
     /// For the probe: the first room standing alone on the rail and the first folder.
     pub first_loose: Option<String>,
     pub first_folder: Option<String>,
-    /// The folders whose "+N" is open in this run (their quiet rooms shown). Memory only.
+    /// The folders whose "+N" is open in this run: their quiet rooms shown. Memory only.
     pub more: HashSet<String>,
 }
 
@@ -257,7 +257,7 @@ impl App {
                 Item::Folder { rooms, .. } => rooms.iter().any(|r| by_id.contains_key(r.as_str())),
             })
             .collect();
-        // quiet rooms wait behind their folder's "+N" or "Outras salas (N)" (rail.rs `is_active_room`); the shape keeps them all
+        // quiet rooms wait behind their folder's "+N" or in "Outras salas (N)" (rail.rs `is_active_room`); the shape keeps them all
         let open_room = self.room_id.clone();
         let stars = self.room_menu.stars.clone();
         let active = |id: &str| by_id.get(id).is_some_and(|r| rail::is_active_room(r, open_room.as_deref(), stars.get(id).copied()));
@@ -360,6 +360,8 @@ impl App {
             }
         }
         if !loose_quiet.is_empty() {
+            // web AppNavigation's `looseQuiet`: one "Outras salas (N)" that opens ⌘K with only them, each with "Ligar agent"
+            ui.add_space(10.0);
             let (row, _) = ui.allocate_exact_size(vec2(self.rail_ui.width, MORE_H), Sense::hover());
             let chip = Rect::from_center_size(column(row), vec2(MORE_W, MORE_H));
             if self.rail_more(ui, None, chip, loose_quiet.len(), "rail_more", p) {
@@ -373,10 +375,10 @@ impl App {
         moving
     }
 
-    /// The "+N" chip at the end of a folder (`folder`) or of the loose rooms (None), web RailQuiet.svelte: collapsed, a
-    /// dashed outline with "+N". A folder's ("N salas sem atividade" on hover) shows its quiet rooms in their places
-    /// on a click, and turns into a muted chevron-up that hides them again. The loose one ("Outras salas (N)") never
-    /// expands: true when clicked, and the caller opens ⌘K with only those rooms.
+    /// The "+N" chip (web RailQuiet.svelte): at the end of an open folder (`folder`), a click shows its quiet rooms in
+    /// their places and the chip turns into a muted chevron-up that folds them again; at the end of the loose rooms
+    /// (`None`) it is "Outras salas (N)", and true = clicked (the caller opens ⌘K with only them). Folded: a dashed
+    /// outline with "+N".
     fn rail_more(&mut self, ui: &mut egui::Ui, folder: Option<&str>, chip: Rect, quiet: usize, hit: &str, p: &Palette) -> bool {
         let expanded = folder.is_some_and(|f| self.rail_ui.more.contains(f));
         let resp = ui.interact(chip, Id::new(("rail_more", folder.unwrap_or(""))), Sense::click());
@@ -413,7 +415,7 @@ impl App {
                 self.rail_ui.more.insert(f.into());
             }
         }
-        folder.is_none()
+        true
     }
 
     /// One room tile (RailRoom): its icon or marble, the edge marks, its tooltip; a click opens it, a right click is

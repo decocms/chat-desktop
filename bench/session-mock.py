@@ -1204,7 +1204,7 @@ def rail_me():
         ("r-eventos", "Eventos", 15, 4, 0, 4, None, False, None, []),
     ]
     # the rail's active rooms (decocms/chat#1592, /api/me `agent_on`): RH stays by its agent; Lab and Eventos (loose)
-    # and Globex (in Clientes) have nothing going on: quiet, behind "Outras salas (2)" and the folder's "+1"
+    # and Globex (in Clientes) have nothing going on: quiet, in "Outras salas (2)" and behind the folder's "+1"
     extra = {"r-rh": {"agent_on": 1}}
     books, waits, counts = [], [], {}
     for rid, title, pos, human, agent, read, folder, busy, call, threads in rooms:

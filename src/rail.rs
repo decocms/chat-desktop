@@ -65,12 +65,12 @@ pub fn shape_of(rooms: &[RoomRef], folders: &[Folder]) -> Shape {
     entries.into_iter().map(|(_, i)| i).collect()
 }
 
-/// A room the rail shows as it is (decocms/chat#1592, Gui Dec 2026: the sidebar is the rooms where your agent is on):
-/// your agent is on there (/api/me `agent_on`), it is starred (`star`: a click not confirmed yet, else `favorite_at`),
-/// it has news or a red number (`unread`, `waits`, and what a quiet level hid from them, `hidden`: Pamela, Dec 2026, a
-/// muted room does not notify but its news keeps it in sight, as on the web), or it is the room open (`open`). No "you
-/// wrote here lately" window (#1546 had 24 h; #1592 dropped it). Any other room is quiet: in a folder it waits behind
-/// the folder's "+N", outside folders behind "Outras salas (N)". Fields an older server lacks read as no.
+/// A room the rail shows as it is (web railActivity.ts `isActiveRoom`, decocms/chat#1592: the rail is the rooms where
+/// your agent is on): your agent is on there (/api/me `agent_on`), it is starred (`star`: a click not confirmed yet,
+/// else `favorite_at`), it has news or a red number (`unread`, `waits`, and what a quiet level hid from them, `hidden`:
+/// Pamela, Dec 2026, a muted room does not notify but its news keeps it in sight, as on the web), or it is the room open
+/// (`open`). Any other room is quiet: it waits behind its folder's "+N" or in "Outras salas (N)". Fields an older server
+/// lacks read as no.
 pub fn is_active_room(r: &RoomRef, open: Option<&str>, star: Option<bool>) -> bool {
     r.agent_on
         || star.unwrap_or(r.favorite_at.is_some())
@@ -80,16 +80,16 @@ pub fn is_active_room(r: &RoomRef, open: Option<&str>, star: Option<bool>) -> bo
         || open == Some(r.room_id.as_str())
 }
 
-/// One folder's rooms as drawn: its active rooms in their order, every room when `expanded`, and how many are quiet
-/// (the "+N" chip's number; 0 = no chip). Never reorders.
+/// One folder's rooms as drawn (web `foldQuiet`): its active rooms in their order, every room when `expanded`, and how
+/// many are quiet (the "+N" chip's number; 0 = no chip). Never reorders.
 pub fn split_quiet<'a, T>(rooms: &'a [T], active: impl Fn(&T) -> bool, expanded: bool) -> (Vec<&'a T>, usize) {
     let quiet = rooms.iter().filter(|r| !active(r)).count();
     (rooms.iter().filter(|r| expanded || active(r)).collect(), quiet)
 }
 
-/// The rail's root items as drawn: every folder and the active loose rooms; and the quiet loose rooms' ids in rail
-/// order ("Outras salas (N)" opens ⌘K with only them, palette.rs `only`). The shape itself keeps every room: drags and
-/// saves work on it, never on this.
+/// The rail's root items as drawn: every folder and the active loose rooms; the quiet loose rooms' ids, in the rail's
+/// order, are "Outras salas (N)" (web AppNavigation `looseQuiet`: ⌘K with only them). The shape itself keeps every
+/// room: drags and saves work on it, never on this.
 pub fn visible_roots<'a>(items: &[&'a Item], active: impl Fn(&str) -> bool) -> (Vec<&'a Item>, Vec<String>) {
     let mut quiet = vec![];
     let shown = items
@@ -519,9 +519,6 @@ mod tests {
         let r: RoomRef = serde_json::from_value(json!({"room_id": "r", "title": "R"})).unwrap();
         assert!(!r.agent_on);
         assert!(!active(&r));
-        // a message of yours no longer keeps a room (#1592 dropped #1546's 24 h window): /api/me's posted_at is ignored
-        let wrote: RoomRef = serde_json::from_value(json!({"room_id": "r", "title": "R", "posted_at": 1})).unwrap();
-        assert!(!active(&wrote));
     }
 
     #[test]
@@ -580,6 +577,13 @@ mod tests {
     }
 
     #[test]
+    fn writing_there_does_not_keep_it() {
+        // decocms/chat#1592 (Gui's mock): no 24 h "you wrote here" window; a field from an older server is ignored
+        let r: RoomRef = serde_json::from_value(json!({"room_id": "r", "title": "R", "posted_at": 1})).unwrap();
+        assert!(!active(&r));
+    }
+
+    #[test]
     fn a_split_keeps_the_order_and_counts_the_quiet() {
         let rooms = vec![
             room("a"),
@@ -620,7 +624,7 @@ mod tests {
         let is_active = |id: &str| !quiet_ids.contains(&id);
         let (shown, quiet) = visible_roots(&items, is_active);
         assert_eq!(shown.iter().map(|i| i.id()).collect::<Vec<_>>(), ["f", "open"]);
-        // "Outras salas (2)": the loose quiet ones in rail order, never a folder's
+        // "Outras salas (2)": the quiet loose rooms in the rail's order, the folder's own stay behind its "+N"
         assert_eq!(quiet, ["a", "b"]);
         // a drop placed among the rooms shown still saves the whole rail: the quiet rooms are not lost
         let next = place_root(&shape, "open", Some("f"));

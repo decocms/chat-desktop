@@ -172,7 +172,7 @@ pub fn delete_room(pe: &mut crate::person::Person, id: &str) -> anyhow::Result<V
 
 /// The writes whose answers `room_wrote` takes (panels.rs nav_frame hands them over).
 pub fn answers(kind: &str) -> bool {
-    matches!(kind, "room_read" | "room_tint" | "room_favorite" | "room_icon" | "room_title" | "room_restore") || drops_room(kind)
+    matches!(kind, "room_read" | "room_tint" | "room_favorite" | "room_agent_on" | "room_icon" | "room_title" | "room_restore") || drops_room(kind)
 }
 
 /// Writes after which the room is off your rail (archived, left, deleted for everyone).
@@ -422,6 +422,17 @@ impl App {
         self.person_write("room_favorite", format!("{id} {on}"), move |pe| pe.api_post(&format!("/api/books/{id}/favorite"), json!({ "favorite": on })));
     }
 
+    /// "Ligar agent" in ⌘K's "Outras salas (N)" (web rooms `agentOn`, decocms/chat#1592): the room header's switch,
+    /// `POST /api/books/<id>/claude {on: true}`. Once it answers, the row says "Ligado" and the room joins the rail
+    /// (`agent_on`, as /api/me then says).
+    pub(crate) fn agent_on(&mut self, id: &str) {
+        let id = id.to_string();
+        self.person_write("room_agent_on", id.clone(), move |pe| {
+            pe.api_post(&format!("/api/books/{id}/claude"), json!({ "on": true }))?;
+            Ok(json!({ "id": id }))
+        });
+    }
+
     /// "Editar sala…": its dialog; a room that isn't open opens first, as the web's (then the dialog, once `/realtime` is up).
     pub(crate) fn ask_edit(&mut self, id: &str) {
         if self.room_id.as_deref() != Some(id) || self.nav.home {
@@ -509,6 +520,11 @@ impl App {
         }
         if ok {
             let written = written_room(&r);
+            if kind == "room_agent_on" {
+                if let Some(room) = written.as_deref().and_then(|w| self.rooms.iter_mut().find(|x| x.room_id == w)) {
+                    room.agent_on = true;
+                }
+            }
             if kind == "room_title" || drops_room(kind) {
                 // the dialog closes only when it is still the one of the room written
                 let mine = self.room_menu.dialog.as_ref().is_some_and(|d| written.as_deref().is_none_or(|w| d.id() == w));
