@@ -73,6 +73,8 @@ pub struct Hit {
     pub by_agent: bool,
     /// The agent's @name (or model) when it posted.
     pub agent: Option<String>,
+    /// The agent's seat (`a_…`): its own picture, when the room's roster has one (web RoomSearch agentPicture).
+    pub agent_id: Option<String>,
     /// Unix ms.
     pub ts: i64,
     pub text: String,
@@ -90,6 +92,7 @@ impl Hit {
             author,
             by_agent: m.by_agent,
             agent: m.from_agent.clone().or_else(|| m.via.clone()).filter(|a| !a.is_empty()),
+            agent_id: m.agent_id.clone(),
             ts: chrono::DateTime::parse_from_rfc3339(&m.at).map_or(0, |t| t.timestamp_millis()),
             text: crate::api::display_text(&m.text),
             files: m.files.iter().filter_map(|f| f["name"].as_str().map(String::from)).collect(),
@@ -147,6 +150,7 @@ pub fn parse(v: &Value) -> (Vec<Hit>, bool) {
                         author: m["author"].as_str().unwrap_or("").to_string(),
                         by_agent: m["by_agent"].as_bool().unwrap_or(false),
                         agent: m["agent_name"].as_str().or(m["via"].as_str()).filter(|a| !a.is_empty()).map(String::from),
+                        agent_id: m["agent_id"].as_str().filter(|a| !a.is_empty()).map(String::from),
                         ts: m["ts"].as_i64().unwrap_or(0),
                         text: m["snippet"].as_str().unwrap_or("").to_string(),
                         files: m["files"].as_array().map(|f| f.iter().filter_map(|f| f["name"].as_str().map(String::from)).collect()).unwrap_or_default(),
@@ -1012,9 +1016,12 @@ impl App {
         }
         let face = Rect::from_min_size(rect.min + vec2(10.0, 10.0), Vec2::splat(32.0));
         if h.by_agent && h.author != "ai" {
-            let (glyph, bg, fg) = theme::agent_glyph(h.agent.as_deref().unwrap_or(""), p);
-            ui.painter().rect_filled(face, radius::MD, bg);
-            ui.painter().text(face.center(), Align2::CENTER_CENTER, glyph, egui::FontId::proportional(16.0), fg);
+            let pic = self.room_id.as_deref().and_then(|room| crate::mention::agent_picture(room, h.agent_id.as_deref()));
+            if !pic.is_some_and(|pic| crate::avatar::paint_picture(ui.ctx(), ui.painter(), face, &pic, radius::MD)) {
+                let (glyph, bg, fg) = theme::agent_glyph(h.agent.as_deref().unwrap_or(""), p);
+                ui.painter().rect_filled(face, radius::MD, bg);
+                ui.painter().text(face.center(), Align2::CENTER_CENTER, glyph, egui::FontId::proportional(16.0), fg);
+            }
             let corner = face.right_bottom() + vec2(2.0, 2.0) - vec2(8.0, 8.0);
             ui.painter().circle_filled(corner, 10.0, p.background);
             crate::avatar::paint(ui.ctx(), ui.painter(), Rect::from_center_size(corner, Vec2::splat(16.0)), &h.author);
