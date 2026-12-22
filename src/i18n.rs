@@ -1503,6 +1503,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Esta call não vai ser gravada", "This call will not be recorded"),
     ("Gravação: esperando a outra pessoa aceitar", "Recording: waiting for the other person to accept"),
     ("Esta call não está sendo gravada", "This call is not being recorded"),
+    ("Transcrição ao vivo nesta sala", "Live transcript in this room"),
     ("Parar de compartilhar a tela", "Stop sharing screen"),
     ("Escolher o que compartilhar…", "Choose what to share…"),
     ("Tela {n}", "Screen {n}"),

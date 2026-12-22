@@ -956,6 +956,9 @@ impl App {
         };
         let (mic, speaker) = (call::chosen_device(&list.inputs, &self.calls.prefs.mic), call::chosen_device(&list.outputs, &self.calls.prefs.speaker));
         let mut chosen: Option<(bool, String)> = None;
+        // the room's calls recorded: its live transcript, on or off for the whole room (CallStage `data-call-transcript`)
+        let transcript = self.calls.rooms.get(&self.calls.view().room).filter(|c| c.recorded == Some(true)).map(|c| !c.transcript_off);
+        let mut flip = None;
         let shown = ds::menu::Dropdown::new(r).side(crate::ds::tooltip::Side::Top, 8.0).width(288.0).show(|m| {
             if !list.inputs.is_empty() {
                 m.label_muted(tr("Microfone"));
@@ -997,7 +1000,20 @@ impl App {
             if list.inputs.is_empty() && list.outputs.is_empty() {
                 m.label_muted(tr("Nenhum dispositivo de áudio."));
             }
+            if let Some(on) = transcript {
+                m.separator();
+                let t = m.item(ds::menu::Item::new(tr("Transcrição ao vivo nesta sala")).checked(on));
+                self.hits.insert("call_transcript".into(), t.rect);
+                if t.clicked() {
+                    flip = Some(!on);
+                }
+            }
         });
+        if let Some(on) = flip {
+            if let Some(h) = &self.calls.hub {
+                h.room_command(serde_json::json!({"t": "call.transcript", "on": on}));
+            }
+        }
         if shown.is_some() {
             r.ctx.request_repaint_after(Duration::from_millis(100));
         }
