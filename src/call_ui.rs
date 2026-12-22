@@ -73,7 +73,7 @@ impl Calls {
             let mut v = CallView { others: 2, people: vec!["ana@example.test".into(), "bia@example.test".into()], ..Default::default() };
             match d.as_str() {
                 "joining" => v.phase = Phase::Joining,
-                "in" => v.phase = Phase::In,
+                "in" => (v.phase, v.speaking) = (Phase::In, vec!["ana@example.test".into()]),
                 "muted" => (v.phase, v.muted) = (Phase::In, true),
                 "reconnecting" => (v.phase, v.reconnecting) = (Phase::In, true),
                 "mic" => v.error = Some(CallError::Mic),
@@ -136,7 +136,7 @@ impl App {
                 let title = self.room.as_ref().map(|r| r.title.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| "Sala de teste".into());
                 let d = self.calls.demo.as_mut().expect("demo");
                 (d.room, d.title) = (id.clone(), title);
-                let mut peers: Vec<CallPeer> = ["ana@example.test", "bia@example.test"].iter().enumerate().map(|(i, e)| CallPeer { email: e.to_string(), session: format!("s{i}"), tracks: vec!["mic".into()], ..Default::default() }).collect();
+                let mut peers: Vec<CallPeer> = ["ana@example.test", "bia@example.test"].iter().enumerate().map(|(i, e)| CallPeer { email: e.to_string(), session: format!("s{i}"), tracks: vec!["mic".into()], muted: (i == 1).then_some(true), ..Default::default() }).collect();
                 if d.active() && !self.me.is_empty() {
                     peers.insert(0, CallPeer { email: self.me.clone(), session: "me".into(), tracks: vec!["mic".into()], ..Default::default() });
                 }
@@ -588,14 +588,32 @@ impl App {
             }
             faces = b.right() + 10.0;
         }
-        // the faces of who is in it (the room's word), ringed in the panel's colour; how many more after four
-        let ppl: Vec<String> = self.calls.rooms.get(&v.room).map(|c| people(c).into_iter().map(|x| x.email).collect()).unwrap_or_else(|| v.people.clone());
+        // the faces of who is in it (the room's word), ringed in the panel's colour, green while speaking (CallStage's
+        // ring-success); a muted microphone and a shared screen marked on the face; how many more after four
+        let peers: Vec<CallPeer> = self.calls.rooms.get(&v.room).map(people).unwrap_or_else(|| v.people.iter().map(|e| CallPeer { email: e.clone(), ..Default::default() }).collect());
+        let ppl: Vec<String> = peers.iter().map(|x| x.email.clone()).collect();
         let ring = theme::mix(p.sidebar, p.sidebar_accent, 0.5);
         let mut x = faces;
-        for e in ppl.iter().take(4) {
+        for peer in peers.iter().take(4) {
+            let e = &peer.email;
             let f = Rect::from_min_size(pos2(x, y - 12.0), Vec2::splat(24.0));
+            let speaking = v.speaking.contains(e);
             ui.painter().circle_filled(f.center(), 14.0, ring);
             crate::avatar::paint(ui.ctx(), ui.painter(), f, e);
+            if speaking {
+                ui.painter().circle_stroke(f.center(), 12.5, Stroke::new(2.5, cx.success));
+            }
+            let muted = peer.muted() || (*e == self.me && v.muted);
+            let screen = peer.tracks.iter().any(|t| t == "screen") || (*e == self.me && v.sharing);
+            if muted || screen {
+                let b = Rect::from_center_size(pos2(f.right() - 2.0, f.bottom() - 2.0), Vec2::splat(12.0));
+                let (bg, icon) = if muted { (cx.destructive, Icon::MicOff) } else { (p.foreground, Icon::Monitor) };
+                ui.painter().circle_filled(b.center(), 7.0, ring);
+                ui.painter().circle_filled(b.center(), 6.0, bg);
+                let ink = if muted { cx.destructive_foreground } else { p.background };
+                icons::paint(ui.painter(), b.shrink(2.5), icon, 7.0, ink);
+            }
+            self.hits.insert(format!("call_face_{e}"), f);
             x += 18.0;
         }
         if ppl.len() > 4 {
