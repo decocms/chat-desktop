@@ -1424,7 +1424,7 @@ impl App {
         let focused = !leaving && self.inbox.ring && self.inbox.cursor.as_deref() == Some(c.key.as_str());
         // the keyboard's row takes the hover's fill (no ring: the web's ring-2 is clipped to four corners there, a bug
         // not copied), fading in and out in 120 ms
-        let lit = ui.ctx().animate_bool_with_time_and_easing(egui::Id::new(("home_focus", &c.key)), focused, 0.12, egui::emath::easing::cubic_out);
+        let lit = ui.ctx().animate_bool_with_time_and_easing(egui::Id::new(("home_focus", &c.key)), focused, if crate::ds::motion::reduce_motion() { 0.0 } else { 0.12 }, egui::emath::easing::cubic_out);
         // a briefing button or name points at it: bg-highlight (web InboxRow `lit`)
         let lit_by_briefing = self.inbox.light.as_deref() == Some(c.key.as_str());
         if selected {
