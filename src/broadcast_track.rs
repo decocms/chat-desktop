@@ -283,7 +283,7 @@ pub fn recipient_state(r: &Recipient, ack: bool, en: bool, when: &dyn Fn(i64) ->
         "queued" => say(en, "enviando").into(),
         "dismissed" => say(en, "dispensado").into(),
         "cancelled" => say(en, "não enviado: encerrado antes").into(),
-        _ if r.error.as_deref() == Some("out_of_reach") => say(en, "não entregue: fora do seu alcance").into(),
+        _ if r.error.as_deref() == Some("out_of_reach") => say(en, "fora do seu alcance").into(),
         _ => say(en, "não entregue").into(),
     }
 }
@@ -406,7 +406,7 @@ const COPY: &[(&str, &str)] = &[
     ("enviando", "sending"),
     ("dispensado", "dismissed"),
     ("não enviado: encerrado antes", "not sent: closed before"),
-    ("não entregue: fora do seu alcance", "not delivered: out of your reach"),
+    ("fora do seu alcance", "out of your reach"),
     ("não entregue", "not delivered"),
     ("Não deu para carregar.", "Couldn't load."),
     ("Não deu para lembrar.", "Couldn't send the reminder."),

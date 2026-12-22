@@ -493,7 +493,7 @@ mod tests {
     #[test]
     fn a_status_is_drawn_at_once_and_a_refusal_puts_it_back_with_the_line() {
         let (mut acts, mut r, now) = (ThreadActs::default(), copy("todo"), Instant::now());
-        let c = acts.set_status(&mut r, "e1", "done", Some("Não deu pra marcar como feita. Tente de novo.")).unwrap();
+        let c = acts.set_status(&mut r, "e1", "done", Some("Não deu para marcar como feita.")).unwrap();
         assert_eq!(c.value(), json!({"t": "epic.status", "id": "e1", "status": "done"}));
         assert_eq!(r.epics[0].status, "done", "drawn at once");
         // a copy from before the answer does not undo it (web overlay: unanswered stays)
@@ -501,7 +501,7 @@ mod tests {
         acts.apply(&mut old, now);
         assert_eq!(old.epics[0].status, "done");
         let said = acts.answered("r1", STATUS, "e1", Some(Failure::Refused), "not a member of this room", Some(&mut old), now);
-        assert_eq!(said, Some("Não deu pra marcar como feita. Tente de novo."));
+        assert_eq!(said, Some("Não deu para marcar como feita."));
         assert_eq!(old.epics[0].status, "todo", "rolled back");
         // a known refusal says its sentence, not the room's words
         assert_eq!(acts.status(Some("r1")).as_deref(), Some(crate::i18n::tr("Você não tem acesso a esta sala.")));

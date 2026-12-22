@@ -344,13 +344,11 @@ impl App {
                 }
                 Job::Local(id) => self.local_landed(id, r),
                 Job::Save(_) => {
-                    self.notice = Some(match r {
-                        Ok(v) => (trf("Salvo em Downloads: {name}", &[("name", v["name"].as_str().unwrap_or(""))]), Instant::now() + Duration::from_secs(4)),
-                        Err(e) => {
-                            eprintln!("download: {e}");
-                            (tr("Não deu para baixar o arquivo.").to_string(), Instant::now() + Duration::from_secs(6))
-                        }
-                    });
+                    match r {
+                        Ok(v) => self.notice = Some((trf("Salvo em Downloads: {name}", &[("name", v["name"].as_str().unwrap_or(""))]), Instant::now() + Duration::from_secs(4))),
+                        // the download ran in the background: the snackbar says it, the raw words go to the log
+                        Err(e) => self.warn("Não deu para baixar o arquivo.", format!("download: {e}")),
+                    }
                 }
                 Job::Write("reminder") => self.reminder_saved(r),
                 Job::Write("new_thread") => self.new_thread_answered(r),
@@ -582,8 +580,8 @@ impl App {
         let Some(why) = why else { return };
         let shown = DsDialog::new("core_failed")
             .alert()
-            .title(tr("Os agents deste computador não iniciaram"))
-            .description(tr("O deco.chat continua aberto, mas sem os agents daqui. Tente de novo; se repetir, reinstale o app."))
+            .title(tr("Os agents daqui não iniciaram"))
+            .description(tr("O deco.chat continua aberto, mas sem os agents daqui."))
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 if !why.is_empty() {
@@ -638,7 +636,7 @@ impl App {
         let (title, desc) = if first {
             (tr("Conecte seus agents a este computador"), tr("Entre uma vez e os agents deste computador passam a responder nas salas."))
         } else {
-            (tr("Seus agents estão desconectados"), tr("O login dos agents deste computador expirou. Até você entrar de novo, eles não respondem nas salas."))
+            (tr("Seus agents estão desconectados"), tr("Entre de novo para eles responderem nas salas."))
         };
         let shown = DsDialog::new("relogin_dialog")
             .title(title)
@@ -647,7 +645,7 @@ impl App {
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let line = match state {
-                    Relogin::Failed => Some((if first { tr("Não deu para conectar. Tente de novo.") } else { tr("Não deu para reconectar. Tente de novo.") }, p.destructive)),
+                    Relogin::Failed => Some((if first { tr("Não deu para conectar.") } else { tr("Não deu para reconectar.") }, p.destructive)),
                     Relogin::Opening => Some((tr("Termine o login no navegador que abriu."), p.muted_fg)),
                     _ => None,
                 };
@@ -765,7 +763,7 @@ impl App {
         painter.rect(card, radius::CONTROL, p.bad.gamma_multiply(0.10), Stroke::new(1.0, p.bad.gamma_multiply(0.20)), egui::StrokeKind::Inside);
         icons::paint(&painter, egui::Rect::from_min_size(card.min + vec2(20.0, 22.0), Vec2::splat(16.0)), Icon::AlertTriangle, 16.0, p.bad);
         let left = card.left() + 20.0 + 16.0 + 12.0;
-        painter.text(pos2(left, card.top() + 20.0), Align2::LEFT_TOP, tr("Não foi possível abrir o Inbox."), crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::MEDIUM), p.foreground);
+        painter.text(pos2(left, card.top() + 20.0), Align2::LEFT_TOP, tr("Não deu para abrir o Inbox."), crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::MEDIUM), p.foreground);
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_max(pos2(left, card.top() + 48.0), card.max - vec2(20.0, 20.0))));
         let b = child.add(crate::ds::button::Button::new(tr("Tentar de novo")).variant(crate::ds::button::Variant::Outline).size(crate::ds::button::Size::Sm));
         self.hits.insert("smart_landing_retry".into(), b.rect);
@@ -1064,7 +1062,7 @@ impl App {
         egui::ScrollArea::vertical().id_salt(("home_scroll", self.inbox.filter)).auto_shrink(false).show(&mut lui, |ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
             if self.inbox.failed {
-                notice_line(ui, tr("Não deu pra resolver agora. Tente de novo."), p);
+                notice_line(ui, tr("Não deu para resolver."), p);
             }
             if self.inbox.data.is_none() && self.inbox.error.is_some() {
                 notice_line(ui, tr("Não deu para carregar a caixa de entrada."), p);
@@ -1117,7 +1115,7 @@ impl App {
                     loading_rows(ui, list.width(), p);
                     return;
                 }
-                notice_line(ui, tr("Não foi possível carregar as concluídas."), p);
+                notice_line(ui, tr("Não deu para carregar as concluídas."), p);
                 if button(ui, tr("Tentar de novo"), false, p).clicked() {
                     self.inbox.retry_done();
                 }
@@ -2331,10 +2329,7 @@ impl App {
                     }
                 }
             }
-            Local::Failed(e) if open => {
-                eprintln!("open file: {e}");
-                self.notice = Some((tr("Não deu para abrir o arquivo.").to_string(), Instant::now() + Duration::from_secs(6)));
-            }
+            Local::Failed(e) if open => self.warn("Não deu para abrir o arquivo.", format!("open file: {e}")),
             Local::Failed(_) | Local::Loading => {}
         }
         self.nav.local.insert(id, local);

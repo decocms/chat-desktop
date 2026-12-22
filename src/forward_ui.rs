@@ -179,7 +179,7 @@ impl App {
                 ui.painter().galley(ds::text_pos(x, bar.center().y, &g), g, color);
             };
             if failed {
-                say(tr("Não deu pra copiar. Tente de novo.").into(), p.destructive);
+                say(tr("Não deu para copiar.").into(), p.destructive);
             } else if hint {
                 say(tr("Shift+clique seleciona um intervalo").into(), p.muted_fg);
             }
@@ -295,7 +295,7 @@ impl App {
         let Some(pick) = self.forward.picker.as_mut().filter(|x| x.busy.is_none()) else { return };
         pick.error = None;
         let (Some((picked, text)), Some(s)) = (package, self.forward.selection.as_ref()) else {
-            pick.error = Some(tr("Não deu pra encaminhar. Tente de novo.").into());
+            pick.error = Some(tr("Não deu para encaminhar.").into());
             return;
         };
         pick.busy = Some(to.key());
@@ -342,8 +342,8 @@ impl App {
                     return;
                 }
                 let error = match &r {
-                    Ok(v) => v["failed"].as_str().map(|name| trf("Não deu pra copiar o arquivo {name}. Tente de novo.", &[("name", name)])),
-                    Err(_) => Some(tr("Não deu pra encaminhar. Tente de novo.").into()),
+                    Ok(v) => v["failed"].as_str().map(|name| trf("Não deu para copiar o arquivo {name}.", &[("name", name)])),
+                    Err(_) => Some(tr("Não deu para encaminhar.").into()),
                 };
                 match error {
                     None => self.forward_go(),

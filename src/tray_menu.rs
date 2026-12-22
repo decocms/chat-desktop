@@ -4,7 +4,7 @@
 //! - the account (the person's: the window's login), the version (`deco.chat X`), both information only;
 //! - "Entrar no deco.chat…" while the CLI has no session (the agents' login: tray.rs runs the bundled `deco-chat login`);
 //! - the update line: Procurar atualizações → Procurando atualizações… → Instalar atualização · deco.chat X / Atualizado
-//!   (30 s, then Procurar again) / Não deu para ler a versão nova. Tentar de novo; then, where the app stages updates
+//!   (30 s, then Procurar again) / Não deu para procurar atualizações. Tentar de novo; then, where the app stages updates
 //!   (updater.rs): Baixando atualização… N% → Verificando atualização… → Pronto · Reiniciar agora · deco.chat X →
 //!   Reiniciando… (or Não deu para baixar a atualização. Tentar de novo); where it can't (setup.sh, app_update.rs):
 //!   Instalando atualização…; A instalação do app parou. Tentar de novo; Reabrir para concluir a atualização · deco.chat X
@@ -206,7 +206,7 @@ impl Menu {
         match self.line {
             Line::Updating => off("update", tr("Instalando atualização…")),
             Line::Checking => off("check", tr("Procurando atualizações…")),
-            Line::Failed(Why::Unknown) => item("check", format!("{}. {}", tr("Não deu para ler a versão nova"), tr("Tentar de novo"))),
+            Line::Failed(Why::Unknown) => item("check", format!("{}. {}", tr("Não deu para procurar atualizações"), tr("Tentar de novo"))),
             Line::Failed(Why::Stopped) => item("update", format!("{}. {}", tr("A instalação do app parou"), tr("Tentar de novo"))),
             Line::Downloading | Line::Staged | Line::Applying | Line::Failed(Why::Download) => unreachable!("drawn above"),
             Line::Checked if self.behind() => item("update", format!("{} · deco.chat {}", tr("Instalar atualização"), self.latest)),

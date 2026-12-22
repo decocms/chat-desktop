@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 
 /// REMINDER_ / DECISION_CONFIRMATION_TIMEOUT: how long the room's own list may take after the server said yes.
 const CONFIRM: Duration = Duration::from_secs(10);
-const UNCONFIRMED: &str = "Ainda não recebi a confirmação. Confira antes de tentar de novo.";
+const UNCONFIRMED: &str = "Ainda sem confirmação.";
 /// A reminder's name in the form (`maxlength`).
 const NAME_MAX: usize = 60;
 
@@ -166,7 +166,7 @@ impl Board {
         }
         let text = d.text.clone();
         if !self.uploads.insert((self.room.clone(), name.clone())) {
-            self.issue = Some(tr("Um envio deste lembrete ainda está em andamento. Aguarde antes de salvar novamente.").into());
+            self.issue = Some(tr("Aguarde o envio terminar.").into());
             return None;
         }
         let up = self.next();
@@ -193,7 +193,7 @@ impl Board {
         }
         let read = &a["reminder"];
         if !read.is_object() {
-            self.issue = Some(tr("Não recebi a confirmação do agendamento. Confira antes de tentar de novo.").into());
+            self.issue = Some(tr("Agendamento sem confirmação.").into());
             return;
         }
         // the file is there: its name is fixed, what was typed meanwhile stays

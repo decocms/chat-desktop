@@ -113,7 +113,7 @@ pub fn installed(status: u64, body: &Value) -> Result<(Bot, Made), String> {
             return Ok((bot, made));
         }
     }
-    Err(taken_text(body).unwrap_or_else(|| tr("Não deu pra adicionar o bot. Tente de novo.").into()))
+    Err(taken_text(body).unwrap_or_else(|| tr("Não deu para adicionar o bot.").into()))
 }
 
 fn path(room: &str) -> String {
@@ -153,7 +153,7 @@ impl App {
                 let Some(f) = b.form.as_mut() else { return };
                 let got = match &r {
                     Ok(v) => installed(v["status"].as_u64().unwrap_or(0), &v["body"]),
-                    Err(_) => Err(tr("Não deu pra adicionar o bot. Tente de novo.").into()),
+                    Err(_) => Err(tr("Não deu para adicionar o bot.").into()),
                 };
                 match got {
                     Ok((bot, made)) => {
@@ -174,7 +174,7 @@ impl App {
                         }
                         b.error = None;
                     }
-                    _ => b.error = Some(tr("Não deu pra remover o bot. Tente de novo.").into()),
+                    _ => b.error = Some(tr("Não deu para remover o bot.").into()),
                 }
             }
         }
@@ -211,7 +211,7 @@ impl App {
             let mut again = false;
             ui.horizontal(|ui| {
                 ui.add_space(8.0);
-                ui.label(RichText::new(tr("Não deu pra carregar os bots.")).size(ds::text::XS.size).color(p.bad));
+                ui.label(RichText::new(tr("Não deu para carregar os bots.")).size(ds::text::XS.size).color(p.bad));
                 again = ui.add(Button::new(tr("Tentar de novo")).variant(Variant::Ghost).size(BtnSize::Sm)).clicked();
             });
             if again {
@@ -402,7 +402,7 @@ mod tests {
         assert_eq!(made, Made { name: "deploy-bot".into(), asked: Some("deploy".into()), token: Some("t".into()), signing_secret: Some("s".into()) });
         assert_eq!(installed(409, &json!({"error": "handle_taken", "handle": "ana", "taken_by": "person", "suggestion": "ana-bot"})).unwrap_err(), trf("@{handle} já está em uso. Que tal @{suggestion}?", &[("handle", "ana"), ("suggestion", "ana-bot")]));
         assert_eq!(installed(409, &json!({"error": "handle_taken", "handle": "chat", "taken_by": "reserved"})).unwrap_err(), trf("@{handle} é reservado pelo deco.chat.", &[("handle", "chat")]));
-        assert_eq!(installed(500, &json!({})).unwrap_err(), tr("Não deu pra adicionar o bot. Tente de novo."));
+        assert_eq!(installed(500, &json!({})).unwrap_err(), tr("Não deu para adicionar o bot."));
         assert!(answers("bots_add") && !answers("apps_connect"));
     }
 

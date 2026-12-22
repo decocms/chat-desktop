@@ -320,7 +320,7 @@ impl App {
                         if rows.is_empty() {
                             // loading, failed (a click tries again) or nothing for you here: three different lines
                             let (text, again) = match phase {
-                                Phase::Error => (format!("{} {}", i18n::tr("Não foi possível carregar suas threads."), i18n::tr("Tentar de novo")), true),
+                                Phase::Error => (format!("{} {}", i18n::tr("Não deu para carregar suas threads."), i18n::tr("Tentar de novo")), true),
                                 Phase::Ready => (i18n::tr("Nenhuma thread sua nesta sala.").to_string(), false),
                                 Phase::Idle | Phase::Loading => (i18n::tr("Carregando…").to_string(), false),
                             };

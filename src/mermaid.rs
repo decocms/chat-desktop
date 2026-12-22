@@ -3,7 +3,7 @@
 //! web's look: a `figure` (rounded-control, border, bg-card, p-4) whose lines and borders are the text's colour, its
 //! shapes on `muted`, its labels 14 px sans (Inter here). The texture is kept per source, theme and width (the web
 //! re-renders on a 64 px width step). A source it cannot draw (or over 16 000 chars) says so and shows its code:
-//! "Não foi possível desenhar o diagrama. O código está abaixo."
+//! "Não deu para desenhar o diagrama."
 
 use crate::theme::Palette;
 use egui::{Color32, ColorImage, Frame, Margin, RichText, Stroke, TextureHandle, TextureOptions, Ui, vec2};
@@ -95,7 +95,7 @@ pub fn figure(ui: &mut Ui, id: egui::Id, source: &str, p: &Palette) {
                     r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, crate::i18n::tr("Diagrama")));
                 }
                 None => {
-                    ui.label(RichText::new(crate::i18n::tr("Não foi possível desenhar o diagrama. O código está abaixo.")).size(crate::ds::text::SM.size).color(p.muted_fg));
+                    ui.label(RichText::new(crate::i18n::tr("Não deu para desenhar o diagrama.")).size(crate::ds::text::SM.size).color(p.muted_fg));
                     ui.add_space(8.0);
                     ui.label(RichText::new(source.trim_end()).monospace().size(crate::ds::text::XS.size).color(p.foreground));
                 }

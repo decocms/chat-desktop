@@ -514,7 +514,7 @@ impl App {
         let (mut yes, mut no) = (false, false);
         let modal = Dialog::new("settings_confirm").alert().title(title).description(body).busy(busy).show(ctx, |ui| {
             if failed {
-                let t = if kind == "settings_revoke" { tr("Não deu para remover as conexões. Tente novamente.") } else { tr("Não deu para salvar. Tente de novo.") };
+                let t = if kind == "settings_revoke" { tr("Não deu para remover as conexões.") } else { tr("Não deu para salvar.") };
                 ui.label(RichText::new(t).size(crate::ds::text::XS.size).color(p.destructive));
                 ui.add_space(8.0);
             }
@@ -738,7 +738,7 @@ impl App {
             let failed = ["settings_name", "settings_handle", "settings_public", "settings_photo"].iter().any(|k| s.failed.contains(k));
             if failed {
                 row(ui, p, true, 0.0, |ui| {
-                    ui.add(egui::Label::new(RichText::new(tr("Não deu para salvar esta mudança. Confira os dados e tente de novo.")).size(crate::ds::text::SM.size).color(p.destructive)).wrap());
+                    ui.add(egui::Label::new(RichText::new(tr("Não deu para salvar a mudança.")).size(crate::ds::text::SM.size).color(p.destructive)).wrap());
                 }, |_| {});
             }
         });
@@ -799,9 +799,9 @@ impl App {
             }
             Some(Err(_)) => {
                 ui.add_space(12.0);
-                ui.label(RichText::new(tr("Não deu para carregar seus agents. Tente de novo.")).size(crate::ds::text::SM.size).color(p.destructive));
+                ui.label(RichText::new(tr("Não deu para carregar seus agents.")).size(crate::ds::text::SM.size).color(p.destructive));
                 ui.add_space(8.0);
-                if ui.add(Button::new(tr("Tentar novamente")).variant(Variant::Outline)).clicked() {
+                if ui.add(Button::new(tr("Tentar de novo")).variant(Variant::Outline)).clicked() {
                     acts.push(Act::Grants);
                 }
             }
@@ -925,7 +925,7 @@ impl App {
                     ui.label(RichText::new(tr("Não disponível neste Mac.")).size(crate::ds::text::XS.size).color(p.muted_fg));
                 }
                 if lock.error {
-                    ui.add(egui::Label::new(RichText::new(tr("A autenticação do aparelho foi cancelada ou falhou. Tente de novo.")).size(crate::ds::text::XS.size).color(p.destructive)).wrap());
+                    ui.add(egui::Label::new(RichText::new(tr("Não deu para confirmar.")).size(crate::ds::text::XS.size).color(p.destructive)).wrap());
                 }
             }, |ui| {
                 self.hits.insert("device_lock".into(), ui.max_rect());
@@ -947,7 +947,7 @@ impl App {
                     ui.label(RichText::new(tr(*label)).size(crate::ds::text::SM.size).color(p.foreground));
                     ui.add(egui::Label::new(RichText::new(tr(*hint)).size(crate::ds::text::XS.size).color(p.muted_fg)).wrap());
                     if s.failed.contains(kind) {
-                        ui.label(RichText::new(tr("Não deu para salvar. Tente de novo.")).size(crate::ds::text::XS.size).color(p.destructive));
+                        ui.label(RichText::new(tr("Não deu para salvar.")).size(crate::ds::text::XS.size).color(p.destructive));
                     }
                 }, |ui| {
                     self.hits.insert((*kind).into(), ui.max_rect());
@@ -967,7 +967,7 @@ impl App {
                 }
                 ui.add(egui::Label::new(RichText::new(hint).size(crate::ds::text::XS.size).color(p.muted_fg)).wrap());
                 if s.failed.contains("settings_level") {
-                    ui.label(RichText::new(tr("Não deu para salvar. Tente de novo.")).size(crate::ds::text::XS.size).color(p.destructive));
+                    ui.label(RichText::new(tr("Não deu para salvar.")).size(crate::ds::text::XS.size).color(p.destructive));
                 }
             }, |ui| {
                 self.hits.insert("settings_level".into(), ui.max_rect());

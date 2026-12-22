@@ -172,7 +172,7 @@ impl Acts {
         let lost = failed == Some(Failure::Lost);
         let known = (!lost).then(|| crate::snackbar::refusal_text(error)).flatten();
         if method == "msg.edit" {
-            let why = known.unwrap_or(if lost { "A sala não respondeu. Confira a mensagem antes de salvar de novo." } else { "Não deu pra salvar a edição. Tente de novo." });
+            let why = known.unwrap_or(if lost { "Ainda sem confirmação. Confira a mensagem." } else { "Não deu para salvar a edição." });
             return match self.editing.as_mut().filter(|e| e.id == id && e.saving) {
                 Some(e) if failed.is_some() => {
                     (e.saving, e.error, e.focus) = (false, Some(why), Focus::Back);
@@ -185,7 +185,7 @@ impl Acts {
                 None => failed.map(|_| why),
             };
         }
-        let why = known.unwrap_or(if lost { "A sala não respondeu. Confira a mensagem antes de apagar de novo." } else { "Não deu pra apagar a mensagem. Tente de novo." });
+        let why = known.unwrap_or(if lost { "Ainda sem confirmação. Confira a mensagem." } else { "Não deu para apagar a mensagem." });
         if matches!(self.confirm, Some(Confirm::Delete(x)) if x == id) && self.deleting == Some(Ok(())) {
             if failed.is_some() {
                 self.deleting = Some(Err(why));
@@ -802,7 +802,7 @@ impl App {
         let files = || m.files.iter().filter_map(|f| f["name"].as_str()).collect::<Vec<_>>().join("\n");
         let text = if text.is_empty() { files() } else { text.to_string() };
         if text.is_empty() {
-            return self.say(tr("Essa mensagem não tem texto pra copiar."));
+            return self.say(tr("Nada para copiar."));
         }
         ctx.copy_text(text);
         self.acts.copied = Some((m.id, bar, ctx.input(|i| i.time)));
@@ -1126,7 +1126,7 @@ impl App {
                 // what a quote of it says (rows.rs): no Markdown marks, its files' names, "votação"
                 job.append(&format!(" · {}", crate::rows::Quote::read(&crate::rows::quote_of(m, &m.from)).snippet()), 0.0, plain);
             }
-            None => job.append(tr("A mensagem não está mais disponível."), 0.0, plain),
+            None => job.append(tr("Essa mensagem não existe mais."), 0.0, plain),
         }
         job.wrap = egui::text::TextWrapping::truncate_at_width(w - 70.0);
         let g = ui.fonts_mut(|f| f.layout_job(job));

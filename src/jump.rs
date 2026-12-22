@@ -2,7 +2,7 @@
 //! surface.ts): a `#m<id>` link, a reply's quote, a search hit or a notification puts the message in the middle of
 //! the chat and highlights it for a moment (Message.svelte `flash`, `bg-accent` for 1.8 s). A message that is not
 //! loaded yet is looked for in older pages of its thread (the "Buscando a mensagem…" notice), at most
-//! MESSAGE_SEARCH_PAGES of them; then "Não achei essa mensagem nesta sala.". Also the app's own links
+//! MESSAGE_SEARCH_PAGES of them; then "Essa mensagem não existe mais.". Also the app's own links
 //! (rich-text/appLinks.ts) and "Criar thread"'s Desfazer window (chat/threadUndo.ts).
 
 use crate::api::Room;

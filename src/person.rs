@@ -1083,7 +1083,7 @@ fn done_page(ok: bool, body: &str) -> String {
     use base64::Engine;
     let icon = base64::engine::general_purpose::STANDARD.encode(include_bytes!("../assets/icon.png"));
     let (mark, tone) = if ok { ("✓", "#b7e000") } else { ("×", "#e5484d") };
-    let sub = if ok { crate::i18n::tr("Pode fechar esta aba.") } else { crate::i18n::tr("Tente de novo pelo app.") };
+    let sub = if ok { crate::i18n::tr("Pode fechar esta aba.") } else { crate::i18n::tr("Volte ao app para entrar de novo.") };
     let body = body.replace('<', "&lt;");
     format!(
         "<!doctype html><html lang=pt-BR><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\">\

@@ -918,7 +918,7 @@ impl App {
             // what this computer needs first, in the card
             let sub = match &state {
                 AgentState::Missing if can_install => Some(tr("Eu instalo pra você, aqui mesmo e sem pedir senha.").to_string()),
-                AgentState::Missing if doctor.fix_failed => Some(tr("Não deu pra instalar sozinho. Veja como instalar e volte aqui.").to_string()),
+                AgentState::Missing if doctor.fix_failed => Some(tr("Não deu para instalar.").to_string()),
                 AgentState::Missing => Some(trf("Instale o {client} e volte aqui.", &[("client", name)])),
                 AgentState::Installing => Some(tr("Pode levar um minuto ou dois. Eu sigo daqui quando terminar.").to_string()),
                 // the doctor's command logs in without opening the agent: no /login to type

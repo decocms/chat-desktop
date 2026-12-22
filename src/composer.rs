@@ -68,7 +68,7 @@ pub struct Attachment {
     pub name: String,
     pub state: Up,
     thumb: Option<TextureHandle>,
-    /// What "Tentar novamente" uploads again (room, type, bytes), until the room has the file.
+    /// What "Tentar de novo" uploads again (room, type, bytes), until the room has the file.
     source: Option<(String, &'static str, bytes::Bytes)>,
 }
 
@@ -908,7 +908,7 @@ impl Composer {
             return false;
         }
         let mime = mime_for(&name);
-        let bytes = bytes::Bytes::from(bytes); // shared with the card's copy for "Tentar novamente", not copied
+        let bytes = bytes::Bytes::from(bytes); // shared with the card's copy for "Tentar de novo", not copied
         let id = self.push_uploading(room, name.clone(), mime, bytes.clone());
         upload(jobs, id, room, name, mime, bytes);
         true
@@ -926,7 +926,7 @@ impl Composer {
 
     /// After an upload's answer: true when the long text's file is ready and nothing else is still uploading in the
     /// same composer, so the message goes now (its text empty, the file attached). A failed upload, or another thread
-    /// opened meanwhile, drops the wait: the card stays ("Tentar novamente") and the person sends it by hand.
+    /// opened meanwhile, drops the wait: the card stays ("Tentar de novo") and the person sends it by hand.
     pub fn auto_send(&mut self) -> bool {
         let Some((key, id)) = self.send_when_ready.clone() else { return false };
         let state = self.files.iter().find(|f| f.id == id).map(|f| &f.state);
@@ -958,7 +958,7 @@ impl Composer {
         }
     }
 
-    /// "Tentar novamente" on a card whose upload failed (drafts.ts retryUpload): the same file, again.
+    /// "Tentar de novo" on a card whose upload failed (drafts.ts retryUpload): the same file, again.
     pub fn retry_upload(&mut self, jobs: &jobs::Jobs, id: u64) {
         let Some(f) = self.files.iter_mut().find(|f| f.id == id && matches!(f.state, Up::Failed(_))) else { return };
         let Some((room, mime, bytes)) = f.source.clone() else { return };
@@ -988,7 +988,10 @@ impl Composer {
                 Ok(_) => Up::Failed("network".into()),
                 // an upload that ran out of time may have reached the room: the web's "timeout"
                 Err(e) if e.contains("timed out") || e.contains("timeout") => Up::Failed("timeout".into()),
-                Err(e) => Up::Failed(e),
+                Err(e) => {
+                    eprintln!("upload {}: {e}", f.name); // the card says "Não enviado"
+                    Up::Failed(e)
+                }
             };
             if matches!(f.state, Up::Ready(_)) {
                 f.source = None; // the room has it: no retry, no copy kept
@@ -1824,15 +1827,13 @@ impl App {
                             });
                         });
                     });
-                // under the box: the composer's own line (an upload, the reply; a refused send stays in the thread; text-destructive at
-                // the app's 14 px, the web's text-xs), gap-2. Connection and background errors are the snackbar's
-                // (snackbar.rs), never here: the composer does not move for them
-                if let Some(err) = self.comp.error.as_ref() {
-                    ui.add_space(8.0);
-                    ui.label(RichText::new(err).size(crate::ds::text::SM.size).color(p.destructive));
+                // nothing red under the box (chat-ux warnings pass 2, rule 4): the composer's own refusals (a file too big,
+                // 10 files, "Aguarde os anexos.", the reply gone) go to the snackbar, 4 s, and the composer does not move
+                if let Some(err) = self.comp.error.take() {
+                    self.snack.note(err, false, std::time::Instant::now());
                 }
                 // over the limit: a discreet line, not an error (the send turns the text into a .md file)
-                if self.comp.error.is_none() && composer_long(&self.comp, &self.draft) {
+                if composer_long(&self.comp, &self.draft) {
                     ui.add_space(8.0);
                     let hint = ui.label(RichText::new(tr("Vai como arquivo .md")).size(crate::ds::text::XS.size).color(p.muted_fg));
                     self.hits.insert("composer_long_hint".into(), hint.rect);
@@ -2189,7 +2190,7 @@ impl App {
             }
             if unconfirmed {
                 ui.add_space(16.0);
-                ui.label(RichText::new(tr("Confira a votação na sala antes de tentar novamente.")).size(crate::ds::text::XS.size).color(p.muted_fg));
+                ui.label(RichText::new(tr("Confira a votação na sala antes de enviar de novo.")).size(crate::ds::text::XS.size).color(p.muted_fg));
                 ui.add_space(16.0);
                 let r = ui.add(crate::ds::button::Button::new(tr("Conferi a sala; manter rascunho")).variant(crate::ds::button::Variant::Outline));
                 self.hits.insert("poll_review".into(), r.rect);
@@ -2397,7 +2398,7 @@ impl App {
                     let sc = p.muted_fg;
                     let status = ui.painter().layout(status, crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), sc, text_w);
                     let lead = if f.thumb.is_some() { 80.0 } else { 16.0 };
-                    // after an error, Button sm outline "Tentar novamente" (gap-1, the card's width)
+                    // after an error, Button sm outline "Tentar de novo" (gap-1, the card's width)
                     let can_retry = matches!(f.state, Up::Failed(_)) && f.source.is_some();
                     let again_h = if can_retry { 4.0 + crate::ds::button::Size::Sm.height() } else { 0.0 };
                     let h = 8.0 + lead + 4.0 + name.size().y + 4.0 + status.size().y + again_h + 8.0;
@@ -2427,7 +2428,7 @@ impl App {
                         let at = egui::Rect::from_min_size(pos2(r.left() + 8.0, y + nh + 4.0 + sh + 4.0), vec2(112.0, crate::ds::button::Size::Sm.height()));
                         let b = ui.interact(at, egui::Id::new(("attach_retry", f.id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                         ui.painter().rect(at, radius::FULL, if b.hovered() { p.accent } else { p.card }, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
-                        ui.painter().text(at.center(), Align2::CENTER_CENTER, tr("Tentar novamente"), crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::MEDIUM), p.foreground);
+                        ui.painter().text(at.center(), Align2::CENTER_CENTER, tr("Tentar de novo"), crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::MEDIUM), p.foreground);
                         self.hits.entry("attachment_retry".into()).or_insert(at);
                         if b.clicked() {
                             retry = Some(f.id);
@@ -2809,7 +2810,7 @@ pub(crate) fn emoji_popover(ctx: &egui::Context, key: &str, anchor: egui::Rect, 
 }
 
 /// Sends a file to the room as the person; the answer comes back as `Ev::Uploaded(id, …)`. `bytes` is shared with
-/// the card's copy for "Tentar novamente", not copied.
+/// the card's copy for "Tentar de novo", not copied.
 fn upload(jobs: &jobs::Jobs, id: u64, room: &str, name: String, mime: &'static str, bytes: bytes::Bytes) {
     let room = room.to_string();
     jobs.write(Job::Upload(id), jobs::origin(), move |p| p.upload(&room, &name, mime, bytes));

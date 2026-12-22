@@ -18,7 +18,12 @@
 //! most 420 wide, padding 6 / 6 / 6 / 14, gap 10, rounded-xl (12), bg foreground, text background, shadow-lg, a 16 px
 //! icon (wifi-off for the connection, info-circle for the rest), 14 px / 500 on one line, the button rounded-full
 //! bg muted text foreground 13 px / 500, then the ✕ (28). It sits 16 px over the composer, centred on it, over the
-//! conversation (the window's foot when there is no composer). Not the room menu's pill (room_menu.rs `notice_pill`).
+//! conversation (the window's foot when there is no composer).
+//!
+//! It is also the one place for the app's other notices (chat-ux warnings pass 2: one notice at a time): a line of
+//! our own (`Kind::Note`: "Copiado", a file too big, "Aguarde os anexos.", 4 s, no button; what the room menu's pill
+//! and the red line under the composer said before) and an undo (`Kind::Undo`: "Thread morta", "Pasta excluída",
+//! with "Desfazer", for thread_actions.rs `UNDO`).
 
 use std::time::{Duration, Instant};
 
@@ -50,6 +55,10 @@ pub enum Kind {
     Rate,
     /// "Não deu para <ação>.": the action is the snack's `text`.
     Generic,
+    /// A line of our own (`Snack::note`), no button.
+    Note,
+    /// A done thing that can be undone (`Snack::note`), with "Desfazer".
+    Undo,
 }
 
 impl Kind {
@@ -68,6 +77,7 @@ impl Kind {
             Kind::Rate => t("Muitas tentativas. Aguarde um pouco."),
             // the caller names the action (`Snack::text`); this is only the line with none
             Kind::Generic => t("Não deu para concluir a ação."),
+            Kind::Note | Kind::Undo => "",
         }
     }
 
@@ -77,7 +87,8 @@ impl Kind {
             Kind::Conn => None,
             Kind::Back => Some(BACK),
             Kind::Answer | Kind::Generic => Some(ACTION),
-            Kind::Rate => Some(RATE),
+            Kind::Rate | Kind::Note => Some(RATE),
+            Kind::Undo => Some(crate::thread_actions::UNDO),
         }
     }
 }
@@ -269,6 +280,8 @@ pub enum Retry {
     Reconnect,
     /// Send this room command again (an answer: the same client_id).
     Command { room: String, cmd: serde_json::Value },
+    /// "Desfazer": the folder just deleted comes back (`rail_ui.gone`), else the thread just killed.
+    Undo,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -276,6 +289,8 @@ pub struct Snack {
     pub kind: Kind,
     /// A known refusal's sentence (`REFUSALS`, pt) in place of the kind's line.
     pub text: Option<&'static str>,
+    /// A note's or an undo's words, translated already.
+    pub note: Option<String>,
     pub icon: Icon,
     pub retry: Option<Retry>,
     pub at: Instant,
@@ -300,7 +315,13 @@ impl Snackbar {
         if kind == Kind::Conn {
             self.announced = true;
         }
-        self.shown = Some(Snack { kind, text: None, icon, retry, at: now });
+        self.shown = Some(Snack { kind, text: None, note: None, icon, retry, at: now });
+    }
+
+    /// A line of our own (`Kind::Note`), or with "Desfazer" (`Kind::Undo`), over whatever was there.
+    pub fn note(&mut self, text: String, undo: bool, now: Instant) {
+        let kind = if undo { Kind::Undo } else { Kind::Note };
+        self.shown = Some(Snack { kind, text: None, note: Some(text), icon: Icon::InfoCircle, retry: undo.then_some(Retry::Undo), at: now });
     }
 
     /// A failure's line (`kind_of`), with the icon for its reason; `action` ("Não deu para <ação>.") is the line of a
@@ -342,7 +363,7 @@ impl Snackbar {
         }
         // the connection's line outlives a newer one that ran out: down still, it comes back
         if self.shown.is_none() && self.announced && !self.closed && self.down_since.is_some() {
-            self.shown = Some(Snack { kind: Kind::Conn, text: None, icon: Icon::WifiOff, retry: Some(Retry::Reconnect), at: now });
+            self.shown = Some(Snack { kind: Kind::Conn, text: None, note: None, icon: Icon::WifiOff, retry: Some(Retry::Reconnect), at: now });
         }
         self.shown.as_ref()
     }
@@ -431,13 +452,15 @@ pub fn place(width: f32, composer: Option<Rect>, screen: Rect) -> Rect {
 pub fn paint(ctx: &Context, s: &Snack, composer: Option<Rect>, p: &Palette) -> (Rect, Option<Rect>, Option<Click>) {
     let text_font = crate::ds::font(14.0, crate::ds::weight::MEDIUM);
     let button_font = crate::ds::font(13.0, crate::ds::weight::MEDIUM);
-    let label = s.retry.as_ref().map(|_| ctx.fonts_mut(|f| f.layout_no_wrap(tr("Tentar de novo").into(), button_font.clone(), p.foreground)));
+    let word = if s.retry == Some(Retry::Undo) { tr("Desfazer") } else { tr("Tentar de novo") };
+    let label = s.retry.as_ref().map(|_| ctx.fonts_mut(|f| f.layout_no_wrap(word.into(), button_font.clone(), p.foreground)));
     let button_w = label.as_ref().map_or(0.0, |g| g.size().x + 2.0 * BUTTON_PX);
     // everything but the text, then the text in what is left of MAX_W (one line, cut with …)
     let fixed = PAD_L + ICON + GAP + if label.is_some() { GAP + button_w } else { 0.0 } + GAP + CLOSE + PAD_R;
     let screen = ctx.content_rect();
     let room = (MAX_W.min(screen.width() - 32.0) - fixed).max(40.0);
-    let mut job = egui::text::LayoutJob::simple_singleline(s.text.map_or_else(|| s.kind.text(), tr).into(), text_font, p.background);
+    let words = s.note.clone().unwrap_or_else(|| s.text.map_or_else(|| s.kind.text(), tr).to_string());
+    let mut job = egui::text::LayoutJob::simple_singleline(words, text_font, p.background);
     job.wrap = egui::text::TextWrapping { max_width: room, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
     let text = ctx.fonts_mut(|f| f.layout_job(job));
     let rect = place(fixed + text.size().x, composer, screen);
@@ -532,6 +555,10 @@ impl crate::App {
                     }
                     self.tx.send(crate::Cmd::RoomCmd { room, cmd }).ok();
                 }
+                Some(Retry::Undo) => match self.rail_ui.gone.take() {
+                    Some(g) => self.undo_folder_delete(g),
+                    None => self.thread_undo(),
+                },
                 None => {}
             },
             None => {}

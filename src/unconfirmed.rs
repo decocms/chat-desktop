@@ -75,8 +75,8 @@ pub fn pin_error(e: anyhow::Error) -> anyhow::Error {
 pub fn pin_text(kind: &str) -> String {
     let t = |s: &'static str| crate::i18n::tr(s).to_string();
     match kind {
-        "offline" => t("Sem conexão. Seu rascunho foi mantido."),
-        "unconfirmed" => t("Ainda não recebi confirmação. Confira os fixados antes de tentar de novo."),
+        "offline" => t("Não deu para atualizar os fixados."),
+        "unconfirmed" => t("Ainda sem confirmação. Confira os fixados."),
         "rejected" => t("Não deu para atualizar os fixados."),
         e => crate::snackbar::log_text("pin", e, "Não deu para atualizar os fixados.").to_string(),
     }
@@ -293,7 +293,7 @@ pub fn poll_text(phase: Phase) -> Option<&'static str> {
     match phase {
         Phase::Idle => None,
         Phase::Pending => Some("Enviando…"),
-        Phase::Unconfirmed => Some("Ainda sem confirmação. Confira a sala antes de enviar novamente."),
+        Phase::Unconfirmed => Some("Ainda sem confirmação. Confira a sala."),
         Phase::Error => Some("Não deu para atualizar a votação."),
     }
 }
@@ -442,7 +442,7 @@ mod tests {
     #[test]
     fn poll_texts_as_the_web() {
         assert_eq!(poll_text(Phase::Idle), None);
-        assert_eq!(poll_text(Phase::Unconfirmed), Some("Ainda sem confirmação. Confira a sala antes de enviar novamente."));
+        assert_eq!(poll_text(Phase::Unconfirmed), Some("Ainda sem confirmação. Confira a sala."));
     }
 
     #[test]
