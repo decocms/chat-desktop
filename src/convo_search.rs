@@ -419,7 +419,7 @@ impl App {
         let focused = ctx.memory(|m| m.has_focus(egui::Id::new(FIELD_ID)));
         // a room's field, on its bar's left, has room for "Buscar em <sala>" (Rafael's mockups: about 320)
         let extra = if self.is_conversation(&room) { 0.0 } else { 104.0 };
-        ctx.animate_value_with_time(egui::Id::new((FIELD_ID, "w")), field_width(focused, !f.person.is_empty()) + extra, 0.15) + 8.0
+        ctx.animate_value_with_time(egui::Id::new((FIELD_ID, "w")), field_width(focused, !f.person.is_empty()) + extra, if crate::ds::motion::reduce_motion() { 0.0 } else { 0.15 }) + 8.0
     }
 
     /// The search changed: kept for this conversation, and the Search pane opened or given back (pane_step).

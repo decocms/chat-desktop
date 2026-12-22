@@ -4289,7 +4289,7 @@ fn for_you_empty(ui: &mut egui::Ui, area: egui::Rect, room: &str, count: usize, 
     let resp = ui.interact(pill, egui::Id::new(("for_you_open_threads", room)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
     let aria = i18n::trf("Ver {label} em Todas", &[("label", &label)]);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &aria));
-    let t = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), 0.15);
+    let t = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), if ds::motion::reduce_motion() { 0.0 } else { 0.15 });
     let fill = theme::mix(p.sidebar, p.sidebar_accent, 0.7).lerp_to_gamma(p.sidebar_accent, t);
     painter.rect_filled(pill, radius::FULL, fill);
     if resp.has_focus() {
