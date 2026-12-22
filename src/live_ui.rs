@@ -113,7 +113,13 @@ fn resume_key() -> egui::Id {
 
 /// The resume button clicked since the last call, if any.
 pub fn take_resume(ctx: &egui::Context) -> Option<ResumeAct> {
-    ctx.data_mut(|d| d.remove_temp::<ResumeAct>(resume_key()))
+    ctx.data_mut(|d| {
+        let act = d.get_temp::<ResumeAct>(resume_key());
+        if act.is_some() {
+            d.remove::<ResumeAct>(resume_key());
+        }
+        act
+    })
 }
 
 #[derive(Default)]
@@ -354,7 +360,7 @@ pub fn system_footer(ids: &[i64], footers: &HashMap<i64, Footer>) -> Footer {
             }
         }
     }
-    let Footer { statuses, readers, passed } = &mut out;
+    let Footer { statuses, readers, passed, .. } = &mut out;
     passed.retain(|(p, _)| !statuses.iter().any(|s| same(&s.ack, p)));
     readers.sort_by_key(|(r, read)| (!read, !r.person));
     out
@@ -375,7 +381,7 @@ impl Footer {
     /// `faces` of a row of system lines: the agents at work there too, before the ones that passed (web footerFaces
     /// `working`).
     pub fn system_faces(&self) -> Vec<(String, Option<String>)> {
-        let mut all = Footer { statuses: vec![], readers: self.readers.clone(), passed: self.statuses.iter().map(|s| (s.ack.clone(), Passed::Idle)).collect() };
+        let mut all = Footer { statuses: vec![], readers: self.readers.clone(), passed: self.statuses.iter().map(|s| (s.ack.clone(), Passed::Idle)).collect(), asking: false };
         all.passed.extend(self.passed.iter().cloned());
         all.faces()
     }
@@ -1202,4 +1208,106 @@ pub fn probe_verdict(name: &str, room: Option<&Room>, thread: &str, before: f32,
         _ => return Some(None),
     };
     Some(Some(v))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ANA: &str = "ana@x.com";
+    const CAIO: &str = "caio@x.com";
+    /// 2026-12-22T14:00:00Z
+    const T0: i64 = 1_798_034_400_000;
+    const MIN: i64 = 60_000;
+
+    fn at(ms: i64) -> String {
+        chrono::DateTime::from_timestamp_millis(ms).unwrap().to_rfc3339()
+    }
+
+    fn said(id: i64, from: &str, text: &str, when: i64) -> Message {
+        Message { id, at: at(when), from: from.into(), text: text.into(), ..Default::default() }
+    }
+
+    fn try_of(id: i64, request: i64, when: i64) -> Message {
+        Message { reply_to: Some(request), ..said(id, "Ana <ana@x.com>", "@caio-claude retoma isto?", when) }
+    }
+
+    fn ack(msg_id: i64, status: &str, when: i64) -> Ack {
+        Ack { msg_id, email: CAIO.into(), who: "claude-opus-5-5".into(), name: Some("claude".into()), status: status.into(), ts: when, agent_id: Some("a_caio_claude".into()), ..Default::default() }
+    }
+
+    fn room(me: &str, messages: Vec<Message>, acks: Vec<Ack>) -> Room {
+        let handles = HashMap::from([(CAIO.to_string(), "caio".to_string()), (ANA.to_string(), "ana".to_string())]);
+        let live = Extra { me: me.into(), acks, handles, ..Default::default() };
+        Room { room_id: "r1".into(), messages, live: Some(live), ..Default::default() }
+    }
+
+    /// (message, work, resume) of each ack line after `resumed`, by message id.
+    fn lines(r: &Room, now: i64) -> Vec<(i64, Work, Option<Resume>)> {
+        let mut out: Vec<_> = resumed(r, now, works(r, now)).into_iter().map(|(a, w, _, res)| (a.msg_id, w, res)).collect();
+        out.sort_by_key(|l| l.0);
+        out
+    }
+
+    fn request() -> Message {
+        said(1, "Ana <ana@x.com>", "@caio-claude revisa os testes do carrinho?", T0)
+    }
+
+    #[test]
+    fn your_request_an_agent_went_quiet_on_says_it_stopped_with_pedir_de_novo() {
+        let r = room(ANA, vec![request()], vec![ack(1, "doing", T0 + MIN)]);
+        // still within 20 minutes: "está fazendo isso", no button
+        assert_eq!(lines(&r, T0 + 10 * MIN), vec![(1, Work::Doing, None)]);
+        // quiet for 20 minutes: "parou" with "Pedir de novo", the agent's full form for the reply
+        let resume = Resume { tag: "caio-claude".into(), tries: 0, off: false };
+        assert_eq!(lines(&r, T0 + 30 * MIN), vec![(1, Work::Idle, Some(resume))]);
+    }
+
+    #[test]
+    fn only_the_requester_gets_the_button() {
+        let r = room("bia@x.com", vec![request()], vec![ack(1, "doing", T0 + MIN)]);
+        assert_eq!(lines(&r, T0 + 30 * MIN), vec![(1, Work::Idle, None)]);
+    }
+
+    #[test]
+    fn an_agent_that_answered_since_did_not_stop() {
+        let reply = Message { by_agent: true, agent_id: Some("a_caio_claude".into()), ..said(2, "Caio <caio@x.com>", "feito", T0 + 5 * MIN) };
+        let r = room(ANA, vec![request(), reply], vec![ack(1, "doing", T0 + MIN)]);
+        assert_eq!(lines(&r, T0 + 30 * MIN), vec![(1, Work::Idle, None)]);
+    }
+
+    #[test]
+    fn a_fresh_try_reads_doing_for_five_minutes_then_parou_again() {
+        let asked = T0 + 30 * MIN;
+        let r = room(ANA, vec![request(), try_of(2, 1, asked)], vec![ack(1, "doing", T0 + MIN)]);
+        assert_eq!(lines(&r, asked + 2 * MIN), vec![(1, Work::Doing, None)]);
+        let resume = Resume { tag: "caio-claude".into(), tries: 1, off: false };
+        assert_eq!(lines(&r, asked + RESUME_WAIT_MS + MIN), vec![(1, Work::Idle, Some(resume))]);
+    }
+
+    #[test]
+    fn the_tries_acks_count_for_the_request_and_show_no_line_of_their_own() {
+        let asked = T0 + 30 * MIN;
+        let r = room(ANA, vec![request(), try_of(2, 1, asked)], vec![ack(1, "doing", T0 + MIN), ack(2, "doing", asked + MIN)]);
+        // well past the 5 minutes of the try: its ack keeps the request "doing"
+        assert_eq!(lines(&r, asked + 10 * MIN), vec![(1, Work::Doing, None)]);
+    }
+
+    #[test]
+    fn two_tries_with_no_answer_say_sem_resposta() {
+        let r = room(ANA, vec![request(), try_of(2, 1, T0 + 30 * MIN), try_of(3, 1, T0 + 40 * MIN)], vec![ack(1, "doing", T0 + MIN)]);
+        let got = lines(&r, T0 + 60 * MIN);
+        assert_eq!(got.len(), 1);
+        assert!(matches!(&got[0], (1, Work::Idle, Some(Resume { tries, .. })) if *tries >= RESUME_TRIES));
+    }
+
+    #[test]
+    fn an_agent_of_yours_that_is_off_here_gets_ligar() {
+        let mut f = footers(&room(ANA, vec![request()], vec![ack(1, "doing", now_ms() - 30 * MIN)]), "main");
+        mark_resume(&mut f, |_| false, |a| a.email == CAIO);
+        let s = &f[&1].statuses;
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].kind, AckLine::Stopped);
+        assert!(s[0].resume.as_ref().is_some_and(|r| r.off));
+    }
 }
