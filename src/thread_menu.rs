@@ -22,7 +22,7 @@ use std::time::Instant;
 
 /// The row after `id` in `rows` for which `open` holds, else the nearest one above (web inbox.ts `threadAfterDone`).
 /// None: `id` is not in `rows`; Some(None): no other open row.
-fn thread_after_done<'a>(rows: &[&'a str], id: &str, open: impl Fn(&str) -> bool) -> Option<Option<&'a str>> {
+pub(crate) fn thread_after_done<'a>(rows: &[&'a str], id: &str, open: impl Fn(&str) -> bool) -> Option<Option<&'a str>> {
     let at = rows.iter().position(|r| *r == id)?;
     let open = |r: &&&'a str| **r != id && open(r);
     Some(rows[at + 1..].iter().find(open).or_else(|| rows[..at].iter().rev().find(open)).copied())

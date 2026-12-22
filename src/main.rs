@@ -3910,10 +3910,12 @@ fn view_key(view: &View) -> String {
 }
 
 /// The open row's place in the room list (`thread_hold`): kept while that row stays open; when another opens, the
-/// place it had in the list as last drawn (None: nothing open, or it was not in the list).
-fn hold_place(hold: &mut Option<(String, usize)>, open: Option<String>, drawn: &[String]) {
+/// place it had in the list as last drawn (None: nothing open, or it was not in the list), counting only the rows that
+/// are still in it (`still`): the thread marked done just above leaves, and the next one takes its place, not the one
+/// after (Gui, msg 5227: ⌘⇧E skipped a row).
+fn hold_place(hold: &mut Option<(String, usize)>, open: Option<String>, drawn: &[String], still: impl Fn(&str) -> bool) {
     if hold.as_ref().map(|h| &h.0) != open.as_ref() {
-        *hold = open.and_then(|k| drawn.iter().position(|d| *d == k).map(|i| (k, i)));
+        *hold = open.and_then(|k| drawn.iter().filter(|d| still(d)).position(|d| *d == k).map(|i| (k, i)));
     }
 }
 
@@ -4026,20 +4028,50 @@ mod inbox_order_tests {
         let drawn = draw(&mut rows, &hold);
         assert_eq!(drawn, ["e1", "e2", "e3", "e4"]);
         // e3 clicked: reading it, it no longer waits on you; it stays, at its place
-        hold_place(&mut hold, Some("e3".into()), &drawn);
+        hold_place(&mut hold, Some("e3".into()), &drawn, |_| true);
         rows.iter_mut().find(|r| r.0 == "e3").unwrap().1 = false;
         let drawn = draw(&mut rows, &hold);
         assert_eq!(drawn, ["e1", "e2", "e3", "e4"]);
         // and frame after frame, even when you answer in it (newest now): it does not jump while open
-        hold_place(&mut hold, Some("e3".into()), &drawn);
+        hold_place(&mut hold, Some("e3".into()), &drawn, |_| true);
         rows.iter_mut().find(|r| r.0 == "e3").unwrap().2 = 60;
         assert_eq!(draw(&mut rows, &hold), drawn);
         // e1 opens: e3 leaves Pra você now, e1 keeps the place it was drawn at
-        hold_place(&mut hold, Some("e1".into()), &drawn);
+        hold_place(&mut hold, Some("e1".into()), &drawn, |_| true);
         assert_eq!(draw(&mut rows, &hold), ["e1", "e2", "e4"]);
         // the main conversation: no hold, the plain order
-        hold_place(&mut hold, None, &drawn);
+        hold_place(&mut hold, None, &drawn, |_| true);
         assert_eq!(draw(&mut rows, &hold), ["e1", "e2", "e4"]);
+    }
+
+    /// Gui, msg 5227: ⌘⇧E on B in A, B, C, D (Pra você) opened C but drew it two rows down (A, D, C): its place was
+    /// counted with B, which leaves the list. Now C takes B's place; the last one opens the one above; none left: main.
+    #[test]
+    fn done_opens_the_next_row_at_the_place_of_the_one_that_left() {
+        use crate::thread_menu::thread_after_done;
+        // one frame as the sidebar draws it: the rows still open (Pra você), the open one kept, at its place
+        let frame = |open_rows: &[&str], open: &str, hold: &mut Option<(String, usize)>, drawn: &[String]| -> Vec<String> {
+            let held = hold.as_ref().is_some_and(|h| h.0 == open) || drawn.iter().any(|d| d == open);
+            let mut rows: Vec<&str> = ["a", "b", "c", "d"].into_iter().filter(|r| open_rows.contains(r) || (held && *r == open)).collect();
+            hold_place(hold, Some(open.into()), drawn, |k| rows.contains(&k));
+            crate::smart_inbox::hold_open(&mut rows, |r| r.to_string(), hold.as_ref());
+            rows.iter().map(|r| r.to_string()).collect()
+        };
+        let mut hold = None;
+        let drawn = frame(&["a", "b", "c", "d"], "b", &mut hold, &["a", "b", "c", "d"].map(String::from));
+        assert_eq!(drawn, ["a", "b", "c", "d"]);
+        // B done: the next one under it opens, and sits where B was
+        let ids: Vec<&str> = drawn.iter().map(String::as_str).collect();
+        assert_eq!(thread_after_done(&ids, "b", |id| id != "b"), Some(Some("c")));
+        let drawn = frame(&["a", "c", "d"], "c", &mut hold, &drawn);
+        assert_eq!(drawn, ["a", "c", "d"]);
+        // D, the last, done: the one above opens
+        let drawn = frame(&["a", "c", "d"], "d", &mut hold, &drawn);
+        let ids: Vec<&str> = drawn.iter().map(String::as_str).collect();
+        assert_eq!(thread_after_done(&ids, "d", |id| id != "d"), Some(Some("c")));
+        assert_eq!(frame(&["a", "c"], "c", &mut hold, &drawn), ["a", "c"]);
+        // the only one left, done: the main conversation
+        assert_eq!(thread_after_done(&["c"], "c", |_| false), Some(None));
     }
 
     /// web scripts/state-facts.test.ts "a u wait is the row's number at every level; an m wait is the @" (decocms/chat#1545).
@@ -7097,8 +7129,8 @@ impl App {
                 // done that moved on), until another one opens
                 let key = |id: &str| format!("{}/{id}", room.room_id);
                 let open_key = open.as_deref().map(key);
-                hold_place(&mut self.thread_hold, open_key, &self.thread_drawn);
-                let held = self.thread_hold.as_ref().and(open.as_deref());
+                // the open row stays in the list when it is held, or about to be (it was drawn: `hold_place` below)
+                let held = open.as_deref().filter(|_| open_key.as_ref().is_some_and(|k| self.thread_hold.as_ref().is_some_and(|h| &h.0 == k) || self.thread_drawn.contains(k)));
                 let mut rows: Vec<&InboxLine> = lines
                     .iter()
                     .filter(|r| {
@@ -7108,6 +7140,8 @@ impl App {
                         inbox_passes(r, &room, filter) || (held == Some(r.id.as_str()) && filter != "pins")
                     })
                     .collect();
+                let in_list: std::collections::HashSet<String> = rows.iter().map(|r| key(&r.id)).collect();
+                hold_place(&mut self.thread_hold, open_key, &self.thread_drawn, |k| in_list.contains(k));
                 // inbox_order (web conversationOrder): the latest interaction first; open and done mixed;
                 // nothing pins a row (what waits on you shows in its badge). The search's hits go by time alone, as the web's
                 // threadHits.
