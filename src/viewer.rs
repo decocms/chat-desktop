@@ -11,7 +11,7 @@ use crate::ds::motion::{self, DIALOG_SECS, EASE, EASE_DIALOG, FLOAT_SECS, Leave}
 use crate::ds::tooltip::Side as TipSide;
 use crate::ds;
 use crate::fileview::{self, ViewerKind, Zoom};
-use crate::i18n::{tr, trf};
+use crate::i18n::tr;
 use crate::icons::{self, Icon};
 use crate::md::semibold;
 use crate::panels::FileData;
@@ -295,9 +295,8 @@ impl App {
                 loading(ui);
                 return;
             }
-            Some(FileData::Failed(e)) => {
-                let e = e.clone();
-                ui.label(RichText::new(trf("Esta prévia não está disponível. ({e})", &[("e", &e)])).size(crate::ds::text::SM.size).color(ds::colors(ui.ctx()).destructive));
+            Some(FileData::Failed) => {
+                ui.label(RichText::new(tr("Esta prévia não está disponível.")).size(crate::ds::text::SM.size).color(ds::colors(ui.ctx()).destructive));
                 ui.add_space(8.0);
                 if ui.add(Button::new(tr("Tentar de novo")).variant(Variant::Outline)).clicked() {
                     self.nav.files.remove(&id);
@@ -523,7 +522,7 @@ impl App {
         let pinned = self.file_pin(f).is_some();
         let (texture, failed) = match self.nav.files.get(&id) {
             Some(FileData::Image(t)) => (Some(t.clone()), false),
-            Some(FileData::Failed(_)) => (None, true),
+            Some(FileData::Failed) => (None, true),
             _ => (None, false),
         };
         let mut zoom = self.nav.viewer.zoom.clone().filter(|(z, _)| *z == id).map(|(_, z)| z);
@@ -750,7 +749,8 @@ impl App {
                         self.nav.viewer.webs[slot] = Some(FileWeb { id: w.id.clone(), view: Some(v), rect: w.rect, shown: true, snap: None, since: Instant::now(), esc });
                     }
                     Err(e) => {
-                        self.nav.files.insert(w.id.clone(), FileData::Failed(e.to_string()));
+                        eprintln!("file viewer {}: {e}", w.id);
+                        self.nav.files.insert(w.id.clone(), FileData::Failed);
                         continue;
                     }
                 }

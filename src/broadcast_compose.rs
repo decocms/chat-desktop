@@ -105,7 +105,8 @@ const COPY: &[(&str, &str)] = &[
     ("Voltar", "Back"),
     ("Enviar para 1 pessoa", "Send to 1 person"),
     ("Enviar para {n} pessoas", "Send to {n} people"),
-    ("Não deu certo. Tente de novo.", "That did not work. Try again."),
+    ("Não deu para carregar a prévia.", "Couldn't load the preview."),
+    ("Não deu para enviar o comunicado.", "Couldn't send the announcement."),
 ];
 
 pub fn say(en: bool, pt: &'static str) -> &'static str {
@@ -725,7 +726,11 @@ impl App {
                         c.preview_busy = false;
                         match out {
                             Ok(pv) => (c.preview, c.preview_error) = (Some(pv), String::new()),
-                            Err(e) => (c.preview, c.preview_error) = (None, if e.is_empty() { say(en, "Não deu certo. Tente de novo.").into() } else { e }),
+                            // the action that failed, never the server's words (those go to the log)
+                            Err(e) => {
+                                eprintln!("broadcast preview: {e}");
+                                (c.preview, c.preview_error) = (None, say(en, "Não deu para carregar a prévia.").into());
+                            }
                         }
                     }
                 }
@@ -737,7 +742,8 @@ impl App {
                 }
                 Answer::Sent(Err(e)) => {
                     c.sending = false;
-                    c.send_error = if e.is_empty() { say(en, "Não deu certo. Tente de novo.").into() } else { e };
+                    eprintln!("broadcast send: {e}");
+                    c.send_error = say(en, "Não deu para enviar o comunicado.").into();
                 }
                 Answer::Tracker(t) => open_at = t,
             }

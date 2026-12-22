@@ -55,7 +55,16 @@ impl App {
                 }
                 c.remove = None;
             }
-            Err(e) => c.error = Some(if kind == "apps_connect" { e } else { tr("Não deu para concluir. Tente de novo.").into() }),
+            // never the server's words (those go to the log): the action that failed (snackbar.rs, the translator)
+            Err(e) => {
+                let action = match kind {
+                    "apps_connect" => "Não deu para conectar o app.",
+                    "apps_refresh" => "Não deu para atualizar o app.",
+                    "apps_signout" => "Não deu para sair do app.",
+                    _ => "Não deu para remover o app.",
+                };
+                c.error = Some(crate::snackbar::log_text(kind, &e, action).into());
+            }
         }
         if let Some(rid) = self.room_id.clone() {
             self.nav.jobs.write(Job::Read("connections"), jobs::origin(), move |pe| Ok(json!({"room": rid, "v": pe.get(&format!("/api/books/{rid}/connections"))?})));

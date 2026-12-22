@@ -73,7 +73,7 @@ pub fn state_text(state: &str) -> &'static str {
         "pausing" => tr("pausando"),
         "deleted" => tr("apagado no Freestyle"),
         "creating" => tr("criando"),
-        "error" => tr("erro"),
+        "error" => tr("com problema"),
         _ => tr("estado desconhecido"),
     }
 }
@@ -272,7 +272,7 @@ impl App {
             ui.label(RichText::new(tr(n)).size(ds::text::SM.size).color(p.foreground));
         }
         if c.failed {
-            ui.label(RichText::new(tr("Não foi possível concluir. Confira os dados e tente novamente.")).size(ds::text::SM.size).color(p.destructive));
+            ui.label(RichText::new(tr("Não deu para salvar.")).size(ds::text::SM.size).color(p.destructive));
         }
         // the room's sandboxes
         for card in &list.sandboxes {
@@ -282,8 +282,9 @@ impl App {
                         ui.spacing_mut().item_spacing.y = 2.0;
                         ui.label(RichText::new(format!("☁ {}", card.name.clone().unwrap_or_else(|| tr("Sem nome").into()))).font(ds::font(ds::text::SM.size, ds::weight::SEMIBOLD)).color(p.foreground));
                         ui.label(RichText::new(format!("{} · {}/h", state_text(&card.state), usd(card.rate))).size(ds::text::XS.size).color(p.muted_fg));
-                        if let Some(e) = &card.error {
-                            ui.label(RichText::new(e).size(ds::text::XS.size).color(p.destructive));
+                        // the sandbox's own error is the server's text (the log's); the card says it is in trouble
+                        if card.error.is_some() {
+                            ui.label(RichText::new(tr("Sandbox com problema")).size(ds::text::XS.size).color(p.destructive));
                         }
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {

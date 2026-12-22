@@ -559,7 +559,7 @@ In this repo:
   triagem · …" / "Tudo em dia").
   The keys belong to the newest summary on screen and never fire while a text field has focus ("Triar agora" takes the
   focus off the composer). Concluir / Adiar wait 5 s with "Desfazer" (a newer action, leaving the Inbox or quitting
-  sends the waiting one at once; a failure puts the rows back with "Não deu certo"). Routes, the web's: `POST
+  sends the waiting one at once; a failure puts the rows back with "Não deu para atualizar as threads."). Routes, the web's: `POST
   /api/books/<id>/threads/<epic>/done` (404 = done already) + `/api/waits/resolve-many`, `POST /api/smart-inbox/snooze`,
   `POST /api/smart-inbox/keep {book_id, thread}` (Não fechar / M: not offered as done again until a newer line).
   Local state is per message and per run (the web's is per tab). Its words are in brief.rs `COPY` (not i18n.rs: the
@@ -887,7 +887,10 @@ In this repo:
   "Muitas tentativas. Aguarde um pouco." 4 s, no button; a refusal the room gives for a known reason (`REFUSALS`, the
   web's `features/snackbar/refusals.ts`, chat-ux guide §6: "Você só pode apagar…"): its own sentence 8 s, no button, and
   the same sentence in the delete dialog, the edit box and the sidebar's line (`failure_text`); anything else
-  (`App::warn`): "Não deu certo." 8 s. The raw error
+  (`App::warn(action, raw)`): the action that failed, "Não deu para <ação>." 8 s (`action_of` by a room command's
+  method, `write_action` by a person write's kind, `Cmd::action`; "Não deu certo." is gone, chat-ux warnings pass 2).
+  `failure_text` is the app's one error translator: every place that shows a failure (dialogs, the login, the
+  sidebar, Apps, Lembretes, the composer) goes through it, never the raw text. The raw error
   (`sala: …`, reqwest's words) goes to the log (`warn: …`) and `App::error` (the bench's checks), never on screen; nothing
   red under the composer but the composer's own line (`comp.error`). Not the room menu's pill. `DECO_SNACK_DEMO=conn|back|
   answer|rate|generic` draws one (screenshots). Tests: the reason → copy mapping and the timing.

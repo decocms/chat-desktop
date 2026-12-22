@@ -129,7 +129,8 @@ impl Search {
             self.loading = false;
             match r {
                 Ok(v) => (self.result, self.error) = (Some(v), None),
-                Err(e) => (self.result, self.error) = (None, Some(e)),
+                // never the server's words (those go to the log): the translator's (snackbar.rs)
+                Err(e) => (self.result, self.error) = (None, Some(crate::snackbar::log_text("search", &e, "Não deu para buscar.").into())),
             }
             self.result_for = query.into();
         }

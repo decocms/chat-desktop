@@ -8,10 +8,13 @@
 //! - Too many calls (429): "Muitas tentativas. Aguarde um pouco." for `RATE`, no button.
 //! - A refusal the room gives for a known reason (`REFUSALS`: "Você só pode apagar…"): its own sentence for `ACTION`,
 //!   with no button (the room would refuse it again).
-//! - Anything else that failed in the background: "Não deu certo." for `ACTION`.
+//! - Anything else that failed in the background: the action that failed, "Não deu para <ação>." (`App::warn`'s
+//!   `action`, a key below in `ACTIONS` or the caller's own), for `ACTION`, with "Tentar de novo" when it can go again.
 //!
-//! The server's or the exception's own words never reach the screen (`sala: …`, `429`): they go to the log
-//! (`App::warn`). The look is the web's call toast (web/features/call/CallStage.svelte `data-call-toast`): 40 high, at
+//! This file is the app's one error translator (chat-ux warnings pass 2, rule 3): `failure_text` turns a raw error
+//! into the catalogue's words (the 429's line, a known refusal's sentence, else the action that failed). The server's
+//! or the exception's own words never reach the screen (`sala: …`, `429`, `os error 2`): they go to the log
+//! (`App::warn`, `log`). The look is the web's call toast (web/features/call/CallStage.svelte `data-call-toast`): 40 high, at
 //! most 420 wide, padding 6 / 6 / 6 / 14, gap 10, rounded-xl (12), bg foreground, text background, shadow-lg, a 16 px
 //! icon (wifi-off for the connection, info-circle for the rest), 14 px / 500 on one line, the button rounded-full
 //! bg muted text foreground 13 px / 500, then the ✕ (28). It sits 16 px over the composer, centred on it, over the
@@ -45,7 +48,7 @@ pub enum Kind {
     Answer,
     /// "Muitas tentativas. Aguarde um pouco."
     Rate,
-    /// "Não deu certo."
+    /// "Não deu para <ação>.": the action is the snack's `text`.
     Generic,
 }
 
@@ -63,7 +66,8 @@ impl Kind {
             Kind::Back => t("Conectado."),
             Kind::Answer => t("Resposta não enviada."),
             Kind::Rate => t("Muitas tentativas. Aguarde um pouco."),
-            Kind::Generic => t("Não deu certo."),
+            // the caller names the action (`Snack::text`); this is only the line with none
+            Kind::Generic => t("Não deu para concluir a ação."),
         }
     }
 
@@ -113,7 +117,7 @@ pub fn reason(raw: &str) -> Reason {
 }
 
 /// What a failure shows: an answer's (a card, a permission) is "Resposta não enviada." unless it was the 429; anything
-/// else is "Não deu certo.", or the connection's own line when the connection is down now (`conn_down`).
+/// else is the action that failed ("Não deu para <ação>."), or the connection's own line when the connection is down now (`conn_down`).
 pub fn kind_of(raw: &str, answer: bool, conn_down: bool) -> Kind {
     match (reason(raw), answer) {
         (Reason::Rate, _) => Kind::Rate,
@@ -125,7 +129,8 @@ pub fn kind_of(raw: &str, answer: bool, conn_down: bool) -> Kind {
 
 /// The room's known refusals, each in the person's words (chat-ux `guia-texto-de-erro.md` "Recusas do servidor", the
 /// web's `features/snackbar/refusals.ts`): the server's text as a lower-case prefix (it may add detail after it), and
-/// one short sentence (an i18n.rs key). The server's text itself is never shown. A reason not here is "Não deu certo.".
+/// one short sentence (an i18n.rs key). The server's text itself is never shown. A reason not here says the action that
+/// failed ("Não deu para <ação>.").
 /// From decocms/chat: `Refused` in src/book.ts, `changeMessage`, `react`, `pinAdd`, shared/dm.ts, shared/roomArchive.ts
 /// and the content API's FORBIDDEN.
 pub const REFUSALS: &[(&str, &str)] = &[
@@ -158,6 +163,10 @@ pub const REFUSALS: &[(&str, &str)] = &[
     ("not your open question", "Essa pergunta já foi fechada."),
     ("only the room owner sees a message's history", "Só o dono da sala vê o histórico."),
     ("suggestion changed", "A sugestão mudou."),
+    // a reminder's schedule (src/book.ts `nextFire`)
+    ("runs too often", "O lembrete pode rodar no máximo a cada 30 minutos."),
+    ("that schedule never runs", "Esse horário nunca acontece."),
+    ("unknown timezone", "Fuso horário desconhecido."),
 ];
 
 /// The known refusal's sentence (pt, an i18n.rs key: `tr` it), or None. A "sala: " or "room read: " the app put in
@@ -168,13 +177,89 @@ pub fn refusal_text(raw: &str) -> Option<&'static str> {
     REFUSALS.iter().find(|(server, _)| low.starts_with(server)).map(|(_, copy)| *copy)
 }
 
-/// A failure's words for a place of its own on screen (a dialog, the sidebar, the edit box): "Muitas tentativas.", a
-/// known refusal's sentence, else `fallback`. Never the server's text. Translated.
+/// The error translator: a raw error (the server's, the network's, an exception's) in the catalogue's words, for any
+/// place on screen (the snackbar, a dialog, the sidebar, the edit box): "Muitas tentativas.", a known refusal's
+/// sentence, else `fallback`, the action that failed ("Não deu para <ação>.", an i18n.rs key). Never the raw text
+/// (that goes to the log: `log`). Translated.
 pub fn failure_text(raw: &str, fallback: &'static str) -> &'static str {
     if reason(raw) == Reason::Rate {
         return Kind::Rate.text();
     }
     tr(refusal_text(raw).unwrap_or(fallback))
+}
+
+/// `failure_text`, the raw words to the log first (`what`: where it failed). For a failure that comes once (not a
+/// status drawn every frame).
+pub fn log_text(what: &str, raw: &str, fallback: &'static str) -> &'static str {
+    eprintln!("{what}: {raw}");
+    failure_text(raw, fallback)
+}
+
+/// "Não deu para <ação>." for a room command that failed, by its method (`t`). Unknown methods: saving the change.
+pub fn action_of(method: &str) -> &'static str {
+    match method {
+        "msg" => "Não deu para enviar a mensagem.",
+        "msg.edit" => "Não deu para salvar a edição.",
+        "msg.delete" => "Não deu para apagar a mensagem.",
+        "react" => "Não deu para reagir.",
+        "pin.add" => "Não deu para fixar a mensagem.",
+        "pin.del" => "Não deu para desafixar.",
+        "epic" => "Não deu para criar a thread.",
+        "epic.del" => "Não deu para apagar a thread.",
+        "epic.kill" => "Não deu para matar a thread.",
+        "epic.restore" => "Não deu para desfazer.",
+        "epic.rename" => "Não deu para renomear a thread.",
+        "epic.status" | "epic.done" => "Não deu para mudar o status da thread.",
+        "task.toggle" | "task.status" => "Não deu para marcar a tarefa.",
+        "task.add" => "Não deu para criar a tarefa.",
+        "task.rename" => "Não deu para renomear a tarefa.",
+        "task.assign" => "Não deu para atribuir a tarefa.",
+        "task.del" => "Não deu para apagar a tarefa.",
+        "vote" => "Não deu para votar.",
+        "poll.close" => "Não deu para encerrar a votação.",
+        "poll.create" => "Não deu para criar a votação.",
+        "doc" | "doc.version" => "Não deu para salvar o doc.",
+        "doc.get" | "doc.versions" | "files.get" | "older" | "thread.open" | "msg.history" | "read" => "Não deu para carregar.",
+        "ask.dismiss" => "Não deu para fechar a pergunta.",
+        "suggestion" => "Não deu para responder à sugestão.",
+        "title" => "Não deu para renomear a sala.",
+        "reminder.enable" | "reminder.delete" => "Não deu para salvar o lembrete.",
+        "decision.del" => "Não deu para apagar a decisão.",
+        "call.transcript" | "call.consent" => "Não deu para salvar a call.",
+        _ => "Não deu para salvar a mudança.",
+    }
+}
+
+/// "Não deu para <ação>." for a write as the person (panels.rs `person_write`'s kind).
+pub fn write_action(kind: &str) -> &'static str {
+    match kind {
+        "agent_avatar" => "Não deu para trocar a imagem.",
+        "agent_remove" => "Não deu para remover o agent.",
+        "agent_rename" => "Não deu para renomear o agent.",
+        "persona" | "claude" | "delivery" => "Não deu para salvar o agent.",
+        "approve_rule" => "Não deu para criar a regra.",
+        "dm" => "Não deu para abrir a conversa.",
+        "group" => "Não deu para criar o grupo.",
+        "guide" => "Não deu para abrir o guia.",
+        "inbox_thread_done" => "Não deu para marcar como feita.",
+        "invite_answer" => "Não deu para responder ao convite.",
+        "invite" | "land_invite" => "Não deu para enviar o convite.",
+        "pin" => "Não deu para fixar.",
+        "unpin" => "Não deu para desafixar.",
+        "rail" | "rail_folder" => "Não deu para salvar a pasta.",
+        "rail_read" | "room_read" => "Não deu para marcar como lida.",
+        "room" => "Não deu para criar a sala.",
+        "room_icon" => "Não deu para trocar o ícone.",
+        "room_tint" => "Não deu para trocar a cor.",
+        "room_favorite" => "Não deu para favoritar a sala.",
+        "room_agent_on" => "Não deu para ligar o agent.",
+        "room_title" => "Não deu para renomear a sala.",
+        "room_restore" => "Não deu para restaurar a sala.",
+        "room_archive" => "Não deu para arquivar a sala.",
+        "room_leave" => "Não deu para sair da sala.",
+        "room_delete" => "Não deu para apagar a sala.",
+        _ => "Não deu para salvar a mudança.",
+    }
 }
 
 /// What "Tentar de novo" does.
@@ -218,8 +303,9 @@ impl Snackbar {
         self.shown = Some(Snack { kind, text: None, icon, retry, at: now });
     }
 
-    /// A failure's line (`kind_of`), with the icon for its reason.
-    pub fn failure(&mut self, raw: &str, answer: bool, retry: Option<Retry>, now: Instant) {
+    /// A failure's line (`kind_of`), with the icon for its reason; `action` ("Não deu para <ação>.") is the line of a
+    /// background failure (not an answer's, not a known refusal's).
+    pub fn failure(&mut self, raw: &str, action: Option<&'static str>, answer: bool, retry: Option<Retry>, now: Instant) {
         let kind = kind_of(raw, answer, self.down_since.is_some());
         let icon = if kind == Kind::Conn || (kind == Kind::Answer && reason(raw) == Reason::Offline) { Icon::WifiOff } else { Icon::InfoCircle };
         let retry = if kind == Kind::Conn { Some(Retry::Reconnect) } else { retry };
@@ -227,7 +313,7 @@ impl Snackbar {
         let known = (kind != Kind::Rate && kind != Kind::Conn).then(|| refusal_text(raw)).flatten();
         self.show(kind, icon, if known.is_some() { None } else { retry }, now);
         if let Some(s) = self.shown.as_mut() {
-            s.text = known;
+            s.text = known.or(if kind == Kind::Generic { action } else { None });
         }
     }
 
@@ -301,6 +387,9 @@ impl Snackbar {
         };
         if self.shown.is_none() {
             self.show(kind, icon, retry, now);
+            if let Some(s) = self.shown.as_mut().filter(|s| s.kind == Kind::Generic) {
+                s.text = Some("Não deu para mover a sala.");
+            }
         }
     }
 }
@@ -396,10 +485,11 @@ pub fn paint(ctx: &Context, s: &Snack, composer: Option<Rect>, p: &Palette) -> (
 }
 
 impl crate::App {
-    /// A background failure: its raw words to the log (and `error`, the bench's), the catalogue's on the snackbar.
-    pub(crate) fn warn(&mut self, raw: String) {
+    /// A background failure: its raw words to the log (and `error`, the bench's), the catalogue's on the snackbar:
+    /// `action` ("Não deu para <ação>.", an i18n.rs key) unless the 429 or a known refusal says better.
+    pub(crate) fn warn(&mut self, action: &'static str, raw: String) {
         eprintln!("warn: {raw}");
-        self.snack.failure(&raw, false, None, Instant::now());
+        self.snack.failure(&raw, Some(action), false, None, Instant::now());
         self.error = Some(raw);
     }
 
@@ -476,7 +566,7 @@ mod tests {
         assert_eq!(kind_of("offline", true, false), Kind::Answer);
         assert_eq!(kind_of("internal error", true, true), Kind::Answer);
         assert_eq!(kind_of(crate::person::RATE_LIMITED, true, false), Kind::Rate);
-        // a background action: the rate, the connection's line when it is down, else "Não deu certo."
+        // a background action: the rate, the connection's line when it is down, else the action that failed
         assert_eq!(kind_of("/api/rpc: 429", false, false), Kind::Rate);
         assert_eq!(kind_of("offline", false, true), Kind::Conn);
         assert_eq!(kind_of("offline", false, false), Kind::Generic);
@@ -507,12 +597,12 @@ mod tests {
         assert_eq!(refusal_text("sala: this room is archived: restore it to write"), Some("Esta sala está arquivada."));
         assert_eq!(refusal_text("empty message: to remove it, delete it"), Some("Para tirar o texto, apague a mensagem."));
         assert_eq!(refusal_text("empty message"), Some("A mensagem está vazia."));
-        // an unknown reason: none, "Não deu certo." where it shows; the 429 is the rate's line
+        // an unknown reason: none, the action that failed where it shows; the 429 is the rate's line
         for raw in ["internal error", "server error", "x: unknown thread", ""] {
             assert_eq!(refusal_text(raw), None, "{raw}");
         }
-        assert_eq!(failure_text("internal error", "Não deu certo."), crate::i18n::tr("Não deu certo."));
-        assert_eq!(failure_text(crate::person::RATE_LIMITED, "Não deu certo."), Kind::Rate.text());
+        assert_eq!(failure_text("internal error", "Não deu para mover a sala."), crate::i18n::tr("Não deu para mover a sala."));
+        assert_eq!(failure_text(crate::person::RATE_LIMITED, "Não deu para mover a sala."), Kind::Rate.text());
     }
 
     #[test]
@@ -520,11 +610,11 @@ mod tests {
         let now = Instant::now();
         let mut s = Snackbar::default();
         let retry = Some(Retry::Command { room: "r".into(), cmd: serde_json::json!({"t": "msg"}) });
-        s.failure("no such message in this room", true, retry.clone(), now);
+        s.failure("no such message in this room", None, true, retry.clone(), now);
         let shown = s.current(now, false).unwrap();
         assert_eq!((shown.kind, shown.text, shown.retry.clone()), (Kind::Answer, Some("Essa mensagem não existe mais."), None));
         // an unknown one keeps the kind's line and its button
-        s.failure("internal error", true, retry.clone(), now);
+        s.failure("internal error", None, true, retry.clone(), now);
         let shown = s.current(now, false).unwrap();
         assert_eq!((shown.kind, shown.text, shown.retry.clone()), (Kind::Answer, None, retry));
     }
@@ -532,8 +622,8 @@ mod tests {
     #[test]
     fn catalogue_words_and_times() {
         for (en, words) in [
-            (false, ["Sem conexão. Reconectando…", "Conectado.", "Resposta não enviada.", "Muitas tentativas. Aguarde um pouco.", "Não deu certo."]),
-            (true, ["No connection. Reconnecting…", "Connected.", "Answer not sent.", "Too many tries. Wait a moment.", "That didn't work."]),
+            (false, ["Sem conexão. Reconectando…", "Conectado.", "Resposta não enviada.", "Muitas tentativas. Aguarde um pouco.", "Não deu para concluir a ação."]),
+            (true, ["No connection. Reconnecting…", "Connected.", "Answer not sent.", "Too many tries. Wait a moment.", "Couldn't finish the action."]),
         ] {
             let got = [Kind::Conn, Kind::Back, Kind::Answer, Kind::Rate, Kind::Generic].map(|k| k.text_in(en));
             assert_eq!(got, words);
@@ -587,21 +677,21 @@ mod tests {
         let t0 = Instant::now();
         let mut s = Snackbar::default();
         let retry = Retry::Command { room: "r".into(), cmd: serde_json::json!({"t": "msg", "client_id": "c1"}) };
-        s.failure("network", true, Some(retry.clone()), t0);
+        s.failure("network", None, true, Some(retry.clone()), t0);
         let a = s.current(t0, false).cloned().unwrap();
         assert_eq!((a.kind, a.icon, a.retry), (Kind::Answer, Icon::WifiOff, Some(retry)));
         // the 429 over it: no button, 4 s
-        s.failure(crate::person::RATE_LIMITED, true, Some(Retry::Reconnect), t0 + Duration::from_secs(1));
+        s.failure(crate::person::RATE_LIMITED, None, true, Some(Retry::Reconnect), t0 + Duration::from_secs(1));
         let r = s.current(t0 + Duration::from_secs(1), false).cloned().unwrap();
         assert_eq!((r.kind, r.retry), (Kind::Rate, None));
         assert!(s.current(t0 + Duration::from_millis(4900), false).is_some());
         assert!(s.current(t0 + Duration::from_secs(5), false).is_none());
         // a background failure: 8 s
-        s.failure("sala: internal error", false, None, t0);
+        s.failure("sala: internal error", Some("Não deu para mover a sala."), false, None, t0);
         assert_eq!(s.current(t0 + Duration::from_millis(7900), false).map(|c| c.kind), Some(Kind::Generic));
         assert!(s.current(t0 + ACTION, false).is_none());
         // a screenshot holds it
-        s.failure("x", false, None, t0);
+        s.failure("x", None, false, None, t0);
         assert!(s.current(t0 + Duration::from_secs(60), true).is_some());
     }
 
@@ -613,7 +703,7 @@ mod tests {
         s.connection(true, t0 + CONN_DELAY);
         // a 429 while down: its 4 s, then the connection's line again
         let t3 = t0 + Duration::from_secs(3);
-        s.failure("429", false, None, t3);
+        s.failure("429", None, false, None, t3);
         assert_eq!(s.current(t3, false).map(|c| c.kind), Some(Kind::Rate));
         assert_eq!(s.current(t3 + RATE, false).map(|c| c.kind), Some(Kind::Conn));
         // ✕: away for this outage

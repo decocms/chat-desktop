@@ -925,7 +925,7 @@ impl App {
                 AgentState::LoggedOut if login_cmd.contains(' ') => Some(tr("Rode no terminal e siga o login. Depois, Verificar de novo.").to_string()),
                 AgentState::LoggedOut => Some(crate::agents::login_words(kind).1),
                 AgentState::NoComputer => Some(tr("Conecte e seu agent entra por ele.").to_string()),
-                _ if failed => Some(tr("Não deu certo. Tente de novo.").to_string()),
+                _ if failed => Some(tr("Não deu para adicionar o agent.").to_string()),
                 _ => None,
             };
             let indent = 48.0;
@@ -1125,7 +1125,7 @@ impl App {
                 self.tx.send(crate::Cmd::Inbox).ok();
                 self.welcome_land_on(id, title, idea);
             }
-            Err(e) => chat.create_error = Some(crate::outbox::readable(e)),
+            Err(e) => chat.create_error = Some(crate::outbox::readable(e, "Não deu para criar a sala.")),
         }
     }
 

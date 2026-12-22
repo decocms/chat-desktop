@@ -125,18 +125,16 @@ pub fn error_text(error: &str) -> String {
         "empty message" => t("A mensagem está vazia."),
         e if e.starts_with("file-size:") => format!("{}: {}", e[10..].trim(), tr("Arquivo maior que o limite: 10MB, ou 50MB para áudio.")),
         e if e.starts_with("file-empty:") => format!("{}: {}", e[11..].trim(), tr("Arquivo vazio.")),
-        // never the room's or the exception's words (the warnings standard): a known refusal's sentence, else "Não
-        // deu certo." (snackbar.rs)
-        e => crate::snackbar::failure_text(e, "Não deu certo.").to_string(),
+        // never the room's or the exception's words (the warnings standard): a known refusal's sentence, else the
+        // send that failed (snackbar.rs, the translator)
+        e => crate::snackbar::failure_text(e, "Não deu para enviar a mensagem.").to_string(),
     }
 }
 
-/// An error for the screen: a network failure (reqwest's "error sending request for url (…): operation timed out", a
-/// socket's IO error) in words, anything else as it came.
-pub fn readable(e: String) -> String {
-    const NET: &[&str] = &["error sending request", "timed out", "dns error", "failed to lookup address", "connection refused", "connection reset", "tcp connect error", "network is unreachable", "io error", "status server error"];
-    let low = e.to_lowercase();
-    if NET.iter().any(|n| low.contains(n)) { tr("Sem conexão com o servidor. Tente de novo.").to_string() } else { e }
+/// An error for the screen: `action` ("Não deu para <ação>.") or what the translator knows better (snackbar.rs
+/// `failure_text`: the 429, a known refusal). Never the raw words, which go to the log.
+pub fn readable(e: String, action: &'static str) -> String {
+    crate::snackbar::log_text("error", &e, action).to_string()
 }
 
 /// An upload's error on its card (AttachmentCards.svelte, composerError): "timeout" is the upload's own words there.
@@ -353,7 +351,7 @@ mod tests {
     #[test]
     fn the_composer_line_never_says_the_room_words() {
         assert_eq!(error_text("only its author can edit a message"), tr("Você só pode editar suas próprias mensagens."));
-        assert_eq!(error_text("weird new reason"), tr("Não deu certo."));
+        assert_eq!(error_text("weird new reason"), tr("Não deu para enviar a mensagem."));
         assert_eq!(error_text("attachments-limit"), tr("Anexe no máximo 10 arquivos por mensagem."));
     }
 }

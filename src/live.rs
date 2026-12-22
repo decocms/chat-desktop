@@ -1282,8 +1282,9 @@ pub enum Out {
     NoAccess(String),
     /// A command (`Live::send`) the room took: its room and method.
     Done(String, String),
-    /// A command (`Live::send`) that didn't go: its room and why (the session over, a refusal, the network).
-    Failed(String, String),
+    /// A command (`Live::send`) that didn't go: its room, its method (`t`) and why (the session over, a refusal, the
+    /// network).
+    Failed(String, String, String),
     /// The answer to one of thread_actions.rs METHODS, by its thread: `failed` says why it didn't go (None: it did).
     /// These never come as `Failed`: the app says it in the words of the web, not as a banner.
     /// `revision`: a `thread.dismiss`'s `dismiss_revision`; `error`: the refusal's words (thread_actions.rs
@@ -2034,7 +2035,7 @@ impl<F: Fn(Out)> Worker<F> {
                 }
                 // no queue while the room is not read yet (the web's also refuses): "offline", the snackbar says it
                 // in the catalogue's words (snackbar.rs)
-                None => (self.on)(Out::Failed(room, "offline".into())),
+                None => (self.on)(Out::Failed(room, cmd["t"].as_str().unwrap_or("").to_string(), "offline".into())),
             },
             In::WorkOlder { thread, before } => {
                 if let Some(v) = self.work.as_ref().filter(|v| v.thread == thread && !v.complete.contains(&thread)) {
@@ -2216,7 +2217,7 @@ impl<F: Fn(Out)> Worker<F> {
                 // composer (main.rs takes this error as that, not as a banner)
                 Err(e) if crate::person::is_expired(&e) => {
                     if a.report {
-                        (self.on)(Out::Failed(a.room.clone(), format!("{e:#}")));
+                        (self.on)(Out::Failed(a.room.clone(), a.method.clone(), format!("{e:#}")));
                     }
                 }
                 Err(e) => {
@@ -2229,7 +2230,7 @@ impl<F: Fn(Out)> Worker<F> {
                     } else {
                         // the server's words and the network's: for the log; the snackbar says the catalogue's, a
                         // known refusal (not yours, gone: chat#1446) in its own sentence (snackbar.rs REFUSALS)
-                        (self.on)(Out::Failed(a.room.clone(), match crate::person::rpc_error(&e) {
+                        (self.on)(Out::Failed(a.room.clone(), a.method.clone(), match crate::person::rpc_error(&e) {
                             Some(r) => r.message.clone(),
                             None => format!("offline: {e:#}"),
                         }));
@@ -2535,7 +2536,7 @@ impl<F: Fn(Out)> Worker<F> {
                         (v.wire, v.base, v.saved) = (None, None, None);
                         (self.on)(Out::NoAccess(v.id.clone()));
                     } else if !v.peek && v.tries == 3 && !offline {
-                        // raw, for the log: the snackbar says "Não deu certo." (snackbar.rs), never the server's words
+                        // raw, for the log: the snackbar says "Não deu para carregar a sala." (main.rs), never the server's
                         (self.on)(Out::Error(match crate::person::rpc_error(&e) {
                             Some(r) => format!("room read: {}", r.message),
                             None => format!("room read: {e:#}"),

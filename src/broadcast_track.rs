@@ -17,7 +17,8 @@
 //! The routes are the web's (no new endpoint): `GET /api/broadcasts/<id>` (`?from=panel` when "Ver todos" opens, its
 //! event; again with no `from` each time the card's `rev` grows while it is open), `POST /api/broadcasts/<id>/nudge`
 //! (429 `{next_at}`: too soon), `POST /api/broadcasts/<id>/close`, `POST /api/broadcasts/<id>/dismiss {email, undo?}`.
-//! A refusal shows the server's `error` text when it sent one, else "Não deu certo. Tente de novo.".
+//! A refusal names the action that failed ("Não deu para carregar.", "Não deu para lembrar.", …); the server's `error`
+//! text goes to the log, never to the card.
 //!
 //! The text is in this module's own table (`COPY`), as brief.rs does, so it stays apart from i18n.rs.
 //! `DECO_TRACK=panel|close|dismissed` opens the newest card in that state (screenshots: scripts/screenshots.sh
@@ -407,7 +408,10 @@ const COPY: &[(&str, &str)] = &[
     ("não enviado: encerrado antes", "not sent: closed before"),
     ("não entregue: fora do seu alcance", "not delivered: out of your reach"),
     ("não entregue", "not delivered"),
-    ("Não deu certo. Tente de novo.", "That did not work. Try again."),
+    ("Não deu para carregar.", "Couldn't load."),
+    ("Não deu para lembrar.", "Couldn't send the reminder."),
+    ("Não deu para encerrar.", "Couldn't close it."),
+    ("Não deu para dispensar.", "Couldn't dismiss."),
 ];
 
 pub fn say(en: bool, pt: &'static str) -> &'static str {
@@ -545,7 +549,20 @@ impl Tracks {
     fn take(&mut self, en: bool) {
         while let Ok((id, out)) = self.rx.try_recv() {
             let Some(v) = self.views.get_mut(&id) else { continue };
-            let failed = |text: &str| if text.is_empty() { say(en, "Não deu certo. Tente de novo.").to_string() } else { text.to_string() };
+            // the action that failed, never the server's words (those go to the log)
+            let failed = |what: &str, text: &str| {
+                eprintln!("broadcast {what}: {text}");
+                say(
+                    en,
+                    match what {
+                        "get" => "Não deu para carregar.",
+                        "nudge" => "Não deu para lembrar.",
+                        "close" => "Não deu para encerrar.",
+                        _ => "Não deu para dispensar.",
+                    },
+                )
+                .to_string()
+            };
             match out {
                 Ok(Answer::Detail(mut d)) => {
                     if std::mem::take(&mut v.fake_dismiss)
@@ -572,24 +589,23 @@ impl Tracks {
                     v.undo = (!back).then_some((email, name));
                 }
                 Ok(Answer::Failed { what, text }) => match what {
-                    "get" => (v.loading, v.load_error) = (false, failed(&text)),
-                    "nudge" => (v.nudge_busy, v.error) = (false, failed(&text)),
-                    "close" => (v.close_busy, v.close_error) = (false, failed(&text)),
-                    _ => (v.busy, v.row_error) = (None, failed(&text)),
+                    "get" => (v.loading, v.load_error) = (false, failed(what, &text)),
+                    "nudge" => (v.nudge_busy, v.error) = (false, failed(what, &text)),
+                    "close" => (v.close_busy, v.close_error) = (false, failed(what, &text)),
+                    _ => (v.busy, v.row_error) = (None, failed(what, &text)),
                 },
-                Err(_) => {
-                    let text = failed("");
+                Err(e) => {
                     if v.loading {
-                        (v.loading, v.load_error) = (false, text.clone());
+                        (v.loading, v.load_error) = (false, failed("get", &e.to_string()));
                     }
                     if v.nudge_busy {
-                        (v.nudge_busy, v.error) = (false, text.clone());
+                        (v.nudge_busy, v.error) = (false, failed("nudge", &e.to_string()));
                     }
                     if v.close_busy {
-                        (v.close_busy, v.close_error) = (false, text.clone());
+                        (v.close_busy, v.close_error) = (false, failed("close", &e.to_string()));
                     }
                     if v.busy.take().is_some() {
-                        v.row_error = text;
+                        v.row_error = failed("dismiss", &e.to_string());
                     }
                 }
             }
