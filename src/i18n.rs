@@ -1490,6 +1490,10 @@ const TABLE: &[(&str, &str)] = &[
     ("Nenhum dispositivo de áudio.", "No audio devices."),
     ("Silenciar pra mim", "Mute for me"),
     ("Ouvir de novo", "Hear again"),
+    // the stage's chat and full screen (CallStage)
+    ("Tela cheia", "Full screen"),
+    ("Mostrar o chat", "Show the chat"),
+    ("Ocultar o chat", "Hide the chat"),
     ("Parar de compartilhar a tela", "Stop sharing screen"),
     ("Escolher o que compartilhar…", "Choose what to share…"),
     ("Tela {n}", "Screen {n}"),
