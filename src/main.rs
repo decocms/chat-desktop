@@ -59,6 +59,7 @@ mod invite_dialog;
 mod invites;
 mod jobs;
 mod jump;
+mod bots;
 mod pick;
 #[cfg(target_os = "macos")]
 #[cfg_attr(test, allow(dead_code))] // notify.rs leaves its outputs out of tests
@@ -5833,6 +5834,7 @@ impl App {
         self.confirms(&ctx, &p);
         self.history_dialog(&ctx, &p);
         self.connection_remove_confirm(&ctx);
+        self.bots_dialogs(&ctx, &p);
         self.home_over(&ctx, surface, &p);
         self.settings_over(&ctx, surface, &p);
         self.profile_over(&ctx, surface, &p);
@@ -10104,6 +10106,11 @@ impl App {
         }
         if let Some(dm) = mention::take_card_dm() {
             self.hits.insert("card_dm".into(), dm);
+        }
+        // a bot card's "Gerenciar" (mention.rs): the bench's tap target
+        let manage = egui::Id::new("bot_manage_rect");
+        if let Some(r) = ui.ctx().data_mut(|d| d.get_temp::<egui::Rect>(manage).inspect(|_| d.remove::<egui::Rect>(manage))) {
+            self.hits.insert("bot_manage".into(), r);
         }
         // the bar is its own layer on top: test the pointer itself (rect_contains_pointer is false under another layer)
         let pointer = ui.input(|i| i.pointer.hover_pos());
