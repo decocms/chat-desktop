@@ -667,3 +667,22 @@ pub fn kbd(ui: &egui::Ui, r: egui::Rect, k: &str, p: &Palette) {
     ui.painter().rect(r, radius::SM, p.background, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
     ui.painter().text(r.center(), Align2::CENTER_CENTER, k, crate::ds::font(crate::ds::text::XS2.size, crate::ds::weight::REGULAR), p.muted_fg);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn outras_salas_never_asks_the_server_and_a_new_open_is_the_whole_search() {
+        let mut s = Search::default();
+        s.open_only(vec!["lab".into()]);
+        s.query = "reuniao".into();
+        s.edited();
+        assert!(!s.loading && s.due.is_none(), "only those rooms: no /api/search");
+        s.open();
+        assert!(s.only.is_none(), "⌘K opened again searches everything");
+        s.query = "reuniao".into();
+        s.edited();
+        assert!(s.loading);
+    }
+}
