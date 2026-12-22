@@ -2555,7 +2555,7 @@ impl App {
                 Ev::Waiting(w) => {
                     self.notify.waits(&w, here);
                     self.wbar.keep_listed(&w);
-                    self.waits = w;
+                    self.waits = self.wbar.without_done(w);
                     self.recount();
                 }
                 Ev::Counts(c) => self.thread_counts = c,

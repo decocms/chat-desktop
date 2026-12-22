@@ -135,8 +135,10 @@ pub struct WaitBar {
     opened: Option<String>,
     /// The (room:thread) whose composer has the turn (Responder, Esc): the pill over it.
     chat_in: Option<String>,
-    /// Waits done here (room/ref): off the bar at once, until /api/me no longer has them.
+    /// Waits done here (room/ref): off the bar and every list at once (`App::waits`), until /api/me no longer has them.
     pub done: HashSet<String>,
+    /// The waits `done` took out of `App::waits`, to put back if Desfazer or a refusal brings them back.
+    held: HashMap<String, Wait>,
     /// ✓ Feito waiting for Desfazer.
     pub undo: Option<Undo>,
     /// The focused action (↑/↓, Enter).
@@ -158,6 +160,28 @@ impl WaitBar {
         let listed: HashSet<String> = waits.iter().map(|w| key(&w.book_id, &w.r#ref)).collect();
         let held = self.undo.as_ref().map(|u| u.key.clone());
         self.done.retain(|k| listed.contains(k) || Some(k) == held.as_ref() || self.sending.contains_key(k));
+        let done = &self.done;
+        self.held.retain(|k, _| done.contains(k));
+    }
+
+    /// `waits` (a fresh /api/me list) without the ones done here: what every list and number reads.
+    pub fn without_done(&self, mut waits: Vec<Wait>) -> Vec<Wait> {
+        waits.retain(|w| !self.done.contains(&key(&w.book_id, &w.r#ref)));
+        waits
+    }
+
+    /// Makes `waits` agree with `done` for `k` (web resolve intent: the wait leaves every list while it is held, and
+    /// comes back when Desfazer or a refusal lets it go): out of the list into `held`, or back from it.
+    pub fn sync(&mut self, waits: &mut Vec<Wait>, k: &str) {
+        if self.done.contains(k) {
+            if let Some(i) = waits.iter().position(|w| key(&w.book_id, &w.r#ref) == k) {
+                self.held.insert(k.to_string(), waits.remove(i));
+            }
+        } else if let Some(w) = self.held.remove(k)
+            && !waits.iter().any(|x| key(&x.book_id, &x.r#ref) == k)
+        {
+            waits.push(w);
+        }
     }
 
     /// The write for `k` answered (web runWait / Composer resolved): a command that landed takes the wait off; one
@@ -290,6 +314,12 @@ impl App {
         }
     }
 
+    /// `wbar.sync` on the app's list, and the numbers again.
+    fn wait_sync(&mut self, k: &str) {
+        self.wbar.sync(&mut self.waits, k);
+        self.recount();
+    }
+
     /// Sends what Desfazer held (its window closed, the thread left, the app quitting).
     pub(crate) fn wait_commit(&mut self) {
         let Some(u) = self.wbar.undo.take() else { return };
@@ -316,6 +346,7 @@ impl App {
         } else if how == Sent::Resolve {
             // not sent (a check that doesn't write): the wait is not left hidden for a resolve that never goes
             self.wbar.done.remove(&k);
+            self.wait_sync(&k);
         }
     }
 
@@ -335,6 +366,7 @@ impl App {
         }
         for k in keys {
             self.wbar.answered(&k, error.is_none());
+            self.wait_sync(&k);
         }
     }
 
@@ -406,6 +438,7 @@ impl App {
         if resp.clicked() {
             if let Some(u) = self.wbar.undo.take() {
                 self.wbar.done.remove(&u.key);
+                self.wait_sync(&u.key);
                 self.wait_trace(format!("undo {}", u.r#ref));
             }
         }
@@ -541,6 +574,7 @@ impl App {
             Effect::Resolve { undo } => {
                 self.wait_commit(); // an earlier one's window closes as this one opens
                 self.wbar.done.insert(k.clone());
+                self.wait_sync(&k);
                 self.wait_trace(format!("hold {}", w.r#ref));
                 self.wbar.undo = Some(Undo { key: k, book_id: room, r#ref: w.r#ref.clone(), thread: w.thread.clone(), at: Instant::now() });
                 if !undo {
@@ -602,6 +636,22 @@ mod tests {
         b.sending.insert(key("r1", "m2"), Sent::Resolve);
         b.answered(&key("r1", "m2"), false);
         assert!(b.done.is_empty() && b.sending.is_empty(), "a refused resolve brings it back");
+    }
+
+    #[test]
+    fn done_leaves_every_list_and_desfazer_brings_it_back() {
+        let mut b = WaitBar::default();
+        let mut waits = vec![w("m2", "main", 0), w("b3", "e1", 1)];
+        let k = key("r1", "m2");
+        b.done.insert(k.clone());
+        b.sync(&mut waits, &k);
+        assert_eq!(waits.iter().map(|w| w.r#ref.as_str()).collect::<Vec<_>>(), ["b3"], "off the list the Inbox and the rooms read");
+        assert_eq!(b.without_done(vec![w("m2", "main", 0), w("b3", "e1", 1)]).len(), 1, "/api/me before the resolve lands: still off");
+        b.done.remove(&k);
+        b.sync(&mut waits, &k);
+        assert!(waits.iter().any(|w| w.r#ref == "m2"), "Desfazer (or a refusal): back everywhere");
+        b.sync(&mut waits, &k);
+        assert_eq!(waits.len(), 2, "never twice");
     }
 
     #[test]
