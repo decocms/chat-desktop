@@ -59,6 +59,7 @@ mod invite_dialog;
 mod invites;
 mod jobs;
 mod jump;
+mod pick;
 #[cfg(target_os = "macos")]
 #[cfg_attr(test, allow(dead_code))] // notify.rs leaves its outputs out of tests
 mod mac;

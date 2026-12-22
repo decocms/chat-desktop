@@ -1845,9 +1845,8 @@ impl App {
                     let paste = if cfg!(target_os = "macos") { tr("ou Cmd+V") } else { tr("ou Ctrl+V") };
                     let shown = Menu::new(id.with("menu"), anchor).side(Side::Top, 8.0).align(crate::ds::float::Align::Start).min_width(224.0).show(&ctx, |m| {
                         if m.item(Item::new(tr("Anexar arquivo")).icon(Icon::Paperclip).detail(paste)).clicked() {
-                            #[cfg(any(target_os = "macos", windows))]
                             if let Some(room) = self.room_id.clone() {
-                                for path in crate::os::pick_files() {
+                                for path in crate::pick::files() {
                                     self.comp.add_path(&self.nav.jobs, &ctx, &room, &path);
                                 }
                             }

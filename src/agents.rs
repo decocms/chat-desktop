@@ -1163,11 +1163,7 @@ impl App {
                 self.person_write("agent_avatar", format!("{room} {aid}"), move |pe| pe.api_delete(&path));
             }
             Pic::Change => {
-                #[cfg(any(target_os = "macos", windows))]
-                let picked = crate::os::pick_files().into_iter().next();
-                #[cfg(not(any(target_os = "macos", windows)))]
-                let picked: Option<std::path::PathBuf> = None;
-                let Some(file) = picked else { return };
+                let Some(file) = crate::pick::files().into_iter().next() else { return };
                 let bytes = std::fs::read(&file).unwrap_or_default();
                 match picture_type(&bytes) {
                     Some(mime) => {
@@ -1193,7 +1189,7 @@ fn name_field(ui: &mut egui::Ui, w: &mut Wizard, width: f32, picture: Option<Pic
             let mut left = width;
             if let Some(pc) = &picture {
                 // AgentLogo md (32), rounded-lg; the trash (icon-sm, ghost) only when it has a picture
-                let (tile, r) = ui.allocate_exact_size(Vec2::splat(32.0), if pc.busy || !CAN_PICK { Sense::hover() } else { Sense::click() });
+                let (tile, r) = ui.allocate_exact_size(Vec2::splat(32.0), if pc.busy { Sense::hover() } else { Sense::click() });
                 let r = r.on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(tr("Trocar imagem"));
                 if !pc.path.is_some_and(|path| crate::avatar::paint_picture(ui.ctx(), ui.painter(), tile, path, 8.0)) {
                     let (glyph, bg, fg) = theme::agent_glyph(pc.kind, p);
@@ -1243,9 +1239,6 @@ fn name_field(ui: &mut egui::Ui, w: &mut Wizard, width: f32, picture: Option<Pic
     }
     (enter, pic)
 }
-
-/// Systems with a file picker (files_pane.rs's).
-const CAN_PICK: bool = cfg!(any(target_os = "macos", windows));
 
 /// The setup command "No seu computador" copies (setup.sh installs the app and its CLI on a Mac or Linux).
 fn setup_command(origin: &str) -> String {
