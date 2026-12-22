@@ -271,7 +271,8 @@ pub fn resumed(room: &Room, now: i64, works: Vec<(Ack, Work, Vec<String>)>) -> V
             let email = ack.email.clone();
             let same = |a: &Ack| agent_of(&a.name, &a.who) == agent && a.email == email;
             let tag = crate::composer::agent_tag(&agent, &email, &live.handles);
-            let aid = ack.agent_id.as_deref().filter(|a| !a.is_empty());
+            let aid = ack.agent_id.clone().filter(|a| !a.is_empty());
+            let aid = aid.as_deref();
             let tries: Vec<&Message> = replies
                 .iter()
                 .copied()
