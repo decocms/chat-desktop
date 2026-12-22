@@ -105,6 +105,7 @@ icons! {
     Moon,
     /// untitled-ui volume-max (the call badge's speaker).
     Volume,
+    VolumeX,
     /// untitled-ui phone, phone-hang-up and microphone-off-01: a room's call (CallControls, CallSidebarRow,
     /// CallPanel). PR #57's call lines add a `Phone` of their own: fold the two together when both are in.
     CallPhone,
@@ -293,6 +294,7 @@ impl Icon {
             Icon::Sunset => svg!("sunset"),
             Icon::Moon => svg!("moon-01"),
             Icon::Volume => svg!("volume-max"),
+            Icon::VolumeX => svg!("volume-x"),
             Icon::CallPhone => svg!("phone"),
             Icon::HangUp => svg!("phone-hang-up"),
             Icon::MicOff => svg!("microphone-off-01"),

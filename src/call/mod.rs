@@ -198,6 +198,8 @@ pub struct CallView {
     pub notice: Option<ShareNotice>,
     /// Who is speaking now (emails, mine too: session.ts `speaking`), for the green ring on their face.
     pub speaking: Vec<String>,
+    /// Whom I silenced for me only (session.ts `silenced`: "Silenciar pra mim"); their mic stays on for the others.
+    pub silenced: Vec<String>,
 }
 
 impl CallView {
