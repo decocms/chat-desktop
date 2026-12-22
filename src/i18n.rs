@@ -443,6 +443,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Trocar a sala da thread", "Change the thread's room"),
     ("Buscar sala…", "Search rooms…"),
     ("Nenhuma sala com esse nome.", "No room with that name."),
+    ("Nenhuma conversa com esse nome.", "No conversation with that name."),
     ("Outras salas", "Other rooms"),
     ("atual", "current"),
     ("Agora em {room}", "Now in {room}"),

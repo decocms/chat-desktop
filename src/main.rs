@@ -7337,7 +7337,7 @@ impl App {
         let list = egui::Rect::from_min_max(pos2(area.left(), head.bottom() + 12.0), area.max);
         let list = self.welcome_dm_row(ui, list, p); // your DM with @chat, first (welcome.rs)
         self.dm_nav_head(ui, area, p);
-        self.dm_nav_in(ui, list, current, true, p);
+        self.dm_nav_in(ui, list, current, true, "", p);
     }
 
     /// DmNav's header: "Mensagens diretas" and + (Nova mensagem), its rule.
@@ -7373,8 +7373,9 @@ impl App {
     /// DmNav's list in `list`: the Caixa de entrada row (`inbox_row`; not in the Inbox's sidebar, where the cube is
     /// the Inbox), "Você", then the conversations. In the Inbox's DMs tab (no `inbox_row`) it is the Pra você list's
     /// pattern instead (Pamela, Dec 2026): one list of the same rows, newest first, "Você" among them by its time, no
-    /// "Conversas" header (smart_inbox.rs `dm_tab`).
-    pub(crate) fn dm_nav_in(&mut self, ui: &mut egui::Ui, list: egui::Rect, current: Option<&str>, inbox_row: bool, p: &Palette) {
+    /// "Conversas" header (smart_inbox.rs `dm_tab`). `query` (the sidebar search's words, folded; empty: none) keeps
+    /// only the conversations whose name has it (`groups::matches`).
+    pub(crate) fn dm_nav_in(&mut self, ui: &mut egui::Ui, list: egui::Rect, current: Option<&str>, inbox_row: bool, query: &str, p: &Palette) {
         let ptr = egui::CursorIcon::PointingHand;
         let mut lui = ui.new_child(egui::UiBuilder::new().id_salt("dm_nav").max_rect(list));
         // inside the sidebar's clip: the Inbox's tab switch slides the list in (smart_nav)
@@ -7497,6 +7498,15 @@ impl App {
                 // the DMs tab keeps the open row in its place (smart_inbox.rs `hold_dm`)
                 smart_inbox::hold_dm(&mut convos, |c| c.room().room_id.clone(), current, &mut self.smart.dm_hold);
             }
+            // the search finds by name after the hold, so the open row keeps its place for when the words go
+            convos.retain(|c| groups::matches(c, query));
+            if convos.is_empty() && !query.is_empty() {
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(16.0);
+                    ui.label(egui::RichText::new(i18n::tr("Nenhuma conversa com esse nome.")).color(p.muted_fg));
+                });
+            }
             if !convos.is_empty() && !flat {
                 // SectionHeader (mt-3, h-7, pl-2 inside the list's inset): "Conversas"
                 let (h, _) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
@@ -7537,7 +7547,7 @@ impl App {
             }
             // the DMs and groups you archived stay out of the list: one row says how many (web DmNav data-dm-archived:
             // RoomRow faded, archive icon, the count at its end); it opens the Archive (archived.rs)
-            if archived > 0 {
+            if archived > 0 && query.is_empty() {
                 ui.add_space(12.0);
                 let (cell, ar) = ui.allocate_exact_size(vec2(w, 36.0), Sense::click());
                 let row = cell.shrink2(vec2(8.0, 0.0));

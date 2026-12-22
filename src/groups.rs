@@ -83,6 +83,21 @@ impl<'a> Convo<'a> {
     }
 }
 
+/// The sidebar search's words find a DM or group by name (`query` already `inbox::fold`ed: case and accents
+/// ignored): a DM by the other person's name or handle (the email before @), a group by its title or any of its
+/// people's names or handles. No words: every row.
+pub fn matches(c: &Convo, query: &str) -> bool {
+    if query.is_empty() {
+        return true;
+    }
+    let hit = |s: &str| crate::inbox::fold(s).contains(query);
+    let handle = |e: &str| hit(e.split('@').next().unwrap_or(e));
+    match c {
+        Convo::Dm(r, email) => hit(&r.title) || handle(email),
+        Convo::Group(g) => hit(&g.title()) || g.others.iter().any(|(e, n)| hit(n) || handle(e)),
+    }
+}
+
 /// "Conversas" (web DmNav `conversations`): the DMs you talked in and your groups mixed, newest message first; on
 /// a tie the DMs keep their place before the groups (the web's stable sort of DMs, then groups).
 pub fn conversations<'a>(talked: &'a [(RoomRef, String)], groups: &'a [Group]) -> Vec<Convo<'a>> {
@@ -205,5 +220,37 @@ impl Pick {
             None => String::new(),
         };
         Group { room: RoomRef { room_id: id.to_string(), title, last_activity: now_ms.to_string(), group: true, ..Default::default() }, others: self.people.clone() }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dm(title: &str) -> RoomRef {
+        RoomRef { room_id: title.to_lowercase(), title: title.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn search_finds_conversations_by_name() {
+        let q = |s: &str| crate::inbox::fold(s.trim());
+        let (pamela, viktor) = (dm("Pamela Lupatelli"), dm("Viktor"));
+        let (pam, vik) = (Convo::Dm(&pamela, "pamela@deco.cx"), Convo::Dm(&viktor, "viktor@deco.cx"));
+        let ops = Group {
+            room: RoomRef { room_id: "g1".into(), title: "Ops Group (Bahia, Ni e Pâmela)".into(), group: true, ..Default::default() },
+            others: vec![("bahia@deco.cx".into(), "Bahia".into()), ("joao@deco.cx".into(), "João Silva".into())],
+        };
+        let untitled = Group { room: RoomRef { room_id: "g2".into(), ..Default::default() }, others: vec![("ana@deco.cx".into(), "Ana Lima".into())] };
+        let (ops, untitled) = (Convo::Group(&ops), Convo::Group(&untitled));
+        // case-insensitive, by name
+        assert!(matches(&pam, &q("pam")) && matches(&pam, &q("PAM")) && matches(&pam, &q(" lupa ")));
+        assert!(!matches(&vik, &q("pam")));
+        // accents ignored both ways: the group's title has "Pâmela", a member is "João"
+        assert!(matches(&ops, &q("pam")) && matches(&ops, &q("joao")) && matches(&pam, &q("pâm")));
+        // a group by a member's name or handle only, not by the shared domain
+        assert!(matches(&untitled, &q("lima")) && matches(&untitled, &q("ana")));
+        assert!(!matches(&untitled, &q("deco")) && !matches(&vik, &q("deco.cx")));
+        // no words: everyone
+        assert!(matches(&vik, &q("  ")));
     }
 }
