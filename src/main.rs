@@ -2889,10 +2889,7 @@ impl App {
         if text.is_empty() && files.is_empty() {
             return;
         }
-        let thread = match &self.view {
-            View::Main => "main".to_string(),
-            View::Epic(id) => id.clone(),
-        };
+        let thread = self.composer_thread();
         let reply = self.acts.reply;
         // the reply's message where reply_bar looks (the thread's messages and the live origins): gone only when the
         // room says it was deleted; one not loaded here (after a relaunch, an older page) is the server's to judge
@@ -2912,7 +2909,10 @@ impl App {
         }
         // Optimistic (outbox.rs): the message is in the thread at once and the box is empty for the next one.
         let item = outbox::Item::new(&thread, &text, files, reply);
-        let cmd = item.command();
+        let mut cmd = item.command();
+        if self.doc_hides_chat() {
+            cmd["from_doc"] = true.into(); // web composerRequestFor: written from under the doc
+        }
         self.outbox.push(&room, item);
         self.sent_to(&room, &thread); // Pra você's row to the top at once (smart_inbox.rs, web personal.ts `sent`)
         self.draft.clear();
@@ -2923,6 +2923,18 @@ impl App {
         self.to_bottom = true;
         self.unread.latest(); // your own message: to the newest, and the list follows again
         self.post(room, cmd);
+    }
+
+    /// The doc expanded (⤢) hides the chat (web docHidesChat): the room's composer floats at the doc's foot.
+    pub(crate) fn doc_hides_chat(&self) -> bool {
+        self.doc.expanded && self.nav.side.is_none() && self.app.is_none() && !self.launcher && !self.nav.home
+    }
+
+    /// The thread the composer writes to (web room-scope composerThread): the chat on screen, or the main thread while
+    /// the room's doc hides the chat, also when you opened it from a thread (the room's doc is the main thread's).
+    pub(crate) fn composer_thread(&self) -> String {
+        // the thread's own doc (`doc_epic`) is that thread's; the room's doc, opened from a thread too, is main's
+        composer_thread(&self.view, self.doc_hides_chat() && self.doc_epic().is_none())
     }
 
     fn post(&mut self, room: String, cmd: serde_json::Value) {
@@ -3974,6 +3986,19 @@ mod account_copy_tests {
         assert!(matches!(outs.last(), Some(live::Out::HomeInboxLoading)));
         // an Inbox not read yet stays unknown: no empty list drawn as loaded
         assert!(!live::copy_outs(&c.me_copy().unwrap(), None).iter().any(|o| matches!(o, live::Out::HomeInbox(_))));
+    }
+}
+
+#[cfg(test)]
+mod composer_thread_tests {
+    use super::{View, composer_thread};
+
+    /// decocms/chat#1199 composerThread: under the room's doc the message box writes to main, even from a thread.
+    #[test]
+    fn under_the_rooms_doc_the_box_writes_to_main() {
+        assert_eq!(composer_thread(&View::Epic("e1".into()), false), "e1");
+        assert_eq!(composer_thread(&View::Epic("e1".into()), true), "main");
+        assert_eq!(composer_thread(&View::Main, true), "main");
     }
 }
 
@@ -5730,7 +5755,7 @@ impl App {
             // a file, an app or the doc expanded keeps the conversation's composer floating at its foot, centered (web paneFocus:
             // max-w-3xl): a card with a border and a shadow; the pane ends above it (a webview can't be drawn over)
             // the doc expanded (⤢) hides the chat too: the same composer at its foot (decocms/chat#1199, web paneFocus)
-            let doc_full = self.doc.expanded && self.nav.side.is_none() && self.app.is_none() && !self.launcher && !self.nav.home;
+            let doc_full = self.doc_hides_chat();
             if (file_full || app_full || doc_full) && (self.expired || !(self.no_access.is_some() && self.no_access == self.room_id)) {
                 let cw = (doc.width() - 64.0).min(768.0);
                 let slot = egui::Rect::from_min_max(pos2(doc.center().x - cw / 2.0, doc.min.y), pos2(doc.center().x + cw / 2.0, doc.max.y));
@@ -10540,6 +10565,15 @@ fn tasks_slot(doc: &str) -> String {
     out.extend(&lines);
     out.push(TASKS_SLOT);
     out.join("\n")
+}
+
+/// `App::composer_thread`: the view's thread, or main while the room's doc hides the chat.
+fn composer_thread(view: &View, room_doc_hides_chat: bool) -> String {
+    match view {
+        _ if room_doc_hides_chat => "main".to_string(),
+        View::Main => "main".to_string(),
+        View::Epic(id) => id.clone(),
+    }
 }
 
 /// The web's tasks block (web/features/tasks/TaskList.svelte): "Tarefas  done/n" with a progress bar,
