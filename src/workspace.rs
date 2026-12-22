@@ -106,7 +106,7 @@ impl App {
         }
         let body = Rect::from_min_max(pos2(right.left(), head.bottom()), right.max);
         if loaded.is_none() && self.work.since.is_some_and(|s| s.elapsed() > GIVE_UP) {
-            painter.text(pos2(body.center().x, body.top() + 32.0 + 10.0), Align2::CENTER_CENTER, tr("Não foi possível abrir esta conversa."), crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), p.muted_fg);
+            painter.text(pos2(body.center().x, body.top() + 32.0 + 10.0), Align2::CENTER_CENTER, tr("Não deu para abrir esta conversa."), crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), p.muted_fg);
             return;
         }
         if loaded.is_none() {

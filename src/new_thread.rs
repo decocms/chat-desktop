@@ -565,7 +565,7 @@ impl App {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     ui.add_space(8.0);
-                    ui.label(RichText::new(tr("Não deu pra criar a thread.")).size(crate::ds::text::XS.size).color(p.destructive));
+                    ui.label(RichText::new(tr("Não deu para criar a thread.")).size(crate::ds::text::XS.size).color(p.destructive));
                 });
             }
             // the hints under the field: ↵, ⌘↵, ⌘↑↓ (not from a room), esc

@@ -480,7 +480,7 @@ pub struct Smart {
     /// A cube click waits for the server's answer to know where to go.
     pub want: bool,
     /// The home's `/` with rooms (web AppShell `smartLanding`): the Inbox room opening ("Abrindo o Inbox…"), or why
-    /// it could not ("Não foi possível abrir o Inbox.", Tentar de novo), drawn in the home's place (panels.rs `home`).
+    /// it could not ("Não deu para abrir o Inbox.", Tentar de novo), drawn in the home's place (panels.rs `home`).
     pub landing: Option<Landing>,
     /// `POST /api/smart-inbox` on its way.
     pub asking: bool,
@@ -496,7 +496,7 @@ pub struct Smart {
     pub dm_hold: Option<(String, usize)>,
     /// "Seus agents" open, on this tab.
     pub modal: Option<Tab>,
-    /// "Ligar como" failed: "Não ligou. Tente de novo."
+    /// "Ligar como" failed: "Não deu para ligar o agent."
     pub ligar_failed: bool,
     /// The home's Inbox read was asked for Todas (live.rs `In::Home`).
     pub told: bool,
@@ -644,7 +644,7 @@ impl App {
         }
     }
 
-    /// "Tentar de novo" under "Não foi possível abrir o Inbox.".
+    /// "Tentar de novo" under "Não deu para abrir o Inbox.".
     pub(crate) fn landing_retry(&mut self) {
         self.smart.landing = Some(Landing::Opening);
         self.smart.want = true;
@@ -1228,7 +1228,7 @@ impl App {
             }
             Err(e) => {
                 eprintln!("POST threads/done: {e}");
-                self.say(tr("Não deu pra marcar como feita. Tente de novo."));
+                self.say(tr("Não deu para marcar como feita."));
             }
         }
     }
@@ -1366,7 +1366,7 @@ impl App {
                         }
                         if self.smart.ligar_failed {
                             ui.add_space(8.0);
-                            ui.label(egui::RichText::new(tr("Não ligou. Tente de novo.")).color(p.destructive));
+                            ui.label(egui::RichText::new(tr("Não deu para ligar o agent.")).color(p.destructive));
                         }
                     }
                     Tab::Usage => {

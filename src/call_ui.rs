@@ -920,9 +920,9 @@ impl App {
         if let Some(n) = v.notice {
             let text = match n {
                 ShareNotice::Alone => tr("Só você está na call: não há ninguém para ver a sua tela."),
-                ShareNotice::Idle => tr("Sua tela parou de ser compartilhada: ela ficou 10 minutos sem mudar."),
-                ShareNotice::Limit => tr("O limite de tela deste mês acabou. Abra um Google Meet e mande o link na sala."),
-                ShareNotice::Refused => tr("Não consegui compartilhar a tela."),
+                ShareNotice::Idle => tr("Compartilhamento parado: a tela ficou 10 minutos sem mudar."),
+                ShareNotice::Limit => tr("O limite de tela do mês acabou. Use um Google Meet."),
+                ShareNotice::Refused => tr("Não deu para compartilhar a tela."),
             };
             let link = match n {
                 ShareNotice::Limit => Some((tr("Abrir Google Meet"), "https://meet.new")),
@@ -1081,9 +1081,9 @@ impl App {
     /// Why the last call ended (session.ts's errors), with the way to fix a refused microphone, and ×.
     fn call_error(&mut self, ui: &mut egui::Ui, rect: Rect, e: CallError, p: &Palette) {
         let text = match e {
-            CallError::Mic => tr("Não consegui usar o microfone."),
-            CallError::Failed => tr("A call falhou."),
-            CallError::Dropped => tr("Você saiu da call (a conexão caiu ou você entrou em outro lugar)."),
+            CallError::Mic => tr("Sem acesso ao microfone."),
+            CallError::Failed => tr("A call caiu."),
+            CallError::Dropped => tr("Você saiu da call."),
         };
         // where to allow the microphone (the system's privacy settings), as the web points at the browser's
         let link = match e {

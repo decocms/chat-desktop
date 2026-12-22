@@ -59,7 +59,8 @@ pub struct NativeApp {
 #[derive(Clone, Debug, PartialEq)]
 enum FileStatus {
     Loading,
-    Failed(String),
+    /// It could not be read (why: the log's).
+    Failed,
     /// The file's own `updated_at`, if it has one.
     Ready(Option<String>),
 }
@@ -298,7 +299,10 @@ impl NativeApp {
         let mut state = spec.get("state").cloned().filter(Value::is_object).unwrap_or(json!({}));
         let file = state.as_object_mut().and_then(|o| o.remove("$file")).map(|f| {
             let f = text(&f);
-            let st = if valid_file(&f) { FileStatus::Loading } else { FileStatus::Failed("o nome precisa ser data/<nome>.json".into()) };
+            let st = if valid_file(&f) { FileStatus::Loading } else { {
+                eprintln!("app file {f}: the name must be data/<name>.json");
+                FileStatus::Failed
+            } };
             (f, st)
         });
         let mut app = NativeApp {
@@ -362,7 +366,10 @@ impl NativeApp {
                 }
                 FileStatus::Ready(at)
             }
-            Err(e) => FileStatus::Failed(e),
+            Err(e) => {
+                eprintln!("app file: {e}");
+                FileStatus::Failed
+            }
         };
         if let Some(f) = self.file.as_mut() {
             f.1 = status;
@@ -434,7 +441,8 @@ impl NativeApp {
         if let Some((f, st)) = &self.file {
             let line = match st {
                 FileStatus::Loading => format!("Carregando {f}…"),
-                FileStatus::Failed(e) => format!("Não consegui ler {f}: {e}"),
+                // the reason is the log's (never the raw words on screen)
+                FileStatus::Failed => crate::i18n::trf("Não deu para carregar {file}.", &[("file", f)]),
                 FileStatus::Ready(Some(at)) => ago(at).map_or(f.clone(), |a| format!("Atualizado {a} · {f}")),
                 FileStatus::Ready(None) => f.clone(),
             };

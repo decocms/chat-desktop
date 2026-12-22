@@ -169,9 +169,9 @@ impl App {
             self.hits.insert("device_unlock".into(), r.rect);
             unlock = r.clicked();
             let alert = if !supported {
-                Some(tr("A autenticação do aparelho não está disponível neste Mac."))
+                Some(tr("Touch ID indisponível neste Mac."))
             } else if error {
-                Some(tr("Não deu para desbloquear. Toque para tentar de novo."))
+                Some(tr("Não deu para desbloquear."))
             } else {
                 None
             };

@@ -111,20 +111,21 @@ pub fn retryable(error: &str) -> bool {
     error == "offline" || error == "idempotency conflict" || lost(error)
 }
 
-/// The web's composerError (composer/model.ts): what the line under the composer says for an error code.
+/// The web's composerError (composer/model.ts): what the composer says for an error code, on the snackbar (nothing red
+/// under the composer: chat-ux warnings pass 2, rule 4).
 pub fn error_text(error: &str) -> String {
     let t = |s: &'static str| tr(s).to_string();
     match error {
         // the web's composerError "timeout" is about uploads; here it is a message the room never confirmed
-        "timeout" | "unconfirmed" => t("A sala não confirmou o envio."),
+        "timeout" | "unconfirmed" => t("Não enviada"),
         "forbidden" => t("Você não tem acesso a esta sala."),
-        "text-limit" => t("A mensagem pode ter no máximo 4000 caracteres."),
-        "attachments-limit" => t("Anexe no máximo 10 arquivos por mensagem."),
-        "attachments-pending" => t("Espere os anexos terminarem ou remova-os."),
-        "reply-missing" => t("A mensagem não está mais disponível. Cancele a resposta para continuar."),
+        "text-limit" => t("Mensagem longa demais."),
+        "attachments-limit" => t("Até 10 arquivos por mensagem."),
+        "attachments-pending" => t("Aguarde os anexos."),
+        "reply-missing" => t("Essa mensagem não existe mais."),
         "empty message" => t("A mensagem está vazia."),
-        e if e.starts_with("file-size:") => format!("{}: {}", e[10..].trim(), tr("Arquivo maior que o limite: 10MB, ou 50MB para áudio.")),
-        e if e.starts_with("file-empty:") => format!("{}: {}", e[11..].trim(), tr("Arquivo vazio.")),
+        e if e.starts_with("file-size:") => crate::i18n::trf("{name} é grande demais.", &[("name", e[10..].trim())]),
+        e if e.starts_with("file-empty:") => t("Arquivo vazio."),
         // never the room's or the exception's words (the warnings standard): a known refusal's sentence, else the
         // send that failed (snackbar.rs, the translator)
         e => crate::snackbar::failure_text(e, "Não deu para enviar a mensagem.").to_string(),
@@ -137,13 +138,10 @@ pub fn readable(e: String, action: &'static str) -> String {
     crate::snackbar::log_text("error", &e, action).to_string()
 }
 
-/// An upload's error on its card (AttachmentCards.svelte, composerError): "timeout" is the upload's own words there.
-pub fn upload_error_text(error: &str) -> String {
-    match error {
-        "timeout" => tr("O upload não foi confirmado. Confira os arquivos antes de tentar novamente.").to_string(),
-        "network" | "failed" => tr("O upload falhou. Tente novamente.").to_string(),
-        e => error_text(e),
-    }
+/// An upload's state on its card (AttachmentCards.svelte, C13): "Não enviado", beside "Tentar de novo"; why goes to
+/// the log where it failed (composer.rs `uploaded`).
+pub fn upload_error_text(_error: &str) -> String {
+    tr("Não enviado").to_string()
 }
 
 /// The email in a message's `from` ("Name <email>" or a bare email).
@@ -352,6 +350,6 @@ mod tests {
     fn the_composer_line_never_says_the_room_words() {
         assert_eq!(error_text("only its author can edit a message"), tr("Você só pode editar suas próprias mensagens."));
         assert_eq!(error_text("weird new reason"), tr("Não deu para enviar a mensagem."));
-        assert_eq!(error_text("attachments-limit"), tr("Anexe no máximo 10 arquivos por mensagem."));
+        assert_eq!(error_text("attachments-limit"), tr("Até 10 arquivos por mensagem."));
     }
 }

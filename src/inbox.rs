@@ -1980,7 +1980,7 @@ impl Inbox {
         }
         self.trace.push(format!("{} {}", if ok { "acted" } else { "refused" }, cmd.hide));
         if !ok || !cmd.notice.is_empty() {
-            self.say(if ok { tr(cmd.notice) } else { tr("Não deu pra enviar. Tente de novo.") }, now);
+            self.say(if ok { tr(cmd.notice) } else { tr("Não deu para enviar.") }, now);
         }
     }
 

@@ -85,7 +85,7 @@ pub fn error_text(code: &str) -> &'static str {
         "outside" => tr("Escolha uma pasta dentro da sua pasta pessoal."),
         "home" => tr("Escolha a pasta do repo, não a sua pasta pessoal inteira."),
         "otherRoom" => tr("Essa pasta já está ligada a outra sala (arquivo .deco-chat)."),
-        _ => tr("Não deu para salvar. O app deco.chat está aberto neste computador?"),
+        _ => tr("Não deu para salvar a pasta."),
     }
 }
 

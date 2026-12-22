@@ -117,7 +117,7 @@ pub struct Archive {
 }
 
 impl Archive {
-    /// A read the person asked for (the page opened, "Tentar novamente").
+    /// A read the person asked for (the page opened, "Tentar de novo").
     fn load(&mut self) {
         self.loading = true;
         self.error.clear();
@@ -182,7 +182,7 @@ impl Archive {
 /// The web's homeIssue.
 /// The words `error` keeps (never the server's: the translator's, snackbar.rs).
 fn issue(e: &str, action: &'static str) -> String {
-    if e == UNCONFIRMED { tr("Ainda não recebi a confirmação. Confira antes de tentar de novo.").into() } else { crate::room_menu::issue(e, action) }
+    if e == UNCONFIRMED { tr("Ainda sem confirmação.").into() } else { crate::room_menu::issue(e, action) }
 }
 
 enum Act {
@@ -390,7 +390,7 @@ impl App {
         }
         if !a.error.is_empty() {
             y += put(ui, pos2(left, y), line(ui, &a.error, 14.0, 24.0, false, p.destructive, w)) + 24.0;
-            let retry = Button::new(tr("Tentar novamente")).variant(Variant::Outline).enabled(!a.loading);
+            let retry = Button::new(tr("Tentar de novo")).variant(Variant::Outline).enabled(!a.loading);
             let at = Rect::from_min_size(pos2(left, y), retry.measure(ui));
             let r = ui.put(at, retry);
             self.hits.insert("archived_retry".into(), r.rect);

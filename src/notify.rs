@@ -544,7 +544,7 @@ impl Notifier {
         // macOS refused the banners (web NotifyOffer / pwa copy `denied` + `howAllow`): say so and where to allow them
         if self.prefs.banners && refused() {
             ui.add_space(4.0);
-            ui.label(RichText::new(tr("Bloqueadas no macOS. Permita as notificações do deco.chat nos Ajustes do Sistema.")).size(crate::ds::text::XS.size).color(p.destructive));
+            ui.label(RichText::new(tr("Notificações bloqueadas no macOS.")).size(crate::ds::text::XS.size).color(p.destructive));
             let how = ui.add(egui::Button::new(RichText::new(tr("Como permitir")).size(crate::ds::text::XS.size).color(p.foreground)).small());
             hits.insert("notify_how_allow".into(), how.rect);
             if how.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {

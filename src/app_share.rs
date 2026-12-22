@@ -136,8 +136,8 @@ impl App {
             Err(_) => {
                 match action {
                     Request::State => {}
-                    Request::Publish => self.say(tr("Não consegui criar o link.")),
-                    Request::Revoke(_) => self.say(tr("Não consegui desativar o link.")),
+                    Request::Publish => self.say(tr("Não deu para criar o link.")),
+                    Request::Revoke(_) => self.say(tr("Não deu para desativar o link.")),
                 }
                 Status::Unavailable
             }
@@ -211,8 +211,8 @@ impl App {
                     });
                 }
                 if matches!(state, Some(Status::Unavailable)) {
-                    ui.label(tr("Não consegui consultar o link."));
-                    if ui.add(Button::new(tr("Tentar novamente")).size(Size::Sm)).clicked() {
+                    ui.label(tr("Não deu para carregar o link."));
+                    if ui.add(Button::new(tr("Tentar de novo")).size(Size::Sm)).clicked() {
                         change = Some(Request::State);
                     }
                 }

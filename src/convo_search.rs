@@ -887,7 +887,7 @@ impl App {
             if failure {
                 // flex-col items-center gap-2 px-3 py-4: the line (13, muted) over an outline "Tentar de novo"
                 ui.add_space(16.0);
-                let job = empty_job(tr("Não foi possível buscar no histórico."), (w - 24.0).max(40.0), p.muted_fg);
+                let job = empty_job(tr("Não deu para buscar no histórico."), (w - 24.0).max(40.0), p.muted_fg);
                 let g = ui.fonts_mut(|fo| fo.layout_job(job));
                 let (r, _) = ui.allocate_exact_size(vec2(w, g.size().y), Sense::hover());
                 self.hits.insert("inbox_search_error".into(), r);

@@ -135,7 +135,7 @@ enum Load {
     #[default]
     Idle,
     Asked(Instant, u32),
-    /// Nothing came in CONFIRM: the pane says so, with "Tentar novamente".
+    /// Nothing came in CONFIRM: the pane says so, with "Tentar de novo".
     Failed(u32),
 }
 
@@ -218,7 +218,7 @@ impl FilesPane {
     }
 }
 
-const UNCONFIRMED: &str = "Ainda não recebi a confirmação. Confira antes de tentar de novo.";
+const UNCONFIRMED: &str = "Ainda sem confirmação.";
 
 /// The grid's columns and their width: `repeat(auto-fill, minmax(9.5rem, 1fr))`, 8 apart.
 fn grid(w: f32) -> (usize, f32) {
@@ -453,7 +453,7 @@ impl App {
         if failed {
             alert(ui, tr(UNCONFIRMED));
             ui.add_space(12.0);
-            if ui.add(Button::new(tr("Tentar novamente")).variant(Variant::Outline)).clicked() {
+            if ui.add(Button::new(tr("Tentar de novo")).variant(Variant::Outline)).clicked() {
                 self.nav.files_pane.load = Load::Idle;
             }
         }
@@ -653,8 +653,8 @@ impl App {
             }
             Load::Failed(_) => {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(tr("O histórico de versões não foi confirmado.")).font(ds::body(weight::REGULAR)).color(ds::colors(ui.ctx()).destructive));
-                    if ui.add(Button::new(tr("Tentar carregar o histórico")).variant(Variant::Outline)).clicked() {
+                    ui.label(RichText::new(tr("Não deu para carregar o histórico.")).font(ds::body(weight::REGULAR)).color(ds::colors(ui.ctx()).destructive));
+                    if ui.add(Button::new(tr("Tentar de novo")).variant(Variant::Outline)).clicked() {
                         self.nav.files_pane.load = Load::Idle;
                     }
                 });

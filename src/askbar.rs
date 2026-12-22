@@ -65,9 +65,9 @@ pub struct Outcome {
     pub failed: Option<&'static str>,
 }
 
-const NOT_SENT: &str = "Não deu pra enviar. Tente de novo.";
-const NO_RULE: &str = "Não deu pra criar a regra. Tente de novo.";
-const NOT_CLOSED: &str = "Não deu pra fechar. Tente de novo.";
+const NOT_SENT: &str = "Não deu para enviar.";
+const NO_RULE: &str = "Não deu para criar a regra.";
+const NOT_CLOSED: &str = "Não deu para fechar.";
 
 impl Plan {
     /// What its failure says when nothing of it went (no session).

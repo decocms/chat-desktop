@@ -241,7 +241,7 @@ impl App {
         match crate::links::app_link(&jobs::origin(), room, conn, tool) {
             Some(link) => self.copy_url(link),
             None => {
-                self.say(tr("Não consegui copiar o link."));
+                self.say(tr("Não deu para copiar o link."));
                 false
             }
         }
@@ -250,14 +250,14 @@ impl App {
     /// `link` on the clipboard, and the foot's pill says so. Whether it got there.
     pub(crate) fn copy_url(&mut self, link: String) -> bool {
         let ok = arboard::Clipboard::new().and_then(|mut c| c.set_text(link)).is_ok();
-        self.say(tr(if ok { "Link copiado" } else { "Não consegui copiar o link." }));
+        self.say(tr(if ok { "Link copiado" } else { "Não deu para copiar o link." }));
         ok
     }
 
     /// "Webhooks": the thread in the browser, where its menu opens the web's HooksDialog (no such dialog here).
     pub(crate) fn open_thread_hooks(&mut self, room: &str, epic: &str) {
         let ok = open_url(&in_browser(&thread_link(&jobs::origin(), room, epic))).is_ok();
-        self.say(tr(if ok { "Webhooks abrem no navegador" } else { "Não deu pra abrir o navegador." }));
+        self.say(tr(if ok { "Webhooks abrem no navegador" } else { "Não deu para abrir o navegador." }));
     }
 }
 

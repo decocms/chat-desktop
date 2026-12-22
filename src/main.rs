@@ -4880,8 +4880,8 @@ impl RowAction {
     /// The notice when the room refuses it (web threadActions.ts toggleThreadDone).
     pub(crate) fn refused(self) -> &'static str {
         match self {
-            RowAction::Done => "Não deu pra marcar como feita. Tente de novo.",
-            RowAction::Reopen => "Não deu pra reabrir a thread. Tente de novo.",
+            RowAction::Done => "Não deu para marcar como feita.",
+            RowAction::Reopen => "Não deu para reabrir a thread.",
         }
     }
 }
@@ -9024,7 +9024,7 @@ impl App {
         if self.jump.as_ref().is_some_and(|j| j.expired(Instant::now())) {
             // pages that never came, a room that never opened: it stops looking
             self.jump = None;
-            self.notice = Some((i18n::tr("Não achei essa mensagem nesta sala.").into(), Instant::now() + jump::NOTICE_MISSING));
+            self.notice = Some((i18n::tr("Essa mensagem não existe mais.").into(), Instant::now() + jump::NOTICE_MISSING));
         }
         // another room's jump (the room it opened is still swapping in) waits for that room's list
         if let Some(j) = self.jump.clone().filter(|j| j.room.as_ref().is_none_or(|r| *r == room.room_id)) {
@@ -9050,7 +9050,7 @@ impl App {
                 jump::Step::Missing if coming => {}
                 jump::Step::Missing => {
                     self.jump = None;
-                    self.notice = Some((i18n::tr("Não achei essa mensagem nesta sala.").into(), Instant::now() + jump::NOTICE_MISSING));
+                    self.notice = Some((i18n::tr("Essa mensagem não existe mais.").into(), Instant::now() + jump::NOTICE_MISSING));
                 }
             }
         }
@@ -9845,7 +9845,7 @@ impl App {
         self.hits.insert("flash".into(), row);
     }
 
-    /// The chat's notice (room-scope showNotice: "Buscando a mensagem…", "Não achei essa mensagem nesta sala."): a
+    /// The chat's notice (room-scope showNotice: "Buscando a mensagem…", "Essa mensagem não existe mais."): a
     /// popover card at the window's foot, over the composer, for a moment.
     fn chat_notice(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let Some((text, until)) = self.notice.clone() else { return };
@@ -11363,7 +11363,7 @@ fn room_search_filter(f: &convo_search::Filter, words: &str, open: bool) -> conv
 /// What the access page's buttons ask (web RoomStatus).
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum AccessAct {
-    /// "Verificar acesso novamente": read the room again, now.
+    /// "Verificar acesso de novo": read the room again, now.
     Retry,
     /// "suas salas": the home.
     Home,
@@ -11378,7 +11378,7 @@ fn removed_from(had_room: bool, said_removed: bool) -> bool {
 }
 
 /// A room that refused you: the web's RoomStatus. Removed: "Você foi removido desta sala." and "suas salas". No
-/// access: "Sem acesso a esta sala. Peça para alguém de dentro te convidar.", "Verificar acesso novamente" (reads the
+/// access: "Sem acesso a esta sala. Peça para alguém de dentro te convidar.", "Verificar acesso de novo" (reads the
 /// room again, no relaunch) and "suas salas"; the desktop adds "Pedir acesso no navegador", since asking to join is the
 /// web's page.
 fn no_access_ui(ui: &mut egui::Ui, removed: bool, p: &Palette) -> Option<AccessAct> {
@@ -11392,7 +11392,7 @@ fn no_access_ui(ui: &mut egui::Ui, removed: bool, p: &Palette) -> Option<AccessA
         ui.label(RichText::new(i18n::tr(title)).size(16.0).color(p.foreground).strong());
         ui.add_space(16.0);
         if !removed {
-            if ui.add(ds::button::Button::new(i18n::tr("Verificar acesso novamente")).variant(ds::button::Variant::Outline)).clicked() {
+            if ui.add(ds::button::Button::new(i18n::tr("Verificar acesso de novo")).variant(ds::button::Variant::Outline)).clicked() {
                 act = Some(AccessAct::Retry);
             }
             ui.add_space(8.0);

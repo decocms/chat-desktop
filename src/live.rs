@@ -1959,7 +1959,7 @@ impl<F: Fn(Out)> Worker<F> {
     fn cmd(&mut self, c: In) {
         match c {
             In::Open(id) if self.room.as_ref().is_some_and(|r| r.id == id) => {
-                // opened again with nothing read (it refused you: "Verificar acesso novamente"): read it now, the
+                // opened again with nothing read (it refused you: "Verificar acesso de novo"): read it now, the
                 // backoff starts over
                 if let Some(v) = self.room.as_mut().filter(|v| v.wire.is_none()) {
                     v.reread();

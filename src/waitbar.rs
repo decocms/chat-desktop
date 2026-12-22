@@ -146,7 +146,7 @@ pub struct WaitBar {
     /// The writes on their way, by wait (room/ref): each answer is its own wait's (a Feito's resolve and another
     /// wait's Aprovar can be in flight together).
     pub sending: HashMap<String, Sent>,
-    /// The wait whose command the server refused: "Não deu pra enviar. Tente de novo." on its open bar (web failed).
+    /// The wait whose command the server refused: "Não deu para enviar." on its open bar (web failed).
     failed: Option<String>,
     /// DECO_WAITBAR read (at the first wait shown).
     env_done: bool,
@@ -537,7 +537,7 @@ impl App {
                 ui.label(egui::RichText::new(tr("Enviando…")).size(12.0).color(p.muted_fg));
             }
             if self.wbar.failed.as_deref() == Some(k.as_str()) {
-                ui.label(egui::RichText::new(tr("Não deu pra enviar. Tente de novo.")).size(12.0).color(p.destructive));
+                ui.label(egui::RichText::new(tr("Não deu para enviar.")).size(12.0).color(p.destructive));
             }
             // text-xs on its 16 px line
             let hint = ui.fonts_mut(|f| f.layout_no_wrap(tr("1–9 escolhe · Enter confirma · Esc escreve").to_string(), FontId::proportional(12.0), p.muted_fg));

@@ -596,7 +596,7 @@ impl App {
                     let partial = s.result.as_ref().is_some_and(|v| v["failed"].as_u64().unwrap_or(0) > 0);
                     let problem = match (&s.error, partial) {
                         (Some(e), _) => Some((e.clone(), p.destructive)),
-                        (None, true) => Some((tr("Algumas salas não puderam ser consultadas. Tente de novo.").to_string(), p.muted_fg)),
+                        (None, true) => Some((tr("Alguns resultados faltaram.").to_string(), p.muted_fg)),
                         _ => None,
                     };
                     if let Some((m, c)) = problem {
@@ -604,7 +604,7 @@ impl App {
                             ui.add_space(18.0);
                             ui.add(egui::Label::new(egui::RichText::new(m).size(crate::ds::text::SM.size).color(c)).wrap()).rect.width();
                             ui.add_space(12.0);
-                            retry = ui.add(crate::ds::button::Button::new(tr("Tentar novamente")).variant(crate::ds::button::Variant::Outline).size(crate::ds::button::Size::Sm)).clicked();
+                            retry = ui.add(crate::ds::button::Button::new(tr("Tentar de novo")).variant(crate::ds::button::Variant::Outline).size(crate::ds::button::Size::Sm)).clicked();
                         });
                     }
                     ui.add_space(8.0);

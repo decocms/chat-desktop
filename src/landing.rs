@@ -114,7 +114,7 @@ fn head(s: Stage) -> (&'static str, &'static str) {
         Stage::Reading => ("O seu @{agent} está lendo a sala…", "Seu pedido foi enviado. A resposta aparece na conversa, ao vivo."),
         Stage::Answered => ("O seu @{agent} já respondeu na sala", "O doc tem um primeiro rascunho e as threads estão na lista."),
         Stage::Away => ("O seu @{agent} ainda não está nesta sala", "Ligue ele aqui: ele lê o pedido que deixei."),
-        Stage::Failed => ("Não consegui chamar o seu @{agent}", "Chame ele com @ no campo da conversa."),
+        Stage::Failed => ("O @{agent} não respondeu.", "Chame ele com @ no campo da conversa."),
         Stage::Skipped => ("Boas-vindas à {room}!", "Aqui você conversa com o seu time, e o doc da sala guarda o que importa."),
     }
 }
@@ -195,7 +195,7 @@ impl App {
             (true, if sent.len() == 1 { trf("Convite enviado para {who}.", &[("who", &sent[0])]) } else { trf("{n} convites enviados.", &[("n", &sent.len().to_string())]) })
         } else {
             l.emails = failed.join(", ");
-            (false, trf("Não consegui convidar {emails}. Tente de novo.", &[("emails", &l.emails)]))
+            (false, trf("Convite não enviado para {emails}.", &[("emails", &l.emails)]))
         });
     }
 

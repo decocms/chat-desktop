@@ -12,7 +12,7 @@
 //! - `member`: the room opens.
 //!
 //! The title is the room's (else "Peça permissão para entrar nesta sala"). A failed read says "Algo deu errado. Tenta de
-//! novo." with "Tentar novamente"; a failed answer says it over its buttons. A room you were removed from keeps the
+//! novo." with "Tentar de novo"; a failed answer says it over its buttons. A room you were removed from keeps the
 //! web's RoomStatus (main.rs `no_access_ui`).
 
 use crate::App;
@@ -156,10 +156,10 @@ pub fn page(ui: &mut egui::Ui, a: &Access, p: &Palette) -> Option<Act> {
         }
         if a.error {
             ui.add_space(8.0);
-            ui.label(RichText::new(tr("Algo deu errado. Tenta de novo.")).size(crate::ds::text::SM.size).color(p.destructive));
+            ui.label(RichText::new(tr("Não deu para carregar.")).size(crate::ds::text::SM.size).color(p.destructive));
             if !matches!(state, Some("ask" | "invited")) {
                 ui.add_space(8.0);
-                if button(ui, tr("Tentar novamente"), Variant::Outline, !a.loading) {
+                if button(ui, tr("Tentar de novo"), Variant::Outline, !a.loading) {
                     act = Some(Act::Retry);
                 }
             }
