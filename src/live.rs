@@ -1099,7 +1099,7 @@ fn me_outs(me: &Value, seen: &HashMap<String, i64>) -> Vec<Out> {
     vec![
         Out::Waiting(waits.iter().filter_map(|w| serde_json::from_value(w.clone()).ok()).collect()),
         Out::Counts(thread_counts(&me["counts"], &waits)),
-        { let (invites, requests) = crate::invites::parse(me); Out::Invites(invites, requests) },
+        { let (invites, requests, sent) = crate::invites::parse(me); Out::Invites(invites, requests, sent) },
         Out::Folders(me["folders"].as_array().map(|l| l.iter().filter_map(|f| serde_json::from_value(f.clone()).ok()).collect()).unwrap_or_default()),
         Out::Rooms(rooms(&books, seen, &needs)),
         Out::Contacts(contacts(me)),
@@ -1295,7 +1295,7 @@ pub enum Out {
     /// /api/me `counts` per room and thread (`thread_counts`): the red number on a thread's row in the room.
     Counts(ThreadCounts),
     /// /api/me's room invites and message requests waiting for your yes (invites.rs).
-    Invites(Vec<crate::invites::Invite>, Vec<crate::invites::Request>),
+    Invites(Vec<crate::invites::Invite>, Vec<crate::invites::Request>, Vec<String>),
     /// `/realtime` `alert {book}`: something in a room you don't have open is for you (a mention, a DM, your agent
     /// asks; sent with the web push, src/book.ts notify). The room's title (DMs too, which the rail leaves out).
     Alert { book: String, title: String, thread: String, unread: bool },

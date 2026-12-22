@@ -48,6 +48,15 @@ pub struct Request {
     pub msg: Option<String>,
 }
 
+/// A message request of yours still waiting (shared/schemas.ts MeSentRequest): listed under "Enviados" in "Nova
+/// mensagem" with "esperando resposta" (web NewMessage.svelte `waiting`); one they declined (`declined` 1) is not.
+#[derive(Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Sent {
+    pub email: String,
+    #[serde(default)]
+    pub declined: u8,
+}
+
 /// Which row an answer is for.
 #[derive(Clone, Debug, PartialEq, Hash)]
 pub enum Key {
@@ -59,6 +68,8 @@ pub enum Key {
 pub struct Invites {
     pub list: Vec<Invite>,
     pub requests: Vec<Request>,
+    /// Your requests waiting for an answer (not declined), newest first as /api/me has them.
+    pub sent: Vec<String>,
     /// The answer on its way: (row, yes).
     busy: Option<(Key, bool)>,
     /// The row whose answer failed.
@@ -78,9 +89,10 @@ fn read<T: DeserializeOwned>(me: &Value, key: &str) -> Vec<T> {
     me[key].as_array().map(|l| l.iter().filter_map(|i| serde_json::from_value(i.clone()).ok()).collect()).unwrap_or_default()
 }
 
-/// /api/me's room invites and message requests.
-pub fn parse(me: &Value) -> (Vec<Invite>, Vec<Request>) {
-    (read(me, "invites"), read(me, "requests"))
+/// /api/me's room invites, message requests, and your own requests still waiting (`sent`, not declined).
+pub fn parse(me: &Value) -> (Vec<Invite>, Vec<Request>, Vec<String>) {
+    let sent = read::<Sent>(me, "sent").into_iter().filter(|s| s.declined == 0).map(|s| s.email).collect();
+    (read(me, "invites"), read(me, "requests"), sent)
 }
 
 /// The inviters' picture versions (`inviter`, `inviter_avatar`), for avatar.rs.
@@ -111,20 +123,26 @@ impl Invites {
         };
         let list = vec![one("demo1", "Lançamento Q1", "ana@example.test", "Ana Souza"), one("demo2", "Design review", "bia@example.test", "")];
         let requests = vec![Request { email: "caio@example.test".into(), name: Some("Caio Lima".into()), msg: Some("Oi! Vi seu post sobre o app, posso tirar uma dúvida?".into()) }];
-        Some(Self { list, requests, demo: true, ..Default::default() })
+        let sent = vec!["dani@example.test".into()];
+        Some(Self { list, requests, sent, demo: true, ..Default::default() })
     }
 
     /// /api/me came: these are the lists now (an answered one is already gone from them).
-    pub fn set(&mut self, list: Vec<Invite>, requests: Vec<Request>) {
+    pub fn set(&mut self, list: Vec<Invite>, requests: Vec<Request>, sent: Vec<String>) {
         if !self.demo {
-            (self.list, self.requests) = (list, requests);
+            (self.list, self.requests, self.sent) = (list, requests, sent);
         }
+    }
+
+    /// `key`'s answer is on its way: rows and Cancelar wait for it.
+    pub fn busy(&self) -> bool {
+        self.busy.is_some()
     }
 
     /// Another account (or signed out): no list, and an answer on its way lands on nothing.
     pub fn forget(&mut self) {
         (self.busy, self.failed) = (None, None);
-        self.set(vec![], vec![]);
+        self.set(vec![], vec![], vec![]);
     }
 
     /// The request that answers `key`: its path and, for a POST, its body (none: a DELETE).
@@ -227,18 +245,24 @@ impl App {
             line(ui, sub, crate::ds::meta(), c, rect.center().y + 9.0);
         }
         if let Some((key, yes)) = answer {
-            self.invites.failed = None;
-            let (path, body) = Invites::request(&key, yes);
-            self.invites.busy = Some((key, yes));
-            let sent = self.person_write("invite_answer", String::new(), move |pe| match body {
-                Some(body) => pe.api_post(&path, body),
-                None => pe.api_delete(&path),
-            });
-            if !sent {
-                self.invites.busy = None; // a probe that doesn't write swallowed it
-            }
+            self.invite_answer(key, yes);
         }
         rows.len() as f32 * ROW
+    }
+
+    /// Answers `key`: yes or no to an invite or a request, or (`Key::Dm`, no) cancels a request of yours (web
+    /// accountApi.dismiss: the same `DELETE /api/friends/<email>`).
+    pub(crate) fn invite_answer(&mut self, key: Key, yes: bool) {
+        self.invites.failed = None;
+        let (path, body) = Invites::request(&key, yes);
+        self.invites.busy = Some((key, yes));
+        let sent = self.person_write("invite_answer", String::new(), move |pe| match body {
+            Some(body) => pe.api_post(&path, body),
+            None => pe.api_delete(&path),
+        });
+        if !sent {
+            self.invites.busy = None; // a probe that doesn't write swallowed it
+        }
     }
 
     /// The answer landed: the row is gone (and /api/me is read again); a yes opens the room, or the DM it answers.
@@ -255,6 +279,7 @@ impl App {
                     }
                     Key::Dm(email) => {
                         self.invites.requests.retain(|q| q.email != *email); // Cmd::Me brings the new DM
+                        self.invites.sent.retain(|s| s != email);
                         v["id"].as_str().map(str::to_string)
                     }
                 };
@@ -267,5 +292,29 @@ impl App {
                 self.invites.failed = Some(key);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    #[test]
+    fn sent_lists_the_requests_still_waiting() {
+        let me = json!({"sent": [
+            {"email": "ana@x.test", "msg": "oi", "declined": 0},
+            {"email": "bia@x.test", "msg": null, "declined": 1},
+            {"email": "caio@x.test"}
+        ]});
+        let (_, _, sent) = super::parse(&me);
+        assert_eq!(sent, vec!["ana@x.test".to_string(), "caio@x.test".to_string()], "a declined one is not waiting");
+        assert!(super::parse(&json!({})).2.is_empty(), "a server without `sent`: none");
+    }
+
+    #[test]
+    fn cancel_is_the_requests_delete() {
+        let (path, body) = super::Invites::request(&super::Key::Dm("ana@x.test".into()), false);
+        assert_eq!(path, "/api/friends/ana%40x.test");
+        assert!(body.is_none());
     }
 }
