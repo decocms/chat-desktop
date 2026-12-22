@@ -1488,6 +1488,8 @@ const TABLE: &[(&str, &str)] = &[
     ("Saída de áudio", "Audio output"),
     ("Saída {n}", "Output {n}"),
     ("Nenhum dispositivo de áudio.", "No audio devices."),
+    ("Silenciar pra mim", "Mute for me"),
+    ("Ouvir de novo", "Hear again"),
     ("Parar de compartilhar a tela", "Stop sharing screen"),
     ("Escolher o que compartilhar…", "Choose what to share…"),
     ("Tela {n}", "Screen {n}"),

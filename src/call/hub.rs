@@ -143,6 +143,8 @@ pub trait Media: Send {
     fn stop_screen(&mut self);
     /// The microphone and the output to use ("" = the system's), now and while the audio device is open.
     fn use_devices(&mut self, mic: &str, speaker: &str);
+    /// The voice received on this mid plays (false: the receiver's track disabled, silence for me only).
+    fn silence(&mut self, mid: &str, on: bool);
     /// Closes the connection and lets the microphone go.
     fn close(&mut self);
 }
@@ -198,6 +200,7 @@ enum Cmd {
     Peers { room: String, call: RoomCall },
     Me(String),
     Devices { mic: String, speaker: String },
+    Silence { at: u64 },
     /// The app quits: hang up, and say when the sender has sent it.
     Quit(Sender<()>),
 }
@@ -321,6 +324,23 @@ impl Handle {
     /// The microphone and the output to use ("" = the system's): the call's now, and each call's from its start.
     pub fn use_devices(&self, mic: &str, speaker: &str) {
         let _ = self.tx.send(Msg::Cmd(Cmd::Devices { mic: mic.into(), speaker: speaker.into() }));
+    }
+
+    /// Silence a person for me only ("Silenciar pra mim"), or hear them again (session.ts `toggleSilence`).
+    pub fn toggle_silence(&self, email: &str) {
+        let mut v = self.shared.view();
+        if !v.active() {
+            return;
+        }
+        if let Some(i) = v.silenced.iter().position(|e| e == email) {
+            v.silenced.remove(i);
+        } else {
+            v.silenced.push(email.to_string());
+        }
+        let at = self.shared.epoch.load(Ordering::SeqCst);
+        drop(v);
+        (self.shared.repaint)();
+        let _ = self.tx.send(Msg::Cmd(Cmd::Silence { at }));
     }
 
     /// Who I am (the others' count leaves me out).
@@ -590,6 +610,8 @@ impl<A: Api> Machine<A> {
                 }
             }
             Cmd::Me(email) => self.me = email,
+            Cmd::Silence { at } if self.live(at) => self.apply_silence(),
+            Cmd::Silence { .. } => {}
             Cmd::Devices { mic, speaker } => {
                 if let Some(m) = self.media.as_mut() {
                     m.use_devices(&mic, &speaker);
@@ -602,6 +624,15 @@ impl<A: Api> Machine<A> {
                 self.close_media();
                 let _ = self.jobs.send(Job::Flush(ack));
             }
+        }
+    }
+
+    /// Each voice received plays, or not, as `silenced` says (a person's mic and screen sound alike).
+    fn apply_silence(&mut self) {
+        let silenced = self.shared.view().silenced.clone();
+        let Some(m) = self.media.as_mut() else { return };
+        for (mid, (email, _)) in &self.owners {
+            m.silence(mid, silenced.contains(email));
         }
     }
 
@@ -790,6 +821,8 @@ impl<A: Api> Machine<A> {
             let answer = media.answer()?;
             self.api.answer(&self.room, &self.session, &answer)?;
         }
+        // a person silenced for me stays silent on the tracks just pulled
+        self.apply_silence();
         // the screen pulled: its transceiver is there since the SFU's offer, its picture decoded for the pane
         self.ensure_watch(at);
         if failed {

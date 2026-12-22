@@ -391,6 +391,16 @@ impl Media for Rtc {
         }
     }
 
+    fn silence(&mut self, mid: &str, on: bool) {
+        let Ok(pc) = self.pc() else { return };
+        if let Some(t) = pc.transceivers().into_iter().find(|t| t.mid().as_deref() == Some(mid))
+            && let Some(MediaStreamTrack::Audio(track)) = t.receiver().track()
+        {
+            // a disabled remote audio track plays at volume 0 (AudioRtpReceiver)
+            track.set_enabled(!on);
+        }
+    }
+
     fn use_devices(&mut self, mic: &str, speaker: &str) {
         if matches!(self.source, Source::Device) {
             self.want = (mic.to_string(), speaker.to_string());
