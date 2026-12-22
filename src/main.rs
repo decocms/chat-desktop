@@ -1852,6 +1852,7 @@ impl App {
         if self.nav.home || self.room_id.as_deref() != Some(id) {
             self.visit(from);
         }
+        self.drop_landing();
         self.nav.home = false;
         self.settings.open = false; // a room or a DM from the rail: off the settings page, as a web link
         self.profile_page = None;
@@ -2024,7 +2025,7 @@ impl App {
                 }
                 self.follow(t);
             }
-            Some(links::Route::Home { inbox }) => self.go_home(inbox),
+            Some(links::Route::Home { inbox }) => self.home_route(inbox),
             // the Archive is the app's own page (archived.rs), as the web's /archived
             Some(links::Route::Archived) => self.open_archived(),
             // a person's profile is the app's own page too (profile.rs, as the web's /u/<who>)
@@ -2170,6 +2171,7 @@ impl App {
 
     /// Off the home, back to the room under it: a step back can undo.
     pub(crate) fn leave_home(&mut self) {
+        self.drop_landing();
         self.settings.open = false;
         self.profile_page = None;
         if self.nav.home {
@@ -2356,6 +2358,7 @@ impl App {
             self.nav.home = true;
             return;
         };
+        self.drop_landing();
         self.nav.home = false;
         if self.is_conversation(&room) || smart_inbox::is_id(&room) || room == welcome::DM_ID {
             self.last_convo = Some(room.clone());
@@ -7452,7 +7455,7 @@ impl App {
             self.open_archived();
         }
         if inbox {
-            self.go_home(true);
+            self.home_route(true);
         }
         if let Some(id) = open {
             self.open_room(&id);
