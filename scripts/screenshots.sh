@@ -179,6 +179,11 @@ for theme in $THEMES; do
       call-stage-focus) shot call-stage-focus "$theme" rail DECO_ROOM=room-expiry DECO_CALL_DEMO=in DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:call_panel_open,wait:20,tap:call_tile_bia@example.test,wait:30 ;;
       # the stage with its chat hidden ("Ocultar o chat"): the stage takes the room's width
       call-stage-only) shot call-stage-only "$theme" rail DECO_ROOM=room-expiry DECO_CALL_DEMO=in DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:call_panel_open,wait:20,tap:call_chat,wait:30 ;;
+      # the recording on the stage: Gravando (the recorder in the call); a DM's question (Gravar / Não gravar); a
+      # recorded room's call without its recorder after the grace (the warning)
+      call-recording) shot call-recording "$theme" rail DECO_ROOM=room-expiry DECO_CALL_DEMO=in DECO_CALL_REC=recording DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:call_panel_open,wait:30 ;;
+      call-consent) shot call-consent "$theme" rail DECO_ROOM=room-expiry DECO_CALL_DEMO=in DECO_CALL_REC=ask DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:call_panel_open,wait:30 ;;
+      call-unrecorded) shot call-unrecorded "$theme" rail DECO_ROOM=room-expiry DECO_CALL_DEMO=in DECO_CALL_REC=unrecorded DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:call_panel_open,wait:30 ;;
       call-ring) shot call-ring "$theme" rail DECO_ROOM=room-expiry DECO_CALL_DEMO=ring ;;
       call-screen) shot call-screen "$theme" rail DECO_ROOM=room-expiry DECO_CALL_DEMO=screen ;;
       call-sharing) shot call-sharing "$theme" rail DECO_ROOM=room-expiry DECO_CALL_DEMO=sharing ;;
