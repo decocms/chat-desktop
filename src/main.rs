@@ -4123,6 +4123,29 @@ mod account_copy_tests {
 }
 
 #[cfg(test)]
+mod chip_landing_tests {
+    use super::ChipLanding;
+
+    /// Pamela (deco.chat c0078524, m6025): a room opens on "Pra você", also when it has nothing for you.
+    #[test]
+    fn a_room_opens_on_for_you_even_when_empty() {
+        let (mut chips, mut filter) = (ChipLanding::default(), "all");
+        chips.land("a", false, &mut filter);
+        assert_eq!(filter, "you");
+    }
+
+    /// A chip you click follows you to the next room.
+    #[test]
+    fn the_last_pick_follows_you() {
+        let (mut chips, mut filter) = (ChipLanding::default(), "you");
+        chips.land("a", false, &mut filter);
+        chips.pick("a", "all", &mut filter);
+        chips.land("b", false, &mut filter);
+        assert_eq!(filter, "all");
+    }
+}
+
+#[cfg(test)]
 mod composer_thread_tests {
     use super::{View, composer_thread};
 
@@ -4349,14 +4372,9 @@ fn line_facts(r: &InboxLine, room: &Room) -> list_pills::Facts {
     list_pills::room_facts(r.at, r.unread, r.needs_you, r.need, r.done, room.dismissed(&r.id))
 }
 
-/// The chip a room opens on (web inbox.ts `inboxLanding`): the one you last picked, but "Todas" when "Pra você" has
-/// nothing.
-fn inbox_landing(picked: &'static str, n_you: usize) -> &'static str {
-    if picked == "you" && n_you == 0 { "all" } else { picked }
-}
-
-/// Which room's landing chip is decided and the chip you last picked (web InboxList `landed` / `picked`). One pick
-/// follows you from room to room, as before; there is no per-room memory of the chip.
+/// Which room's chip is decided and the chip you last picked (web InboxList `picked`). A room opens on "Pra você", also
+/// when it has nothing for you: its empty state points to Todas (Pamela, deco.chat b1e9be13fb69 thread c0078524,
+/// m6025). One pick follows you from room to room while the app runs; a new launch opens on "Pra você".
 struct ChipLanding {
     picked: &'static str,
     room: String,
@@ -4369,9 +4387,8 @@ impl Default for ChipLanding {
 }
 
 impl ChipLanding {
-    /// Once per room, when its threads are there (`loading` false): `filter` becomes `inbox_landing`. A later change in
-    /// the room does not move it, so "Pra você" shows its empty state after you close your last thread there.
-    fn land(&mut self, room: &str, loading: bool, n_you: usize, filter: &mut &'static str) {
+    /// Once per room, when its threads are there (`loading` false): `filter` becomes the chip you last picked.
+    fn land(&mut self, room: &str, loading: bool, filter: &mut &'static str) {
         if self.room == room {
             return;
         }
@@ -4380,7 +4397,7 @@ impl ChipLanding {
             return;
         }
         self.room = room.to_string();
-        *filter = inbox_landing(self.picked, n_you);
+        *filter = self.picked;
     }
 
     /// A chip (or the open-threads pill) picked in `room`.
@@ -7013,7 +7030,7 @@ impl App {
                     l.for_you = scoped.contains(&l.id);
                 }
                 let n_you = lines.iter().filter(|r| r.for_you).count();
-                // the room lands on Todas when Pra você is empty (inbox_landing), once, when its threads are there
+                // the room opens on the chip you last picked, "Pra você" until you pick another (ChipLanding)
                 if self.filter == "done" {
                     self.filter = "all"; // no Done chip any more (decocms/chat#1402)
                 }
@@ -7021,7 +7038,7 @@ impl App {
                 // while that read failed (web InboxList `wait = … || scopedForYou?.retry`)
                 let scope_loading = self.room_for_you.loading() && n_you == 0;
                 let scope_failed = self.room_for_you.failed();
-                self.chip_landing.land(&room.room_id, loading || scope_loading || scope_failed, n_you, &mut self.filter);
+                self.chip_landing.land(&room.room_id, loading || scope_loading || scope_failed, &mut self.filter);
                 let landed_on = self.filter;
                 // version B (web list-pills, decocms/chat#1564): the top bar (the search, always open, and + Nova thread
                 // in this room when you are in it), then the pills Pra você, Todas, Não lidas N and Fixados (the room's
