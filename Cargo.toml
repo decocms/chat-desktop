@@ -1,6 +1,6 @@
 [package]
 name = "deco-chat-desktop"
-version = "1.11.187"
+version = "1.11.188"
 license = "MIT"
 edition = "2024"
 
