@@ -5,7 +5,10 @@
 //! Esc to close. A message opens its thread at that message (`#m<id>`). With nothing typed, Recentes comes first: the
 //! last three places you had on screen (recent.rs). A link to a room of this app pasted there is the one row (links.rs
 //! `pasted`): Enter goes to its room, thread, message, doc, file or app, and its text is not searched. A room's row
-//! ends with its star (web FavoriteStar).
+//! ends with its star (web FavoriteStar). The rail's "Outras salas (N)" opens it with `only` those rooms (web search.ts
+//! `only`, decocms/chat#1592): no recents, threads or messages, every one of them whose name has the query, in the rail's
+//! order, as one group "Outras salas (N)"; each row has "Ligar agent" (`POST /api/books/<id>/claude`, the room header's
+//! switch) or "✓ Ligado".
 
 use crate::ds::radius;
 use crate::ds::tooltip::{DsTooltip, Side};
@@ -47,6 +50,8 @@ pub struct Search {
     recent: Option<Vec<Place>>,
     /// The person's server: a link on it is the app's too.
     origin: String,
+    /// Only these rooms (the rail's "Outras salas (N)"), in the rail's order: no recents, threads or messages.
+    pub only: Option<Vec<String>>,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -105,6 +110,13 @@ impl Search {
         *self = Self { open: true, origin: crate::jobs::origin(), ..Default::default() };
     }
 
+    /// The rail's "Outras salas (N)": ⌘K with only these rooms, each with "Ligar agent".
+    pub fn open_only(&mut self, only: Vec<String>) {
+        self.open();
+        self.recent = Some(vec![]);
+        self.only = Some(only);
+    }
+
     /// The query is a link to a room of this app: where it goes.
     fn link(&self) -> Option<links::Target> {
         links::pasted(&self.query, &self.origin)
@@ -132,7 +144,7 @@ impl Search {
         }
         self.result = None;
         self.error = None;
-        self.loading = self.query.trim().chars().count() >= 2 && self.link().is_none();
+        self.loading = self.query.trim().chars().count() >= 2 && self.link().is_none() && self.only.is_none();
         self.due = self.loading.then(|| Instant::now() + Duration::from_millis(250));
     }
 }
@@ -285,6 +297,15 @@ impl App {
             return vec![link_row(t, known, topic)];
         }
         let q = s.query.trim();
+        // "Outras salas (N)": those rooms whose name has the query, in the rail's order, all of them (web `onlyRooms`)
+        if let Some(only) = &s.only {
+            return only
+                .iter()
+                .filter_map(|id| self.rooms.iter().find(|r| r.room_id == *id))
+                .filter(|r| matches(&r.title, "", q))
+                .map(|r| Row { group: Group::Rooms, title: r.title.clone(), detail: r.folder.clone(), target: Target::Room(r.room_id.clone()), person: None, room: Some(r.room_id.clone()) })
+                .collect();
+        }
         // your rooms in the rail's order, then your DMs (yours first, as "Você"), 12 at most (roomMatches)
         let mut rooms: Vec<Row> = self
             .rooms
@@ -403,6 +424,8 @@ impl App {
         let area = egui::Modal::default_area(egui::Id::new("palette")).anchor(Align2::CENTER_TOP, vec2(0.0, screen.height() * 0.12));
         let mut retry = false;
         let mut star = None;
+        let mut agent_on = None;
+        let only = self.nav.search.only.is_some();
         let modal = egui::Modal::new(egui::Id::new("palette"))
             .area(area)
             .frame(frame(p))
@@ -449,12 +472,19 @@ impl App {
                             }
                             last = Some(r.group);
                             let (h, _) = ui.allocate_exact_size(vec2(w, 26.0), Sense::hover());
-                            ui.painter().text(pos2(h.left() + 18.0, h.center().y + 1.0), Align2::LEFT_CENTER, tr(r.group.label()), crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::MEDIUM), p.muted_fg);
+                            // "Outras salas (N)" (the rail's): one group, named like the chip
+                            let label = if only { crate::i18n::trf("Outras salas ({n})", &[("n", &n.to_string())]) } else { tr(r.group.label()).to_string() };
+                            ui.painter().text(pos2(h.left() + 18.0, h.center().y + 1.0), Align2::LEFT_CENTER, label, crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::MEDIUM), p.muted_fg);
                         }
                         let two = r.group == Group::Messages;
                         // a room of yours (not a DM or a group): its star over the row's end, room kept for it
                         let starred = r.room.as_ref().and_then(|id| self.rooms.iter().find(|x| x.room_id == *id && x.room_id != self.own_dm)).map(|x| crate::room_menu::is_favorite(x, self.room_menu.stars.get(&x.room_id).copied()));
-                        let end = if starred.is_some() { 24.0 + 12.0 } else { 0.0 };
+                        // "Outras salas": room for "Ligar agent" too (web w-36)
+                        let end = match starred {
+                            Some(_) if only => 144.0 + 12.0,
+                            Some(_) => 24.0 + 12.0,
+                            None => 0.0,
+                        };
                         let mark = if r.room.is_some() { 36.0 } else { 32.0 };
                         let tx_w = w - 16.0 - 20.0 - mark - 12.0 - 28.0 - end;
                         let title = self.palette_title(ui, &r.title, &self.nav.search.query, tx_w, two, p);
@@ -522,6 +552,28 @@ impl App {
                             if sr.clicked() {
                                 star = Some(id.clone());
                             }
+                            // "Outras salas (N)": your agent on here, and the room joins the rail (Gui, thread ee29f46e)
+                            if only {
+                                let right = b.left() - 8.0;
+                                if self.rooms.iter().any(|x| x.room_id == *id && x.agent_on) {
+                                    let ink = if sel { p.foreground.gamma_multiply(0.75) } else { p.muted_fg };
+                                    let g = ui.painter().layout_no_wrap(tr("Ligado").into(), crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), ink);
+                                    let gx = right - g.size().x;
+                                    let c = egui::Rect::from_center_size(pos2(gx - 4.0 - 7.0, inner.center().y), Vec2::splat(14.0));
+                                    icons::paint(ui.painter(), c, Icon::Check, 14.0, ink);
+                                    ui.painter().galley(pos2(gx, inner.center().y - g.size().y / 2.0), g, ink);
+                                    self.hits.insert(format!("palette_agent_on_{i}"), c.union(egui::Rect::from_min_size(pos2(gx, inner.top()), vec2(right - gx, inner.height()))));
+                                } else {
+                                    let bw = 112.0;
+                                    let br = egui::Rect::from_min_max(pos2(right - bw, inner.center().y - 16.0), pos2(right, inner.center().y + 16.0));
+                                    let mut bu = ui.new_child(egui::UiBuilder::new().max_rect(br).layout(egui::Layout::right_to_left(egui::Align::Center)));
+                                    let bt = bu.add(crate::ds::button::Button::new(tr("Ligar agent")).variant(crate::ds::button::Variant::Outline).size(crate::ds::button::Size::Sm));
+                                    self.hits.insert(format!("palette_agent_switch_{i}"), bt.rect);
+                                    if bt.clicked() {
+                                        agent_on = Some(id.clone());
+                                    }
+                                }
+                            }
                         }
                         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                             go = Some(r.target.clone());
@@ -582,6 +634,9 @@ impl App {
         }
         if let Some(id) = star {
             self.toggle_favorite(&id);
+        }
+        if let Some(id) = agent_on {
+            self.agent_on(&id);
         }
         if modal.should_close() || close {
             self.nav.search.open = false;

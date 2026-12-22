@@ -145,6 +145,12 @@ impl Hidden {
     pub fn any(&self) -> bool {
         self.unread.is_some() || self.waits > 0
     }
+
+    /// The news a quiet level hides, as the rail's edge pill reads it ("human" / "agent"): its unread, or "human" when
+    /// only a red number was hidden. None: nothing hidden to read.
+    pub fn news(&self) -> Option<&str> {
+        self.unread.as_deref().or((self.waits > 0).then_some("human"))
+    }
 }
 
 /// The room's red number before its level hides it (App::recount): `apply` puts it back and hides it again.
