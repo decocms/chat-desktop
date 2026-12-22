@@ -1451,6 +1451,47 @@ impl App {
 }
 
 #[cfg(test)]
+mod speaker_tests {
+    use super::*;
+    use crate::inbox::{CreatorAgent, ThreadLast};
+
+    #[test]
+    fn a_reply_from_an_agent_leaves_the_openers_face_on_the_row() {
+        let thread = InboxThread {
+            creator: Some("caio@example.test".into()),
+            last: Some(ThreadLast {
+                author: "ana@example.test".into(),
+                author_name: Some("Ana".into()),
+                kind: Some("agent".into()),
+                name: Some("claude".into()),
+                via: Some("claude".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+
+        let (face, preview) = thread_speaker(&thread, "bia@example.test");
+        assert_eq!(face, Speaker::Person("caio@example.test"));
+        let label = trf("{agent} de {name}", &[("agent", "claude"), ("name", "Ana")]);
+        assert!(matches!(preview, Some(LastWho::Name(name)) if name == label));
+    }
+
+    #[test]
+    fn an_agent_openers_mark_requires_a_creator() {
+        let mut thread = InboxThread {
+            creator: Some("bia@example.test".into()),
+            creator_agent: Some(CreatorAgent { via: Some("claude".into()) }),
+            last: Some(ThreadLast { author: "ana@example.test".into(), ..Default::default() }),
+            ..Default::default()
+        };
+
+        assert_eq!(thread_speaker(&thread, "bia@example.test").0, Speaker::Agent("claude"));
+        thread.creator = None;
+        assert_eq!(thread_speaker(&thread, "bia@example.test").0, Speaker::Person(""));
+    }
+}
+
+#[cfg(test)]
 mod dismissal_tests {
     use super::*;
 
