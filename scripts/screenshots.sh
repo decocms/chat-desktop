@@ -40,7 +40,8 @@
 # there: a thread of a room of Ana's, a message of a room she isn't in) and digits-hover (a room's row under the pointer:
 # ⌘5 on its face and in its tooltip),
 # rich-text (an agent's list, task boxes, inline code and table, and a person's code block), receipts (that room's "Visto
-# por" open), media (a wide, a tall and a small picture, and a file), card-form (a card's field, switch and table),
+# por" open), resume ("Pedir de novo" under your requests an agent went quiet on: "– claude de Caio parou · 25 min", "Ligar
+# claude" for yours that is off here, "sem resposta" after two tries), media (a wide, a tall and a small picture, and a file), card-form (a card's field, switch and table),
 # card-select (its Select open), card-table-full (the table in full screen) and card-numbers (Stat tiles and a chart),
 # forward-hover (Encaminhar in a message's bar), forward-one and forward-range (picking messages: checkboxes, and the bar
 # in the composer's place), forward-picker and forward-search (Encaminhar para…, then a query with a thread of another
@@ -92,7 +93,7 @@ set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 APP=${DECO_APP:-$ROOT/target/debug/deco-chat-desktop}
 OUT=$(mkdir -p "${1:-$ROOT/bench/out/screenshots}" && cd "${1:-$ROOT/bench/out/screenshots}" && pwd)
-ONLY=${2:-room,snack-conn,snack-offline,snack-back,snack-rate,snack-generic,snack-undo,room-archived,agents,agents-search,cards,inbox,inbox-dismissed,for-you-dismiss,for-you-dismissed,for-you-paused,inbox-filter,inbox-done,pins,pins-closed,group,dm-sent,notifications,panel,settings,smart,focus-ring,smart-dms,smart-dms-search,home-inbox,home-landing,home-landing-failed,chat,chat-dms,brief,brief-done,brief-gap,brief-remind,brief-triage,brief-triage-done,brief-end,smart-agents,smart-usage,smart-search,smart-search-loading,smart-search-error,search-empty,search-empty-person,search-empty-only-person,search-empty-long,for-you-landing,for-you-3,for-you-1,for-you-0,for-you-hover,team,card-person,card-agent,card-agent-owner,team-hover,team-chip,team-chip-mine,team-remove,team-you-hover,team-mine,team-wizard,agent-queue,team-edit,team-folder,team-folder-refused,team-folder-running,room-start,landing,landing-email,landing-skipped,welcome,welcome-connect,agents-missing,thread-menu,thread-title-hover,thread-link,room-link,inbox-thread-link,thread-rename,thread-deleted,invite,invite-chips,invite-sent,ask-permission,ask-always,ask-many,ask-review,ask-other,ask-refused,ask-card,wait-open,wait-done,ask-done,ask-rules,ask-inbox,palette-recents,palette-link,palette-link-other-room,digits-hover,forward-hover,forward-one,forward-range,forward-picker,forward-search,forward-error,forward-composer,forward-copied,forward-over-ask,thread-dismissed,room-menu,folder-menu,folder-color,folder-rename,folder-move,folder-move-none,folder-new,folder-drag-combine,folder-drag-into,folder-drag-out,folder-deleted,rail-more,rail-more-open,rail-others,new-room,settings-account,settings-cloud,archived,archived-restored,actions-reactions,actions-chip-picker,actions-menu,actions-menu-agent,actions-reply,actions-poll,actions-poll-voters,actions-choices,actions-edit,actions-edit-failed,actions-delete-failed,actions-keyboard,rows,notices,notices-open,rows-system,thread-files,thread-card-menu,composer-lines,composer-mention,composer-rooms,composer-emoji,composer-emoji-recent,composer-attach,files,files-folder,files-versions,files-empty,reminders,reminders-form,reminders-refused,reminders-delete,reminders-empty,decisions,doc-mermaid,profile,agent-page,agent-page-missing,suggestion,suggestion-asked,decisions-empty,doc-versions,doc-version,doc-edit,doc-hover,doc-click-edit,chat-card,app-share-private,app-share-public,chat-channel,chat-channel-reactions,rich-text,message-fold,tweet-card,receipts,media,bot-card,bot-manage,bot-add,media-video,media-video-play,card-form,card-select,card-table-full,card-numbers,broadcast-dm,broadcast-thread,broadcast-done,broadcast-inbox,broadcast-new,broadcast-new-write}
+ONLY=${2:-resume,receipts}
 SIZE=${DECO_SIZE:-1360x860}
 THEMES=${THEMES:-light dark}
 BUDGET=${SHOTS_BUDGET:-$([ "${GITHUB_ACTIONS:-}" = true ] && echo 780 || echo 0)}
@@ -437,6 +438,7 @@ for theme in $THEMES; do
       message-fold) shot message-fold "$theme" midia DECO_ROOM=r-longa DECO_DOC=0 DECO_PROBE=steps DECO_PROBE_STEPS=wait:90 ;;
       rich-text) shot rich-text "$theme" midia DECO_ROOM=r-texto DECO_DOC=0 DECO_PROBE=steps DECO_PROBE_STEPS=wait:90 ;;
       receipts) shot receipts "$theme" midia DECO_ROOM=r-texto DECO_DOC=0 DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,hover:receipt,wait:40 ;;
+      resume) shot resume "$theme" midia DECO_ROOM=r-pedir DECO_DOC=0 DECO_PROBE=steps DECO_PROBE_STEPS=wait:90 ;;
       media) shot media "$theme" midia DECO_ROOM=r-imagens DECO_DOC=0 DECO_PROBE=steps DECO_PROBE_STEPS=wait:150 ;;
       bot-card) shot bot-card "$theme" midia DECO_ROOM=r-bot DECO_DOC=0 DECO_PROBE=steps DECO_PROBE_STEPS=wait:120,tap:bot_avatar,wait:60 ;;
       bot-manage) shot bot-manage "$theme" midia DECO_ROOM=r-bot DECO_DOC=0 DECO_PROBE=steps DECO_PROBE_STEPS=wait:120,tap:bot_avatar,wait:60,tap:bot_manage,wait:90 ;;

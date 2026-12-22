@@ -117,7 +117,9 @@ mode acoes  : the person's token is good: room.get of r-reacoes answers a conver
 mode midia  : the person's token is good: room.get of r-texto answers rich text (an agent's and a person's, read by Bia and
               Caio's Claude), of r-imagens pictures of three shapes and files (GET .../files/<id> serves them), of
               r-tabela and r-numeros the cards `table` and `area` of bench/cards.stored.json, for scripts/screenshots.sh
-              `rich-text`, `receipts`, `media`, `card-*`.
+              `rich-text`, `receipts`, `media`, `card-*`. r-pedir: Ana's requests that agents took and went quiet on
+              ("Pedir de novo": Caio's claude, her own claude switched off here, Caio's codex after two tries), for
+              `resume`.
 
 Usage (bench/session-expiry.sh runs it): python3 -I bench/session-mock.py <port-file> <log-file> <mode>
 """
@@ -643,6 +645,17 @@ class H(BaseHTTPRequestHandler):
                                    "author": {"name": "deco.cx", "handle": "deco_cx", "avatar": f"{base}/tweet-pic/avatar"},
                                    "media": [{"kind": "photo", "url": f"{base}/tweet-pic/a", "width": 960, "height": 540},
                                              {"kind": "photo", "url": f"{base}/tweet-pic/b", "width": 960, "height": 540}]})
+        if mode == "midia" and self.path == "/api/books/r-pedir/agents":
+            # "Ligar claude": Ana's claude is off in r-pedir (live_ui resume, agents.rs own_row)
+            ana = "ana@example.test"
+            claude = {"id": "a_ana_claude", "name": "claude", "kind": "claude", "machine": "m1", "machine_name": "MacBook da Ana",
+                      "managed": True, "online": True, "on": False, "listening": False}
+            return self.send(200, {"mine": [claude], "machines": [{"id": "m1", "name": "MacBook da Ana", "online": True, "kinds": {"claude": "2.1.0"}}],
+                                   "callable": [{"id": claude["id"], "email": ana, "source": "agent", "name": "claude", "kind": "claude", "on": False, "listening": False}],
+                                   "roster": [{"agent_id": "a_ana_claude", "email": ana, "name": "claude", "kind": "claude"},
+                                              {"agent_id": "a_caio_claude", "email": "caio@example.test", "name": "claude", "kind": "claude"},
+                                              {"agent_id": "a_caio_codex", "email": "caio@example.test", "name": "codex", "kind": "codex"}],
+                                   "claude_on": False})
         if mode == "midia" and self.path.startswith("/api/books/") and self.path.endswith("/bots"):
             return self.send(200, {"bots": [{"id": "0123456789abcdef", "name": "deploys", "created_by_name": "Ana Teste", "created_at": int(time.time() * 1000) - 30 * 86_400_000}]})
         if mode == "midia" and self.path.startswith("/api/books/") and "/files/" in self.path:
@@ -1160,6 +1173,27 @@ def midia_room(room):
         # a channel bot's line (profile.bot-card: its picture and name open its card, "Gerenciar")
         said = [{**at(1), "author": "bot-0123456789abcdef@channel.invalid", "kind": "agent", "agent_name": "deploys", "agent_kind": "channel",
                  "text": "Deploy de produção concluído."}, {**at(2), "author": bia, "text": "Valeu, bot!"}]
+    elif room == "r-pedir":
+        # "Pedir de novo" (live_ui resumed): Ana's requests that an agent took ("doing") and went quiet on. Caio's claude
+        # 25 min ago; her own claude, switched off here ("Ligar claude"); Caio's codex asked again twice ("sem resposta").
+        ago = lambda i, mins: {"id": i, "thread": "main", "ts": now - mins * 60000}
+        said = [{**ago(1, 90), "author": ana, "text": "@caio-codex revisa os testes do carrinho?"},
+                {**ago(2, 60), "author": ana, "text": "@caio-codex retoma isto?", "reply_to": 1},
+                {**ago(3, 40), "author": bia, "text": "O checkout ainda quebra no Safari."},
+                {**ago(4, 32), "author": ana, "text": "@caio-claude dá uma olhada no erro do checkout?"},
+                {**ago(5, 31), "author": ana, "text": "@ana-claude atualiza o changelog com a 1.12?"},
+                {**ago(6, 20), "author": ana, "text": "@caio-codex retoma isto?", "reply_to": 1}]
+        acks = [{"msg_id": 4, "agent": "pc1", "email": caio, "who": "claude-opus-5-5", "name": "claude", "kind": "claude",
+                 "agent_id": "a_caio_claude", "status": "doing", "ts": now - 25 * 60000},
+                {"msg_id": 5, "agent": "pa1", "email": ana, "who": "claude-opus-5-5", "name": "claude", "kind": "claude",
+                 "agent_id": "a_ana_claude", "status": "doing", "ts": now - 30 * 60000},
+                {"msg_id": 1, "agent": "pc2", "email": caio, "who": "gpt-5-codex", "name": "codex", "kind": "codex",
+                 "agent_id": "a_caio_codex", "status": "doing", "ts": now - 88 * 60000},
+                {"msg_id": 2, "agent": "pc2", "email": caio, "who": "gpt-5-codex", "name": "codex", "kind": "codex",
+                 "agent_id": "a_caio_codex", "status": "idle", "ts": now - 59 * 60000}]
+        return {"t": "state", "me": ana, "book": {"title": "Sala de teste", "owner": ana}, "messages": said, "epics": [],
+                "members": [ana, bia, caio], "names": NAMES, "online": [ana], "receipts": [], "acks": acks, "doc": "",
+                "handles": {ana: "ana", caio: "caio"}}
     elif room == "r-video":
         said = [{**at(1), "author": bia, "text": "O vídeo da demo", "files": [{"id": "f-video", "name": "demo.mp4", "type": "video/mp4", "size": 18_000}]},
                 {**at(2), "author": ana, "text": "Ficou ótimo! E a capa em AVIF:", "files": [{"id": "f-avif", "name": "capa.avif", "type": "image/avif", "size": 2_000}]}]
