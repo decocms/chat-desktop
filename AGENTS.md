@@ -1448,8 +1448,8 @@ In this repo:
 - Not yet: message history (owner), task delete and due
   date, the emoji picker's category jump bar, sticky headers and Recentes, a pending/unconfirmed state on interactive answers.
 - Uploads, new rooms, DMs, invites and pins need the person session on the server (decocms/chat#656), like posts.
-- Arquivos without a person session (read_room) lists the files of the messages read, not the room's whole list; no
-  "Enviar" on Linux (no file picker). People without
+- Arquivos without a person session (read_room) lists the files of the messages read, not the room's whole list; on
+  Linux the file picker is zenity's or kdialog's (src/pick.rs; neither installed: no dialog). People without
   a person session has no presence, org switch, agents or row actions (read_room has none). People's writes have no
   "Aguardando confirmação…" / unconfirmed state (the web's 20 s/10 s session timers): an error shows, success is the
   room's next members event.
@@ -1512,8 +1512,8 @@ In this repo:
     is the system's (no full-size content view). Agent marks/arrows come from the system's symbols font
     (`install_fonts`: Segoe UI Symbol, DejaVu Sans). The tray icon is the app icon, grey when signed out (the macOS
     template PNGs are black and nothing tints them).
-  - Linux only: the composer's "Anexar arquivo" picker and Ctrl+V of an image do nothing (egui-winit drops it; drag
-    and drop works), and a second launch is a second process (with a menu core both run).
+  - Linux only: the open dialog is the desktop's own through `zenity` or `kdialog` (src/pick.rs), nothing when neither
+    is installed; Ctrl+V of an image does nothing (egui-winit drops it; drag and drop works), and a second launch is a second process (with a menu core both run).
   - Windows: room apps in WebView2 (needs the Edge WebView2 runtime: Windows 11 has it; the .msi doesn't bundle it),
     but a doc's inline app stays its "▶ Abrir" button (no clipping view: `apps::Clip`), and screenshots have no webview
     pixels. The core runs with CREATE_NO_WINDOW; release builds have no console (`windows_subsystem`). `src/win.rs` is

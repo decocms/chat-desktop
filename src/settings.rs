@@ -437,11 +437,7 @@ impl App {
             }
             Act::Go(sec) => (self.settings.current, self.settings.scroll_to) = (sec, Some(sec)),
             Act::Photo => {
-                // no native file picker on Linux (like the room's icon)
-                #[cfg(any(target_os = "macos", windows))]
-                let picked = crate::os::pick_files().into_iter().next();
-                #[cfg(not(any(target_os = "macos", windows)))]
-                let picked: Option<std::path::PathBuf> = None;
+                let picked = crate::pick::files().into_iter().next();
                 if let Some(path) = picked {
                     match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| avatar_jpeg(&b)) {
                         Ok(jpeg) => self.settings_write("settings_photo", move |pe| pe.api_post_bytes("/api/me/avatar", "image/jpeg", jpeg)),
