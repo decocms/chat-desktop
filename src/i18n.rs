@@ -652,6 +652,11 @@ const TABLE: &[(&str, &str)] = &[
     ("está trabalhando nisso", "is working on this"),
     ("estão trabalhando nisso", "are working on this"),
     ("está trabalhando em", "is working on"),
+    // the task an agent is on now (thread 99c40a62): the working block and the task's row
+    ("está fazendo:", "is doing:"),
+    ("estão fazendo:", "are doing:"),
+    ("{who} fazendo agora", "{who} doing now"),
+    ("há {n} dias", "{n} days ago"),
     ("estão trabalhando em", "are working on"),
     ("Agent fez", "Agent did it"),
     // a broadcast's thread (broadcast.rs; web application/copy.ts, broadcasts/model.ts)

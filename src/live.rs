@@ -204,6 +204,8 @@ pub struct Extra {
     /// The last `openSide` (an agent's `open_file` for this person): its number (`OPEN_SIDE_SEQ`), when it came, and
     /// the file. main.rs `reload_changed_apps` shows it beside the chat once, if it is fresh.
     pub open_side: Option<(u64, Instant, Value)>,
+    /// The main thread's tasks (state `roomTasks`), in the server's order.
+    pub room_tasks: Vec<crate::api::Task>,
 }
 
 impl Extra {
@@ -279,6 +281,9 @@ struct Wire {
     origins: Vec<WMsg>,
     #[serde(default)]
     epics: Vec<WEpic>,
+    /// The main thread's own tasks (state and `epics`/`epicsPatch` `roomTasks`): the chat's working block in main.
+    #[serde(default, rename = "roomTasks")]
+    room_tasks: Vec<WTask>,
     /// The thread list came from the room (a state with `epics`, an `epics` frame): drafts of threads not in it are
     /// orphans only then.
     #[serde(skip)]
@@ -497,6 +502,8 @@ struct WTask {
     status: Option<String>,
     #[serde(default)]
     due: Option<String>,
+    #[serde(default, deserialize_with = "lenient")]
+    doing: Option<crate::api::Doing>,
 }
 
 /// state `forYou` as `{thread: [reason]}`, its string reasons only; anything else (null, a wrong shape) is empty.
@@ -578,6 +585,15 @@ impl Wire {
         let orphan = |m: &WMsg| m.answers_ask == Some(true) && m.kind.is_none() && m.author == self.me && m.reply_to.is_some_and(|r| !by_id.contains_key(&r));
         let shown = |m: &&WMsg| !orphan(m) && (!m.text.is_empty() || m.files.as_ref().is_some_and(|f| !f.is_empty()) || m.card.is_some() || m.deleted.is_some() || m.poll.is_some());
         let owner = |o: &Option<String>| o.as_deref().filter(|o| !o.is_empty()).map(|o| self.who(o));
+        let task = |t: &WTask| Task {
+            id: t.id.clone(),
+            title: t.title.clone(),
+            done: t.done,
+            owner: owner(&t.owner),
+            status: t.status.clone().unwrap_or_default(),
+            due: t.due.clone().filter(|d| !d.is_empty()),
+            doing: t.doing.clone(),
+        };
         Room {
             room_id: id.to_string(),
             title: self.book.title.clone(),
@@ -593,7 +609,7 @@ impl Wire {
                     from_message_id: e.from_msg,
                     owner: owner(&e.owner),
                     doc: self.docs.get(&e.id).cloned(),
-                    tasks: e.tasks.iter().map(|t| Task { id: t.id.clone(), title: t.title.clone(), done: t.done, owner: owner(&t.owner), status: t.status.clone().unwrap_or_default(), due: t.due.clone().filter(|d| !d.is_empty()) }).collect(),
+                    tasks: e.tasks.iter().map(task).collect(),
                     pinned: e.pinned.unwrap_or(false),
                     created: e.created,
                     last: e.last,
@@ -663,6 +679,7 @@ impl Wire {
                 files_all: self.files_all,
                 approve_rules: self.approve_rules.clone(),
                 open_side: self.open_side.clone(),
+                room_tasks: self.room_tasks.iter().map(task).collect(),
             }),
             state: None,
         }
@@ -712,8 +729,16 @@ impl Wire {
             "closed" => msg(self, id).for_each(|m| m.choices = p["choices"].as_str().map(Into::into)),
             "delta" => msg(self, id).for_each(|m| m.text = p["text"].as_str().unwrap_or("").into()),
             "reactions" => msg(self, id).for_each(|m| m.reactions = p["reactions"].as_object().cloned()),
-            "epics" => (self.epics, self.epics_live) = (get(&p["epics"]).unwrap_or_default(), true),
+            "epics" => {
+                (self.epics, self.epics_live) = (get(&p["epics"]).unwrap_or_default(), true);
+                if let Some(t) = get(&p["roomTasks"]) {
+                    self.room_tasks = t;
+                }
+            }
             "epicsPatch" => {
+                if let Some(t) = get(&p["roomTasks"]) {
+                    self.room_tasks = t;
+                }
                 let mut have: HashMap<String, WEpic> = self.epics.drain(..).map(|e| (e.id.clone(), e)).collect();
                 for e in get::<Vec<WEpic>>(&p["changed"]).unwrap_or_default() {
                     have.insert(e.id.clone(), e);
@@ -910,7 +935,7 @@ impl Wire {
             invited: "invited", declined: "declined", requests: "requests", receipts: "receipts", pins: "pins",
             files_n: "filesN", decisions: "decisions", reminders: "reminders", suggestions: "suggestions", counts: "counts", counts_at: "countsAt",
             at: "at", eh: "eh", rev: "rev", unread: "unread", dismissed: "dismissedThreads", for_you: "forYou",
-            polls: "polls", approve_rules: "approveRules", full: "full");
+            polls: "polls", approve_rules: "approveRules", full: "full", room_tasks: "roomTasks");
         // messages and acks: upserted by id
         let mut msgs: HashMap<i64, WMsg> = old.messages.iter().map(|m| (m.id, m.clone())).collect();
         msgs.extend(std::mem::take(&mut self.messages).into_iter().map(|m| (m.id, m)));
