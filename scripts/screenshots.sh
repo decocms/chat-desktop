@@ -344,6 +344,10 @@ for theme in $THEMES; do
       # menu on "Revisar contrato de API", which Ana may delete (its can_kill)
       thread-menu) shot thread-menu "$theme" threads DECO_ROOM=r-produto DECO_EPIC=e1 DECO_PROBE=steps \
         DECO_PROBE_STEPS=wait:90,tap:filter_all,wait:10,rclick:epic_row_e4,wait:30 ;;
+      # the open thread's top bar beside Equipe (not in the default list; run it at a DECO_SIZE with PRODUTO_TITLE,
+      # E1_TITLE and E1_STATUS of the mock: a long room name at a narrow width, deco.chat 56a6e498)
+      header) shot header "$theme" threads DECO_ROOM=r-produto DECO_EPIC=e1 DECO_SIDE=people DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:120 ;;
       thread-link) shot thread-link "$theme" threads DECO_ROOM=r-produto DECO_EPIC=e1 DECO_PROBE=steps \
         DECO_PROBE_STEPS=wait:90,tap:filter_all,wait:10,hover:room_share,wait:40 ;;
       inbox-thread-link) shot inbox-thread-link "$theme" smart DECO_SMART=1 DECO_PROBE=steps \
