@@ -4360,22 +4360,20 @@ fn sending_at(outbox: &outbox::Outbox, room: &str) -> HashMap<String, i64> {
     at
 }
 
-/// Whose face a thread's row shows: its owner, else whoever wrote first in it (the sidebar's thread rows and
-/// the pinned rooms' hover list, convos.rs).
-pub(crate) fn thread_face(room: &Room, e: &Epic) -> String {
-    e.owner
-        .as_deref()
-        .map(|o| person(o).1)
-        .or_else(|| room.messages.iter().find(|m| m.epic_id.as_deref() == Some(e.id.as_str())).map(|m| person(&m.from).1))
-        .unwrap_or_default()
-}
-
 fn inbox_lines(room: &Room, me: &str, handles: &[String], waiting: &std::collections::HashSet<&str>, sending: &HashMap<String, i64>) -> Vec<InboxLine> {
     let unread = room.live.as_ref().map(|l| &l.unread);
+    // each thread's lines in one pass: a filter of every message per thread ran every frame, threads × messages (the
+    // code review room, 1,400 threads and ~3,000 lines: 20 ms of each frame)
+    let mut by_thread: HashMap<&str, Vec<&Message>> = HashMap::new();
+    for m in &room.messages {
+        if let Some(t) = m.epic_id.as_deref() {
+            by_thread.entry(t).or_default().push(m);
+        }
+    }
     room.epics
         .iter()
         .map(|e| {
-            let msgs: Vec<&Message> = room.messages.iter().filter(|m| m.epic_id.as_deref() == Some(e.id.as_str())).collect();
+            let msgs = by_thread.remove(e.id.as_str()).unwrap_or_default();
             let (mut wrote, mut agent_wrote, mut mentioned) = (false, false, false);
             for m in &msgs {
                 let author = person(&m.from).1;
@@ -4413,7 +4411,8 @@ fn inbox_lines(room: &Room, me: &str, handles: &[String], waiting: &std::collect
             InboxLine {
                 id: e.id.clone(),
                 title: e.title.clone(),
-                face: thread_face(room, e),
+                // whose face the row shows: its owner, else whoever wrote first in it
+                face: e.owner.as_deref().map(|o| person(o).1).or_else(|| msgs.first().map(|m| person(&m.from).1)).unwrap_or_default(),
                 status: e.status.clone(),
                 done,
                 need,
@@ -11542,4 +11541,27 @@ pub(crate) fn app_icon() -> egui::IconData {
     let img = image::load_from_memory(include_bytes!("../assets/icon.png")).expect("assets/icon.png").into_rgba8();
     let (width, height) = img.dimensions();
     egui::IconData { rgba: img.into_raw(), width, height }
+}
+
+#[cfg(test)]
+mod inbox_lines_tests {
+    use super::{Epic, HashMap, HashSet, LastWho, Message, Room, inbox_lines};
+
+    /// Each row gets its own thread's lines (grouped once, not filtered per thread): the face of whoever wrote first, the
+    /// newest line's preview, and nothing for a thread without lines.
+    #[test]
+    fn each_row_reads_its_own_threads_lines() {
+        let msg = |id, thread: &str, from: &str, text: &str| Message { id, epic_id: Some(thread.into()), from: from.into(), text: text.into(), ..Default::default() };
+        let epic = |id: &str| serde_json::from_value::<Epic>(serde_json::json!({"id": id, "title": id})).expect("an epic");
+        let room = Room {
+            room_id: "r".into(),
+            epics: vec![epic("a"), epic("b"), epic("c")],
+            messages: vec![msg(1, "a", "bia@x.test", "um"), msg(2, "b", "caio@x.test", "dois"), msg(3, "a", "ana@x.test", "três"), msg(4, "main", "bia@x.test", "oi")],
+            ..Default::default()
+        };
+        let lines = inbox_lines(&room, "ana@x.test", &[], &HashSet::new(), &HashMap::new());
+        let got: Vec<(&str, &str, Option<&str>)> = lines.iter().map(|l| (l.id.as_str(), l.face.as_str(), l.last.as_ref().map(|(_, t)| t.as_str()))).collect();
+        assert_eq!(got, [("a", "bia@x.test", Some("três")), ("b", "caio@x.test", Some("dois")), ("c", "", None)]);
+        assert!(matches!(lines[0].last, Some((LastWho::You, _))));
+    }
 }

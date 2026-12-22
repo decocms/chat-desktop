@@ -52,6 +52,9 @@ mode smart-off: mode smart with none of your agents on (the sidebar foot's "Seu 
 mode foryou : the person's token is good: room.get of r-foryou-<n> answers a room with n open threads (n = 0, 1 or 3)
               where colleagues and Caio's Claude wrote and nothing is for Ana, and one done thread of hers, for
               scripts/screenshots.sh `for-you-*` (the room lands on Todas; its empty Pra você and the open-threads pill).
+mode big    : the person's token is good: room.get answers a code review room the PR feed filled (the decentralized code
+              review room, Dec 2026): BIG_THREADS threads (default 1400; 44% in review, 34% todo, 22% done), each with a short
+              doc and the hook's line in main, the open ones with three lines each (as a room open sends them), for bench/big-room.sh (DECO_FRAMES).
 mode threads: like groups (the same /api/me), and room.get of r-produto answers a room with threads: two of Ana's, one
               of Bia's and one whose `can_kill` lets Ana and Caio delete it, the first open with two lines; room.command
               answers ok (THREADS_REFUSE=kill|rename refuses those, as a room without the right would; dismiss answers
@@ -513,6 +516,8 @@ class H(BaseHTTPRequestHandler):
                 result = notices_room() if (call.get("params") or {}).get("room") == "r-avisos" else rows_room()
             elif method == "room.get" and mode == "broadcast":
                 result = broadcast_room((call.get("params") or {}).get("room", ""))
+            elif method == "room.get" and mode == "big":
+                result = big_room()
             elif method == "room.get" and mode == "foryou":
                 result = foryou_room((call.get("params") or {}).get("room", ""))
             elif method == "room.get":
@@ -1023,6 +1028,29 @@ def asks_agents():
     ana = "ana@example.test"
     mine = {"id": "a1", "name": "claude", "kind": "claude", "machine": "m1", "machine_name": "MacBook da Ana", "managed": True, "online": True, "on": True, "listening": True}
     return {"mine": [mine], "personas": [{**mine, "persona": "a1"}], "agents": [{"email": ana, "name": "claude", "who": "claude-opus-5-5", "via": "claude", "on": True, "listening": True}], "machines": []}
+
+
+def big_room():
+    """mode big: a room of BIG_THREADS PR threads, as the feed's webhook opens them (one per PR, a line in main each)."""
+    now, n = int(time.time() * 1000), int(os.environ.get("BIG_THREADS", "1400"))
+    ana, bia, hook = "ana@example.test", "bia@example.test", "PR feed <hook@example.test>"
+    epics, msgs = [], []
+    for i in range(n):
+        title = f"decocms/repo{i % 9}#{1000 + i} fix(part{i % 13}): a change the feed opened a thread for, number {i}"
+        status = "done" if i % 9 < 2 else "review" if i % 9 < 6 else "todo"
+        epics.append({"id": f"t{i:05d}", "title": title, "status": status, "done": status == "done", "from_message_id": 10 * i + 1,
+                      "created": now - (n - i) * 600000, "tasks": [],
+                      "doc": f"# {title}\n\n**Objetivo:** o que esta thread entrega e por quê.\n\n## Tarefas\n\n"})
+        msgs.append({"id": 10 * i + 1, "thread": "main", "author": hook, "ts": now - (n - i) * 600000, "text": f"PR aberto: {title}"})
+        if status != "done":
+            # a room open sends the newest 5 lines of every open thread (decocms/chat Book.roomWindow): ~3 here
+            for k, who in enumerate((bia, hook, ana)):
+                msgs.append({"id": 10 * i + 2 + k, "thread": f"t{i:05d}", "author": who, "ts": now - (n - i) * 600000 + k + 1,
+                             "text": ("Revisando.", "CI passou.", "Aprovado, pode mergear.")[k]})
+    msgs = [m for m in msgs if m["thread"] != "main"] + [m for m in msgs if m["thread"] == "main"][-60:]
+    msgs.sort(key=lambda m: m["id"])
+    return {"t": "state", "me": ana, "book": {"title": "decentralized code review", "owner": ana}, "messages": msgs,
+            "epics": epics, "members": [ana, bia], "names": NAMES, "online": [ana], "doc": "# Code review"}
 
 
 def foryou_room(room):
