@@ -72,6 +72,12 @@ pub struct Calls {
     devices: Option<call::AudioDevices>,
     /// The person put on the stage by a click on their tile (CallStage `focus`); None: the grid.
     focus: Option<String>,
+    /// The chat beside the stage hidden (RoomScene `chatHidden`, "Ocultar o chat"): the stage takes the room's width.
+    pub chat_hidden: bool,
+    /// The stage in full screen (CallStage `full`, "Tela cheia"): the window full screen with the stage alone in it;
+    /// and what the window was last told (`call_frame` keeps it in step).
+    pub full: bool,
+    full_told: bool,
 }
 
 impl Calls {
@@ -142,7 +148,7 @@ impl App {
 
     /// Each frame (also while the window is hidden): the live worker reads `call.get` for the call's room; the demo
     /// puts its call in the open room; the screen pane follows the call.
-    pub(crate) fn call_frame(&mut self) {
+    pub(crate) fn call_frame(&mut self, ctx: &egui::Context) {
         if self.calls.demo.is_some() {
             if let Some(id) = self.room_id.clone() {
                 let title = self.room.as_ref().map(|r| r.title.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| "Sala de teste".into());
@@ -162,6 +168,10 @@ impl App {
         }
         let v = self.calls.view();
         self.screen_frame(&v);
+        if self.calls.full != self.calls.full_told {
+            self.calls.full_told = self.calls.full;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.calls.full));
+        }
         if self.calls.demo.is_some() {
             return;
         }
@@ -199,6 +209,11 @@ impl App {
             self.calls.pick.clear(); // the next call starts on the first that shares
             self.calls.focus = None;
         }
+        // the stage gone (another pane, another room, the call over): the chat back, out of full screen (RoomScene
+        // closeStage)
+        if (self.calls.chat_hidden || self.calls.full) && (self.nav.side != Some(Side::Screen) || self.nav.home) && self.calls.demo.is_none() {
+            self.call_stage_reset();
+        }
         if v.screen.is_none() {
             self.calls.screen_tex = None;
         }
@@ -223,9 +238,16 @@ impl App {
     /// Closes the screen pane: the doc as it was before it opened.
     fn call_hide_screen(&mut self) {
         self.nav.side = None;
+        self.call_stage_reset();
         if let Some(was) = self.calls.auto.take() {
             self.show_doc = was;
         }
+    }
+
+    /// The chat beside the stage again, and the window out of full screen if the stage had put it there.
+    fn call_stage_reset(&mut self) {
+        self.calls.chat_hidden = false;
+        self.calls.full = false;
     }
 
     /// The screen pane (the web's stage with a screen on it): whose screen, a pick when several share (only that one
@@ -259,7 +281,30 @@ impl App {
             None if !v.title.is_empty() => v.title.clone(),
             None => tr("Na call").to_string(),
         };
-        crate::panels::pane_header(&mut ui, &title, None, p);
+        // the people on the stage (the room's word, the recorder left out), each with their colour
+        let peers: Vec<CallPeer> = self.calls.rooms.get(&v.room).map(people).filter(|x| !x.is_empty()).unwrap_or_else(|| v.people.iter().map(|e| CallPeer { email: e.clone(), ..Default::default() }).collect());
+        // the stage's top bar (CallStage `data-call-top`): where the call is and how many are in it, then "Ocultar o
+        // chat" / "Mostrar o chat" (the controls' chat button) and "Tela cheia" / "Sair da tela cheia"
+        let bar = crate::panels::pane_header(&mut ui, &title, Some(peers.len()), p);
+        let mut right = ui.new_child(egui::UiBuilder::new().id_salt("call_stage_top").max_rect(bar).layout(egui::Layout::right_to_left(egui::Align::Center)));
+        right.spacing_mut().item_spacing.x = 4.0;
+        let (icon, tip) = if self.calls.full { (Icon::Shrink, tr("Sair da tela cheia")) } else { (Icon::Expand, tr("Tela cheia")) };
+        let f = right.add(ds::button::Button::icon(icon, tip).size(ds::button::Size::Icon).color(p.muted_fg).hover(p.accent, p.foreground));
+        self.hits.insert("call_full".into(), f.rect);
+        let esc = self.calls.full && ui.ctx().memory(|m| m.top_modal_layer()).is_none() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        // "Tela cheia" / "Sair da tela cheia" (CallStage `fullscreen`): the window full screen, the stage alone in it,
+        // like a video app; Esc or the button gives the room back as it was (call_frame tells the window)
+        if f.clicked() || esc {
+            self.calls.full = !self.calls.full;
+        }
+        if !self.calls.full {
+            let tip = if self.calls.chat_hidden { tr("Mostrar o chat") } else { tr("Ocultar o chat") };
+            let c = right.add(ds::button::Button::icon(Icon::MessageCircle, tip).size(ds::button::Size::Icon).color(if self.calls.chat_hidden { p.muted_fg } else { p.foreground }).hover(p.accent, p.foreground));
+            self.hits.insert("call_chat".into(), c.rect);
+            if c.clicked() {
+                self.calls.chat_hidden = !self.calls.chat_hidden;
+            }
+        }
         let mut picked = None;
         if names.len() > 1 {
             ui.horizontal(|ui| {
@@ -279,8 +324,6 @@ impl App {
         ui.painter().rect_filled(area, radius::LG, cx.call_stage);
         self.hits.insert("call_stage".into(), area);
         let inner = area.shrink(8.0);
-        // the people on the stage (the room's word, the recorder left out), each with their colour
-        let peers: Vec<CallPeer> = self.calls.rooms.get(&v.room).map(people).filter(|x| !x.is_empty()).unwrap_or_else(|| v.people.iter().map(|e| CallPeer { email: e.clone(), ..Default::default() }).collect());
         let colors = call::call_colors(&peers.iter().map(|x| x.email.clone()).collect::<Vec<_>>());
         if self.calls.focus.as_ref().is_some_and(|f| !peers.iter().any(|x| &x.email == f)) {
             self.calls.focus = None;

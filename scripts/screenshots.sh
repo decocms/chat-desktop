@@ -177,6 +177,8 @@ for theme in $THEMES; do
       # the stage (the right pane, opened from the call panel): the grid of people, Ana speaking; Bia on the stage
       call-stage) shot call-stage "$theme" rail DECO_ROOM=room-expiry DECO_CALL_DEMO=in DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:call_panel_open,wait:30 ;;
       call-stage-focus) shot call-stage-focus "$theme" rail DECO_ROOM=room-expiry DECO_CALL_DEMO=in DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:call_panel_open,wait:20,tap:call_tile_bia@example.test,wait:30 ;;
+      # the stage with its chat hidden ("Ocultar o chat"): the stage takes the room's width
+      call-stage-only) shot call-stage-only "$theme" rail DECO_ROOM=room-expiry DECO_CALL_DEMO=in DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:call_panel_open,wait:20,tap:call_chat,wait:30 ;;
       call-ring) shot call-ring "$theme" rail DECO_ROOM=room-expiry DECO_CALL_DEMO=ring ;;
       call-screen) shot call-screen "$theme" rail DECO_ROOM=room-expiry DECO_CALL_DEMO=screen ;;
       call-sharing) shot call-sharing "$theme" rail DECO_ROOM=room-expiry DECO_CALL_DEMO=sharing ;;

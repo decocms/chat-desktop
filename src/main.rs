@@ -5174,7 +5174,7 @@ impl eframe::App for App {
                 self.jump_to(m, l.thread);
             }
         }
-        self.call_frame();
+        self.call_frame(ctx);
         self.ring_frame(ctx);
         self.tray_frame(ctx);
         self.relogin_frame(ctx);
@@ -5633,6 +5633,9 @@ impl App {
         let file_full = self.nav.full && self.show_doc && matches!(self.nav.side, Some(panels::Side::File(_))) && !self.nav.home;
         // an app expanded too (web RoomLayoutFrame `focus`: sidebar and header hidden, the composer at the pane's foot)
         let app_full = self.nav.full && self.show_doc && self.nav.side.is_none() && self.app.is_some() && !self.nav.home;
+        // the call's stage in full screen (call_ui.rs, CallStage `full`): the stage alone, no sidebar, bar or chat
+        let stage = self.show_doc && self.nav.side == Some(panels::Side::Screen) && !self.nav.home;
+        let stage_full = stage && self.calls.full;
         // ⌥⌘B (Ctrl+Alt+B): closes or opens the side pane, from anywhere in a room (web isPanelToggleKey)
         if !self.nav.home && ctx.memory(|m| m.top_modal_layer()).is_none() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::ALT, Key::B)) {
             self.toggle_panel();
@@ -5641,7 +5644,7 @@ impl App {
         if !self.nav.home && ctx.memory(|m| m.top_modal_layer()).is_none() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Backslash)) {
             self.sidebar_open = !self.sidebar_open;
         }
-        if !file_full && !app_full {
+        if !file_full && !app_full && !stage_full {
             let o = ui.opacity();
             ui.set_opacity(o * dm_in);
             self.sidebar(ui, &p);
@@ -5676,7 +5679,9 @@ impl App {
             }
             // one width for every pane: the Doc, Equipe, the apps, a file (web #1455, Gimenes msg 3035); it changes
             // only with a drag of the column's border or the room's width
-            col_w = if !self.launcher && ((self.doc.expanded && self.nav.side.is_none()) || full) { area.width() } else { self.doc_w.clamp(DOC_MIN, max) };
+            // the call's stage with its chat hidden ("Ocultar o chat", RoomLayout `stageOnly`) or in full screen too
+            let stage_only = stage && (self.calls.chat_hidden || self.calls.full);
+            col_w = if !self.launcher && ((self.doc.expanded && self.nav.side.is_none()) || full || stage_only) { area.width() } else { self.doc_w.clamp(DOC_MIN, max) };
         }
         // the open width, or the last one while it slides shut; what shows of it now
         let full_w = if panel { col_w } else { self.col_last.min(max) };
@@ -5692,8 +5697,8 @@ impl App {
         // The room's top bar ends at the column's left border (Rafael, Dec 2026: the panel is a full-height column)
         let left = egui::Rect::from_min_max(area.min, pos2(area.max.x - col_w, area.max.y));
         let mut rest = left;
-        self.card_beside = !file_full && !app_full && self.room_in_view() && self.room_id.is_some() && card_fits(area.width());
-        if !file_full && !app_full && left.width() > 1.0 {
+        self.card_beside = !file_full && !app_full && !stage_full && self.room_in_view() && self.room_id.is_some() && card_fits(area.width());
+        if !file_full && !app_full && !stage_full && left.width() > 1.0 {
             let mut bar_ui = ui.new_child(egui::UiBuilder::new().id_salt("room_bar").max_rect(left));
             if welcome_dm {
                 self.welcome_dm_bar(&mut bar_ui, &p);
