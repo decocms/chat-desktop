@@ -15,11 +15,11 @@
 #   that push starts no workflow). The rules (no release twice, a version raised by hand wins, a failed automatic run
 #   holds the schedule for 6 hours) are scripts/plan.ts.
 # Each build has the deco-chat CLI (decocms/chat's npm package @decocms/chat, compiled for the target: scripts/bins.ts)
-# and herdr-core (hc, pinned with its SHA-256) beside the app's executable; the CLI version is read once (input
+# beside the app's executable, and on Windows herdr-core (hc, pinned with its SHA-256); the CLI version is read once (input
 # cli_version, else npm's latest) so the four builds carry the same one. The release notes name it.
 # macOS signing (Gui, Dec 2026: his personal Developer ID until the company has an Apple Developer account): when the
 # repository's secrets APPLE_CERTIFICATE (base64 .p12 of a "Developer ID Application" certificate) and
-# APPLE_CERTIFICATE_PASSWORD are set, scripts/sign-mac.sh signs the CLI, hc and the app with it (hardened runtime,
+# APPLE_CERTIFICATE_PASSWORD are set, scripts/sign-mac.sh signs the CLI and the app with it (hardened runtime,
 # scripts/macos/*.entitlements), and scripts/notarize-mac.sh notarizes and staples the .app (before the .app.tar.gz)
 # and the .dmg, with a team API key (APPLE_API_KEY_P8 = the .p8's text, APPLE_API_KEY, APPLE_API_ISSUER) or an Apple ID
 # (APPLE_ID, APPLE_PASSWORD = app-specific password, APPLE_TEAM_ID). Without the certificate's secrets (forks, or before
@@ -171,20 +171,19 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then echo "RUSTFLAGS=-C target-feature=+crt-static" >> "$GITHUB_ENV"; fi
           scripts/webrtc.sh ${{ matrix.target }} "$RUNNER_TEMP/webrtc"
           echo "APP_FEATURES=calls" >> "$GITHUB_ENV"
-      - name: The CLI and herdr-core for this target (target/bins/)
+      - name: The CLI (and herdr-core on Windows) for this target (target/bins/)
         run: bun scripts/bins.ts ${{ matrix.target }} "$DECO_CLI_VERSION"
       - name: The app (bundle.sh on macOS, package.sh elsewhere)
         run: |
           t=${{ matrix.target }}
           bins="$GITHUB_WORKSPACE/target/bins"
           if [ "$RUNNER_OS" = macOS ]; then
-            APP_NAME=deco.chat APP_TARGET=$t APP_CLI="$bins/deco-chat-$t" APP_HC="$bins/hc-$t" \
-              APP_LICENSES="$bins/herdr-core-licenses" scripts/bundle.sh
+            APP_NAME=deco.chat APP_TARGET=$t APP_CLI="$bins/deco-chat-$t" scripts/bundle.sh
+          elif [ "$RUNNER_OS" = Windows ]; then
+            APP_TARGET=$t APP_CLI="$bins/deco-chat-$t.exe" APP_HC="$bins/hc-$t.exe" \
+              APP_LICENSES="$bins/herdr-core-licenses" APP_CONPTY="$bins/conpty" scripts/package.sh
           else
-            exe=; conpty=
-            if [ "$RUNNER_OS" = Windows ]; then exe=.exe; conpty="$bins/conpty"; fi
-            APP_TARGET=$t APP_CLI="$bins/deco-chat-$t$exe" APP_HC="$bins/hc-$t$exe" \
-              APP_LICENSES="$bins/herdr-core-licenses" APP_CONPTY="$conpty" scripts/package.sh
+            APP_TARGET=$t APP_CLI="$bins/deco-chat-$t" scripts/package.sh
           fi
       - name: Developer ID certificate into a temporary keychain (macOS, only when the secrets are set)
         if: runner.os == 'macOS' && env.MAC_CERT == 'true'

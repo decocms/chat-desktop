@@ -5,7 +5,7 @@ Runs on macOS (the reference), Windows (x86_64-pc-windows-msvc) and Linux (x86_6
 it is the deco.chat app (window + menu bar icon in one), released from this repo on all four runners (the Tauri `tray/` is gone). macOS-only
 code sits behind `cfg(target_os = "macos")` (`src/mac.rs`, objc2/AppKit); what Windows and Linux do instead is in
 "Known limits" → "Windows and Linux". CI (`.github/workflows/ci.yml`) builds on all three on every PR (no unit tests in CI);
-on main it packages Windows and Linux with stand-in CLI/hc and draws the Linux window once under Xvfb (`linux.png`
+on main it packages Windows and Linux with a stand-in CLI (and hc on Windows) and draws the Linux window once under Xvfb (`linux.png`
 in the run's artifacts). Prints: CI on main runs `scripts/screenshots.sh` on Linux under Xvfb (room, cards, inbox,
 group, notifications, the menu bar panel; light and dark; sample data from `bench/session-mock.py`, no account;
 artifacts `screenshots` and `screenshots.png`). Locally: `cargo build && scripts/screenshots.sh [out] [state,…]`
@@ -31,11 +31,17 @@ standalone "deco.chat Desktop.app" (`v0.x` releases, `release.sh`, its self-upda
   (`https://chat.decocms.com/api/tray/latest`), or the run fails: installed apps would never update to it. The line
   goes on from deco.chat 1.10.59 (the last one built by decocms/chat as `tray-v1.10.59`).
 - Beside the executable: the `deco-chat` CLI (decocms/chat's npm package `@decocms/chat`, its `cli.mjs` checked
-  against the registry's sha512 and compiled with `bun build --compile` for the target) and herdr-core `hc` (pinned
-  version + SHA-256), both from `scripts/bins.ts` (`bun scripts/bins.ts [<triple>] [<CLI version>]` → `target/bins/`).
+  against the registry's sha512 and compiled with `bun build --compile` for the target) and, on Windows only, herdr-core `hc`
+  (pinned version + SHA-256), from `scripts/bins.ts` (`bun scripts/bins.ts [<triple>] [<CLI version>]` → `target/bins/`).
   The CLI is npm's `latest` when the run starts (input `cli_version` picks another), the same for the four builds; the
   release notes name it and the commit. A new CLI reaches the app's users only with an app release (on macOS the app's
   `deco-chat` is the person's CLI), so:
+- **The agents' terminals** (Gimenes, 2026-12-22: the app no longer ships hc). On macOS and Linux the CLI hosts them
+  itself: `bun build --compile` puts Bun in it, and Bun has the PTY, so nothing must be installed. An `hc` on PATH is
+  the person's option (`DECO_CHAT_TERMINALS=hc`). `scripts/bins.ts` refuses a CLI that still needs hc for a target
+  without it. Windows still ships hc: when an update takes hc away while agents run in it, nothing there can tell which
+  processes they are, and each agent would run twice. The agents end with the core (an update of the app, "Sair") and
+  open again with their conversation.
 - **A new CLI on npm is a patch release by itself** (Dex, Dec 2026, "B + A"). Every 15 minutes (schedule; also a
   `repository_dispatch` `deco-chat-cli`, and by hand with `mode` cli-patch) `scripts/plan.ts` compares npm's latest
   `@decocms/chat` with the newest release's `release.json` `cli`. Newer: it builds the next patch (1.11.0 → 1.11.1)
@@ -63,7 +69,7 @@ standalone "deco.chat Desktop.app" (`v0.x` releases, `release.sh`, its self-upda
   id, `APPLE_API_ISSUER`; individual keys cannot notarize) or `APPLE_ID` + `APPLE_PASSWORD` (app-specific) +
   `APPLE_TEAM_ID`. With them, the macOS builds import the certificate into a temporary keychain, `scripts/sign-mac.sh`
   signs inside out with the hardened runtime and a timestamp (`deco-chat`: `scripts/macos/deco-chat.entitlements`,
-  allow-jit for Bun; the app: `scripts/macos/app.entitlements`, audio-input for calls; `hc`: none), and
+  allow-jit for Bun; the app: `scripts/macos/app.entitlements`, audio-input for calls), and
   `scripts/notarize-mac.sh` notarizes and staples the .app (before the .app.tar.gz and the .dmg are made from it), then
   the signed .dmg. Without the certificate's secrets (forks, or before they exist) the builds are ad hoc as before.
   Moving to the company's team later changes the Team ID in the designated requirement: macOS asks again for the
@@ -1105,7 +1111,7 @@ In this repo:
   gone). The menu's logic is the CLI's `watch --menu` (decocms/chat `cli/menu.ts`, the update line included): it
   ships inside the app but is changed and released in decocms/chat (npm), then reaches the app with its next release. No logic of
   its own: it runs the core as a child (`core_command`, the tray's: `DECO_CHAT_TRAY_CORE`, else the `deco-chat` next to
-  the executable as `watch --menu` with `DECO_CHAT_HERDR_DIR` (its `hc`) and `DECO_CHAT_TRAY_VERSION` = the bundle's
+  the executable as `watch --menu` with `DECO_CHAT_HERDR_DIR` (its folder; on Windows its `hc`) and `DECO_CHAT_TRAY_VERSION` = the bundle's
   CFBundleShortVersionString (the release's version, which the core compares); never `deco-chat tray` from PATH: a build without a
   bundled CLI has no icon, so a dev build beside the installed app is not a second one), draws each JSON line it writes (`{"menu":[{id,label,checked?,enabled?}|{"sep":true}],
   "icon":"on"|"off"}`) with `tray-icon`/`muda` (the crates Tauri uses; the tray's icons `assets/tray-{on,off}.png`, MIT, as
@@ -1182,13 +1188,10 @@ In this repo:
   across launches; a failure clears the folder, the running app is never touched). "Reiniciar agora": `apply` starts
   this executable as a detached helper (`--apply-update <pid> <app> <staged> <previous> <window|menu-bar|no>`, main.rs
   runs it before anything else), the app quits the normal way (eframe saves room, thread, window frame); the helper
-  waits for it and its core (`leftovers`: the app's Contents/MacOS programs except `hc`, which keeps the Claudes;
-  TERM, then KILL after 13 s), swaps the bundles in one `renamex_np(RENAME_SWAP)` (else two renames, undone on failure),
-  runs the new app's `hc server restart` when `ps` shows hc running from the app (`runs_app_hc`; 20 s at most, a
-  failure is only logged: herdr-core tells builds apart by the file, so the old core refused the new `hc hold` at the
-  same path, "holder build … is not current", and the runner got "no holder" until hc restarted; the Claudes keep
-  running across the restart; an hc from PATH or `DECO_CHAT_HC` is left alone; the Windows script does the same after
-  msiexec), and opens the app with `--updated` (main.rs `updated_fade_in`: first frame at alpha 0, 180 ms fade in; `--menu-bar`
+  waits for it and its core (`leftovers`: the app's Contents/MacOS programs except an `hc` that a version before this one
+  shipped; TERM, then KILL after 13 s), swaps the bundles in one `renamex_np(RENAME_SWAP)` (else two renames, undone on
+  failure; on Windows the script then runs `hc server restart` when the app's hc still runs, 20 s at most: herdr-core
+  tells builds apart by the file), and opens the app with `--updated` (main.rs `updated_fade_in`: first frame at alpha 0, 180 ms fade in; `--menu-bar`
   when the window was hidden). The old bundle waits as `previous.app` until nothing runs from it. A normal quit with a
   version staged applies it without reopening (App::on_exit → `Tray::on_quit`; not on Windows: its .msi asks for an
   administrator, so only on the click). Linux: rename over the AppImage, then it runs again; Windows: PowerShell waits
@@ -1637,27 +1640,25 @@ Local builds, and what `.github/workflows/release.yml` runs (the release itself:
 macOS:
 ```bash
 scripts/bundle.sh          # cargo build --release → target/deco.chat.app (Cargo version, no CLI inside: no menu bar icon)
-bun scripts/bins.ts aarch64-apple-darwin  # → target/bins/: the CLI (npm @decocms/chat, compiled) and hc for that target
-APP_NAME=deco.chat APP_VERSION=<version> APP_TARGET=<triple> APP_CLI=<deco-chat> APP_HC=<hc> \
-  APP_LICENSES=<herdr-core licenses dir> scripts/bundle.sh   # → target/deco.chat.app: the deco.chat app (release.yml)
+bun scripts/bins.ts aarch64-apple-darwin  # → target/bins/: the CLI (npm @decocms/chat, compiled) for that target
+APP_NAME=deco.chat APP_VERSION=<version> APP_TARGET=<triple> APP_CLI=<deco-chat> \
+  scripts/bundle.sh   # → target/deco.chat.app: the deco.chat app (release.yml)
 scripts/dev-install.sh     # this checkout's binary into the installed deco.chat.app (~/Applications or /Applications,
                            # DECO_CHAT_APP=<path>); quits and reopens it. Without an installed app it says to run setup.sh
 ```
 Bundle id `com.decocms.chat.desktop`, the icon of decocms/chat's old Tauri tray app. No cargo-bundle (bun only for `scripts/bins.ts`). bundle.sh signs ad hoc
 only; release.yml then runs `scripts/sign-mac.sh` (Developer ID when the secrets are set, see "Release / deploy",
 "macOS signing") and `scripts/notarize-mac.sh`; nothing is installed by bundle.sh. release.yml runs it with
-`APP_NAME=deco.chat APP_TARGET APP_CLI APP_HC APP_LICENSES` (and `APP_VERSION`) and takes `target/deco.chat.app`. `APP_NAME` defaults to
+`APP_NAME=deco.chat APP_TARGET APP_CLI` (and `APP_VERSION`) and takes `target/deco.chat.app`. `APP_NAME` defaults to
 `deco.chat` too. `scripts/install.sh` installs nothing now: it prints the setup.sh line (kept for the old one-liner).
-The deco.chat app (`APP_*`): the same exe as CFBundleExecutable, `deco-chat` and `hc` beside it in Contents/MacOS, herdr-core's
-licenses in Resources/licenses/herdr-core, no LSUIElement (tray.rs switches the activation policy), `codesign --deep` ad hoc.
+The deco.chat app (`APP_*`): the same exe as CFBundleExecutable, `deco-chat` beside it in Contents/MacOS, no LSUIElement (tray.rs switches the activation policy), `codesign --deep` ad hoc.
 setup.sh puts it in ~/Applications/deco.chat.app (or keeps it in /Applications, the .dmg's place)
 with the LaunchAgent `com.decochat.tray` (`open … --args --menu-bar`). Test it with a fake CLI (`APP_CLI` = a script that
 runs bench/fake-core.sh), never the real one.
 Windows and Linux (`scripts/package.sh`, run by release.yml on windows-latest and ubuntu-22.04; CI runs it with
 stand-ins):
 ```bash
-APP_VERSION=<version> APP_TARGET=x86_64-unknown-linux-gnu APP_CLI=<deco-chat> APP_HC=<hc> APP_LICENSES=<dir> \
-  scripts/package.sh
+APP_VERSION=<version> APP_TARGET=x86_64-unknown-linux-gnu APP_CLI=<deco-chat> scripts/package.sh
 APP_VERSION=<version> APP_TARGET=x86_64-pc-windows-msvc APP_CLI=<deco-chat.exe> APP_HC=<hc.exe> APP_LICENSES=<dir> \
   APP_CONPTY=<hc's conpty dir> scripts/package.sh
 # Windows → target/deco.chat.msi (`wix` 4+, scripts/deco.chat.wxs: Program Files\deco.chat, per machine, Start menu,
