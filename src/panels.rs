@@ -103,6 +103,8 @@ pub struct Nav {
     pub apps_for: Option<String>,
     /// Apps: "Conectar app", "Remover" and "Sair" (connections.rs).
     pub connect: crate::connections::Connect,
+    /// People's "Bots" (bots.rs).
+    pub bots: crate::bots::Bots,
     /// A live pin's window (live_frame.rs).
     pub live_frame: Option<crate::live_frame::LiveFrame>,
     pub(crate) app_shares: HashMap<crate::app_share::Target, crate::app_share::Status>,
@@ -169,6 +171,7 @@ impl Nav {
             agents_reads: Default::default(),
             connections: None,
             connect: Default::default(),
+            bots: Default::default(),
             live_frame: None,
             apps_for: None,
             app_shares: HashMap::new(),
@@ -358,6 +361,7 @@ impl App {
                 Job::Write(kind) if crate::room_menu::answers(kind) => self.room_wrote(kind, r),
                 Job::Write(kind) if crate::settings::answers(kind) => self.settings_answered(kind, r),
                 Job::Write(kind) if crate::connections::answers(kind) => self.connections_answered(kind, r),
+                Job::Write(kind) if crate::bots::answers(kind) => self.bots_answered(kind, r),
                 Job::App(generation) => self.app_answered(generation, r),
                 Job::Forward(step) => self.forward_answered(step, r),
                 Job::Ask(scope) => self.ask_sent(&scope, r),

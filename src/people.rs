@@ -784,6 +784,7 @@ impl App {
         ui.add_space(16.0);
 
         self.team_list(ui, &room, &id, p);
+        self.bots_section(ui, &id, p);
     }
 
     /// Equipe's people: Online / Offline / Convidados, one row each (`team_row`), "+ Conectar agent" under yours. No

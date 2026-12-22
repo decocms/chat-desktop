@@ -254,6 +254,17 @@ class H(BaseHTTPRequestHandler):
             if not path.startswith("~/"):
                 return self.send(400, {"error": "outside"})
             return self.send(200, {"folder": "/Users/ana" + path[1:], "running": True})
+        if mode == "midia" and self.path.startswith("/api/books/") and self.path.endswith("/bots"):
+            # Adicionar bot: the token and the signing secret come once; "deploy" is a person's, so the bot is @deploy-bot
+            log(f"POST {self.path} {raw.decode()}")
+            body = json.loads(raw or b"{}")
+            name = body.get("name", "")
+            made = {"id": "fedcba9876543210", "name": name + "-bot" if name == "deploy" else name, "url": body.get("url", ""),
+                    "created_by": "ana@example.test", "created_at": int(time.time() * 1000), "status": "active", "avatar_url": None,
+                    "token": "dct_3f9a1c7e5b2d4086a1e9c3b7d5f2a804", "signing_secret": "whsec_7c2e9b4a1f6d3058e2c7a9b1d4f6e830"}
+            if name == "deploy":
+                made["asked"] = "deploy"
+            return self.send(200, made)
         if mode == "boards" and self.path.startswith("/api/books/") and self.path.endswith("/files"):
             name = unquote(self.headers.get("x-filename") or "")
             log(f"POST {self.path} {self.who()} {name} {self.headers.get('content-type')} {raw.decode()}")
