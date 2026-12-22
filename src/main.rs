@@ -4870,19 +4870,24 @@ fn inbox_item_at(ui: &mut egui::Ui, it: &Item, place: &str, face: impl FnOnce(&e
         let fmt = |f: FontId, c: Color32| egui::TextFormat::simple(f, c);
         let mut px = tx;
         if !place.is_empty() {
-            // Keep the room visible before a speaker, draft pencil or receipt.
-            // An empty thread has no speaker or message competing for space.
-            let share = if who.is_none() && text.is_empty() { 1.0 } else { 0.55 };
-            let limit = ((pend - tx) * share).max(0.0);
-            let mut prefix = egui::text::LayoutJob::default();
-            prefix.append(&format!("{place} · "), 0.0, fmt(ds::body(ds::weight::MEDIUM), p.muted_fg));
-            prefix.wrap = egui::text::TextWrapping::truncate_at_width(limit);
-            let label = ui.painter().layout_job(prefix);
+            // web InboxRow: "room · " then the speaker and the text, one line cut at its end. The room takes the width it
+            // needs; only a room longer than the line is cut, and before the " · ", which always shows (it was cut
+            // with the room at 55% of the line: "deco.chat unifi…Sua tarefa e…", Pamela, deco.chat 2ab5c1c0 m5689).
+            let ink = fmt(ds::body(ds::weight::MEDIUM), p.muted_fg);
+            let sep = ui.painter().layout_no_wrap(" · ".into(), ink.font_id.clone(), p.muted_fg);
+            let mut name = egui::text::LayoutJob::default();
+            name.append(place, 0.0, ink);
+            name.wrap = egui::text::TextWrapping::truncate_at_width((pend - tx - sep.size().x).max(0.0));
+            let label = ui.painter().layout_job(name);
+            ui.painter().galley(pos2(tx, cy - label.size().y / 2.0), label.clone(), p.muted_fg);
             px += label.size().x;
-            ui.painter().galley(pos2(tx, cy - label.size().y / 2.0), label, p.muted_fg);
+            ui.painter().galley(pos2(px, cy - sep.size().y / 2.0), sep.clone(), p.muted_fg);
+            px += sep.size().x;
         }
+        // the rest of the line, when the room left any (an icon never past the line's end)
+        let room = pend - px;
         match who {
-            Some(LastWho::You) => {
+            Some(LastWho::You) if room > 20.0 => {
                 // ✓✓ as WhatsApp draws it (Rafael): the two ticks almost on top of each other, then "Você:"
                 icons::paint(ui.painter(), egui::Rect::from_min_size(pos2(px, cy - 8.0), Vec2::splat(16.0)), Icon::CheckCheck, 16.0, p.muted_fg);
                 px += 20.0;
@@ -4890,17 +4895,17 @@ fn inbox_item_at(ui: &mut egui::Ui, it: &Item, place: &str, face: impl FnOnce(&e
             }
             // the author as WhatsApp's (Rafael, 2026-12-09): the preview's muted ink, a step heavier, never the title's
             Some(LastWho::Name(n)) => job.append(&format!("{n}: "), 0.0, fmt(ds::body(ds::weight::MEDIUM), p.muted_fg)),
-            Some(LastWho::Draft) => {
+            Some(LastWho::Draft) if room > 16.0 => {
                 icons::paint(ui.painter(), egui::Rect::from_min_size(pos2(px, cy - 6.0), Vec2::splat(12.0)), Icon::Pencil, 12.0, p.warning);
                 px += 16.0;
                 job.append(&format!("{}: ", i18n::tr("Rascunho")), 0.0, fmt(ds::body(ds::weight::MEDIUM), p.warning));
             }
             Some(LastWho::Reason(r)) => job.append(r, 0.0, fmt(ds::body(ds::weight::MEDIUM), p.foreground.gamma_multiply(0.8))),
-            None => {}
+            Some(LastWho::You | LastWho::Draft) | None => {}
         }
         // one plain line, no Markdown marks (web dmInbox's plainWaitText): a broadcast's line starts "**Comunicado: …**"
         job.append(&inbox::preview(text).split_whitespace().collect::<Vec<_>>().join(" "), 0.0, fmt(small, p.muted_fg));
-        job.wrap = egui::text::TextWrapping::truncate_at_width(pend - px);
+        job.wrap = egui::text::TextWrapping::truncate_at_width((pend - px).max(0.0));
         let g = ui.painter().layout_job(job);
         parity::mark(ui, "sidebar.row.preview", egui::Rect::from_min_size(pos2(tx, cy - g.size().y / 2.0), g.size() + vec2(px - tx, 0.0)));
         ui.painter().galley(pos2(px, cy - g.size().y / 2.0), g, p.muted_fg);
