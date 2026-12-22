@@ -642,6 +642,11 @@ const TABLE: &[(&str, &str)] = &[
     ("{who} espera você no terminal", "{who} is waiting for you in the terminal"),
     ("{who} está fazendo isso", "{who} is on it"),
     ("aguardando {who}", "waiting on {who}"),
+    // "Pedir de novo" under your request that an agent stopped on (web MessageFooter, model.ts resumeStatuses)
+    ("{who} parou", "{who} stopped"),
+    ("Pedir de novo", "Ask again"),
+    ("Ligar {agent}", "Turn on {agent}"),
+    ("@{agent} retoma isto?", "@{agent} can you pick this back up?"),
     ("Visto por", "Seen by"),
     ("Agents", "Agents"),
     ("leu", "read"),

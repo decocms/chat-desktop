@@ -256,6 +256,9 @@ pub struct Ack {
     pub name: Option<String>,
     #[serde(default)]
     pub kind: Option<String>,
+    /// The agent's `a_` id (absent on older acks): which of the room's agents it is, after a rename too.
+    #[serde(default)]
+    pub agent_id: Option<String>,
 }
 
 /// Which agent a row is: its @name here when it said it, else its model (the web's agentOf).
@@ -567,6 +570,7 @@ impl Wire {
             agent_id: m.agent_id.clone().filter(|a| !a.is_empty() && m.kind.as_deref() == Some("agent")),
             answers_ask: m.answers_ask == Some(true),
             mentions: m.refs.as_ref().and_then(|r| r["people"].as_array()).map(|l| l.iter().filter_map(|p| p["email"].as_str().map(String::from)).collect()),
+            mention_agents: m.refs.as_ref().and_then(|r| r["agents"].as_array()).map(|l| l.iter().filter_map(|a| a["agent_id"].as_str().map(String::from)).collect()).unwrap_or_default(),
         }
     }
 

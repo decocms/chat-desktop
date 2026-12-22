@@ -286,6 +286,24 @@ pub fn rows(v: &Value, me: &str) -> Vec<Row> {
     out
 }
 
+/// Your agent's row in this room that acked (web room-scope controller `ownAgentRow`, from `callable`): by its id when
+/// the ack has one and the row is an agent, else by its @name. What its switch sends to /delivery (a sandbox by its
+/// machine), and whether it is on.
+pub fn own_row(v: &Value, me: &str, ack: &crate::live::Ack) -> Option<(&'static str, String, bool)> {
+    if me.is_empty() || ack.email != me {
+        return None;
+    }
+    let name = crate::live::agent_of(&ack.name, &ack.who);
+    let aid = ack.agent_id.as_deref().filter(|a| !a.is_empty());
+    let row = mine(v, me).into_iter().find(|r| match aid {
+        Some(a) if r["source"] == "agent" => r["id"] == a,
+        _ => r["name"].as_str() == Some(name.as_str()),
+    })?;
+    let machine = s(&row["machine"]);
+    let target = if row["source"] == "sandbox" && !machine.is_empty() { ("machine", machine) } else { ("agent", s(&row["id"])) };
+    Some((target.0, target.1, row["on"] == true))
+}
+
 fn has_personas(v: &Value, me: &str) -> bool {
     mine(v, me).iter().any(|r| r["source"] == "agent") || !yours(v).is_empty()
 }
@@ -605,6 +623,19 @@ impl App {
             return true;
         }
         false
+    }
+
+    /// "Ligar <agent>" under your request that an agent of yours stopped on (live_ui `ResumeAct::TurnOn`): the same
+    /// switch as its row in "Seus agents", on.
+    pub(crate) fn turn_on_agent(&mut self, ack: &crate::live::Ack) {
+        let (Some(room), me) = (self.room_id.clone(), self.me_email()) else { return };
+        if !self.live || self.nav.busy {
+            return;
+        }
+        let row = self.nav.agents.as_ref().filter(|(r, _)| *r == room).and_then(|(_, v)| own_row(v, &me, ack));
+        if let Some((key, id, false)) = row {
+            self.deliver(&room, key, &id, true);
+        }
     }
 
     /// A switch: shown at once, then the room's agents are read again (an error reads them again too, which puts it back).

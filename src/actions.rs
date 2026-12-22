@@ -523,6 +523,17 @@ impl App {
         self.act("msg", json!({"thread": thread, "text": text, "files": [], "reply_to": m.id, "client_id": client_id(), "sent_via": SENT_VIA}), None);
     }
 
+    /// "Pedir de novo" under your request `msg` that an agent stopped on (web Message.svelte `askAgain`): a reply in its
+    /// thread that mentions the agent. A reply to your own agent wakes it (chat#969); the footer reads it as a try
+    /// (live_ui `resumed`), and the button waits while it goes (`answers`).
+    pub(crate) fn ask_again(&mut self, msg: i64, tag: &str) {
+        let Some(m) = self.room.as_ref().and_then(|r| r.messages.iter().find(|m| m.id == msg)).cloned() else { return };
+        if self.answers.values().any(|(_, c)| c["reply_to"].as_i64() == Some(msg)) {
+            return;
+        }
+        self.answer(&m, &trf("@{agent} retoma isto?", &[("agent", tag)]));
+    }
+
     /// The web's canAnswer: an agent's message of yours with no answer yet, in a room you are in.
     pub fn can_answer(&self, room: &Room, m: &Message) -> bool {
         let member = room.live.as_ref().is_none_or(|l| l.members.contains(&self.me_email()));
