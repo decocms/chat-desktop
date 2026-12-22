@@ -93,6 +93,8 @@ pub struct Stats {
     pub inbound: Vec<Inbound>,
     /// Bytes my shared screen sent (its own track only: the idle check).
     pub screen_sent: u64,
+    /// My microphone's level now, 0 to 1 (the audio `media-source`'s audioLevel; 0 while muted).
+    pub mic_level: f64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -161,8 +163,19 @@ pub struct Timing {
 
 impl Default for Timing {
     fn default() -> Self {
-        Self { usage: Duration::from_secs(30), retry: Duration::from_secs(3), stats: Duration::from_secs(1), idle: 20 }
+        Self { usage: Duration::from_secs(30), retry: Duration::from_secs(3), stats: SPEAK_EVERY, idle: 20 }
     }
+}
+
+/// Speaking (session.ts SPEAK_LEVEL, SPEAK_MS, SPEAK_HOLD_MS): the level that counts as a voice, how often it is read
+/// (the stats' period), and how long the mark stays after the voice.
+pub const SPEAK_LEVEL: f64 = 0.02;
+pub const SPEAK_EVERY: Duration = Duration::from_millis(200);
+pub const SPEAK_HOLD: Duration = Duration::from_millis(700);
+
+/// Who speaks now: whoever was heard within the hold, in the order first heard (session.ts measure's `speaking`).
+pub fn speaking_now(heard: &[(String, Instant)], now: Instant) -> Vec<String> {
+    heard.iter().filter(|(_, at)| now.saturating_duration_since(*at) < SPEAK_HOLD).map(|(e, _)| e.clone()).collect()
 }
 
 /// The voice's ceiling (session.ts MIC_MAX_BPS).
@@ -371,7 +384,7 @@ pub fn spawn<A: Api>(api: A, media: NewMedia, timing: Timing, repaint: impl Fn()
     let handle_jobs = jobs.clone();
     let sender_api = api.clone();
     std::thread::Builder::new().name("call-sender".into()).spawn(move || send_jobs(sender_api, job_rx)).expect("call sender thread");
-    let mut m = Machine { api, new_media: media, media: None, timing, tx: tx.clone(), jobs, shared: shared.clone(), room: String::new(), title: String::new(), session: String::new(), me: String::new(), peers: vec![], all: vec![], pulled: vec![], owners: HashMap::new(), shown: None, share_mid: String::new(), screen_sent: 0, idle_reports: 0, retry_at: None, usage_at: None, stats_at: None, reported: 0 };
+    let mut m = Machine { api, new_media: media, media: None, timing, tx: tx.clone(), jobs, shared: shared.clone(), room: String::new(), title: String::new(), session: String::new(), me: String::new(), peers: vec![], all: vec![], pulled: vec![], owners: HashMap::new(), shown: None, share_mid: String::new(), screen_sent: 0, idle_reports: 0, retry_at: None, usage_at: None, stats_at: None, reported: 0, heard: vec![] };
     std::thread::Builder::new().name("call".into()).spawn(move || m.run(rx)).expect("call thread");
     Handle { tx, jobs: handle_jobs, shared }
 }
@@ -436,6 +449,8 @@ struct Machine<A: Api> {
     stats_at: Option<Instant>,
     /// The bytes received at the last `call.usage`.
     reported: u64,
+    /// When each person's voice was last heard above SPEAK_LEVEL (mine too).
+    heard: Vec<(String, Instant)>,
 }
 
 impl<A: Api> Machine<A> {
@@ -959,10 +974,31 @@ impl<A: Api> Machine<A> {
     fn read_stats(&mut self) -> Stats {
         let Some(m) = self.media.as_mut() else { return Stats::default() };
         let mut s = m.stats();
+        let now = Instant::now();
+        let mut voices = vec![];
         for i in &mut s.inbound {
-            if let Some((email, _)) = self.owners.get(&i.mid) {
+            if let Some((email, key)) = self.owners.get(&i.mid) {
                 i.email = email.clone();
+                // the sound of a shared screen is no voice: it does not light the sharer's mark
+                if !key.ends_with("/screenaudio") && i.level > SPEAK_LEVEL {
+                    voices.push(email.clone());
+                }
             }
+        }
+        if !self.me.is_empty() && !self.shared.view().muted && s.mic_level > SPEAK_LEVEL {
+            voices.push(self.me.clone());
+        }
+        for e in voices {
+            match self.heard.iter_mut().find(|(who, _)| *who == e) {
+                Some(h) => h.1 = now,
+                None => self.heard.push((e, now)),
+            }
+        }
+        let speaking = speaking_now(&self.heard, now);
+        self.heard.retain(|(e, _)| speaking.contains(e));
+        if self.shared.view().speaking != speaking {
+            let at = self.epoch();
+            self.patch(at, |v| v.speaking = speaking);
         }
         *self.shared.stats.lock().unwrap_or_else(|e| e.into_inner()) = s.clone();
         s
@@ -999,7 +1035,22 @@ impl<A: Api> Machine<A> {
         self.shown = None;
         (self.share_mid, self.screen_sent, self.idle_reports) = (String::new(), 0, 0);
         (self.retry_at, self.usage_at, self.stats_at, self.reported) = (None, None, None, 0);
+        self.heard.clear();
         *self.shared.stats.lock().unwrap_or_else(|e| e.into_inner()) = Stats::default();
         *self.shared.frame.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn speaking_holds_the_mark_for_a_while() {
+        let t0 = Instant::now();
+        let heard = vec![("ana@x".to_string(), t0), ("bia@x".to_string(), t0 + Duration::from_millis(500))];
+        assert_eq!(speaking_now(&heard, t0 + Duration::from_millis(600)), vec!["ana@x", "bia@x"]);
+        assert_eq!(speaking_now(&heard, t0 + SPEAK_HOLD), vec!["bia@x"]);
+        assert!(speaking_now(&heard, t0 + Duration::from_secs(2)).is_empty());
     }
 }

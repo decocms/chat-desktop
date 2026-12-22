@@ -238,6 +238,8 @@ impl Media for Rtc {
                         s.inbound.push(Inbound { mid: i.inbound.mid.clone(), email: String::new(), bytes: i.inbound.bytes_received, packets: i.received.packets_received, level: i.inbound.audio_level });
                     }
                 }
+                // my microphone (the device track's source): its level for the speaking mark and the meter
+                RtcStats::MediaSource(m) if m.source.kind == "audio" => s.mic_level = s.mic_level.max(m.audio.audio_level),
                 RtcStats::OutboundRtp(o) if shared.as_deref() == Some(o.outbound.mid.as_str()) => s.screen_sent += o.sent.bytes_sent,
                 _ => {}
             }
