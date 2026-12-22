@@ -65,6 +65,9 @@ pub struct Calls {
     /// A DM's call ringing you now (`/realtime` `ring`), and when its chime last played.
     pub ring: Option<call::Ring>,
     rang: Option<Instant>,
+    /// The microphone and the output chosen on this computer, and what "Mais opções" lists (read when it opens).
+    pub prefs: call::DevicePrefs,
+    devices: Option<call::AudioDevices>,
 }
 
 impl Calls {
@@ -98,7 +101,11 @@ impl Calls {
             Ok("start-menu") => Some(true),
             _ => None,
         };
-        Self { demo, demo_empty, demo_frame, ring, ..Default::default() }
+        let devices = demo.is_some().then(|| call::AudioDevices {
+            inputs: vec![call::AudioDevice { id: "mbp".into(), label: "Microfone do MacBook Pro".into() }, call::AudioDevice { id: "usb".into(), label: "Yeti Stereo Microphone".into() }],
+            outputs: vec![call::AudioDevice { id: "mbp-out".into(), label: "Alto-falantes do MacBook Pro".into() }, call::AudioDevice { id: "airpods".into(), label: "AirPods Pro".into() }],
+        });
+        Self { demo, demo_empty, demo_frame, ring, prefs: call::DevicePrefs::load(), devices, ..Default::default() }
     }
 
     /// The app's call as the UI draws it.
@@ -565,6 +572,18 @@ impl App {
             self.call_share_click(&r, v.sharing);
             faces = b.right() + 10.0;
         }
+        // Mais opções (CallStage's ⋯): the microphone with its level, the audio output (live only)
+        if live && (self.calls.hub.is_some() || self.calls.demo.is_some()) {
+            let b = Rect::from_center_size(pos2(faces - 2.0 + 16.0, y), Vec2::splat(32.0));
+            let r = ui.interact(b, egui::Id::new("call_more"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(tr("Mais opções"));
+            let open = ds::menu::is_open(ui.ctx(), r.id);
+            let fill = if r.hovered() || open { p.sidebar_accent } else { p.background };
+            ui.painter().circle_filled(b.center(), 16.0, fill);
+            icons::paint(ui.painter(), b, Icon::MoreH, 16.0, p.foreground);
+            self.hits.insert("call_more".into(), b);
+            self.call_more(&r);
+            faces = b.right() + 10.0;
+        }
         // someone shares a screen: the monitor opens (or closes) the screen pane, in the call's room
         if let Some(first) = v.sharers.first() {
             let b = Rect::from_center_size(pos2(faces - 2.0 + 16.0, y), Vec2::splat(32.0));
@@ -645,6 +664,77 @@ impl App {
                 if let Some(d) = self.calls.demo.as_mut() {
                     d.notice = None;
                 }
+            }
+        }
+    }
+
+    /// "Mais opções" (CallStage's menu): Microfone, with the level it hears now (Nível do microfone) and the
+    /// microphones as a radio, and Saída de áudio, the outputs; "Padrão do sistema" first in each. The list is read when
+    /// the menu opens (devices.ts refreshDevices); the choice is kept on this computer and used at once.
+    fn call_more(&mut self, r: &egui::Response) {
+        if r.clicked() && self.calls.demo.is_none() {
+            self.calls.devices = Some(call::audio_devices());
+        }
+        let Some(list) = self.calls.devices.clone() else { return };
+        let level = match (&self.calls.hub, &self.calls.demo) {
+            (_, Some(d)) => if d.muted { 0.0 } else { 0.08 },
+            (Some(h), None) if !self.calls.view().muted => h.stats().mic_level,
+            _ => 0.0,
+        };
+        let (mic, speaker) = (call::chosen_device(&list.inputs, &self.calls.prefs.mic), call::chosen_device(&list.outputs, &self.calls.prefs.speaker));
+        let mut chosen: Option<(bool, String)> = None;
+        let shown = ds::menu::Dropdown::new(r).side(crate::ds::tooltip::Side::Top, 8.0).width(288.0).show(|m| {
+            if !list.inputs.is_empty() {
+                m.label_muted(tr("Microfone"));
+                // my microphone's level now: it moves when I speak (muted: it stays empty)
+                let (bar, _) = m.ui.allocate_exact_size(vec2(m.ui.available_width(), 16.0), Sense::hover());
+                let bar = Rect::from_min_max(pos2(bar.left() + 8.0, bar.center().y - 4.0), pos2(bar.right() - 8.0, bar.center().y + 4.0));
+                let c = ds::colors(m.ui.ctx());
+                m.ui.painter().rect_filled(bar, radius::FULL, c.primary.gamma_multiply(0.2));
+                let w = bar.width() * call::meter(level) / 100.0;
+                if w > 0.0 {
+                    m.ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(w.max(bar.height()), bar.height())), radius::FULL, c.primary);
+                }
+                m.ui.interact(bar, egui::Id::new("call_mic_level"), Sense::hover()).ds_tooltip(tr("Nível do microfone"));
+                if m.item(ds::menu::Item::new(tr("Padrão do sistema")).checked(mic.is_empty())).clicked() {
+                    chosen = Some((true, String::new()));
+                }
+                for (i, d) in list.inputs.iter().enumerate() {
+                    let label = if d.label.trim().is_empty() { trf("Microfone {n}", &[("n", &(i + 1).to_string())]) } else { d.label.clone() };
+                    if m.item(ds::menu::Item::new(label).checked(mic == d.id)).clicked() {
+                        chosen = Some((true, d.id.clone()));
+                    }
+                }
+            }
+            if !list.outputs.is_empty() {
+                if !list.inputs.is_empty() {
+                    m.separator();
+                }
+                m.label_muted(tr("Saída de áudio"));
+                if m.item(ds::menu::Item::new(tr("Padrão do sistema")).checked(speaker.is_empty())).clicked() {
+                    chosen = Some((false, String::new()));
+                }
+                for (i, d) in list.outputs.iter().enumerate() {
+                    let label = if d.label.trim().is_empty() { trf("Saída {n}", &[("n", &(i + 1).to_string())]) } else { d.label.clone() };
+                    if m.item(ds::menu::Item::new(label).checked(speaker == d.id)).clicked() {
+                        chosen = Some((false, d.id.clone()));
+                    }
+                }
+            }
+            if list.inputs.is_empty() && list.outputs.is_empty() {
+                m.label_muted(tr("Nenhum dispositivo de áudio."));
+            }
+        });
+        if shown.is_some() {
+            r.ctx.request_repaint_after(Duration::from_millis(100));
+        }
+        if let Some((is_mic, id)) = chosen {
+            if is_mic { self.calls.prefs.mic = id } else { self.calls.prefs.speaker = id }
+            if self.calls.demo.is_none() {
+                self.calls.prefs.store();
+            }
+            if let Some(h) = &self.calls.hub {
+                h.use_devices(&self.calls.prefs.mic, &self.calls.prefs.speaker);
             }
         }
     }
