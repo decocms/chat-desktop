@@ -104,8 +104,7 @@ jobs:
           else
             scripts/package.sh
             # no hc on Linux: the CLI hosts the agents' terminals (scripts/bins.ts)
-            ! test -e target/deco.chat/hc
-            ! dpkg-deb -c target/deco.chat.deb | grep -E '/hc$|herdr-core'
+            if { find target/deco.chat; dpkg-deb -c target/deco.chat.deb; } | grep -E '/hc$|herdr-core'; then echo "hc in the package"; exit 1; fi
           fi
           ls -la target/deco.chat target/deco.chat.*
       - name: Draw the window once (Linux, Xvfb), with the fake menu bar core
