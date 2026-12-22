@@ -78,6 +78,8 @@ pub struct Calls {
     /// and what the window was last told (`call_frame` keeps it in step).
     pub full: bool,
     full_told: bool,
+    /// Since when the call I am in has had no recorder (the grace before "Esta call não está sendo gravada").
+    unrecorded_since: Option<Instant>,
 }
 
 impl Calls {
@@ -158,6 +160,18 @@ impl App {
                 if d.active() && !self.me.is_empty() {
                     peers.insert(0, CallPeer { email: self.me.clone(), session: "me".into(), tracks: vec!["mic".into()], ..Default::default() });
                 }
+                // DECO_CALL_REC=recording|ask|unrecorded (screenshots): the recorder in the call; a DM's question; the
+                // recorder missing past its grace
+                let rec = std::env::var("DECO_CALL_REC").unwrap_or_default();
+                if !rec.is_empty() {
+                    if rec == "recording" {
+                        peers.push(CallPeer { email: "rec@call-recorder.invalid".into(), session: "rec".into(), ..Default::default() });
+                    }
+                    let consent = (rec == "ask").then(call::Consent::default);
+                    self.calls.unrecorded_since = Some(Instant::now() - Duration::from_millis(call::RECORDER_GRACE_MS));
+                    self.calls.rooms.insert(id, RoomCall { peers, recorded: Some(true), consent, ..Default::default() });
+                    return;
+                }
                 if let Some(recorded) = self.calls.demo_empty {
                     peers.clear();
                     self.calls.rooms.insert(id, RoomCall { peers, recorded: Some(recorded), ..Default::default() });
@@ -216,6 +230,13 @@ impl App {
         }
         if v.screen.is_none() {
             self.calls.screen_tex = None;
+        }
+        // the recorder takes some seconds to join: the warning waits (CallStage `waited`)
+        let recorder = self.calls.rooms.get(&v.room).is_some_and(|c| c.peers.iter().any(|x| call::is_recorder(&x.email)));
+        if v.phase != Phase::In || recorder {
+            self.calls.unrecorded_since = None;
+        } else if self.calls.demo.is_none() {
+            self.calls.unrecorded_since.get_or_insert_with(Instant::now);
         }
         let shown = self.calls.pane_seen.is_some_and(|t| t.elapsed() < Duration::from_secs(1));
         if let Some(h) = &self.calls.hub {
@@ -323,7 +344,15 @@ impl App {
         let cx = ds::colors(ui.ctx());
         ui.painter().rect_filled(area, radius::LG, cx.call_stage);
         self.hits.insert("call_stage".into(), area);
-        let inner = area.shrink(8.0);
+        let mut inner = area.shrink(8.0);
+        // the recording, at the stage's top (CallStage `data-call-top`): Gravando, a DM's question, or what is waited for
+        let waited = self.calls.unrecorded_since.is_some_and(|t| t.elapsed() >= Duration::from_millis(call::RECORDER_GRACE_MS));
+        let mark = self.calls.rooms.get(&v.room).map_or(call::RecordMark::None, |c| call::record_mark(c, &self.me, waited));
+        if mark != call::RecordMark::None {
+            let row = Rect::from_min_size(inner.min, vec2(inner.width(), 28.0));
+            self.call_record_row(&mut ui, row, mark);
+            inner.min.y = row.bottom() + 8.0;
+        }
         let colors = call::call_colors(&peers.iter().map(|x| x.email.clone()).collect::<Vec<_>>());
         if self.calls.focus.as_ref().is_some_and(|f| !peers.iter().any(|x| &x.email == f)) {
             self.calls.focus = None;
@@ -403,6 +432,60 @@ impl App {
                 self.calls.focus = if focus.as_deref() == Some(e.as_str()) { None } else { Some(e) };
             }
         }
+    }
+
+    /// The stage's word on the recording (CallStage's top bar): a chip on the stage's colour, the red dot of Gravando,
+    /// the amber warning when a recorded room's call goes on without its recorder; in a DM, the question with Gravar
+    /// and Não gravar (`call.consent`).
+    fn call_record_row(&mut self, ui: &mut egui::Ui, row: Rect, mark: call::RecordMark) {
+        use call::RecordMark as M;
+        let cx = ds::colors(ui.ctx());
+        let chip = |ui: &mut egui::Ui, text: &str, fill: Color32, ink: Color32, lead: Option<Icon>, dot: bool| -> Rect {
+            let g = ui.painter().layout_no_wrap(text.to_string(), ds::font(ds::META, ds::weight::MEDIUM), ink);
+            let pad = if dot || lead.is_some() { 8.0 + 12.0 + 6.0 } else { 8.0 };
+            let r = Rect::from_min_size(pos2(row.left(), row.center().y - 12.0), vec2(pad + g.size().x + 8.0, 24.0));
+            ui.painter().rect_filled(r, radius::FULL, fill);
+            let c = pos2(r.left() + 8.0 + 6.0, r.center().y);
+            if dot {
+                ui.painter().circle_filled(c, 4.0, cx.destructive);
+            }
+            if let Some(i) = lead {
+                icons::paint(ui.painter(), Rect::from_center_size(c, Vec2::splat(12.0)), i, 12.0, ink);
+            }
+            ui.painter().galley(ds::text_pos(r.left() + pad, r.center().y, &g), g, ink);
+            r
+        };
+        let r = match mark {
+            M::None => return,
+            M::Recording => {
+                let r = chip(ui, tr("Gravando"), cx.call_chip, cx.call_foreground, None, true);
+                ui.interact(r, egui::Id::new("call_recording"), Sense::hover()).ds_tooltip(tr("Gravando: esta call vai para o Grain"));
+                r
+            }
+            M::Declined | M::NoRecord => chip(ui, tr("Esta call não vai ser gravada"), cx.call_chip, cx.call_foreground, None, false),
+            M::Waiting => chip(ui, tr("Gravação: esperando a outra pessoa aceitar"), cx.call_chip, cx.call_foreground, None, false),
+            M::Unrecorded => chip(ui, tr("Esta call não está sendo gravada"), cx.warning, cx.warning_foreground, Some(Icon::AlertTriangle), false),
+            M::Ask => {
+                let mut ui = ui.new_child(egui::UiBuilder::new().id_salt("call_consent").max_rect(row).layout(egui::Layout::right_to_left(egui::Align::Center)));
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let no = ui.add(ds::button::Button::new(tr("Não gravar")).variant(ds::button::Variant::Outline).size(ds::button::Size::Sm));
+                let yes = ui.add(ds::button::Button::new(tr("Gravar")).variant(ds::button::Variant::Secondary).size(ds::button::Size::Sm));
+                self.hits.insert("call_consent_no".into(), no.rect);
+                self.hits.insert("call_consent_yes".into(), yes.rect);
+                let answer = if yes.clicked() { Some(true) } else if no.clicked() { Some(false) } else { None };
+                if let (Some(yes), Some(h)) = (answer, &self.calls.hub) {
+                    h.room_command(serde_json::json!({"t": "call.consent", "yes": yes}));
+                }
+                let width = (yes.rect.left() - 8.0 - row.left()).max(40.0);
+                let mut job = egui::text::LayoutJob::simple(tr("Gravar esta call no Grain? Só grava se as duas pessoas aceitarem.").to_string(), ds::font(ds::META, ds::weight::MEDIUM), cx.call_foreground, width);
+                job.wrap.max_rows = 2;
+                let g = ui.painter().layout_job(job);
+                let r = Rect::from_min_size(pos2(row.left(), row.center().y - g.size().y / 2.0), g.size());
+                ui.painter().galley(r.min, g, cx.call_foreground);
+                r
+            }
+        };
+        self.hits.insert("call_record_mark".into(), r);
     }
 
     /// A person's tile on the stage (CallStage `tile`): their colour, their face, the green ring while they speak, and

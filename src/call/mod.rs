@@ -64,6 +64,61 @@ pub struct RoomCall {
     /// This room's calls are recorded (`room.get`'s `callRecorded`, CALL_RECORD_ROOMS): the start button then offers
     /// "Call sem gravar" too. None = not said (a `call` event): the last word stays.
     pub recorded: Option<bool>,
+    /// A DM's call: who said yes or no to its recording (Book.callConsent); None in a room (always recorded there).
+    pub consent: Option<Consent>,
+    /// The room turned its calls' live transcript off (`transcriptOff`, call.transcript).
+    pub transcript_off: bool,
+}
+
+/// shared/room.ts CallConsentSchema: the DM's two people's answers to "Gravar esta call no Grain?", for this call.
+#[derive(Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Consent {
+    #[serde(default)]
+    pub yes: Vec<String>,
+    #[serde(default)]
+    pub no: Vec<String>,
+}
+
+/// What the stage's top bar says of the recording (CallStage.svelte's chain, in its order): `Gravando` (the recorder
+/// is in the call), a DM's question (`Gravar` / `Não gravar`), a DM's no (`Esta call não vai ser gravada`), waiting for
+/// the other's yes, a call started without the recorder ("Call sem gravar"), or a recorded room's call without the
+/// recorder after its grace (`waited`): a warning.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecordMark {
+    None,
+    Recording,
+    Ask,
+    Declined,
+    Waiting,
+    NoRecord,
+    Unrecorded,
+}
+
+/// How long a recorded room's call can be without its recorder before the warning shows (RECORDER_GRACE_MS).
+pub const RECORDER_GRACE_MS: u64 = 45_000;
+
+pub fn record_mark(c: &RoomCall, me: &str, waited: bool) -> RecordMark {
+    let recording = c.peers.iter().any(|p| is_recorder(&p.email));
+    let peers = c.people();
+    let recorded = c.recorded == Some(true);
+    // a DM's call is recorded only when both say yes: the stage asks, and says who is waited for
+    let consent = c.consent.as_ref().filter(|_| recorded && !c.no_record);
+    let consented = consent.is_none_or(|k| k.no.is_empty() && peers.iter().all(|p| k.yes.contains(&p.email)));
+    if recording {
+        RecordMark::Recording
+    } else if consent.is_some_and(|k| k.no.is_empty() && !k.yes.iter().any(|e| e == me)) {
+        RecordMark::Ask
+    } else if consent.is_some_and(|k| !k.no.is_empty()) {
+        RecordMark::Declined
+    } else if consent.is_some() && !consented {
+        RecordMark::Waiting
+    } else if c.no_record && peers.len() > 1 {
+        RecordMark::NoRecord
+    } else if recorded && !c.no_record && waited && peers.len() > 1 && consented {
+        RecordMark::Unrecorded
+    } else {
+        RecordMark::None
+    }
 }
 
 impl RoomCall {
@@ -91,6 +146,8 @@ pub fn parse_event(v: &Value) -> Option<RoomCall> {
         thread: v.get("thread").and_then(Value::as_str).map(String::from),
         no_record: v.get("noRecord").and_then(Value::as_bool) == Some(true),
         recorded: None,
+        consent: v.get("consent").and_then(|k| serde_json::from_value(k.clone()).ok()),
+        transcript_off: v.get("transcriptOff").and_then(Value::as_bool) == Some(true),
     })
 }
 
@@ -100,8 +157,10 @@ pub fn from_state(state: &Value) -> Option<RoomCall> {
     let call = state.get("call")?;
     let mut ev = serde_json::Map::new();
     ev.insert("call".into(), call.clone());
-    if let Some(n) = state.get("noRecord") {
-        ev.insert("noRecord".into(), n.clone());
+    for k in ["noRecord", "consent", "transcriptOff"] {
+        if let Some(n) = state.get(k) {
+            ev.insert(k.into(), n.clone());
+        }
     }
     let mut c = parse_event(&Value::Object(ev))?;
     c.recorded = Some(state.get("callRecorded").and_then(Value::as_bool) == Some(true));
@@ -448,6 +507,36 @@ pub fn ring_notice(ring: &mut Option<Ring>, notice: &Value, now_ms: i64) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_recording_mark_is_the_webs() {
+        use super::*;
+        let p = |e: &str| CallPeer { email: e.into(), session: e.into(), ..Default::default() };
+        let two = vec![p("me@x.test"), p("ana@x.test")];
+        // a room: the recorder in = Gravando; without it, the warning only after the grace and with two people
+        let mut c = RoomCall { peers: two.clone(), recorded: Some(true), ..Default::default() };
+        assert_eq!(record_mark(&c, "me@x.test", false), RecordMark::None);
+        assert_eq!(record_mark(&c, "me@x.test", true), RecordMark::Unrecorded);
+        c.peers.push(p("rec@call-recorder.invalid"));
+        assert_eq!(record_mark(&c, "me@x.test", true), RecordMark::Recording);
+        // Call sem gravar
+        let c = RoomCall { peers: two.clone(), recorded: Some(true), no_record: true, ..Default::default() };
+        assert_eq!(record_mark(&c, "me@x.test", true), RecordMark::NoRecord);
+        // a DM: asks me; my yes waits for Ana; a no declines
+        let mut c = RoomCall { peers: two.clone(), recorded: Some(true), consent: Some(Consent::default()), ..Default::default() };
+        assert_eq!(record_mark(&c, "me@x.test", true), RecordMark::Ask);
+        c.consent = Some(Consent { yes: vec!["me@x.test".into()], no: vec![] });
+        assert_eq!(record_mark(&c, "me@x.test", true), RecordMark::Waiting);
+        c.consent = Some(Consent { yes: vec![], no: vec!["ana@x.test".into()] });
+        assert_eq!(record_mark(&c, "me@x.test", true), RecordMark::Declined);
+        // both said yes, no recorder yet: the warning after the grace
+        c.consent = Some(Consent { yes: vec!["me@x.test".into(), "ana@x.test".into()], no: vec![] });
+        assert_eq!(record_mark(&c, "me@x.test", true), RecordMark::Unrecorded);
+        // the event carries consent and transcriptOff
+        let e = parse_event(&serde_json::json!({"t": "call", "call": [], "consent": {"yes": ["a@x"], "no": []}, "transcriptOff": true})).unwrap();
+        assert_eq!(e.consent.unwrap().yes, vec!["a@x".to_string()]);
+        assert!(e.transcript_off);
+    }
+
     #[test]
     fn the_grid_is_the_webs() {
         // one fills the stage; two side by side on a wide stage, stacked on a tall one; then 2 × 2, 3 × 3

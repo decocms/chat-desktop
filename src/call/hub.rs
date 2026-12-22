@@ -304,6 +304,15 @@ impl Handle {
         let _ = self.tx.send(Msg::Cmd(Cmd::Leave));
     }
 
+    /// A room command of the call I am in (CallStage's `send`: `call.consent`, `call.transcript`), sent in order with
+    /// the others. Not in a call: nothing.
+    pub fn room_command(&self, cmd: Value) {
+        let v = self.shared.view();
+        if v.active() {
+            let _ = self.jobs.send(Job::Command(v.room.clone(), cmd));
+        }
+    }
+
     pub fn toggle_mute(&self) {
         let mut v = self.shared.view();
         if !v.active() {
