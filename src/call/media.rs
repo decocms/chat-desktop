@@ -425,7 +425,7 @@ impl Drop for Rtc {
 }
 
 /// The microphones and outputs of the platform's audio device (open while in a call; before, none), each once by
-/// id. The system's own entry (macOS and Linux list it first as "default…"; Windows' "communications") is left out:
+/// name. The system's own entry (macOS and Linux list it first as "default…"; Windows' "communications") is left out:
 /// the menu has its own "Padrão do sistema" (devices.ts ALIASES).
 pub fn audio_devices() -> AudioDevices {
     let f = &engine().factory;
@@ -435,9 +435,11 @@ pub fn audio_devices() -> AudioDevices {
     let list = |n: i16, name: &dyn Fn(u16) -> String, guid: &dyn Fn(u16) -> String| {
         let mut out: Vec<AudioDevice> = vec![];
         for i in 0..n.max(0) as u16 {
-            let (label, id) = (name(i), guid(i));
-            let id = if id.is_empty() { label.clone() } else { id };
-            let alias = ["", "default", "communications"].contains(&id.as_str()) || label.to_lowercase().starts_with("default");
+            let (label, guid) = (name(i), guid(i));
+            // the name is the id kept (macOS's ids are CoreAudio numbers that change; a name is found again by
+            // `set_*_by_guid`, which matches names too)
+            let id = if label.is_empty() { guid.clone() } else { label.clone() };
+            let alias = ["default", "communications"].contains(&guid.as_str()) || id.is_empty() || label.to_lowercase().starts_with("default");
             if !alias && !out.iter().any(|d| d.id == id) {
                 out.push(AudioDevice { id, label });
             }

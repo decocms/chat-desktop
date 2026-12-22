@@ -169,6 +169,8 @@ for theme in $THEMES; do
       call-start) shot call-start "$theme" rail DECO_ROOM=room-expiry DECO_CALL_DEMO=start ;;
       call-menu) shot call-menu "$theme" rail DECO_ROOM=room-expiry DECO_CALL_DEMO=start-menu DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:call_start,wait:30 ;;
       call-in) shot call-in "$theme" rail DECO_ROOM=room-expiry DECO_CALL_DEMO=in ;;
+      # the call panel's Mais opções open: Microfone with its level, the microphones and the outputs (demo devices)
+      call-devices) shot call-devices "$theme" rail DECO_ROOM=room-expiry DECO_CALL_DEMO=in DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:call_more,wait:30 ;;
       call-ring) shot call-ring "$theme" rail DECO_ROOM=room-expiry DECO_CALL_DEMO=ring ;;
       call-screen) shot call-screen "$theme" rail DECO_ROOM=room-expiry DECO_CALL_DEMO=screen ;;
       call-sharing) shot call-sharing "$theme" rail DECO_ROOM=room-expiry DECO_CALL_DEMO=sharing ;;
