@@ -293,6 +293,67 @@ pub fn share_sources() -> Vec<hub::ShareSource> {
     vec![]
 }
 
+/// A microphone or an audio output of this computer (devices.ts `AudioDevice`): the audio device's id and its name.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AudioDevice {
+    pub id: String,
+    pub label: String,
+}
+
+/// The microphones and the outputs the call can use (devices.ts `audioDevices`), each once.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AudioDevices {
+    pub inputs: Vec<AudioDevice>,
+    pub outputs: Vec<AudioDevice>,
+}
+
+/// What this computer has (media.rs; the audio device is open while in a call): nothing without the engine.
+pub fn audio_devices() -> AudioDevices {
+    #[cfg(feature = "calls")]
+    return media::audio_devices();
+    #[cfg(not(feature = "calls"))]
+    AudioDevices::default()
+}
+
+/// The device to use (devices.ts `chosenDevice`): the one wanted while it is plugged in, else the system's ("").
+pub fn chosen_device(devices: &[AudioDevice], wanted: &str) -> String {
+    if devices.iter().any(|d| d.id == wanted) { wanted.to_string() } else { String::new() }
+}
+
+/// The microphone and the output the person chose on this computer ("" = Padrão do sistema), devices.ts's
+/// `vb-call-mic` / `vb-call-speaker`: kept in the app's data folder (call-devices.json).
+#[derive(serde::Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(default)]
+pub struct DevicePrefs {
+    pub mic: String,
+    pub speaker: String,
+}
+
+impl DevicePrefs {
+    fn path() -> Option<std::path::PathBuf> {
+        Some(dirs::data_dir()?.join("deco-chat-desktop").join("call-devices.json"))
+    }
+
+    pub fn load() -> Self {
+        Self::path().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+
+    /// Without a data folder the choice lasts until the app quits (devices.ts: no storage).
+    pub fn store(&self) {
+        if let Some(p) = Self::path() {
+            if let Some(dir) = p.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let _ = std::fs::write(p, serde_json::to_vec(self).unwrap_or_default());
+        }
+    }
+}
+
+/// The microphone's level for the meter, 0 to 100, from its level 0 to 1 (session.ts measure: (20·log10 + 50)·2).
+pub fn meter(level: f64) -> f32 {
+    ((20.0 * level.max(1e-6).log10() + 50.0) * 2.0).clamp(0.0, 100.0) as f32
+}
+
 /// A DM's call ringing me (web/features/call/ring.ts `IncomingRing`), from `/realtime`'s `ring` notice (decocms/chat
 /// src/book.ts ringStart: the server rings the other person by itself when a DM's call starts, for RING_MS = 30 s).
 #[derive(Clone, Debug, PartialEq)]
@@ -326,6 +387,21 @@ pub fn ring_notice(ring: &mut Option<Ring>, notice: &Value, now_ms: i64) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_device_unplugged_falls_back_to_the_system() {
+        let list = vec![AudioDevice { id: "usb".into(), label: "USB".into() }];
+        assert_eq!(chosen_device(&list, "usb"), "usb");
+        assert_eq!(chosen_device(&list, "gone"), "");
+        assert_eq!(chosen_device(&list, ""), "");
+    }
+
+    #[test]
+    fn the_meter_is_empty_in_silence_and_full_when_loud() {
+        assert_eq!(meter(0.0), 0.0);
+        assert_eq!(meter(1.0), 100.0);
+        assert!(meter(0.05) > 30.0 && meter(0.05) < 60.0);
+    }
+
     use super::*;
     use serde_json::json;
 

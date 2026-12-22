@@ -141,6 +141,8 @@ pub trait Media: Send {
     fn limit_screen(&mut self, max_bps: u64);
     /// Stops the capture and the screen's sender.
     fn stop_screen(&mut self);
+    /// The microphone and the output to use ("" = the system's), now and while the audio device is open.
+    fn use_devices(&mut self, mic: &str, speaker: &str);
     /// Closes the connection and lets the microphone go.
     fn close(&mut self);
 }
@@ -195,6 +197,7 @@ enum Cmd {
     StopShare { at: u64 },
     Peers { room: String, call: RoomCall },
     Me(String),
+    Devices { mic: String, speaker: String },
     /// The app quits: hang up, and say when the sender has sent it.
     Quit(Sender<()>),
 }
@@ -315,6 +318,11 @@ impl Handle {
         let _ = self.tx.send(Msg::Cmd(Cmd::Peers { room: room.into(), call }));
     }
 
+    /// The microphone and the output to use ("" = the system's): the call's now, and each call's from its start.
+    pub fn use_devices(&self, mic: &str, speaker: &str) {
+        let _ = self.tx.send(Msg::Cmd(Cmd::Devices { mic: mic.into(), speaker: speaker.into() }));
+    }
+
     /// Who I am (the others' count leaves me out).
     pub fn me(&self, email: &str) {
         let _ = self.tx.send(Msg::Cmd(Cmd::Me(email.into())));
@@ -384,7 +392,7 @@ pub fn spawn<A: Api>(api: A, media: NewMedia, timing: Timing, repaint: impl Fn()
     let handle_jobs = jobs.clone();
     let sender_api = api.clone();
     std::thread::Builder::new().name("call-sender".into()).spawn(move || send_jobs(sender_api, job_rx)).expect("call sender thread");
-    let mut m = Machine { api, new_media: media, media: None, timing, tx: tx.clone(), jobs, shared: shared.clone(), room: String::new(), title: String::new(), session: String::new(), me: String::new(), peers: vec![], all: vec![], pulled: vec![], owners: HashMap::new(), shown: None, share_mid: String::new(), screen_sent: 0, idle_reports: 0, retry_at: None, usage_at: None, stats_at: None, reported: 0, heard: vec![] };
+    let mut m = Machine { api, new_media: media, media: None, timing, tx: tx.clone(), jobs, shared: shared.clone(), room: String::new(), title: String::new(), session: String::new(), me: String::new(), peers: vec![], all: vec![], pulled: vec![], owners: HashMap::new(), shown: None, share_mid: String::new(), screen_sent: 0, idle_reports: 0, retry_at: None, usage_at: None, stats_at: None, reported: 0, heard: vec![], devices: Default::default() };
     std::thread::Builder::new().name("call".into()).spawn(move || m.run(rx)).expect("call thread");
     Handle { tx, jobs: handle_jobs, shared }
 }
@@ -451,6 +459,8 @@ struct Machine<A: Api> {
     reported: u64,
     /// When each person's voice was last heard above SPEAK_LEVEL (mine too).
     heard: Vec<(String, Instant)>,
+    /// The microphone and the output chosen ("" = the system's).
+    devices: (String, String),
 }
 
 impl<A: Api> Machine<A> {
@@ -580,6 +590,12 @@ impl<A: Api> Machine<A> {
                 }
             }
             Cmd::Me(email) => self.me = email,
+            Cmd::Devices { mic, speaker } => {
+                if let Some(m) = self.media.as_mut() {
+                    m.use_devices(&mic, &speaker);
+                }
+                self.devices = (mic, speaker);
+            }
             Cmd::Quit(ack) => {
                 let s = std::mem::take(&mut self.session);
                 self.leave_server(&s);
@@ -633,6 +649,7 @@ impl<A: Api> Machine<A> {
     /// in: mute and beat said, the others' tracks pulled.
     fn join(&mut self, thread: &str, record: bool, at: u64) -> Result<()> {
         let mut media = (self.new_media)();
+        media.use_devices(&self.devices.0, &self.devices.1);
         if let Err(MicDenied(why)) = media.open_mic() {
             media.close();
             eprintln!("call: microphone: {why}");

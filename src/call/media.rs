@@ -34,6 +34,7 @@ use libwebrtc::stats::RtcStats;
 use libwebrtc::video_stream::native::NativeVideoStream;
 use tokio_stream::StreamExt;
 
+use super::{AudioDevice, AudioDevices};
 use super::hub::{Ev, Frame, FrameSink, Inbound, Link, Media, MicDenied, NewMedia, Share, ShareRefused, ShareSource, Stats};
 
 const STUN: &str = "stun:stun.cloudflare.com:3478";
@@ -90,6 +91,9 @@ pub struct Rtc {
     on: Option<Arc<dyn Fn(Ev) + Send + Sync>>,
     /// The platform ADM is held by this call (released on close).
     adm: bool,
+    /// The microphone and the output chosen ("" = the system's), and what the ADM uses now.
+    want: (String, String),
+    used: Option<(String, String)>,
 }
 
 /// My shared screen: the source its capture thread feeds (stopped by `stop`), and its transceiver once pushed.
@@ -101,7 +105,44 @@ struct Outgoing {
 
 impl Rtc {
     pub fn new(source: Source) -> Self {
-        Self { source, pc: None, track: None, mic: None, pump: None, video: None, out: None, on: None, adm: false }
+        Self { source, pc: None, track: None, mic: None, pump: None, video: None, out: None, on: None, adm: false, want: Default::default(), used: None }
+    }
+
+    /// The devices chosen, on the open ADM: one that is recording or playing stops, changes and starts again.
+    fn apply_devices(&mut self) {
+        if !self.adm || self.used.as_ref() == Some(&self.want) {
+            return;
+        }
+        let f = &engine().factory;
+        let (mic, speaker) = self.want.clone();
+        let was = self.used.replace(self.want.clone()).unwrap_or_default();
+        if was.0 != mic {
+            let on = f.recording_is_initialized();
+            if on {
+                f.stop_recording();
+            }
+            // the system's: the ADM's first (its default); a device unplugged since: the system's too
+            if mic.is_empty() || !f.set_recording_device_by_guid(&mic) {
+                f.set_recording_device(0);
+            }
+            if on {
+                f.init_recording();
+                f.start_recording();
+            }
+        }
+        if was.1 != speaker {
+            let on = f.playout_is_initialized();
+            if on {
+                f.stop_playout();
+            }
+            if speaker.is_empty() || !f.set_playout_device_by_guid(&speaker) {
+                f.set_playout_device(0);
+            }
+            if on {
+                f.init_playout();
+                f.start_playout();
+            }
+        }
     }
 
     fn pc(&self) -> Result<&PeerConnection> {
@@ -122,6 +163,7 @@ impl Media for Rtc {
                 if e.factory.recording_devices() <= 0 {
                     return Err(MicDenied("nenhum microfone".into()));
                 }
+                self.apply_devices();
                 e.factory.set_adm_recording_enabled(true);
                 e.factory.set_adm_playout_enabled(true);
                 e.factory.create_device_audio_track("mic")
@@ -349,6 +391,13 @@ impl Media for Rtc {
         }
     }
 
+    fn use_devices(&mut self, mic: &str, speaker: &str) {
+        if matches!(self.source, Source::Device) {
+            self.want = (mic.to_string(), speaker.to_string());
+            self.apply_devices();
+        }
+    }
+
     fn close(&mut self) {
         if let Some(p) = self.pump.take() {
             p.abort();
@@ -360,6 +409,7 @@ impl Media for Rtc {
         }
         self.mic = None;
         self.track = None;
+        self.used = None;
         if std::mem::take(&mut self.adm) {
             let f = &engine().factory;
             f.set_adm_recording_enabled(false);
@@ -371,6 +421,32 @@ impl Media for Rtc {
 impl Drop for Rtc {
     fn drop(&mut self) {
         self.close();
+    }
+}
+
+/// The microphones and outputs of the platform's audio device (open while in a call; before, none), each once by
+/// id. The system's own entry (macOS and Linux list it first as "default…"; Windows' "communications") is left out:
+/// the menu has its own "Padrão do sistema" (devices.ts ALIASES).
+pub fn audio_devices() -> AudioDevices {
+    let f = &engine().factory;
+    if !f.is_platform_adm_active() {
+        return AudioDevices::default();
+    }
+    let list = |n: i16, name: &dyn Fn(u16) -> String, guid: &dyn Fn(u16) -> String| {
+        let mut out: Vec<AudioDevice> = vec![];
+        for i in 0..n.max(0) as u16 {
+            let (label, id) = (name(i), guid(i));
+            let id = if id.is_empty() { label.clone() } else { id };
+            let alias = ["", "default", "communications"].contains(&id.as_str()) || label.to_lowercase().starts_with("default");
+            if !alias && !out.iter().any(|d| d.id == id) {
+                out.push(AudioDevice { id, label });
+            }
+        }
+        out
+    };
+    AudioDevices {
+        inputs: list(f.recording_devices(), &|i| f.recording_device_name(i), &|i| f.recording_device_guid(i)),
+        outputs: list(f.playout_devices(), &|i| f.playout_device_name(i), &|i| f.playout_device_guid(i)),
     }
 }
 

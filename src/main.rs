@@ -2632,6 +2632,7 @@ impl App {
                     if !self.me.is_empty() {
                         h.me(&self.me);
                     }
+                    h.use_devices(&self.calls.prefs.mic, &self.calls.prefs.speaker);
                     self.calls.hub = Some(h);
                 }
                 Ev::Inbox(mut rooms) => {
