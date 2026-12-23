@@ -472,6 +472,12 @@ pub fn lands_on_inbox(live: bool, rooms: usize) -> bool {
     live && rooms > 0
 }
 
+/// The rail cube's name and tooltip (web AppNavigation's RailButton `label`/`name`): "Inbox" where it opens the Inbox
+/// room (a person session, or the room known), else the home's "Início" ("Home"). It said "Caixa de entrada" (m7359).
+pub fn cube_name(smart: bool) -> &'static str {
+    if smart { "Inbox" } else { crate::i18n::tr("Início") }
+}
+
 /// The Inbox's state in the app.
 #[derive(Default)]
 pub struct Smart {
@@ -1587,6 +1593,13 @@ mod landing_tests {
         assert!(lands_on_inbox(true, 3));
         assert!(!lands_on_inbox(true, 0), "no room yet: the home");
         assert!(!lands_on_inbox(false, 3), "no person session: the home");
+    }
+
+    #[test]
+    fn the_cube_is_named_inbox_as_on_the_web() {
+        assert_eq!(cube_name(true), "Inbox");
+        assert_eq!(crate::i18n::tr_in(false, "Início"), "Início");
+        assert_eq!(crate::i18n::tr_in(true, "Início"), "Home");
     }
 
     /// Every way "home" opens the Inbox room through `home_route`; only its fallbacks here draw the old home

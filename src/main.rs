@@ -6836,14 +6836,15 @@ impl App {
                 let home_c = pos2(col, full.top() + lift + 42.0);
                 // the rooms you starred (convos.rs): tiles under the cube, in one block with it; 0 when off (DECO_ACTIVE_CONVOS=0)
                 let below = self.rail_convos(ui, home_c, full.left(), p);
-                // the cube is Home (web RailButton "home"); with names, its row with "Caixa de entrada" beside it (under the
-                // cube: the row's band is painted first)
+                // the cube is Home (web RailButton "home"); with names, its row with its name beside it (under the cube:
+                // the row's band is painted first): "Inbox" where it opens the Inbox room, else "Início" (web AppNavigation)
+                let cube_name = smart_inbox::cube_name(self.live || self.smart.id.is_some());
                 let home_row = egui::Rect::from_min_max(pos2(full.left(), home_c.y - 18.0), pos2(full.right(), home_c.y + 18.0));
                 let home = if named { home_row } else { egui::Rect::from_center_size(home_c, Vec2::splat(40.0)) };
                 let home_resp = ui.interact(home, egui::Id::new("rail_home"), Sense::click());
                 if named {
                     let tile = egui::Rect::from_center_size(home_c, Vec2::splat(36.0));
-                    live_ui::rail_name(ui.painter(), home_row, tile, i18n::tr("Caixa de entrada"), self.cube > 0, false, home_resp.hovered(), p);
+                    live_ui::rail_name(ui.painter(), home_row, tile, cube_name, self.cube > 0, false, home_resp.hovered(), p);
                 }
                 ui.painter().add(cube::callback(egui::Rect::from_center_size(home_c, Vec2::splat(48.0)), &self.spin, ui.visuals().dark_mode));
                 if self.cube > 0 {
@@ -6854,8 +6855,8 @@ impl App {
                 let star = if still { 0.0 } else { (ui.input(|i| i.time) % 1.0) as f32 };
                 self.hits.insert("rail_home".into(), home);
                 let tip = match (working, self.waiting) {
-                    (true, _) => format!("{} · {}", i18n::tr("Caixa de entrada"), i18n::tr("um agente está trabalhando")),
-                    _ => i18n::tr("Caixa de entrada").to_string(),
+                    (true, _) => format!("{} · {}", cube_name, i18n::tr("um agente está trabalhando")),
+                    _ => cube_name.to_string(),
                 };
                 if home_resp.ds_tooltip_side(tip, Side::Right, 8.0).clicked() {
                     // the Inbox room (smart_inbox.rs); the old home when the server has none for you
