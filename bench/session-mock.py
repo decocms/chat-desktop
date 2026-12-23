@@ -118,7 +118,8 @@ mode acoes  : the person's token is good: room.get of r-reacoes answers a conver
               the room's event, `msg.edit` and `msg.delete` are refused (the box and the dialog stay), the rest is
               logged. For scripts/screenshots.sh `actions-*`.
 mode midia  : the person's token is good: room.get of r-texto answers rich text (an agent's and a person's, read by Bia and
-              Caio's Claude), of r-imagens pictures of three shapes and files (GET .../files/<id> serves them), of
+              Caio's Claude; no `seen`, as an older server), of r-lido-agentes and r-lido-pessoa a message read by
+              Caio's Claude, and by Bia in another thread only or in main too (`seen`), of r-imagens pictures of three shapes and files (GET .../files/<id> serves them), of
               r-tabela and r-numeros the cards `table` and `area` of bench/cards.stored.json, for scripts/screenshots.sh
               `rich-text`, `receipts`, `media`, `card-*`.
 
@@ -1147,11 +1148,22 @@ def midia_room(room):
     ana, bia, caio = "ana@example.test", "bia@example.test", "caio@example.test"
     at = lambda i: {"id": i, "thread": "main", "ts": now - (9 - i) * 60000}
     agent = {"author": ana, "kind": "agent", "agent_name": "claude", "agent_kind": "claude"}
-    receipts = []
+    receipts, seen = [], None
     if room == "r-texto":
         said = [{**at(1), **agent, "text": RICH_TEXT}, {**at(2), "author": bia, "text": "```\nbun run check\n```\nCom o `--watch` fica igual?"},
                 {**at(3), "author": ana, "text": "Fica. @todos, podem testar."}]
         receipts = [{"email": bia, "who": "", "person": True, "read": 3, "delivered": 3, "at": now}, {"email": caio, "who": "claude", "read": 3, "delivered": 3, "at": now}]
+    elif room in ("r-lido-agentes", "r-lido-pessoa"):
+        # "Lido" per thread (decocms/chat#1627): Caio's Claude read the last message; Bia's `p:` point (her newest
+        # look in any thread, message 4 of the thread e1) is past it, but her `seen` says where: e1 only, or main too
+        said = [{**at(1), "author": bia, "text": "O login por WhatsApp já está no ambiente de teste?"},
+                {**at(2), **agent, "text": "Está. O código chega por WhatsApp e vale 10 minutos."},
+                {**at(3), "author": ana, "text": "Subi a correção também. Podem testar."}]
+        receipts = [{"email": bia, "who": "", "person": True, "read": 4, "delivered": 4, "at": now},
+                    {"email": caio, "who": "claude", "read": 3, "delivered": 3, "at": now}]
+        seen = [{"email": bia, "thread": "e1", "read": 4, "ts": now}]
+        if room == "r-lido-pessoa":
+            seen.append({"email": bia, "thread": "main", "read": 3, "ts": now})
     elif room == "r-tweet":
         said = [{**at(1), "author": bia, "text": "Olha isso: https://x.com/deco_cx/status/1869"}, {**at(2), "author": ana, "text": "Boa!"}]
     elif room == "r-longa":
@@ -1174,8 +1186,11 @@ def midia_room(room):
         cards = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "cards.stored.json")))
         card = cards["table" if room == "r-tabela" else "area"]
         said = [{**at(1), **agent, "text": "O cartão de teste:", "card": json.dumps(card)}]
-    return {"t": "state", "me": ana, "book": {"title": "Sala de teste", "owner": ana}, "messages": said, "epics": [],
-            "members": [ana, bia, caio], "names": NAMES, "online": [ana], "receipts": receipts, "doc": ""}
+    state = {"t": "state", "me": ana, "book": {"title": "Sala de teste", "owner": ana}, "messages": said, "epics": [],
+             "members": [ana, bia, caio], "names": NAMES, "online": [ana], "receipts": receipts, "doc": ""}
+    if seen is not None:
+        state["seen"] = seen
+    return state
 
 
 QUOTE_MD = "# Login por WhatsApp\n\nO código chega por WhatsApp e vale 10 minutos.\n\n- envio: pronto\n- leitura: pronta\n- login: falta\n"

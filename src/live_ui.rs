@@ -124,6 +124,16 @@ pub fn works(room: &Room, now: i64) -> Vec<(Ack, Work, Vec<String>)> {
     acks.into_iter().map(state).collect()
 }
 
+/// The receipts under `thread`'s messages (web chat/model.ts footerReceipts): every agent's, and each person's "seen" in
+/// this thread (`Extra::seen`), so a person "leu" only what they looked at here. A server without `seen`: its person
+/// rows (`p:<email>`, one point for the whole room), as before.
+pub fn footer_receipts(live: &Extra, thread: &str) -> Vec<Receipt> {
+    let Some(seen) = &live.seen else { return live.receipts.clone() };
+    let agents = live.receipts.iter().filter(|r| !r.person).cloned();
+    let people = seen.iter().filter(|s| s.thread == thread).map(|s| Receipt { email: s.email.clone(), read: s.read, delivered: s.read, person: true, ..Default::default() });
+    agents.chain(people).collect()
+}
+
 /// The web's messageFooters for one thread: each agent's latest ack under its message, each reader's face (people and
 /// agents) under the last message of someone else they saw, one "seen" per run of messages from the same person.
 pub fn footers(room: &Room, thread: &str) -> HashMap<i64, Footer> {
@@ -145,7 +155,7 @@ pub fn footers(room: &Room, thread: &str) -> HashMap<i64, Footer> {
     }
     let list: Vec<&Message> = room.messages.iter().filter(|m| thread_of(m) == thread && m.tag.as_deref() != Some("fire")).collect();
     let mut readers: Vec<Receipt> = vec![];
-    for r in &live.receipts {
+    for r in &footer_receipts(live, thread) {
         match readers.iter_mut().find(|o| agent_of(&o.name, &o.who) == agent_of(&r.name, &r.who) && o.email == r.email) {
             Some(o) => (o.read, o.delivered) = (o.read.max(r.read), o.delivered.max(r.delivered)),
             None => readers.push(r.clone()),
@@ -240,6 +250,12 @@ pub fn agent_signature(name: &Option<String>, who: &str, email: &str, live: &Ext
 }
 
 impl Footer {
+    /// ✓✓: a person read it (web MessageFooter `personRead`, as the phone apps draw it). An agent's read (its Claude's
+    /// read_room) is its own row in "Visto por", and alone leaves one ✓.
+    pub fn person_read(&self) -> bool {
+        self.readers.iter().any(|(r, read)| r.person && *read)
+    }
+
     /// The names for "Visto por Ana, Bia e claude de Ana".
     pub fn seen_by(&self, live: &Extra) -> Vec<String> {
         self.readers.iter().map(|(r, _)| if r.person { live.name(&r.email) } else { agent_signature(&r.name, &r.who, &r.email, live) }).collect()
@@ -358,7 +374,7 @@ pub fn footer(ui: &egui::Ui, rect: Rect, key: i64, f: &Footer, live: &Extra, p: 
         // the button's px-1: faces, "+N" and the check inside 4 pt from its edges, 16 pt faces 4 pt over each other
         let right = x - 4.0;
         let check = (!f.readers.is_empty()).then(|| {
-            let read = f.readers.iter().any(|r| r.1);
+            let read = f.person_read();
             let g = painter.layout_no_wrap(if read { "✓✓" } else { "✓" }.into(), bold(7.0), p.muted_fg);
             // tracking -0.25em: the two checks overlap
             let w = (g.size().x - if read { 2.0 } else { 0.0 } + 7.0).max(12.0);
@@ -1049,4 +1065,101 @@ pub fn probe_verdict(name: &str, room: Option<&Room>, thread: &str, before: f32,
         _ => return Some(None),
     };
     Some(Some(v))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::live::Seen;
+
+    const ME: &str = "ana@x";
+
+    fn msg(id: i64, from: &str, by_agent: bool) -> Message {
+        Message { id, from: from.into(), by_agent, text: format!("m{id}"), at: "2026-12-22T12:00:00Z".into(), ..Default::default() }
+    }
+
+    fn bia(read: i64) -> Receipt {
+        Receipt { email: "bia@x".into(), read, delivered: read, person: true, ..Default::default() }
+    }
+
+    fn claude_of_caio(read: i64) -> Receipt {
+        Receipt { email: "caio@x".into(), who: "claude".into(), read, delivered: read, ..Default::default() }
+    }
+
+    fn seen(thread: &str, read: i64) -> Seen {
+        Seen { email: "bia@x".into(), thread: thread.into(), read, ts: None }
+    }
+
+    /// main: Bia asks (1), Ana's Claude answers (2), Ana writes (3). Caio's Claude read 3; Bia's `p:` point is 4 (her
+    /// newest look in any thread, a message of e1).
+    fn room(seen: Option<Vec<Seen>>) -> Room {
+        let mut room = Room { room_id: "r".into(), ..Default::default() };
+        room.messages = vec![msg(1, "Bia <bia@x>", false), msg(2, "Ana <ana@x>", true), msg(3, "Ana <ana@x>", false)];
+        room.live = Some(Extra { me: ME.into(), receipts: vec![bia(4), claude_of_caio(3)], seen, ..Default::default() });
+        room
+    }
+
+    fn who(f: &Footer) -> Vec<(String, bool, bool)> {
+        f.readers.iter().map(|(r, read)| (r.email.clone(), r.person, *read)).collect()
+    }
+
+    #[test]
+    fn people_come_from_seen_for_the_thread_on_screen() {
+        let live = Extra { receipts: vec![bia(4), claude_of_caio(3)], seen: Some(vec![seen("e1", 4)]), ..Default::default() };
+        let rows = |t: &str| footer_receipts(&live, t).into_iter().map(|r| (r.email, r.person, r.read)).collect::<Vec<_>>();
+        // main: Bia's `p:` row is gone (she looked at e1 only); the agent's row stays
+        assert_eq!(rows("main"), vec![("caio@x".into(), false, 3)]);
+        // e1: Bia's seen there
+        assert_eq!(rows("e1"), vec![("caio@x".into(), false, 3), ("bia@x".into(), true, 4)]);
+        // a server without `seen`: the person rows as they come
+        let old = Extra { seen: None, ..live.clone() };
+        assert_eq!(footer_receipts(&old, "main").len(), 2);
+        // `seen` empty is a server that has it: nobody saw this thread
+        let none = Extra { seen: Some(vec![]), ..live };
+        assert_eq!(footer_receipts(&none, "main").iter().filter(|r| r.person).count(), 0);
+    }
+
+    #[test]
+    fn an_agent_alone_is_one_check_and_still_listed() {
+        let f = footers(&room(Some(vec![seen("e1", 4)])), "main");
+        let last = &f[&3];
+        assert_eq!(who(last), vec![("caio@x".into(), false, true)]);
+        assert!(!last.person_read(), "only an agent read it: ✓, not ✓✓");
+        let live = room(None).live.unwrap();
+        assert_eq!(last.seen_by(&live), vec![agent_signature(&None, "claude", "caio@x", &live)]);
+        let (people, agents) = seen_rows(last, &live);
+        assert!(people.is_empty());
+        assert_eq!(agents.len(), 1);
+        assert_eq!(agents[0].did, crate::i18n::tr("leu"));
+    }
+
+    #[test]
+    fn a_person_who_saw_this_thread_is_two_checks() {
+        let f = footers(&room(Some(vec![seen("e1", 4), seen("main", 3)])), "main");
+        let last = &f[&3];
+        assert_eq!(who(last), vec![("bia@x".into(), true, true), ("caio@x".into(), false, true)]);
+        assert!(last.person_read());
+        let (people, agents) = seen_rows(last, &room(None).live.unwrap());
+        assert_eq!((people.len(), agents.len()), (1, 1));
+        // she saw only up to the agent's answer: under it, "leu", and the last message is not hers yet
+        let f = footers(&room(Some(vec![seen("main", 2)])), "main");
+        assert!(f[&2].person_read());
+        assert!(!f[&3].person_read(), "only Caio's Claude got to 3");
+    }
+
+    #[test]
+    fn an_older_server_reads_the_person_rows_as_before() {
+        let f = footers(&room(None), "main");
+        let last = &f[&3];
+        assert_eq!(who(last), vec![("bia@x".into(), true, true), ("caio@x".into(), false, true)]);
+        assert!(last.person_read());
+    }
+
+    #[test]
+    fn your_own_seen_is_not_a_face() {
+        let mut room = room(Some(vec![Seen { email: ME.into(), thread: "main".into(), read: 3, ts: None }]));
+        room.messages.push(msg(4, "Bia <bia@x>", false));
+        let f = footers(&room, "main");
+        assert!(f.values().all(|f| f.readers.iter().all(|(r, _)| r.email != ME)));
+    }
 }
