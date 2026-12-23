@@ -700,8 +700,20 @@ impl App {
                 let rows = crate::actions::wrap_rows(&widths, room_w, 4.0);
                 let last_w: f32 = rows.last().map_or(0.0, |r| widths[r.clone()].iter().sum::<f32>() + 4.0 * (r.len().max(1) - 1) as f32);
                 let hint_text = f.error.or(f.unsaved_here().then_some("Não deu para salvar."));
-                let hint_alone = room_w - last_w - 16.0 < 160.0;
-                let foot_h = 8.0 + 40.0 * (rows.len() + usize::from(hint_alone)) as f32;
+                // the quiet line, whole: at the right of the last row when it fits there, else on its own row(s)
+                let hint_shown = match hint_text {
+                    Some(e) => say(en, e),
+                    None => say(en, "Dá para voltar a um item com K ou ← e escolher outra ação."),
+                };
+                let hint_font = ds::font(12.0, ds::weight::REGULAR);
+                let hint_w = ui.fonts_mut(|fo| fo.layout_no_wrap(hint_shown.to_string(), hint_font.clone(), p.muted_fg)).size().x;
+                let hint_alone = room_w - last_w - 16.0 < hint_w;
+                let hint_h = if hint_alone {
+                    ui.fonts_mut(|fo| fo.layout(hint_shown.to_string(), hint_font.clone(), p.muted_fg, room_w)).size().y
+                } else {
+                    0.0
+                };
+                let foot_h = 8.0 + 40.0 * rows.len() as f32 + if hint_alone { (hint_h + 22.0).max(40.0) } else { 0.0 };
                 let item_area = Rect::from_min_max(main.min, pos2(main.right(), main.bottom() - foot_h));
                 let mut item_ui = ui.new_child(egui::UiBuilder::new().max_rect(item_area).id_salt(("triage_item", f.at)));
                 egui::ScrollArea::vertical().id_salt(("triage_item_scroll", f.at)).auto_shrink(false).show(&mut item_ui, |ui| {
@@ -846,15 +858,19 @@ impl App {
                 }
                 // the quiet line at the right of the last row (its own row when there is no room), or the error there
                 {
-                    let (hx, hy) = if hint_alone { (foot.left() + 12.0, cy + 40.0) } else { (x + 12.0, cy) };
-                    let (text, color) = match hint_text {
-                        Some(e) => (say(en, e), p.destructive_text),
-                        None => (say(en, "Dá para voltar a um item com K ou ← e escolher outra ação."), p.muted_fg),
+                    let color = if hint_text.is_some() { p.destructive_text } else { p.muted_fg };
+                    let hr = if hint_alone {
+                        let hg = ui.fonts_mut(|fo| fo.layout(hint_shown.to_string(), hint_font.clone(), color, room_w));
+                        let at = pos2(foot.left() + 12.0, cy + 20.0 + ((hint_h + 22.0).max(40.0) - hg.size().y) / 2.0);
+                        let hr = Rect::from_min_size(at, hg.size());
+                        ui.painter().galley(hr.min, hg, color);
+                        hr
+                    } else {
+                        let hg = line(ui, hint_shown, hint_font.clone(), color, foot.right() - 12.0 - x - 12.0);
+                        let hr = Rect::from_min_size(pos2(foot.right() - 12.0 - hg.size().x, cy - hg.size().y / 2.0), hg.size());
+                        ui.painter().galley(hr.min, hg, color);
+                        hr
                     };
-                    let hg = line(ui, text, ds::font(12.0, ds::weight::REGULAR), color, foot.right() - 12.0 - hx);
-                    let hr = Rect::from_min_size(pos2(foot.right() - 12.0 - hg.size().x, hy - hg.size().y / 2.0), hg.size());
-                    let hr = if hint_alone { hr.translate(vec2(hx - hr.left(), 0.0)) } else { hr };
-                    ui.painter().galley(hr.min, hg, color);
                     self.hits.insert("triage_hint".into(), hr);
                 }
                 // ---- Adiar: Amanhã 9h, Segunda 9h, Escolher… ----

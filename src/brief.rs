@@ -1633,7 +1633,16 @@ impl App {
             let tg = wrapped(ui, title, crate::ds::body(crate::ds::weight::SEMIBOLD), p.foreground, w - 24.0);
             let dg = wrapped(ui, say(en, "Saem do Inbox só para você e voltam quando alguém precisar de você. Desmarque o que quer manter."), crate::ds::font(12.5, crate::ds::weight::REGULAR), p.muted_fg, w - 24.0);
             let top_h = 10.0 + tg.size().y + 2.0 + dg.size().y + 10.0;
-            let row_h = 38.0;
+            // one line (title, then "verbo · por quê" at the right) when every row fits whole; else two, the title
+            // over its why, so a narrow window never cuts the title down to a few letters
+            let tx0 = 12.0 + 14.0 + crate::ds::checkbox::SIZE / 2.0 + 18.0 + 8.0 + 10.0;
+            let one = sweep.iter().all(|s| {
+                let why = format!("{} · {}", verb(s.verb, en), why_text(&s.why, en));
+                let tw = galley(ui, s.title.clone(), crate::ds::body(crate::ds::weight::REGULAR), p.foreground, f32::INFINITY).size().x;
+                let ww = galley(ui, why, crate::ds::meta(), p.muted_fg, f32::INFINITY).size().x;
+                tx0 + tw + 16.0 + ww + 12.0 <= w
+            });
+            let row_h = if one { 38.0 } else { ROW_H };
             let foot_h = 52.0;
             let (bx, _) = ui.allocate_exact_size(vec2(w, top_h + row_h * n as f32 + foot_h), Sense::hover());
             fill(ui, bx, p);
@@ -1662,12 +1671,25 @@ impl App {
                 // "responder · a conversa seguiu sem você" at the right, whole; the title takes what is left
                 let why = format!("{} · {}", verb(s.verb, en), why_text(&s.why, en));
                 let tx = tile.right() + 10.0;
-                let wg = galley(ui, why, crate::ds::meta(), p.muted_fg, (r.right() - 12.0 - tx) * 0.6);
-                let wx = r.right() - 12.0 - wg.size().x;
-                let ng = galley(ui, s.title.clone(), crate::ds::body(crate::ds::weight::REGULAR), p.foreground, wx - 10.0 - tx);
-                let cut = ng.elided;
-                ui.painter().galley(pos2(tx, r.center().y - ng.size().y / 2.0), ng, p.foreground);
-                ui.painter().galley(pos2(wx, r.center().y - wg.size().y / 2.0), wg, p.muted_fg);
+                let cut = if one {
+                    let wg = galley(ui, why, crate::ds::meta(), p.muted_fg, (r.right() - 12.0 - tx) * 0.6);
+                    let wx = r.right() - 12.0 - wg.size().x;
+                    let ng = galley(ui, s.title.clone(), crate::ds::body(crate::ds::weight::REGULAR), p.foreground, wx - 10.0 - tx);
+                    let cut = ng.elided;
+                    ui.painter().galley(pos2(tx, r.center().y - ng.size().y / 2.0), ng, p.foreground);
+                    ui.painter().galley(pos2(wx, r.center().y - wg.size().y / 2.0), wg, p.muted_fg);
+                    cut
+                } else {
+                    let room = r.right() - 12.0 - tx;
+                    let ng = galley(ui, s.title.clone(), crate::ds::body(crate::ds::weight::REGULAR), p.foreground, room);
+                    let wg = galley(ui, why, crate::ds::meta(), p.muted_fg, room);
+                    let cut = ng.elided;
+                    let top = r.center().y - (ng.size().y + 2.0 + wg.size().y) / 2.0;
+                    let nh = ng.size().y;
+                    ui.painter().galley(pos2(tx, top), ng, p.foreground);
+                    ui.painter().galley(pos2(tx, top + nh + 2.0), wg, p.muted_fg);
+                    cut
+                };
                 self.hits.insert(format!("brief_sweep_row_{i}"), r);
                 let resp = if cut { resp.on_hover_text(s.title.clone()) } else { resp };
                 if resp.clicked() {
