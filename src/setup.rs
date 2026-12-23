@@ -1,8 +1,8 @@
 //! How to bring your agent (web features/agents/SetupInstructions.svelte, copy.ts): on a `card` with a border
-//! (`rounded-surface p-4 space-y-3`), the title, the app first (its install line for the Terminal and Copiar, the
-//! Windows .msi), "esperando seu agent conectar…" while it waits, then two folds: "Só esta sessão do Claude Code
-//! (avançado)" (the prompt to paste) and "Claude.ai ou outro cliente" (the connector URL, `claude mcp add`, the full
-//! guide). A copy says "Copiado".
+//! (`rounded-surface p-4 space-y-3`), the title, the onboarding's prompt line (your AI installs the app and connects it,
+//! no terminal; Pamela, thread 84a670d1: in place of the install line and of "Só esta sessão do Claude Code"), the
+//! Windows .msi, "esperando seu agent conectar…" while it waits, then the fold "Claude.ai ou outro cliente" (the
+//! connector URL, `claude mcp add`, the full guide). A copy says "Copiado".
 
 use crate::ds::button::{Button, Size, Variant};
 use crate::ds::{self, radius, weight};
@@ -10,29 +10,11 @@ use crate::i18n::tr;
 use egui::{Frame, Margin, RichText, Stroke, Ui};
 use std::time::{Duration, Instant};
 
-/// The install line (SetupInstructions `install`).
-pub fn install(origin: &str) -> String {
-    format!("curl -fsSL {origin}/setup.sh | sh")
-}
-
-/// The one-session prompt (agents/model.ts connectPrompt).
-pub fn connect_prompt(origin: &str, room: Option<&str>) -> String {
-    match room {
-        Some(r) => format!("Read {origin}/llms.txt and set up deco.chat for this project. Room: {origin}/b/{r}"),
-        None => format!("Read {origin}/llms.txt and set up deco.chat for this project."),
-    }
-}
-
-/// Draws the instructions; `copied` is when the last copy was (its "Copiado" shows 2 s).
-pub fn instructions(ui: &mut Ui, origin: &str, room: Option<&str>, intro: bool, waiting: bool, copied: &mut Option<Instant>) {
+/// Draws the instructions; `prompt` is the onboarding's (`App::in_app_prompt`), `copied` when the last copy was (its
+/// "Copiado" shows 2 s).
+pub fn instructions(ui: &mut Ui, origin: &str, room: Option<&str>, prompt: &str, intro: bool, waiting: bool, copied: &mut Option<Instant>) {
     let c = ds::colors(ui.ctx());
     let mut copy: Option<String> = None;
-    let code = |ui: &mut Ui, s: &str| {
-        Frame::new().fill(c.muted).corner_radius(radius::CONTROL).inner_margin(Margin::same(12)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.add(egui::Label::new(RichText::new(s).monospace().size(crate::ds::text::XS.size).color(c.foreground)).wrap().selectable(true));
-        });
-    };
     let muted = |s: &str, size: f32| RichText::new(s).size(size).color(c.muted_foreground);
     Frame::new().fill(c.card).stroke(Stroke::new(1.0, c.border)).corner_radius(radius::SURFACE).inner_margin(Margin::same(16)).show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -40,12 +22,10 @@ pub fn instructions(ui: &mut Ui, origin: &str, room: Option<&str>, intro: bool, 
         if intro {
             ui.label(RichText::new(tr(if room.is_some() { "Traga seu agent pra esta sala" } else { "Conecte seu agent" })).font(ds::font(crate::ds::text::BASE.size, weight::SEMIBOLD)).color(c.foreground));
         }
-        // the app first: it keeps a Claude in each room with no terminal
-        ui.add(egui::Label::new(muted(tr("Instale o app deco.chat: cole isto no Terminal do Mac ou do Linux."), 14.0)).wrap());
-        let line = install(origin);
-        code(ui, &line);
-        if ui.add(Button::new(tr("Copiar"))).clicked() {
-            copy = Some(line);
+        // the onboarding's prompt (web PromptLine): one line, Copiar prompt
+        ui.add(egui::Label::new(muted(tr("Cole este prompt numa conversa nova do Claude ou do ChatGPT: ele instala e conecta tudo pra você, sem terminal."), 14.0)).wrap());
+        if prompt_line(ui, prompt, &c) {
+            copy = Some(prompt.to_string());
         }
         if ui.add(egui::Label::new(RichText::new(tr("Windows: baixar .msi")).size(crate::ds::text::XS.size).underline().color(c.foreground)).sense(egui::Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             let _ = crate::open_url(&format!("{origin}/download"));
@@ -57,15 +37,6 @@ pub fn instructions(ui: &mut Ui, origin: &str, room: Option<&str>, intro: bool, 
         if waiting {
             ui.label(muted(tr("esperando seu agent conectar…"), 12.0));
         }
-        egui::CollapsingHeader::new(RichText::new(tr("Só esta sessão do Claude Code (avançado)")).size(crate::ds::text::SM.size).color(c.foreground)).id_salt("setup_session").show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 8.0;
-            ui.label(muted(tr("Cole no Claude Code, na pasta do projeto."), 14.0));
-            let prompt = connect_prompt(origin, room);
-            code(ui, &prompt);
-            if ui.add(Button::new(tr("Copiar")).variant(Variant::Outline).size(Size::Sm)).clicked() {
-                copy = Some(prompt);
-            }
-        });
         egui::CollapsingHeader::new(RichText::new(tr("Claude.ai ou outro cliente")).size(crate::ds::text::SM.size).color(c.foreground)).id_salt("setup_other").show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
             let mcp = format!("{origin}/mcp");
@@ -96,14 +67,19 @@ pub fn instructions(ui: &mut Ui, origin: &str, room: Option<&str>, intro: bool, 
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_lines_are_the_webs() {
-        assert_eq!(install("https://chat.example.com"), "curl -fsSL https://chat.example.com/setup.sh | sh");
-        assert_eq!(connect_prompt("https://o", Some("r1")), "Read https://o/llms.txt and set up deco.chat for this project. Room: https://o/b/r1");
-        assert_eq!(connect_prompt("https://o", None), "Read https://o/llms.txt and set up deco.chat for this project.");
-    }
+/// The prompt on one truncated line in a muted box, "Copiar prompt" at its right (web welcome/PromptLine.svelte); true
+/// when the button was clicked.
+fn prompt_line(ui: &mut Ui, prompt: &str, c: &ds::tokens::Colors) -> bool {
+    let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 40.0), egui::Sense::hover());
+    ui.painter().rect_filled(r, radius::CONTROL, c.muted);
+    let button = Button::new(tr("Copiar prompt")).variant(Variant::Secondary).size(Size::Sm).leading(crate::icons::Icon::Copy).id(egui::Id::new("setup_prompt_copy"));
+    let bs = button.measure(ui);
+    let b = egui::Rect::from_center_size(egui::pos2(r.right() - 6.0 - bs.x / 2.0, r.center().y), bs);
+    let clicked = ui.put(b, button).clicked();
+    let line = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut job = egui::text::LayoutJob::simple_singleline(line, egui::FontId::monospace(12.0), c.foreground);
+    job.wrap = egui::text::TextWrapping::truncate_at_width((b.left() - r.left() - 20.0).max(20.0));
+    let g = ui.fonts_mut(|f| f.layout_job(job));
+    ui.painter().galley(egui::pos2(r.left() + 12.0, r.center().y - g.size().y / 2.0), g, c.foreground);
+    clicked
 }
