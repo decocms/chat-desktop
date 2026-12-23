@@ -274,6 +274,11 @@ pub fn agent_status(p: &Value, now: i64) -> Status {
 /// decocms/chat shared/agentStageText.ts `agentStatusText` (pt keys, English in i18n.rs): the line of a status. With
 /// `machine` (the row names computers), a status about the computer names it.
 pub fn status_text(kind: Kind, agent: &str, machine: Option<&str>) -> String {
+    status_text_in(crate::i18n::english(), kind, agent, machine)
+}
+
+/// `status_text` in the language `en` picks (tests check both).
+pub fn status_text_in(en: bool, kind: Kind, agent: &str, machine: Option<&str>) -> String {
     let named = machine.and_then(|_| match kind {
         Kind::Asleep => Some("{machine} dormindo · volta sozinho"),
         Kind::Update => Some("deco.chat desatualizado em {machine}"),
@@ -293,7 +298,7 @@ pub fn status_text(kind: Kind, agent: &str, machine: Option<&str>) -> String {
         Kind::Closed => "sessão fechada · reabra no terminal",
         Kind::Off => "desligado",
     });
-    crate::i18n::trf(line, &[("agent", agent), ("machine", machine.unwrap_or(""))])
+    crate::i18n::trf_in(en, line, &[("agent", agent), ("machine", machine.unwrap_or(""))])
 }
 
 /// agentStatusButton: a button's label. "Atualizar" is "Refresh" elsewhere in i18n.rs: here it updates.
@@ -322,6 +327,11 @@ pub fn action_command(a: Action, kind: &str, platform: Option<&str>) -> &'static
 /// 1 ouvindo · 1 reconectando"; the sidebar cuts a long line at its end). "desligados nesta sala" only when you turned
 /// them all off; None with nothing to count.
 pub fn status_summary(all: &[Status]) -> Option<String> {
+    status_summary_in(crate::i18n::english(), all)
+}
+
+/// `status_summary` in the language `en` picks.
+pub fn status_summary_in(en: bool, all: &[Status]) -> Option<String> {
     let n = |f: &dyn Fn(&Status) -> bool| all.iter().filter(|s| f(s)).count();
     let need = n(&|s| s.needs_you());
     let listening = n(&|s| s.tone == Tone::On);
@@ -329,9 +339,9 @@ pub fn status_summary(all: &[Status]) -> Option<String> {
     let retrying = n(&|s| s.kind == Kind::Retrying);
     let asleep = n(&|s| s.kind == Kind::Asleep);
     if need + listening + opening + retrying + asleep == 0 {
-        return (n(&|s| s.kind == Kind::Off) > 0).then(|| tr("desligados nesta sala").to_string());
+        return (n(&|s| s.kind == Kind::Off) > 0).then(|| crate::i18n::tr_in(en, "desligados nesta sala").to_string());
     }
-    let part = |c: usize, key: &'static str| (c > 0).then(|| crate::i18n::trf(key, &[("n", &c.to_string())]));
+    let part = |c: usize, key: &'static str| (c > 0).then(|| crate::i18n::trf_in(en, key, &[("n", &c.to_string())]));
     let parts: Vec<String> = [
         part(need, if need == 1 { "{n} precisa de você" } else { "{n} precisam de você" }),
         part(listening, "{n} ouvindo"),
@@ -1890,7 +1900,13 @@ mod tests {
 
     // The status line of "Seus agents" (decocms/chat#1616, scripts/agent-status.test.ts): the switch is the person's
     // intent, the status one short line under the name, and only a status that needs the person has a button.
-    use super::{Action, Kind, RELAUNCH_MAX, Status, Tone, action_command, agent_status, status_summary, status_text};
+    use super::{Action, Kind, RELAUNCH_MAX, Status, Tone, action_command, agent_status, status_text};
+    use crate::i18n::tr;
+
+    /// The tests read pt (the keys) and en whatever the machine's language: `status_text_in` / `status_summary_in`.
+    fn status_summary(all: &[Status]) -> Option<String> {
+        super::status_summary_in(false, all)
+    }
     use serde_json::{Value, json};
 
     const NOW: i64 = 1_800_000_000_000;
@@ -1964,7 +1980,7 @@ mod tests {
         assert_eq!(kind(json!({"cli_old": true})), st(Kind::Update, Tone::Bad, Some(Action::Update)));
         assert_eq!(kind(json!({"retries": RELAUNCH_MAX + 1, "fail_reason": "missing", "switched_at": NOW + 60_000})), st(Kind::Install, Tone::Bad, Some(Action::Install)));
         // an older server sends neither retries nor fail_reason: no install without a report
-        assert_eq!(kind(json!({"fail_reason": "missing"})).kind, Kind::Starting);
+        assert_eq!(kind(json!({"fail_reason": "missing", "switched_at": NOW - 2_000})).kind, Kind::Starting);
     }
 
     #[test]
@@ -1979,7 +1995,7 @@ mod tests {
 
     #[test]
     fn the_lines_and_buttons_of_the_approved_table() {
-        let line = |k: Kind, m: Option<&str>| status_text(k, "Claude Code", m);
+        let line = |k: Kind, m: Option<&str>| super::status_text_in(false, k, "Claude Code", m);
         assert_eq!(line(Kind::Listening, None), "ouvindo");
         assert_eq!(line(Kind::Asleep, None), "computador dormindo · volta sozinho");
         assert_eq!(line(Kind::Starting, None), "abrindo o Claude Code…");
@@ -1994,6 +2010,8 @@ mod tests {
         assert_eq!(line(Kind::Asleep, Some("Mac de teste")), "Mac de teste dormindo · volta sozinho");
         assert_eq!(line(Kind::Install, Some("PC")), "Claude Code não instalado em PC");
         assert_eq!(line(Kind::Listening, Some("Mac de teste")), "ouvindo");
+        assert_eq!(super::status_text_in(true, Kind::Install, "Claude Code", Some("PC")), "Claude Code not installed on PC");
+        assert_eq!(super::status_summary_in(true, &[Status::of(Kind::Stuck), Status::of(Kind::Listening)]).as_deref(), Some("1 needs you · 1 listening"));
         let en = |k: &'static str| crate::i18n::tr_in(true, k);
         assert_eq!(en("reconectando sozinho…"), "reconnecting on its own…");
         assert_eq!(en("computador dormindo · volta sozinho"), "computer asleep · comes back on its own");
@@ -2041,12 +2059,14 @@ mod tests {
             })
         };
         let rows = super::rows_at(&data(false), me, NOW);
-        assert_eq!(rows.iter().map(|r| r.line.as_str()).collect::<Vec<_>>(), ["não conseguiu reconectar", "Claude Code não instalado", "ouvindo · Codex"]);
+        let cc = "Claude Code";
+        let listening = |m: &str| format!("{} · Codex{m}", tr("ouvindo"));
+        assert_eq!(rows.iter().map(|r| r.line.clone()).collect::<Vec<_>>(), [status_text(Kind::Stuck, cc, None), status_text(Kind::Install, cc, None), listening("")]);
         assert!(rows.iter().all(|r| r.on), "the switch stays on: a failure is a line, never a switch that looks off");
         assert_eq!(rows[1].command, Some("irm https://claude.ai/install.ps1 | iex"), "the installer for its computer's platform");
         assert_eq!(rows[0].command, None, "Tentar de novo copies nothing");
         let rows = super::rows_at(&data(true), me, NOW);
-        assert_eq!(rows.iter().map(|r| r.line.as_str()).collect::<Vec<_>>(), ["não conseguiu reconectar", "Claude Code não instalado em PC", "ouvindo · Codex · MacBook"]);
+        assert_eq!(rows.iter().map(|r| r.line.clone()).collect::<Vec<_>>(), [status_text(Kind::Stuck, cc, None), status_text(Kind::Install, cc, Some("PC")), listening(" · MacBook")]);
     }
 
     #[test]
@@ -2065,14 +2085,14 @@ mod tests {
             "machines": []
         });
         let f = super::foot_at(Some(&v), me, false, NOW, &p);
-        assert_eq!(f.text, "1 precisa de você · 1 ouvindo");
+        assert_eq!(Some(f.text), super::status_summary(&[Status::of(Kind::Stuck), Status::of(Kind::Listening)]));
         assert!(f.strong);
         assert_eq!(f.dot, Some(p.destructive));
         // one agent: its own line
         let one = json!({"mine": [{"id": "a1", "name": "claude", "kind": "claude", "machine": "m1", "online": true, "on": true, "server_now": NOW, "switched_at": NOW + 60_000, "retries": 2, "fail_reason": "ended"}],
                          "callable": [{"id": "a1", "email": me, "source": "agent", "name": "claude", "kind": "claude", "on": true, "listening": false}], "machines": []});
         let f = super::foot_at(Some(&one), me, false, NOW, &p);
-        assert_eq!((f.text.as_str(), f.strong, f.dot), ("reconectando sozinho…", false, Some(p.warning)));
+        assert_eq!((f.text, f.strong, f.dot), (status_text(Kind::Retrying, "Claude Code", None), false, Some(p.warning)));
     }
 
     #[test]
