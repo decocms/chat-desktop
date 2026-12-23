@@ -1,0 +1,35 @@
+# chat-ux sync: a feature pull request links the decocms/chat-ux pull request that updates its requirements, or has a
+# line `chat-ux: n/a — <reason>`. The rule and its tests are in .github/chat-ux-sync/ (check.sh, test.sh). The same
+# workflow and scripts are in decocms/chat, chat-desktop, chat-ios and chat-android; keep them identical.
+# It reads the title, body, branch, author and labels from the event, so editing the body or a label runs it again.
+# No token and no secret: chat-ux is private, so it checks the link's format, not that the pull request exists.
+# It is not a required check; making it required is a branch protection setting.
+name: chat-ux sync
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, labeled, unlabeled]
+permissions:
+  contents: read
+concurrency:
+  group: chat-ux-sync-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  chat-ux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/chat-ux-sync
+          persist-credentials: false
+      - name: Tests of the rule
+        run: sh .github/chat-ux-sync/test.sh
+      - name: This pull request links its chat-ux pull request
+        run: sh .github/chat-ux-sync/check.sh
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_BRANCH: ${{ github.event.pull_request.head.ref }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_AUTHOR_TYPE: ${{ github.event.pull_request.user.type }}
+          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}

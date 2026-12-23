@@ -135,6 +135,9 @@ Across repos:
 - Core keeps protocols backward compatible: add fields and routes; do not change or remove what a released client
   reads until no supported client reads it (write the compatibility window in the PR). So each surface ships on its own.
 - When what a person sees changes, update decocms/chat-ux (status, `where`, CHANGELOG) in the same delivery.
+  Open that chat-ux PR with this one (steps: `skills/chat-ux-sync/SKILL.md` in decocms/chat-ux) and link it in this
+  PR's body, or write a line `chat-ux: n/a — <reason>`: the `chat-ux sync` check (`.github/chat-ux-sync/`) fails a
+  feature PR without one. Flip the status to `ok` when this PR merges.
 
 In this repo:
 
