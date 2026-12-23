@@ -11,18 +11,21 @@
 //!   concluída", and "K J navegar".
 //! - Right: the thread (triage_thread.rs: the chat's own rows, read-only, "Abrir a thread"), then "Responder na
 //!   thread…": R puts the cursor there, 2-3 short answers show while you reply, Enter sends and goes on, Esc cancels.
-//! - Keys: E, S, R, M, J/K and ← → (K goes back without undoing: the item keeps its stamp), ↵ opens the thread, Esc
-//!   closes the reply or the menu first, then leaves. When nothing open is left, it leaves by itself (450 ms).
-//! - The exit: back to the chat. The summary shows the receipts and "Fim da triagem · …" in place, and the snackbar says
-//!   "Triagem: 1 concluída, 1 adiada · Desfazer". What you settled (E, S, M) goes to the server only when the snackbar
-//!   is over; Desfazer brings it all back. A reply goes at once.
+//! - Keys: E, S, R, M, J/K and ← → (K goes back: the item keeps its stamp, and another action can take its place), ↵
+//!   opens the thread, Esc closes the reply or the menu first, then leaves. When nothing open is left, it leaves by itself
+//!   (450 ms).
+//! - E, S and M go to the server at once, as a reply does (no "Desfazer" at the end on any platform: Pamela, m7349). The
+//!   item gets its stamp and the triage goes on once the server took it; a failure says "Não deu para salvar." on that
+//!   item, and it stays open. Another action on a handled item first takes back what the server lets go of: a done
+//!   thread opens again (`epic.status doing`), a snooze ends (`until` now); a kept one or a reply stays as it is.
+//! - The exit: back to the chat. The summary shows the receipts and "Fim da triagem · …" in place; no snackbar.
 //!
 //! The phone's sheet and its swipe are the web's only (no phone here). The pure parts (`Focus`'s moves, `next_open`,
-//! `monday_at9`, `triage_text`, `summary`, `suggestions`) are unit-tested below. `DECO_BRIEF=triage|triage-top|
+//! `monday_at9`, `summary`, `suggestions`) are unit-tested below. `DECO_BRIEF=triage|triage-top|
 //! triage-done|triage-snooze|triage-reply|end` opens it in that state (screenshots `brief-triage*`, `brief-end`).
 
 use crate::App;
-use crate::brief::{self, Brief, Counts, Did, DoneRow, Op, Receipt, Row, say, sayf};
+use crate::brief::{self, Brief, Did, DoneRow, Op, Receipt, Row, say, sayf};
 use crate::ds::{self, radius};
 use crate::icons::{self, Icon};
 use crate::theme::Palette;
@@ -87,9 +90,14 @@ pub struct Focus {
     pub at: usize,
     /// What you did to each item here, in order (its stamp).
     pub did: Vec<(String, Did)>,
+    /// One per item handled: its last action.
     receipts: Vec<Receipt>,
-    /// E, S and M: sent after the exit's "Desfazer".
-    held: Vec<(String, Op)>,
+    /// E, S and M to send now (the app takes them each frame, brief.rs `Briefs::save`).
+    pub outbox: Vec<Save>,
+    /// The items whose action is on its way: their keys wait for the answer.
+    saving: Vec<String>,
+    /// The items whose action the server refused: "Não deu para salvar." on them.
+    unsaved: Vec<String>,
     pub snooze: Snooze,
     /// The calendar's month.
     pub month: NaiveDate,
@@ -103,18 +111,18 @@ pub struct Focus {
     field_h: f32,
 }
 
-/// What the exit gives the summary (brief.rs `View::exit_triage`).
+/// E, S or M on an item, sent at once: its receipt once the server took it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Save {
+    pub receipt: Receipt,
+    pub op: Op,
+}
+
+/// What the exit gives the summary (brief.rs `View::exit_triage`): every item handled, as it was left (all sent).
 #[derive(Debug, PartialEq)]
 pub struct Exit {
-    /// "Triagem: 1 concluída, 1 adiada".
-    pub text: String,
-    /// The replies: they went already.
     pub gone: Vec<String>,
     pub receipts: Vec<Receipt>,
-    /// What waits for "Desfazer".
-    pub held_keys: Vec<String>,
-    pub held_receipts: Vec<Receipt>,
-    pub op: Option<Op>,
 }
 
 /// In the triage, the item after `at` that is still open, around the end; None: nothing open is left (web nextOpen).
@@ -132,26 +140,6 @@ pub fn monday_at9<Tz: TimeZone>(now: chrono::DateTime<Tz>) -> i64 {
 /// 9:00 of `day` in `tz` (ms).
 pub fn at9<Tz: TimeZone>(tz: &Tz, day: NaiveDate) -> Option<i64> {
     tz.from_local_datetime(&day.and_hms_opt(9, 0, 0)?).earliest().map(|t| t.timestamp_millis())
-}
-
-/// The snackbar's words: "Triagem: 1 concluída, 1 adiada" (web exitTriage).
-pub fn triage_text(c: Counts, en: bool) -> String {
-    let one_many = |n: usize, one: &'static str, many: &'static str| match n {
-        0 => String::new(),
-        1 => say(en, one).into(),
-        k => sayf(en, many, &[("n", &k.to_string())]),
-    };
-    let parts = [
-        one_many(c.done, "1 concluída", "{n} concluídas"),
-        one_many(c.snoozed, "1 adiada", "{n} adiadas"),
-        one_many(c.replied, "1 respondida", "{n} respondidas"),
-        one_many(c.kept, "1 mantida aberta", "{n} mantidas abertas"),
-    ]
-    .into_iter()
-    .filter(|s| !s.is_empty())
-    .collect::<Vec<_>>()
-    .join(", ");
-    sayf(en, "Triagem: {did}", &[("did", &parts)])
 }
 
 /// "Resumo da thread": the thread doc's **Agora:** paragraph from the server; without one, the summary's own line
@@ -221,7 +209,9 @@ impl Focus {
             at: 0,
             did: vec![],
             receipts: vec![],
-            held: vec![],
+            outbox: vec![],
+            saving: vec![],
+            unsaved: vec![],
             snooze: Snooze::Closed,
             month: today.with_day(1).unwrap_or(today),
             replying: false,
@@ -267,32 +257,80 @@ impl Focus {
         self.error = None;
     }
 
-    /// E (Done), S (Snoozed, `until`) or M (Kept, only on a "parece concluída"): the item leaves the queue, and goes on to
-    /// the next one still open. False: it was handled already, or M on another kind.
-    pub fn settle(&mut self, did: Did, until: Option<i64>, now: Instant) -> bool {
+    /// The item on screen waits for the server (its E, S or M on its way).
+    pub fn saving_here(&self) -> bool {
+        self.keys.get(self.at).is_some_and(|k| self.saving.contains(k))
+    }
+
+    /// "Não deu para salvar." on the item on screen.
+    pub fn unsaved_here(&self) -> bool {
+        self.keys.get(self.at).is_some_and(|k| self.unsaved.contains(k))
+    }
+
+    /// E (Done), S (Snoozed, `until`) or M (Kept, only on a "parece concluída") on the item on screen: into `outbox`, to
+    /// send now. On a handled item it takes back first what the server lets go of (a done thread opens again, a snooze
+    /// ends at `now_ms`). False: the same action again (S may pick another time), M on another kind, or the item's last
+    /// action still on its way.
+    pub fn settle(&mut self, did: Did, until: Option<i64>, now_ms: i64) -> bool {
         let Some(row) = self.row() else { return false };
-        if self.did_at(self.at).is_some() || (did == Did::Kept && !matches!(row, Row::Done(_))) {
+        let prev = self.did_at(self.at);
+        let key = row.key().to_string();
+        if self.saving.contains(&key) || (did == Did::Kept && !matches!(row, Row::Done(_))) || (prev == Some(did) && did != Did::Snoozed) {
             return false;
         }
-        let (book, thread, key) = (row.book().to_string(), row.thread().to_string(), row.key().to_string());
+        let (book, thread) = (row.book().to_string(), row.thread().to_string());
         let op = match did {
-            Did::Done => Op::Done(vec![DoneRow { book, thread, refs: if let Row::Need(n) = row { n.refs.clone() } else { vec![] } }]),
-            Did::Kept => Op::Keep { book, thread },
-            Did::Snoozed => Op::Snooze { book, thread, until: until.unwrap_or_default() },
+            Did::Done => Op::Done(vec![DoneRow { book: book.clone(), thread: thread.clone(), refs: if let Row::Need(n) = row { n.refs.clone() } else { vec![] } }]),
+            Did::Kept => Op::Keep { book: book.clone(), thread: thread.clone() },
+            Did::Snoozed => Op::Snooze { book: book.clone(), thread: thread.clone(), until: until.unwrap_or_default() },
             Did::Replied | Did::Reminded => return false,
         };
+        let back = match prev {
+            Some(Did::Done) if thread != "main" => Some(Op::Reopen { book, thread }),
+            Some(Did::Snoozed) if did != Did::Snoozed => Some(Op::Snooze { book, thread, until: now_ms }),
+            _ => None,
+        };
+        let op = match back {
+            Some(b) => Op::Many(vec![b, op]),
+            None => op,
+        };
         let receipt = Receipt { until: until.filter(|_| did == Did::Snoozed), ..Receipt::new(&key, row.title(), did) };
-        self.receipts.push(receipt);
-        self.held.push((key.clone(), op));
-        self.did.push((key, did));
+        self.unsaved.retain(|k| *k != key);
+        self.saving.push(key);
+        self.outbox.push(Save { receipt, op });
+        self.snooze = Snooze::Closed;
         self.error = None;
-        self.advance(now);
         true
+    }
+
+    /// The server's answer to an E, S or M: the item gets its stamp and the triage goes on (when it is the one on
+    /// screen); refused, the item stays as it was, with "Não deu para salvar.".
+    pub fn saved(&mut self, r: Receipt, ok: bool, now: Instant) {
+        self.saving.retain(|k| *k != r.key);
+        if !ok {
+            self.unsaved.push(r.key);
+            return;
+        }
+        let key = r.key.clone();
+        self.did.push((key.clone(), r.did));
+        self.receipts.retain(|x| x.key != key);
+        self.receipts.push(r);
+        if self.keys.get(self.at).is_some_and(|k| *k == key) {
+            self.advance(now);
+        }
+    }
+
+    /// The screenshots' states (brief.rs `preset`): what waits in `outbox` taken as if the server had said yes.
+    pub fn all_saved(&mut self, now: Instant) {
+        for s in std::mem::take(&mut self.outbox) {
+            self.saved(s.receipt, true, now);
+        }
     }
 
     /// Your reply to `key` went: it leaves the queue, and the triage goes on when it is the one on screen.
     pub fn replied(&mut self, key: &str, now: Instant) {
         let Some(row) = brief::row(&self.brief, key) else { return };
+        self.receipts.retain(|x| x.key != key);
         self.receipts.push(Receipt::new(key, row.title(), Did::Replied));
         self.did.push((key.into(), Did::Replied));
         if self.keys.get(self.at).is_some_and(|k| k == key) {
@@ -314,15 +352,15 @@ impl Focus {
         }
     }
 
-    /// A key: `tomorrow` and `monday` are Adiar's 9:00s.
-    pub fn key(&mut self, k: FKey, tomorrow: i64, monday: i64, now: Instant) -> Effect {
+    /// A key: `tomorrow` and `monday` are Adiar's 9:00s, `now_ms` the time a snooze taken back ends.
+    pub fn key(&mut self, k: FKey, tomorrow: i64, monday: i64, now_ms: i64) -> Effect {
         if self.snooze != Snooze::Closed {
             match k {
                 FKey::One if self.snooze == Snooze::Menu => {
-                    self.settle(Did::Snoozed, Some(tomorrow), now);
+                    self.settle(Did::Snoozed, Some(tomorrow), now_ms);
                 }
                 FKey::Two if self.snooze == Snooze::Menu => {
-                    self.settle(Did::Snoozed, Some(monday), now);
+                    self.settle(Did::Snoozed, Some(monday), now_ms);
                 }
                 FKey::Three if self.snooze == Snooze::Menu => self.snooze = Snooze::Picking,
                 FKey::Esc => self.snooze = Snooze::Closed,
@@ -337,7 +375,8 @@ impl Focus {
             }
             return Effect::None;
         }
-        let open = self.did_at(self.at).is_none() && self.leave_at.is_none();
+        // a handled item takes another action too; not while its last one is on its way, nor once the triage leaves
+        let open = self.leave_at.is_none() && !self.saving_here();
         match k {
             FKey::Esc => return Effect::Exit,
             FKey::Enter => return Effect::Open,
@@ -350,13 +389,13 @@ impl Focus {
                 }
             }
             FKey::E if open => {
-                self.settle(Did::Done, None, now);
+                self.settle(Did::Done, None, now_ms);
             }
             FKey::M if open => {
-                self.settle(Did::Kept, None, now);
+                self.settle(Did::Kept, None, now_ms);
             }
             FKey::S if open => self.snooze = Snooze::Menu,
-            FKey::R if open => {
+            FKey::R if open && self.did_at(self.at).is_none() => {
                 self.replying = true;
                 return Effect::Reply;
             }
@@ -365,19 +404,9 @@ impl Focus {
         Effect::None
     }
 
-    /// Leaving: what it did, for the summary and the snackbar.
-    pub fn exit(self, en: bool) -> Exit {
-        let held_keys: Vec<String> = self.held.iter().map(|(k, _)| k.clone()).collect();
-        let (held_receipts, receipts): (Vec<Receipt>, Vec<Receipt>) = self.receipts.into_iter().partition(|r| held_keys.contains(&r.key) && r.did != Did::Replied);
-        let all: Vec<Receipt> = held_receipts.iter().chain(&receipts).cloned().collect();
-        let text = triage_text(brief::receipt_counts(&all), en);
-        let mut ops: Vec<Op> = self.held.into_iter().map(|(_, op)| op).collect();
-        let op = match ops.len() {
-            0 => None,
-            1 => ops.pop(),
-            _ => Some(Op::Many(ops)),
-        };
-        Exit { text, gone: receipts.iter().map(|r| r.key.clone()).collect(), receipts, held_keys, held_receipts, op }
+    /// Leaving: what it did, for the summary.
+    pub fn exit(self) -> Exit {
+        Exit { gone: self.receipts.iter().map(|r| r.key.clone()).collect(), receipts: self.receipts }
     }
 }
 
@@ -489,7 +518,7 @@ impl App {
                 if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
                     send = true;
                 } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-                    f.key(FKey::Esc, tomorrow, monday, now);
+                    f.key(FKey::Esc, tomorrow, monday, now_ms);
                     ctx.memory_mut(|m| m.surrender_focus(field_id));
                 }
             } else {
@@ -512,7 +541,7 @@ impl App {
                 let menu = f.snooze != Snooze::Closed;
                 let pressed = ctx.input_mut(|i| keys.into_iter().find(|(k, mine)| (!menu || matches!(mine, FKey::One | FKey::Two | FKey::Three | FKey::Esc)) && i.consume_key(egui::Modifiers::NONE, *k)).map(|(_, m)| m));
                 if let Some(k) = pressed {
-                    effect = f.key(k, tomorrow, monday, now);
+                    effect = f.key(k, tomorrow, monday, now_ms);
                 }
             }
         }
@@ -727,7 +756,8 @@ impl App {
                 let foot = Rect::from_min_max(pos2(main.left(), main.bottom() - foot_h), main.max);
                 ui.painter().hline(foot.x_range(), foot.top(), Stroke::new(1.0, p.border));
                 let cy = foot.center().y;
-                let free = did.is_none() && f.leave_at.is_none();
+                // a handled item takes another action (not the one it has; S may pick another time), not a reply
+                let free = f.leave_at.is_none() && !f.saving_here();
                 let mut x = foot.left() + 12.0;
                 let mut s_rect = None;
                 let mut buttons: Vec<(&str, &str, FKey, bool)> = vec![("E", "Concluir", FKey::E, false), ("S", "Adiar", FKey::S, false), ("R", "Responder", FKey::R, false)];
@@ -735,7 +765,14 @@ impl App {
                     buttons.push(("M", "Manter aberta", FKey::M, true));
                 }
                 for (k, word, fk, quiet) in buttons {
-                    let (r, clicked) = key_button(ui, x, cy, k, say(en, word), quiet, free, k, &mut self.hits, p);
+                    let enabled = free
+                        && match fk {
+                            FKey::E => did != Some(Did::Done),
+                            FKey::M => did != Some(Did::Kept),
+                            FKey::R => did.is_none(),
+                            _ => true,
+                        };
+                    let (r, clicked) = key_button(ui, x, cy, k, say(en, word), quiet, enabled, k, &mut self.hits, p);
                     if fk == FKey::S {
                         s_rect = Some(r);
                     }
@@ -743,7 +780,7 @@ impl App {
                     if clicked {
                         if fk == FKey::S && f.snooze != Snooze::Closed {
                             f.snooze = Snooze::Closed;
-                        } else if f.key(fk, tomorrow, monday, now) == Effect::Reply {
+                        } else if f.key(fk, tomorrow, monday, now_ms) == Effect::Reply {
                             ctx.memory_mut(|m| m.request_focus(field_id));
                         }
                     }
@@ -756,7 +793,7 @@ impl App {
                     let jx = nx - 6.0 - 16.0;
                     kbd(ui, pos2(jx, cy), "J", p);
                     kbd(ui, pos2(jx - 4.0 - 16.0, cy), "K", p);
-                    if let Some(e) = f.error {
+                    if let Some(e) = f.error.or(f.unsaved_here().then_some("Não deu para salvar.")) {
                         let eg = line(ui, say(en, e), ds::font(12.0, ds::weight::REGULAR), p.destructive_text, (jx - 40.0 - x).max(10.0));
                         ui.painter().galley(pos2(jx - 40.0 - eg.size().x, cy - eg.size().y / 2.0), eg, p.destructive_text);
                     }
@@ -789,7 +826,7 @@ impl App {
                     self.hits.insert("triage_snooze".into(), shown.rect);
                     if let Some(until) = shown.inner {
                         f.snooze = Snooze::Closed;
-                        f.settle(Did::Snoozed, Some(until), now);
+                        f.settle(Did::Snoozed, Some(until), now_ms);
                     } else if shown.close {
                         f.snooze = Snooze::Closed;
                     }
@@ -877,6 +914,10 @@ impl App {
                 self.brief.reply(&key, &book, &thread, f.text.trim().to_string(), ctx);
             }
         }
+        // E, S and M: sent now; the item gets its stamp once the server took it (brief.rs `brief_tick`)
+        for s in std::mem::take(&mut f.outbox) {
+            self.brief.save(&f.view, s, ctx);
+        }
         if open {
             let target = f.row().map(|r| (r.book().to_string(), r.thread().to_string()));
             self.triage_exit(ctx, f, target);
@@ -887,26 +928,13 @@ impl App {
         }
     }
 
-    /// Back to the chat (or into the item's thread): the summary shows the receipts and the end in place, and the
-    /// snackbar says what was done, with "Desfazer" for what is not sent yet (web exitTriage).
+    /// Back to the chat (or into the item's thread): the summary shows the receipts and the end in place. Everything
+    /// went already; no snackbar (no "Desfazer" at the end: Pamela, m7349).
     pub(crate) fn triage_exit(&mut self, ctx: &egui::Context, f: Focus, open: Option<(String, String)>) {
-        let en = crate::i18n::english();
-        let now = Instant::now();
         let view = f.view.clone();
-        let x = f.exit(en);
-        let said = !x.receipts.is_empty() || x.op.is_some();
-        let undo = x.op.is_some();
-        let text = x.text.clone();
-        if let Some(v) = self.brief.views.get_mut(&view)
-            && let Some(flushed) = v.exit_triage(x, now)
-        {
-            self.brief.send_pending(&view, flushed, ctx);
-        }
-        if said {
-            self.snack.note(text, undo, now);
-            if undo && let Some(s) = self.snack.shown.as_mut() {
-                s.retry = Some(crate::snackbar::Retry::Brief(view));
-            }
+        let x = f.exit();
+        if let Some(v) = self.brief.views.get_mut(&view) {
+            v.exit_triage(x);
         }
         if let Some((book, thread)) = open {
             self.smart.beside = (thread != "main").then(|| book.clone());
@@ -957,38 +985,118 @@ mod tests {
         assert_eq!(next_open(&keys, 1, |_| false), None);
     }
 
+    /// The key, then the server's yes to what it sent.
+    fn press(f: &mut Focus, k: FKey, tomorrow: i64, monday: i64) -> Effect {
+        let e = f.key(k, tomorrow, monday, 50);
+        f.all_saved(Instant::now());
+        e
+    }
+
     #[test]
     fn j_k_and_the_arrows_move_without_wrapping_and_k_does_not_undo() {
         let mut f = focus();
-        let now = Instant::now();
-        assert_eq!(f.key(FKey::K, 1, 2, now), Effect::None);
+        assert_eq!(press(&mut f, FKey::K, 1, 2), Effect::None);
         assert_eq!(f.at, 0);
-        assert_eq!(f.key(FKey::E, 1, 2, now), Effect::None);
+        assert_eq!(press(&mut f, FKey::E, 1, 2), Effect::None);
         assert_eq!((f.at, f.did_at(0)), (1, Some(Did::Done)));
-        f.key(FKey::Left, 1, 2, now);
+        press(&mut f, FKey::Left, 1, 2);
         assert_eq!(f.at, 0);
-        // the stamp stays; E again does nothing
-        f.key(FKey::E, 1, 2, now);
-        assert_eq!((f.at, f.held.len()), (0, 1));
-        f.key(FKey::Right, 1, 2, now);
-        f.key(FKey::J, 1, 2, now);
-        f.key(FKey::J, 1, 2, now);
-        f.key(FKey::J, 1, 2, now);
+        // the stamp stays; E again sends nothing
+        f.key(FKey::E, 1, 2, 50);
+        assert!(f.outbox.is_empty());
+        assert_eq!((f.at, f.did_at(0)), (0, Some(Did::Done)));
+        press(&mut f, FKey::Right, 1, 2);
+        press(&mut f, FKey::J, 1, 2);
+        press(&mut f, FKey::J, 1, 2);
+        press(&mut f, FKey::J, 1, 2);
         assert_eq!(f.at, 3);
         assert!(!f.go(4));
         assert!(f.go(1));
     }
 
     #[test]
-    fn m_keeps_open_only_a_row_that_looks_done() {
+    fn e_s_and_m_go_out_at_once_and_stamp_only_once_the_server_took_them() {
         let mut f = focus();
         let now = Instant::now();
-        f.key(FKey::M, 1, 2, now);
+        f.key(FKey::E, 1, 2, 50);
+        let done = Op::Done(vec![DoneRow { book: "r".into(), thread: "e1".into(), refs: vec!["a40".into()] }]);
+        assert_eq!(f.outbox.iter().map(|s| s.op.clone()).collect::<Vec<_>>(), [done]);
+        // on its way: no stamp yet, the item stays, its keys wait
+        assert_eq!((f.at, f.did_at(0), f.saving_here()), (0, None, true));
+        f.key(FKey::S, 1, 2, 50);
+        assert_eq!((f.snooze, f.outbox.len()), (Snooze::Closed, 1));
+        let s = f.outbox.pop().unwrap();
+        f.saved(s.receipt, true, now);
+        assert_eq!((f.at, f.did_at(0), f.saving_here()), (1, Some(Did::Done), false));
+    }
+
+    #[test]
+    fn a_refused_action_says_so_on_its_item_and_leaves_it_open() {
+        let mut f = focus();
+        let now = Instant::now();
+        f.key(FKey::E, 1, 2, 50);
+        let s = f.outbox.pop().unwrap();
+        f.saved(s.receipt, false, now);
+        assert_eq!((f.at, f.did_at(0), f.unsaved_here(), f.saving_here()), (0, None, true, false));
+        // still open: E again goes, and the error leaves
+        f.key(FKey::E, 1, 2, 50);
+        assert_eq!((f.outbox.len(), f.unsaved_here()), (1, false));
+        // a refusal that comes back after you moved on: on that item, not on the one on screen
+        f.go(1);
+        let s = f.outbox.pop().unwrap();
+        f.saved(s.receipt, false, now);
+        assert!(!f.unsaved_here());
+        f.go(0);
+        assert!(f.unsaved_here());
+    }
+
+    #[test]
+    fn back_on_a_handled_item_another_action_takes_back_what_the_server_lets_go() {
+        let mut f = focus();
+        // e1 done, then K and Adiar: it opens again, then snoozes
+        press(&mut f, FKey::E, 1, 2);
+        press(&mut f, FKey::K, 1, 2);
+        f.key(FKey::S, 100, 200, 50);
+        f.key(FKey::Two, 100, 200, 50);
+        let snooze = |until| Op::Snooze { book: "r".into(), thread: "e1".into(), until };
+        assert_eq!(f.outbox[0].op, Op::Many(vec![Op::Reopen { book: "r".into(), thread: "e1".into() }, snooze(200)]));
+        f.all_saved(Instant::now());
+        assert_eq!(f.did_at(0), Some(Did::Snoozed));
+        // snoozed, then another time: only the new time; then E: the snooze ends now, then done
+        f.go(0);
+        f.key(FKey::S, 100, 200, 50);
+        f.key(FKey::One, 100, 200, 50);
+        assert_eq!(f.outbox[0].op, snooze(100));
+        f.all_saved(Instant::now());
+        f.go(0);
+        f.key(FKey::E, 1, 2, 50);
+        let done = Op::Done(vec![DoneRow { book: "r".into(), thread: "e1".into(), refs: vec!["a40".into()] }]);
+        assert_eq!(f.outbox[0].op, Op::Many(vec![snooze(50), done]));
+        f.all_saved(Instant::now());
+        // a kept one: Concluir needs nothing taken back; R is for an open item only
+        f.go(2);
+        press(&mut f, FKey::M, 1, 2);
+        f.go(2);
+        assert_eq!(f.key(FKey::R, 1, 2, 50), Effect::None);
+        f.key(FKey::E, 1, 2, 50);
+        assert_eq!(f.outbox[0].op, Op::Done(vec![DoneRow { book: "r".into(), thread: "e5".into(), refs: vec![] }]));
+        f.all_saved(Instant::now());
+        // one receipt per item, its last action
+        let x = f.exit();
+        assert_eq!(x.receipts.iter().map(|r| (r.key.as_str(), r.did)).collect::<Vec<_>>(), [("r/e1", Did::Done), ("r/e5", Did::Done)]);
+    }
+
+    #[test]
+    fn m_keeps_open_only_a_row_that_looks_done() {
+        let mut f = focus();
+        press(&mut f, FKey::M, 1, 2);
+        assert!(f.outbox.is_empty());
         assert_eq!(f.did_at(0), None);
         f.go(2);
-        f.key(FKey::M, 1, 2, now);
+        f.key(FKey::M, 1, 2, 50);
+        assert_eq!(f.outbox[0].op, Op::Keep { book: "r".into(), thread: "e5".into() });
+        f.all_saved(Instant::now());
         assert_eq!(f.did_at(2), Some(Did::Kept));
-        assert_eq!(f.held[0].1, Op::Keep { book: "r".into(), thread: "e5".into() });
         // on to the next one still open: the stuck one
         assert_eq!(f.at, 3);
     }
@@ -996,36 +1104,36 @@ mod tests {
     #[test]
     fn s_opens_the_menu_and_1_2_3_pick_a_time() {
         let mut f = focus();
-        let now = Instant::now();
-        f.key(FKey::S, 100, 200, now);
+        press(&mut f, FKey::S, 100, 200);
         assert_eq!(f.snooze, Snooze::Menu);
         // the other keys wait while the menu is open
-        f.key(FKey::E, 100, 200, now);
+        press(&mut f, FKey::E, 100, 200);
         assert_eq!(f.did_at(0), None);
-        f.key(FKey::Two, 100, 200, now);
+        f.key(FKey::Two, 100, 200, 50);
+        assert_eq!(f.outbox[0].op, Op::Snooze { book: "r".into(), thread: "e1".into(), until: 200 });
+        f.all_saved(Instant::now());
         assert_eq!((f.snooze, f.did_at(0), f.at), (Snooze::Closed, Some(Did::Snoozed), 1));
-        assert_eq!(f.held[0].1, Op::Snooze { book: "r".into(), thread: "e1".into(), until: 200 });
-        f.key(FKey::S, 100, 200, now);
-        f.key(FKey::Three, 100, 200, now);
+        press(&mut f, FKey::S, 100, 200);
+        press(&mut f, FKey::Three, 100, 200);
         assert_eq!(f.snooze, Snooze::Picking);
-        f.key(FKey::One, 100, 200, now);
+        press(&mut f, FKey::One, 100, 200);
         assert_eq!(f.did_at(1), None);
-        f.key(FKey::Esc, 100, 200, now);
+        press(&mut f, FKey::Esc, 100, 200);
         assert_eq!(f.snooze, Snooze::Closed);
     }
 
     #[test]
     fn esc_closes_the_reply_first_then_leaves() {
         let mut f = focus();
-        let now = Instant::now();
-        assert_eq!(f.key(FKey::R, 1, 2, now), Effect::Reply);
+        assert_eq!(f.key(FKey::R, 1, 2, 50), Effect::Reply);
         f.text = "Pode seguir.".into();
         // keys go to the field while you reply
-        assert_eq!(f.key(FKey::E, 1, 2, now), Effect::None);
-        assert_eq!(f.key(FKey::Esc, 1, 2, now), Effect::None);
+        assert_eq!(f.key(FKey::E, 1, 2, 50), Effect::None);
+        assert!(f.outbox.is_empty());
+        assert_eq!(f.key(FKey::Esc, 1, 2, 50), Effect::None);
         assert!(!f.replying && f.text.is_empty());
-        assert_eq!(f.key(FKey::Esc, 1, 2, now), Effect::Exit);
-        assert_eq!(f.key(FKey::Enter, 1, 2, now), Effect::Open);
+        assert_eq!(f.key(FKey::Esc, 1, 2, 50), Effect::Exit);
+        assert_eq!(f.key(FKey::Enter, 1, 2, 50), Effect::Open);
     }
 
     #[test]
@@ -1033,7 +1141,7 @@ mod tests {
         let mut f = focus();
         let now = Instant::now();
         for _ in 0..3 {
-            f.key(FKey::E, 1, 2, now);
+            press(&mut f, FKey::E, 1, 2);
         }
         assert!(f.leave_at.is_none());
         f.replied("r/e7", now);
@@ -1041,30 +1149,24 @@ mod tests {
     }
 
     #[test]
-    fn the_exit_holds_what_was_settled_and_counts_it_all() {
+    fn the_exit_hands_the_summary_every_item_handled_with_nothing_left_to_send() {
         let mut f = focus();
         let now = Instant::now();
-        f.key(FKey::E, 1, 2, now);
-        f.key(FKey::S, 1, 2, now);
-        f.key(FKey::One, 1, 2, now);
+        press(&mut f, FKey::E, 1, 2);
+        f.key(FKey::S, 1, 2, 50);
+        press(&mut f, FKey::One, 1, 2);
         f.replied("r/e5", now);
-        let x = f.exit(false);
-        assert_eq!(x.text, "Triagem: 1 concluída, 1 adiada, 1 respondida");
-        assert_eq!(x.held_keys, ["r/e1", "r/e2"]);
-        assert_eq!(x.gone, ["r/e5"]);
-        assert_eq!(x.receipts.len(), 1);
-        assert_eq!(x.held_receipts[1].until, Some(1));
-        let Some(Op::Many(ops)) = x.op else { panic!("two ops") };
-        assert_eq!(ops[0], Op::Done(vec![DoneRow { book: "r".into(), thread: "e1".into(), refs: vec!["a40".into()] }]));
-        // nothing done: no op
-        assert_eq!(focus().exit(true).op, None);
-    }
-
-    #[test]
-    fn the_snackbar_text_in_both_languages() {
-        let c = Counts { done: 2, snoozed: 0, replied: 0, kept: 1 };
-        assert_eq!(triage_text(c, false), "Triagem: 2 concluídas, 1 mantida aberta");
-        assert_eq!(triage_text(c, true), "Triage: 2 completed, 1 kept open");
+        let x = f.exit();
+        assert_eq!(x.gone, ["r/e1", "r/e2", "r/e5"]);
+        assert_eq!(x.receipts[1].until, Some(1));
+        let mut v = crate::brief::View::default();
+        v.exit_triage(x);
+        assert!(v.local.end && v.pending.is_none());
+        assert_eq!(v.local.receipts.len(), 3);
+        // nothing done: no end
+        let mut v = crate::brief::View::default();
+        v.exit_triage(focus().exit());
+        assert!(!v.local.end);
     }
 
     #[test]

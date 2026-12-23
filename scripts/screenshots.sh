@@ -17,8 +17,8 @@
 # Inbox, with no agent of yours on: its groups, "Parecem concluídas" with one row concluded in place and the focus on the
 # next, Lembrar's confirm, the triage's focus mode on its third item, two handled (its Resumo, Arquivos and the thread at
 # the right; triage-top: the thread scrolled up to "Mensagens anteriores estão na thread"), on a row that looks done (M),
-# back on a handled one (its stamp), Adiar's menu, the reply with its answers, and the summary after it with the
-# snackbar "Triagem: … · Desfazer"), chat
+# back on a handled one (its stamp; another action can take its place), Adiar's menu, the reply with its answers, and
+# the summary after it: its receipts and "Fim da triagem", no snackbar), chat
 # and chat-dms (the Inbox as the conversation "chat", no agent on: chat pinned on top, the notice's "Aviso oficial", the
 # summary's "só você vê", the bar "Ligue seu agent" in the composer's place; its DMs tab), smart-agents and smart-usage ("Seus agents" on Agents / Uso e ritmo), smart-search (the Inbox's 🔍 with "proposta": the matching
 # thread and the Inbox room's message in the sidebar, in place of the list, web #1429), smart-search-loading and smart-search-error (the same search before the server answers: three skeleton rows; and when it fails: Tentar de novo), search-empty (a room's search that
