@@ -460,16 +460,59 @@ impl Dismissals {
     }
 }
 
-/// The home's landing on the Inbox room (web `smartLanding`): opening, or failed.
+/// The Inbox not open yet (no id kept), in its own frame (panels.rs `home`: its sidebar, nothing beside it): opening,
+/// no connection (the empty Inbox under the "Sem conexão" chip), or the server failed (web smartLandingView's
+/// "Não deu para abrir o Inbox.", Tentar de novo).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Landing {
     Opening,
+    Offline,
     Failed,
 }
 
-/// Where the home's `/` goes (web AppShell `homeInbox`): with a person session and a room, the Inbox room; else the home.
-pub fn lands_on_inbox(live: bool, rooms: usize) -> bool {
-    live && rooms > 0
+/// How `POST /api/smart-inbox` went.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Answer {
+    /// 200 with the room's id.
+    Room(String),
+    /// No answer at all: no connection.
+    Unreachable,
+    /// The server answered something else (403, 404, 500…).
+    Refused(u64),
+}
+
+/// What the Inbox shows after an answer (Pamela m7440, the old home gone): `cached` is the id kept from an earlier
+/// answer, which always opens, whatever the server says now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum After {
+    /// The Inbox room, fresh.
+    Open(String),
+    /// The kept Inbox room under the notice "Sem conexão · atualizado às HH:MM" with Tentar de novo.
+    Stale(String),
+    /// Never opened here and no connection: the empty Inbox under the same notice.
+    Offline,
+    /// Never opened here and the server failed: the empty Inbox with "Não deu para abrir o Inbox.", Tentar de novo.
+    Failed,
+}
+
+pub fn after(cached: Option<&str>, answer: Answer) -> After {
+    match (answer, cached) {
+        (Answer::Room(id), _) => After::Open(id),
+        (_, Some(id)) => After::Stale(id.to_string()),
+        (Answer::Unreachable, None) => After::Offline,
+        (Answer::Refused(_), None) => After::Failed,
+    }
+}
+
+/// The notice over a kept or empty Inbox (the connection chip's words, snackbar.rs): when the account's copy was last
+/// read (ms, local time), when there is one.
+pub fn stale_label(at_ms: i64, en: bool) -> String {
+    let off = crate::i18n::tr_in(en, "Sem conexão");
+    let Some(t) = chrono::DateTime::from_timestamp_millis(at_ms).filter(|_| at_ms > 0) else {
+        return off.to_string();
+    };
+    let hm = t.with_timezone(&chrono::Local).format("%H:%M").to_string();
+    crate::i18n::trf_in(en, "Sem conexão · atualizado às {t}", &[("t", &hm)])
 }
 
 /// The Inbox's state in the app.
@@ -479,9 +522,12 @@ pub struct Smart {
     pub id: Option<String>,
     /// A cube click waits for the server's answer to know where to go.
     pub want: bool,
-    /// The home's `/` with rooms (web AppShell `smartLanding`): the Inbox room opening ("Abrindo o Inbox…"), or why
-    /// it could not ("Não deu para abrir o Inbox.", Tentar de novo), drawn in the home's place (panels.rs `home`).
+    /// The Inbox not open yet (no id kept): opening, offline or failed, drawn in its frame (panels.rs `home`).
     pub landing: Option<Landing>,
+    /// The kept Inbox shown while the server can't be read: the notice "Sem conexão · atualizado às HH:MM".
+    pub stale: bool,
+    /// The connection was down last frame: when it comes back, a stale or offline Inbox is asked for again.
+    pub was_down: bool,
     /// `POST /api/smart-inbox` on its way.
     pub asking: bool,
     /// The sidebar's pill (version B, list_pills.rs): Pra você, DMs, Não lidas, Esperando você or Abertas.
@@ -591,12 +637,8 @@ impl App {
         self.room_id.as_deref().is_some_and(is_id)
     }
 
-    /// The rail's cube: the Inbox room (the old home when the server has none for you).
+    /// The rail's cube: the Inbox room.
     pub(crate) fn cube_click(&mut self) {
-        // no person session and no Inbox known: the home, or back to the room under it (as before)
-        if !self.live && self.smart.id.is_none() {
-            return if self.nav.home { self.leave_home() } else { self.go_home(false) };
-        }
         // out of your DMs: the DM or group you had open last, at its thread (Viktor, 2026-12-21; resume.rs)
         if let Some((room, thread)) = self.resume_convo() {
             self.smart.want = false;
@@ -605,37 +647,24 @@ impl App {
             self.resumed = (thread != "main").then_some((room, thread));
             return;
         }
-        match self.smart.id.clone() {
-            Some(id) => {
-                self.open_smart(&id);
-                self.smart.want = false;
-            }
-            None => self.smart.want = true,
-        }
-        self.smart_ask();
+        self.home_route();
     }
 
-    /// The home's `/` (the "Caixa de entrada" row, Configurações → Início, a `/` link, the pages' "Início" buttons): with
-    /// rooms, the Inbox room (web #1352: no old landing), "Abrindo o Inbox…" in the home's place while the server names
-    /// it; with none (or offline), the home. With the Inbox known it opens straight, no home under it: Back from the
-    /// Inbox went to the old Caixa de entrada (Pamela m7168).
-    pub(crate) fn home_route(&mut self, briefing: bool) {
-        if !lands_on_inbox(self.live, self.rooms.len()) {
-            self.smart.landing = None;
-            self.go_home(briefing);
-            return;
-        }
+    /// Every way "home" (the cube, Configurações → Início, a `/` link, the pages' "Início" buttons): the Inbox room,
+    /// at once when its id is kept (whatever the server says next: `after`), else its frame with "Abrindo o Inbox…"
+    /// while the server names it. No home under it for Back (Pamela m7168); no old home at all (m7440).
+    pub(crate) fn home_route(&mut self) {
+        self.settings.open = false;
+        self.settings.archive.open = false;
+        self.profile_page = None;
         match self.smart.id.clone() {
             Some(id) => {
                 self.smart.landing = None;
                 self.smart.want = false;
-                self.settings.open = false;
-                self.settings.archive.open = false;
-                self.profile_page = None;
                 self.open_smart(&id);
             }
             None => {
-                self.go_home(briefing);
+                self.go_home();
                 self.smart.landing = Some(Landing::Opening);
                 self.smart.want = true;
             }
@@ -650,11 +679,29 @@ impl App {
         }
     }
 
-    /// "Tentar de novo" under "Não deu para abrir o Inbox.".
+    /// "Tentar de novo" under "Não deu para abrir o Inbox." or on the "Sem conexão" notice: the server asked again
+    /// (and the live connection, when it is down).
     pub(crate) fn landing_retry(&mut self) {
-        self.smart.landing = Some(Landing::Opening);
-        self.smart.want = true;
+        self.snack.reconnect(std::time::Instant::now());
+        self.tx.send(Cmd::Reconnect).ok();
+        self.tx.send(Cmd::Me).ok();
+        self.landing_again();
+    }
+
+    /// The Inbox asked for again: its frame says "Abrindo o Inbox…" meanwhile, a kept one stays as it is.
+    fn landing_again(&mut self) {
+        if self.smart.landing.is_some() {
+            self.smart.landing = Some(Landing::Opening);
+            self.smart.want = true;
+        }
         self.smart_ask();
+    }
+
+    /// The notice over the Inbox now (snackbar.rs draws it in the connection chip's place): the kept Inbox while the
+    /// server can't be read, or the empty one offline.
+    pub(crate) fn smart_notice(&self) -> Option<String> {
+        let on_inbox = (self.nav.home && self.smart.landing == Some(Landing::Offline)) || (!self.nav.home && self.in_smart() && self.smart.stale);
+        on_inbox.then(|| stale_label(self.copy_at, crate::i18n::english()))
     }
 
     fn open_smart(&mut self, id: &str) {
@@ -669,11 +716,14 @@ impl App {
 
     /// `POST /api/smart-inbox` as the person (saved session only): the room's id, and the day's review asked there.
     fn smart_ask(&mut self) {
-        if self.smart.asking || !self.live {
-            if !self.live && self.smart.want {
-                self.smart.want = false;
-                self.go_home(false);
+        if !self.live {
+            // no person session (a scripted run): nothing to ask, the empty Inbox
+            if std::mem::take(&mut self.smart.want) && self.smart.landing.is_some() {
+                self.smart.landing = Some(Landing::Offline);
             }
+            return;
+        }
+        if self.smart.asking {
             return;
         }
         self.smart.asking = true;
@@ -692,38 +742,44 @@ impl App {
         // a landing left behind (another room opened meanwhile) goes nowhere
         let landing = self.smart.landing.take().is_some();
         let want = std::mem::take(&mut self.smart.want) && (!landing || self.nav.home);
-        let (status, id) = match &r {
-            Ok(v) => (v["status"].as_u64().unwrap_or(0), v["body"]["id"].as_str().filter(|id| is_id(id)).map(String::from)),
+        let answer = match &r {
+            Ok(v) => match (v["status"].as_u64().unwrap_or(0), v["body"]["id"].as_str().filter(|id| is_id(id))) {
+                (200, Some(id)) => Answer::Room(id.to_string()),
+                (status, _) => {
+                    eprintln!("POST /api/smart-inbox: {status}");
+                    Answer::Refused(status)
+                }
+            },
             Err(e) => {
                 eprintln!("POST /api/smart-inbox: {e}");
-                (0, None)
+                Answer::Unreachable
             }
         };
-        match id {
-            Some(id) if status == 200 => {
+        match after(self.smart.id.as_deref(), answer) {
+            After::Open(id) => {
                 self.smart.id = Some(id.clone());
+                self.smart.stale = false;
                 if want {
-                    // the landing's home was only a stand-in: it is not a place Back returns to (the room under it is)
+                    // the landing's frame was only a stand-in: it is not a place Back returns to (the room under it is)
                     if landing {
                         self.nav.home = false;
                     }
                     self.open_smart(&id);
                 }
             }
-            _ => {
-                if status == 403 || status == 404 {
-                    // no Inbox room for you on this server: the cube is the home again
-                    self.smart.id = None;
-                } else if status != 0 {
-                    eprintln!("POST /api/smart-inbox: {status}");
-                }
-                if want && landing && status != 403 && status != 404 {
-                    // the home's `/`: why, and Tentar de novo, in the home's place
-                    self.smart.landing = Some(Landing::Failed);
-                } else if want {
-                    self.go_home(false);
+            After::Stale(id) => {
+                self.smart.stale = true;
+                if want {
+                    if landing {
+                        self.nav.home = false;
+                    }
+                    self.open_smart(&id);
                 }
             }
+            // never opened here: the empty Inbox in its frame, offline or with why (only where the person waits on it)
+            After::Offline if want => self.smart.landing = Some(Landing::Offline),
+            After::Failed if want => self.smart.landing = Some(Landing::Failed),
+            After::Offline | After::Failed => {}
         }
     }
 
@@ -744,6 +800,11 @@ impl App {
                 };
                 self.cube_click();
             }
+        }
+        // the connection back: the Inbox kept (or empty) while it was down is asked for again
+        let down = self.offline || self.unreachable;
+        if std::mem::replace(&mut self.smart.was_down, down) && !down && (self.smart.stale || self.smart.landing == Some(Landing::Offline)) {
+            self.landing_again();
         }
         // an Inbox room opened another way (a link, back): the cube's from now on
         if let Some(id) = self.room_id.clone().filter(|id| is_id(id) && self.smart.id.as_deref() != Some(id.as_str())) {
@@ -1583,16 +1644,36 @@ mod landing_tests {
     use super::*;
 
     #[test]
-    fn slash_lands_on_the_inbox_only_with_a_session_and_a_room() {
-        assert!(lands_on_inbox(true, 3));
-        assert!(!lands_on_inbox(true, 0), "no room yet: the home");
-        assert!(!lands_on_inbox(false, 3), "no person session: the home");
+    fn a_kept_inbox_always_opens_whatever_the_server_says() {
+        let kept = Some("si0123456789abcdef0123");
+        assert_eq!(after(kept, Answer::Unreachable), After::Stale("si0123456789abcdef0123".into()));
+        assert_eq!(after(kept, Answer::Refused(403)), After::Stale("si0123456789abcdef0123".into()));
+        assert_eq!(after(kept, Answer::Refused(404)), After::Stale("si0123456789abcdef0123".into()));
+        assert_eq!(after(kept, Answer::Refused(500)), After::Stale("si0123456789abcdef0123".into()));
+        assert_eq!(after(kept, Answer::Room("si1".into())), After::Open("si1".into()));
+    }
+
+    #[test]
+    fn with_nothing_kept_offline_is_the_empty_inbox_and_a_server_error_says_why() {
+        assert_eq!(after(None, Answer::Room("si1".into())), After::Open("si1".into()));
+        assert_eq!(after(None, Answer::Unreachable), After::Offline);
+        assert_eq!(after(None, Answer::Refused(403)), After::Failed);
+        assert_eq!(after(None, Answer::Refused(500)), After::Failed);
+    }
+
+    #[test]
+    fn the_notice_says_when_the_inbox_was_last_read() {
+        assert_eq!(stale_label(0, false), "Sem conexão");
+        assert_eq!(stale_label(0, true), "No connection");
+        let at = chrono::Local.with_ymd_and_hms(2026, 12, 23, 14, 32, 0).unwrap().timestamp_millis();
+        assert_eq!(stale_label(at, false), "Sem conexão · atualizado às 14:32");
+        assert_eq!(stale_label(at, true), "Offline · updated at 14:32");
     }
 
     /// Every way "home" opens the Inbox room through `home_route`; only its fallbacks here draw the old home
     /// (`go_home`). Configurações → Início called `go_home` and opened the old Caixa de entrada (Pamela m7168).
     #[test]
-    fn only_home_route_draws_the_old_home() {
+    fn only_home_route_opens_the_inbox_frame() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut callers = vec![];
         for entry in std::fs::read_dir(&dir).unwrap() {
@@ -1607,6 +1688,6 @@ mod landing_tests {
                 }
             }
         }
-        assert!(callers.is_empty(), "go_home called outside smart_inbox.rs (use home_route): {callers:?}");
+        assert!(callers.is_empty(), "go_home called outside smart_inbox.rs (home is home_route, the Inbox): {callers:?}");
     }
 }

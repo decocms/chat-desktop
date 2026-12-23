@@ -178,7 +178,7 @@ impl App {
             ui.ctx().request_repaint_after(t.saturating_duration_since(Instant::now()));
         }
         match page(ui, &self.access, p) {
-            Some(Act::Home) => self.home_route(false),
+            Some(Act::Home) => self.home_route(),
             Some(Act::Retry) => self.access_load(),
             Some(Act::Ask) => self.access_write("room_access_ask", format!("/api/books/{room}/request"), json!({})),
             Some(Act::Answer(yes)) => self.access_write("room_access_answer", format!("/api/books/{room}/invite"), json!({ "yes": yes })),

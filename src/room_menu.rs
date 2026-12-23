@@ -371,8 +371,8 @@ impl App {
     pub(crate) fn hidden_threads(&self) -> HashSet<String> {
         let key = |room: &str, thread: &str| format!("{room}/{thread}");
         let mut out: HashSet<String> = self.waits.iter().filter(|w| w.thread_dismissed.is_some()).map(|w| key(&w.book_id, &w.thread)).collect();
-        let inbox = self.inbox.data.as_ref().and_then(|d| d.for_you.as_ref()).into_iter().chain(self.inbox.done_threads.as_ref());
-        out.extend(inbox.flatten().filter(|t| crate::inbox::is_done(t)).map(|t| key(&t.book_id, &t.thread)));
+        let inbox = self.inbox.data.as_ref().and_then(|d| d.for_you.as_ref());
+        out.extend(inbox.into_iter().flatten().filter(|t| crate::inbox::is_done(t)).map(|t| key(&t.book_id, &t.thread)));
         if let Some(room) = &self.room {
             out.extend(room.epics.iter().filter(|e| matches!(e.status.as_str(), "done" | "dismissed")).map(|e| key(&room.room_id, &e.id)));
             out.extend(room.live.iter().flat_map(|l| l.dismissed.iter()).map(|t| key(&room.room_id, t)));
@@ -569,7 +569,7 @@ impl App {
                     drop_room(&mut self.rooms, &mut self.dms, &mut self.groups, &id);
                     let open = self.room_id.as_deref() == Some(id.as_str());
                     if open {
-                        self.home_route(false);
+                        self.home_route();
                     }
                     self.forget_room(&id);
                     if kind == "room_delete" {

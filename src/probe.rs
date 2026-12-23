@@ -314,17 +314,6 @@ impl Probe {
             // the rail's ⊞ (a company email): the popover with the rooms open to your domain (company.rs)
             "company_open" => Some([tap("rail_company"), wait(30)].concat()),
             "home_forward" => Some([tap("rail_home"), vec![Step::Hover("smart_tabs")], wait(4), cmd(Key::OpenBracket), wait(4), cmd(Key::CloseBracket), wait(4)].concat()),
-            // the home open (DECO_HOME / DECO_INBOX_DEMO): ✓ Ciente on the open item, Desfazer, ✓ again, then the window
-            // closes by itself (5 s); the verdict waits for the send
-            // nothing opens by itself (the briefing shows): the probe opens the list's second row first (the first is "Você")
-            "home_inbox_resolve" => Some([tap("home_card_1"), wait(3), tap("home_ack"), wait(3), tap("inbox_undo"), wait(3), tap("home_ack"), wait(3)].concat()),
-            "write_inbox_resolve" => Some([tap("home_ack"), wait(3), tap("inbox_undo"), wait(3), tap("home_ack"), wait(3)].concat()),
-            // an item open beside the list, then ⌘[ (or Esc): back to the briefing, the home still open (Pamela's Inbox v2)
-            "home_inbox_back" => Some([tap("home_card_1"), wait(3), cmd(Key::OpenBracket), wait(4)].concat()),
-            "home_inbox_esc" => Some([tap("home_card_1"), wait(3), steps(key(Key::Escape, Modifiers::NONE)), wait(4)].concat()),
-            // a briefing button lights its row in the list while the pointer is on it
-            "home_inbox_briefing" => Some([vec![Step::Hover("briefing_action_1")], wait(4)].concat()),
-            "home_inbox_toast" => Some([tap("home_card_1"), wait(3), tap("home_ack"), wait(3)].concat()),
             // the waits bar (waitbar.rs, bench/waitbar.ts): the pill opens the bar, then one of its actions; a t wait's
             // Aprovar, Pedir ajuste (a line, Enviar), Depois, Esc; a b wait's Feito then Desfazer, Feito alone, Feito then out of the thread
             "write_waitbar_approve" => Some([tap("wait_pill"), wait(3), tap("wait_action_0"), wait(3)].concat()),
@@ -337,7 +326,6 @@ impl Probe {
             // an expired session (person.rs Expired): "Entrar de novo" over the composer runs the login (DECO_NO_BROWSER:
             // the test answers the loopback callback) and the room goes live again without a relaunch
             "session_relogin" => Some([tap("session_relogin"), wait(3)].concat()),
-            "home_inbox_open" => Some([tap("home_card_2"), wait(3), tap("home_open"), wait(3)].concat()),
             "new_room_dialog" => Some([tap("rail_new"), wait(3), text("Sala criada pelo bench"), wait(1), enter(), wait(3)].concat()),
             "new_dm_dialog" => Some([tap("rail_home"), wait(3), tap("new_dm"), wait(3), text("nova@outra.test"), wait(3), tap("dm_person"), wait(3), text("oi"), tap("dm_send"), wait(3)].concat()),
             "people_panel" => Some([tap("people_button"), wait(4)].concat()),

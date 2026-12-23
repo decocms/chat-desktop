@@ -28,7 +28,6 @@ mod board;
 mod brief;
 mod triage_focus;
 mod triage_thread;
-mod briefing;
 mod broadcast;
 mod chart;
 mod chat_channel;
@@ -147,7 +146,6 @@ mod updater;
 mod smart_inbox;
 mod viewer;
 mod waitbar;
-mod workspace;
 
 use api::{Client, Epic, Message, Room, RoomRef, display_text, split_from};
 use chrono::{DateTime, Datelike, Local};
@@ -166,7 +164,6 @@ use person::Person;
 use probe::{Hits, Probe};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
-use std::mem::swap;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
@@ -244,19 +241,11 @@ enum Cmd {
     Home(bool),
     /// Live only: the window is seen (focused, not minimized) or not: `room.here`'s `visible` (live.rs).
     Visible(bool),
-    /// Live only: the Inbox's next page after this cursor.
-    InboxMore(String),
-    /// Live only: the threads for you that are done (the Inbox's Concluídas).
-    InboxDone,
     /// The pinned rooms' hover list opened (convos.rs): your threads of every room.
     /// `via`: "pins" (a hover list) or "folder" (the star opened the folder), counted apart by the server.
     Pins(&'static str),
     /// A room's Pra você: a page of `/api/inbox/threads?room=` (room_for_you.rs).
     RoomForYou(room_for_you::Read),
-    /// Live only: peek at the home's open item's room and thread (None: stop).
-    Work(Option<(String, String)>),
-    /// Live only: the home's item's page of `thread` before message `before` (its conversation scrolled to the top).
-    WorkOlder { thread: String, before: Option<i64> },
     /// "Sair da conta": the live thread drops its open, warm and home rooms (live.rs `In::Forget`).
     Forget,
     /// Live only: the room of the call this app is in (its `call.get`), None when in none.
@@ -269,8 +258,8 @@ impl Cmd {
     /// What it does, as its failure says it: "Não deu para <ação>." (an i18n.rs key; snackbar.rs is the translator).
     fn action(&self) -> &'static str {
         match self {
-            Cmd::Inbox | Cmd::Home(_) | Cmd::InboxMore(_) | Cmd::InboxDone | Cmd::Pins(_) | Cmd::RoomForYou(_) => "Não deu para carregar as salas.",
-            Cmd::Room(_) | Cmd::Saved(..) | Cmd::Older { .. } | Cmd::Thread(_) | Cmd::Warm(_) | Cmd::Work(_) | Cmd::WorkOlder { .. } => "Não deu para carregar a sala.",
+            Cmd::Inbox | Cmd::Home(_) | Cmd::Pins(_) | Cmd::RoomForYou(_) => "Não deu para carregar as salas.",
+            Cmd::Room(_) | Cmd::Saved(..) | Cmd::Older { .. } | Cmd::Thread(_) | Cmd::Warm(_) => "Não deu para carregar a sala.",
             Cmd::Post { .. } => "Não deu para enviar a mensagem.",
             Cmd::App { .. } | Cmd::DocWeb { .. } | Cmd::Tool(..) | Cmd::Spec { .. } => "Não deu para abrir o app.",
             Cmd::File { .. } => "Não deu para carregar o arquivo.",
@@ -283,8 +272,6 @@ impl Cmd {
 }
 
 enum Ev {
-    /// The home's open item's room at its thread (live.rs `Out::Work`).
-    Work(Room),
     Me(String),
     /// Your full name (/api/me).
     Name(String),
@@ -338,8 +325,6 @@ enum Ev {
     Alert { book: String, title: String, thread: String, unread: bool },
     /// The home's Inbox (`GET /api/inbox` as the person), and why it could not be read.
     HomeInbox(inbox::InboxResult),
-    HomeInboxMore(inbox::ThreadsPage),
-    HomeInboxDone(Result<Vec<inbox::InboxThread>, String>),
     /// Your open threads of every room, for the pinned rooms' hover list (convos.rs).
     Pins(Result<Vec<inbox::InboxThread>, String>),
     /// A room's Pra você page (room_for_you.rs), or why it could not be read.
@@ -372,8 +357,8 @@ fn stale_after_sign_out(ev: &Ev, signed_out: bool, expired: bool) -> bool {
         && expired
         && matches!(
             ev,
-            Ev::Me(_) | Ev::Name(_) | Ev::Inbox(_) | Ev::Dms(..) | Ev::Presence(..) | Ev::Room(_) | Ev::Work(_) | Ev::Waiting(_) | Ev::Counts(_) | Ev::Invites(..)
-                | Ev::Alert { .. } | Ev::HomeInbox(_) | Ev::HomeInboxMore(_) | Ev::HomeInboxDone(_) | Ev::Pins(_) | Ev::RoomForYou(..) | Ev::Contacts(_) | Ev::Folders(_) | Ev::Agents(_) | Ev::Ring(_) | Ev::MeCopy(_)
+            Ev::Me(_) | Ev::Name(_) | Ev::Inbox(_) | Ev::Dms(..) | Ev::Presence(..) | Ev::Room(_) | Ev::Waiting(_) | Ev::Counts(_) | Ev::Invites(..)
+                | Ev::Alert { .. } | Ev::HomeInbox(_) | Ev::Pins(_) | Ev::RoomForYou(..) | Ev::Contacts(_) | Ev::Folders(_) | Ev::Agents(_) | Ev::Ring(_) | Ev::MeCopy(_)
         )
 }
 
@@ -406,17 +391,9 @@ fn ev_of(o: live::Out) -> Ev {
         live::Out::HomeInbox(Ok(r)) => Ev::HomeInbox(r),
         live::Out::HomeInbox(Err(e)) => Ev::HomeInboxFailed(e),
         live::Out::HomeInboxLoading => Ev::HomeInboxLoading,
-        live::Out::HomeInboxMore(Ok(page)) => Ev::HomeInboxMore(page),
-        live::Out::HomeInboxDone(r) => Ev::HomeInboxDone(r),
         live::Out::Pins(r) => Ev::Pins(r),
         live::Out::RoomForYou(read, r) => Ev::RoomForYou(read, r),
-        // a page that did not come: the foot asks again when it comes into view
-        live::Out::HomeInboxMore(Err(e)) => {
-            eprintln!("{e}");
-            Ev::HomeInboxMore(Default::default())
-        }
         live::Out::Contacts(c) => Ev::Contacts(c),
-        live::Out::Work(r) => Ev::Work(r),
         live::Out::Call { book, call } => Ev::Call { book, call },
         live::Out::Ring(v) => Ev::Ring(v),
         live::Out::Typing { book, by, thread, start, message } => Ev::Typing { book, by, thread, start, message },
@@ -532,12 +509,6 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Sender<Ev>, Receiver<Ev>) {
                     l.send(&room, cmd);
                     continue;
                 }
-                (Cmd::WorkOlder { thread, before }, l) => {
-                    if let Some(l) = l {
-                        l.work_older(&thread, before);
-                    }
-                    continue;
-                }
                 (Cmd::Saved(id, state), l) => {
                     if let Some(l) = l {
                         l.saved(&id, state);
@@ -580,18 +551,6 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Sender<Ev>, Receiver<Ev>) {
                     }
                     continue;
                 }
-                (Cmd::InboxMore(cursor), l) => {
-                    if let Some(l) = l {
-                        l.inbox_more(cursor);
-                    }
-                    continue;
-                }
-                (Cmd::InboxDone, l) => {
-                    if let Some(l) = l {
-                        l.inbox_done();
-                    }
-                    continue;
-                }
                 (Cmd::Pins(via), l) => {
                     match l {
                         Some(l) => l.pins(via),
@@ -605,12 +564,6 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Sender<Ev>, Receiver<Ev>) {
                         Some(l) => l.room_for_you(read),
                         // no person session: the room's own copy draws Pra você (its preview)
                         None => send(Ev::RoomForYou(read, Err("no person session".into()))),
-                    }
-                    continue;
-                }
-                (Cmd::Work(at), l) => {
-                    if let Some(l) = l {
-                        l.work(at);
                     }
                     continue;
                 }
@@ -710,7 +663,7 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Sender<Ev>, Receiver<Ev>) {
                     })
                 }
                 // handled above (the fetches on their own thread)
-                Cmd::Older { .. } | Cmd::Thread(_) | Cmd::Warm(_) | Cmd::Saved(..) | Cmd::Me | Cmd::Reconnect | Cmd::Home(_) | Cmd::Visible(_) | Cmd::InboxMore(_) | Cmd::InboxDone | Cmd::Pins(_) | Cmd::RoomForYou(_) | Cmd::Work(_) | Cmd::WorkOlder { .. } | Cmd::Forget | Cmd::CallRoom(_) | Cmd::Typing { .. } => continue,
+                Cmd::Older { .. } | Cmd::Thread(_) | Cmd::Warm(_) | Cmd::Saved(..) | Cmd::Me | Cmd::Reconnect | Cmd::Home(_) | Cmd::Visible(_) | Cmd::Pins(_) | Cmd::RoomForYou(_) | Cmd::Forget | Cmd::CallRoom(_) | Cmd::Typing { .. } => continue,
                 Cmd::App { .. } | Cmd::DocWeb { .. } | Cmd::Tool(..) | Cmd::Spec { .. } | Cmd::File { .. } | Cmd::Write { .. } => continue,
             };
             send(r.unwrap_or_else(|e| Ev::Error(action, format!("{e:#}"))));
@@ -819,8 +772,6 @@ impl Cache {
 const THEME_KEY: &str = "theme";
 /// Configurações → Idioma: "pt", "en", or "" for the system's (i18n::chosen).
 const LANG_KEY: &str = "lang";
-/// The home's last visit, ms (web `vb:home-visit`).
-const HOME_VISIT_KEY: &str = "home_visit";
 /// "1" while the room sidebar is closed (the top bar's ◧ or ⌘\): a choice of this computer, like the theme.
 const SIDEBAR_KEY: &str = "sidebar_closed";
 /// The sidebar foot's card with your agent's row (48) alone, 4 in: you are on the rail's foot (decocms/chat#1632).
@@ -848,7 +799,7 @@ fn set_theme(ctx: &egui::Context, theme: &str) {
 
 /// Not for the bench or scripted runs: their test rooms must not replace the person's.
 fn cache_on() -> bool {
-    ["VIBEBOOK_HOME", "DECO_PROBE", "DECO_SCREENSHOT", "DECO_ORIGIN", "DECO_INBOX_DEMO"].iter().all(|k| std::env::var_os(k).is_none())
+    ["VIBEBOOK_HOME", "DECO_PROBE", "DECO_SCREENSHOT", "DECO_ORIGIN"].iter().all(|k| std::env::var_os(k).is_none())
 }
 
 /// Where the window is, for back and forward: a room's view, or the home (None), like the web's history entries.
@@ -865,49 +816,6 @@ enum View {
     #[default]
     Main,
     Epic(String),
-}
-
-/// What the room's conversation (`messages`) and composer (`composer`) draw and act on: one room at one thread, its
-/// scroll, its message actions in progress (toolbar, edit, reply, confirms), its cards and its post on the way. The
-/// open room's lives in App's own fields; the home's workspace (workspace.rs) keeps one of its own and swaps it in
-/// (`swap_room_ctx`) while it draws the same `composer` + `messages`, so each action goes to its room (`room_id`),
-/// never the open one. Drafts and attachments are the composer's, per (room, thread), in `comp` for both.
-#[derive(Default)]
-pub(crate) struct RoomCtx {
-    pub(crate) room_id: Option<String>,
-    pub(crate) room: Option<Room>,
-    view: View,
-    cards: HashMap<i64, (serde_json::Value, NativeApp)>,
-    pub(crate) jump: Option<jump::Jump>,
-    flash: Option<jump::Flash>,
-    landing: Option<jump::Landing>,
-    anchor: Option<jump::Anchor>,
-    started: Option<jump::Started>,
-    undo_to: Option<(i64, Instant)>,
-    notice: Option<(String, Instant)>,
-    older_armed: bool,
-    msg_offset: Option<f32>,
-    pub(crate) to_bottom: bool,
-    pub(crate) focus_composer: bool,
-    msg_at_bottom: bool,
-    msg_scroll: f32,
-    msg_content_h: f32,
-    day_pill: dayline::Pill,
-    toolbar: Option<(i64, egui::Rect)>,
-    pub(crate) acts: actions::Acts,
-    sending: bool,
-    pub(crate) unread: unread::State,
-}
-
-impl RoomCtx {
-    /// `room` at `thread` ("main" or an epic id), opened as every row opens one (web #1502 `one-open-rule`, Gimenes
-    /// msg 3748): at its read point `read` under the unread line (unread.rs), else at the end. Never at the item's
-    /// message: quotes, search hits and `#m` links are the ones that go to a message.
-    pub(crate) fn at(room: &str, thread: &str, read: Option<i64>) -> Self {
-        let mut ctx = RoomCtx { room_id: Some(room.to_string()), view: view_of(thread.to_string()), to_bottom: true, ..Default::default() };
-        ctx.unread.open_room(room, read);
-        ctx
-    }
 }
 
 /// A message card's key (`m:<room>:<id>`, App::card_ui): its room and message id.
@@ -956,14 +864,6 @@ struct App {
     dms_known: bool,
     /// Your own DM's row (its last line, time, unread), for DmNav's "Você".
     own_dm_ref: Option<RoomRef>,
-    /// The home's open item's room, live at its thread (the web's TaskWorkspace), and the (room, thread) asked for.
-    /// The home's open item as its thread (workspace.rs).
-    work: workspace::Work,
-    /// The conversation drawn is the home's item's (workspace.rs swapped its RoomCtx in), not the open room's: a
-    /// thread card, ↩ or a place link opens that room there instead of moving the open room's view.
-    elsewhere: bool,
-    /// Navigation asked for while `elsewhere` (a thread card, ↩, a DM): done once the open room's state is back.
-    later: Vec<Box<dyn FnOnce(&mut App)>>,
     /// The sidebar inbox's search field is open (closed again on a room switch).
     inbox_search: bool,
     /// Your contacts online now (`/realtime` presence): the DM rows' dots.
@@ -1434,10 +1334,6 @@ impl App {
         // Configurações → Idioma, this device's like the theme (none: the system's)
         i18n::choose(cc.storage.filter(|_| cache_on()).and_then(|s| s.get_string(LANG_KEY)).as_deref());
         let sidebar_closed = std::env::var("DECO_SIDEBAR").map(|v| v == "closed").unwrap_or_else(|_| cc.storage.filter(|_| cache_on()).and_then(|s| s.get_string(SIDEBAR_KEY)).is_some_and(|v| v == "1"));
-        // the home's last visit (its "new" dots); `DECO_HOME_VISIT=<minutes ago>` sets it for a scripted run
-        let home_visit = cc.storage.filter(|_| cache_on()).and_then(|s| s.get_string(HOME_VISIT_KEY)).and_then(|v| v.parse::<f64>().ok()).or_else(|| {
-            std::env::var("DECO_HOME_VISIT").ok().and_then(|m| m.parse::<f64>().ok()).map(|m| live_ui::now_ms() as f64 - m * 60_000.0)
-        });
         let theme = std::env::var("DECO_THEME").ok().filter(|t| t == "light" || t == "dark").unwrap_or(saved);
         // the side pane as you left it: its width, open or closed, Doc or Pessoas (this computer's, like the theme)
         let stored = |k: &str| cc.storage.filter(|_| cache_on()).and_then(|s| s.get_string(k));
@@ -1484,9 +1380,6 @@ impl App {
             archived_dms: 0,
             dms_known: false,
             own_dm_ref: None,
-            work: Default::default(),
-            elsewhere: false,
-            later: vec![],
             inbox_search: false,
             online: Default::default(),
             folders: cache.folders,
@@ -1678,26 +1571,18 @@ impl App {
             app.start_hidden = false;
             tray::show_window(&cc.egui_ctx, false);
         }
-        // `DECO_HOME=1`: open on the home (the bench's home states); `DECO_INBOX_DEMO=1`: with sample Inbox data and no
-        // account (screenshots, the ✓/Desfazer probe): nothing is read or sent.
-        app.inbox.this_visit = home_visit;
         app.apply_levels(); // the cached rail draws with its levels too
-        if std::env::var_os("DECO_HOME").is_some() || std::env::var_os("DECO_INBOX_DEMO").is_some() {
+        // `DECO_HOME=1`: open in the Inbox's frame with no room in it (smart_inbox.rs `Landing`: the screenshots of what
+        // sits under Configurações and the dialogs)
+        if std::env::var_os("DECO_HOME").is_some() {
             app.nav.home = true;
+        }
+        // `DECO_SMART_ID=<id>`: an Inbox kept from an earlier run (its screenshots offline)
+        if let Some(id) = std::env::var("DECO_SMART_ID").ok().filter(|id| smart_inbox::is_id(id)) {
+            app.smart.id = Some(id);
         }
         if std::env::var_os("DECO_SETTINGS").is_some() {
             app.open_settings();
-        }
-        if std::env::var_os("DECO_INBOX_DEMO").is_some() {
-            app.inbox.demo = true;
-            app.inbox.data = Some(inbox::demo(live_ui::now_ms() as f64));
-            app.inbox.done_threads = Some(inbox::demo_done(live_ui::now_ms() as f64));
-        }
-        // screenshots: the Inbox's filter on another option (`menu` holds its dropdown open, panels.rs)
-        match std::env::var("DECO_INBOX_FILTER").as_deref() {
-            Ok("all") => app.inbox.set_filter(inbox::Filter::All),
-            Ok("done") => app.inbox.set_filter(inbox::Filter::Done),
-            _ => {}
         }
         if let Ok(name) = std::env::var("DECO_NATIVE_APP") {
             app.open_native(&name);
@@ -1798,14 +1683,10 @@ impl App {
             // a message card: `m:<room>:<id>` (ids restart in each room), the open room's or the home's item's
             Some(k) if k.starts_with("m:") => {
                 let (room, id) = card_key(k)?;
-                let cards = if self.room_id.as_deref() == Some(room) {
-                    &mut self.cards
-                } else if self.work.ctx.room_id.as_deref() == Some(room) {
-                    &mut self.work.ctx.cards
-                } else {
+                if self.room_id.as_deref() != Some(room) {
                     return None;
-                };
-                cards.get_mut(&id).map(|(_, a)| a)
+                }
+                self.cards.get_mut(&id).map(|(_, a)| a)
             }
             Some(k) => match self.doc_apps.get_mut(k) {
                 Some(DocApp::App(a)) => Some(a),
@@ -1815,10 +1696,6 @@ impl App {
     }
 
     fn open_room(&mut self, id: &str) {
-        if self.elsewhere {
-            let id = id.to_string();
-            return self.later.push(Box::new(move |a| a.open_room(&id)));
-        }
         // a room opened by itself (the rail, the lists, the switcher, search) reopens the thread you left there (Viktor,
         // 2026-12-21, resume.rs; web #1514 and #1522 opened main); the room on screen goes to its main thread (a step
         // back can undo). A DM, a group and the Inbox open on main, as a link to a room does (open_at).
@@ -1925,10 +1802,6 @@ impl App {
 
     /// `room` at `thread` ("main": its chat) as one step back can undo.
     pub(crate) fn open_at(&mut self, room: &str, thread: &str) {
-        if self.elsewhere {
-            let (room, thread) = (room.to_string(), thread.to_string());
-            return self.later.push(Box::new(move |a| a.open_at(&room, &thread)));
-        }
         let view = if thread == "main" || chat_channel::is_id(room) { View::Main } else { View::Epic(thread.to_string()) };
         if self.nav.home || self.room_id.as_deref() != Some(room) {
             self.enter_room(room);
@@ -2061,7 +1934,7 @@ impl App {
                 }
                 self.follow(t);
             }
-            Some(links::Route::Home { inbox }) => self.home_route(inbox),
+            Some(links::Route::Home { .. }) => self.home_route(),
             // the Archive is the app's own page (archived.rs), as the web's /archived
             Some(links::Route::Archived) => self.open_archived(),
             // a person's profile is the app's own page too (profile.rs, as the web's /u/<who>)
@@ -2190,32 +2063,17 @@ impl App {
         }
     }
 
-    /// The old home (its Caixa de entrada), drawn only where the Inbox room can't open: offline, no rooms yet, a server
-    /// with none for you, or under "Abrindo o Inbox…" (`briefing`: back to the briefing with nothing open). Every "go
-    /// home" (Início, the Caixa de entrada row, `/`, the pages' Início buttons) is `home_route`, which opens the Inbox
-    /// room (Pamela m7168). Back returns to the room it covered.
-    pub(crate) fn go_home(&mut self, briefing: bool) {
+    /// The Inbox's frame with no room in it yet (panels.rs `home`: its sidebar, and beside it "Abrindo o Inbox…", the
+    /// empty Inbox offline, or why it could not open), only from `home_route` while no Inbox id is kept. Back returns
+    /// to the room it covered.
+    pub(crate) fn go_home(&mut self) {
         if !self.nav.home {
             self.visit(self.place());
-        }
-        if briefing {
-            self.inbox.pick();
         }
         self.nav.home = true;
         self.settings.open = false;
         self.profile_page = None;
         self.tx.send(Cmd::Home(true)).ok();
-    }
-
-    /// Off the home, back to the room under it: a step back can undo.
-    pub(crate) fn leave_home(&mut self) {
-        self.drop_landing();
-        self.settings.open = false;
-        self.profile_page = None;
-        if self.nav.home {
-            self.visit(None);
-            self.nav.home = false;
-        }
     }
 
     /// A room archived or left: back and forward don't return to it.
@@ -2233,91 +2091,15 @@ impl App {
         }
     }
 
-    /// A link in a room drawn elsewhere (the home's workspace): a place in `room` opens that room there (`#e<id>` its
-    /// thread, `#doc` / `#doc:<epic>` its doc, `#app:room/…` the room), never the open room's; a mention card's
-    /// "Mandar mensagem" your DM; anything else as a link in the open room: a room chip or a link to this app goes to
-    /// its room and thread, another web link to the browser.
-    pub(crate) fn link_in(&mut self, room: &str, url: &str) {
-        if let Some(email) = url.strip_prefix(md::DM_HREF) {
-            if email != self.me_email() {
-                self.open_dm(email);
-            }
-        } else if !url.trim_start().starts_with('#') {
-            self.card_link_in(url, Some((room.to_string(), None)));
-        } else if let Some(e) = url.strip_prefix("#e") {
-            self.open_room_at(room, e);
-        } else if url.starts_with("#m") {
-            // a message of that room: its thread, at the message
-            self.card_link_in(url, Some((room.to_string(), None)));
-        } else if let Some(e) = url.strip_prefix("#doc:") {
-            self.open_room_at(room, e);
-            self.show_linked_doc(false);
-        } else if url == "#doc" {
-            self.open_room_at(room, "main");
-            self.show_linked_doc(true);
-        } else if matches!(links::route(url, &jobs::origin(), Some(room)), Some(links::Route::Room(t)) if t.app.as_ref().is_some_and(|(c, tool)| c == "room" && tool.is_some())) {
-            // `#app:room/<name>` (links.rs reads it as the web's router)
-            self.open_room_at(room, "main");
-        }
-    }
-
-    /// The open room's conversation and composer state for `c`'s, and back (workspace.rs, around its drawing).
-    pub(crate) fn swap_room_ctx(&mut self, c: &mut RoomCtx) {
-        swap(&mut self.room_id, &mut c.room_id);
-        swap(&mut self.room, &mut c.room);
-        swap(&mut self.view, &mut c.view);
-        swap(&mut self.cards, &mut c.cards);
-        swap(&mut self.jump, &mut c.jump);
-        swap(&mut self.flash, &mut c.flash);
-        swap(&mut self.landing, &mut c.landing);
-        swap(&mut self.anchor, &mut c.anchor);
-        swap(&mut self.started, &mut c.started);
-        swap(&mut self.undo_to, &mut c.undo_to);
-        swap(&mut self.notice, &mut c.notice);
-        swap(&mut self.older_armed, &mut c.older_armed);
-        swap(&mut self.msg_offset, &mut c.msg_offset);
-        swap(&mut self.to_bottom, &mut c.to_bottom);
-        swap(&mut self.focus_composer, &mut c.focus_composer);
-        swap(&mut self.msg_at_bottom, &mut c.msg_at_bottom);
-        swap(&mut self.msg_scroll, &mut c.msg_scroll);
-        swap(&mut self.msg_content_h, &mut c.msg_content_h);
-        swap(&mut self.day_pill, &mut c.day_pill);
-        swap(&mut self.toolbar, &mut c.toolbar);
-        swap(&mut self.acts, &mut c.acts);
-        swap(&mut self.sending, &mut c.sending);
-        swap(&mut self.unread, &mut c.unread);
-        self.elsewhere = !self.elsewhere;
-    }
-
-    /// `f` on the conversation of `room` an answer is about: the open room's or the home's item's, and when both
-    /// show that room, the one with a post on its way if `post` (an answer to a `msg`), else the open room's. Never
-    /// both: one answer is one write.
-    fn in_room(&mut self, room: &str, post: bool, f: impl FnOnce(&mut Self)) {
-        let open = self.room_id.as_deref() == Some(room);
-        let work = self.work.ctx.room_id.as_deref() == Some(room);
-        let to_work = work && (!open || (post && self.work.ctx.sending && !self.sending));
-        if to_work {
-            let mut c = std::mem::take(&mut self.work.ctx);
-            self.swap_room_ctx(&mut c);
-            f(self);
-            self.swap_room_ctx(&mut c);
-            self.work.ctx = c;
-        } else if open {
+    /// `f` on the open room's conversation when an answer is about it.
+    fn in_room(&mut self, room: &str, f: impl FnOnce(&mut Self)) {
+        if self.room_id.as_deref() == Some(room) {
             f(self);
         }
     }
 
     /// A view change inside the room that back can undo.
     fn go(&mut self, view: View) {
-        // the home's item's conversation: a thread there is that room at that thread (the home closes as you leave)
-        if self.elsewhere {
-            let Some(room) = self.room_id.clone() else { return };
-            let thread = match view {
-                View::Main => "main".to_string(),
-                View::Epic(e) => e,
-            };
-            return self.later.push(Box::new(move |a| a.open_room_at(&room, &thread)));
-        }
         if self.view != view {
             self.jump = None; // a jump is for where it was asked (its own thread changes go through jump_go)
             if self.room_id.is_some() {
@@ -2332,18 +2114,6 @@ impl App {
     /// A jump's own move to the thread its message is in: the jump goes on there.
     fn jump_go(&mut self, view: View) {
         let j = self.jump.take();
-        // the home's item's conversation: the jump goes on in that room, opened at that thread
-        if self.elsewhere {
-            let Some(room) = self.room_id.clone() else { return };
-            let thread = match view {
-                View::Main => "main".to_string(),
-                View::Epic(e) => e,
-            };
-            return self.later.push(Box::new(move |a| {
-                a.open_room_at(&room, &thread);
-                a.jump = j;
-            }));
-        }
         self.go(view);
         self.jump = j;
     }
@@ -2364,11 +2134,6 @@ impl App {
 
     /// Back: the previous place; with no history, a thread goes up to the main room.
     fn back(&mut self) {
-        // the home with an item open: back to the briefing first (Pamela's Inbox v2: Esc and ⌘[ go back there)
-        if self.nav.home && !self.inbox.closed && self.inbox.chosen.is_some() {
-            self.inbox.closed = true;
-            return;
-        }
         self.forget_gone();
         match self.history.back(self.place()) {
             Some(to) => self.jump(to),
@@ -2607,28 +2372,17 @@ impl App {
                 Ev::Counts(c) => self.thread_counts = c,
                 Ev::Invites(l, q, s) => self.invites.set(l, q, s),
                 Ev::Alert { book, title, thread, unread } => self.notify.alert(book, title, thread, unread, here),
-                Ev::HomeInbox(r) if !self.inbox.demo => {
+                Ev::HomeInbox(r) => {
                     self.smart.holding = false;
                     // web inbox.ts `confirmFollowing`: a dismissed row back with a newer follow_revision shows again
                     if let Some(rows) = &r.for_you {
                         self.smart.dismissals.following(rows);
                     }
-                    self.inbox.answered(r, Instant::now());
-                }
-                Ev::HomeInbox(_) => {}
-                Ev::HomeInboxMore(page) => {
-                    self.smart.dismissals.following(&page.threads);
-                    self.inbox.more(page);
-                }
-                Ev::HomeInboxDone(r) => {
-                    if let Err(e) = &r {
-                        eprintln!("error: {e}");
-                    }
-                    self.inbox.done_answered(r);
+                    self.inbox.answered(r);
                 }
                 Ev::Pins(r) => self.convos.answered(r),
                 Ev::RoomForYou(read, r) => self.room_for_you.landed(&read, r),
-                Ev::HomeInboxLoading => self.smart.holding = !self.inbox.demo,
+                Ev::HomeInboxLoading => self.smart.holding = true,
                 Ev::HomeInboxFailed(e) => {
                     self.smart.holding = false;
                     self.inbox.error = Some(outbox::readable(e, "Não deu para carregar a caixa de entrada."));
@@ -2718,13 +2472,6 @@ impl App {
                 Ev::Room(_) if std::env::var_os("DECO_SKELETON").is_some() => {}
                 // a room you deleted ("Apagar sala"): a read already on its way doesn't bring it back (screen, disk cache)
                 Ev::Room(r) if self.room_menu.deleted.contains(&r.room_id) => {}
-                Ev::Work(r) => {
-                    // the item's room at the item's thread (an answer for the thread asked before is not it)
-                    let asked = self.work.at.as_ref().is_some_and(|(b, t)| *b == r.room_id && r.live.as_ref().is_some_and(|l| l.thread == *t));
-                    if asked && self.work.ctx.room_id.as_deref() == Some(r.room_id.as_str()) {
-                        self.work.ctx.room = Some(r);
-                    }
-                }
                 Ev::Room(r) if self.room_id.as_deref() != Some(&r.room_id) => self.cache.put(r, true), // a warm room
                 Ev::Room(r) => {
                     // the room's copies take the unsent rows' place; live again (a reconnect, a relaunch): what was
@@ -2762,7 +2509,7 @@ impl App {
                     // a room you left meanwhile keeps no box: the failure is said all the same, on the snackbar, from
                     // the room's words (a known refusal in its own sentence, else the action that failed)
                     let mut said = actions::Acts::default().answered(&method, id, failed, &error);
-                    self.in_room(&room, false, |a| said = a.acts.answered(&method, id, failed, &error));
+                    self.in_room(&room, |a| said = a.acts.answered(&method, id, failed, &error));
                     if said.is_some() {
                         self.warn(snackbar::action_of(&method), if error.is_empty() { method.clone() } else { error.clone() });
                     }
@@ -2842,17 +2589,13 @@ impl App {
                     }
                 }
                 Ev::Done(room, method) => {
-                    self.in_room(&room, method == "msg", |a| {
+                    self.in_room(&room, |a| {
                         a.sending = false;
                         // the room writes' answers (the doc side's doc/doc.versions… answers are not theirs)
                         if actions::WRITES.contains(&method.as_str()) {
                             a.acts.done += 1;
                         }
                     });
-                    // done in the home's item (an answer, a vote): the Inbox reads again, what it cleared goes
-                    if self.nav.home && self.work.ctx.room_id.as_deref() == Some(room.as_str()) {
-                        self.tx.send(Cmd::Home(true)).ok();
-                    }
                     if method == "epic.del" {
                         if let Some((id, _)) = self.undo_to.take().filter(|(_, at)| at.elapsed() < jump::UNDO_ANSWER) {
                             self.go(View::Main);
@@ -2862,11 +2605,11 @@ impl App {
                 }
                 // the session is over: that conversation's text comes back, the composer's bar says so
                 Ev::Failed(room, _, e) if person::expired() && e.ends_with(&person::Expired.to_string()) => {
-                    self.in_room(&room, true, |a| a.sending = false);
+                    self.in_room(&room, |a| a.sending = false);
                     self.outbox.offline();
                 }
                 Ev::Failed(room, method, e) => {
-                    self.in_room(&room, true, |a| a.sending = false);
+                    self.in_room(&room, |a| a.sending = false);
                     self.warn(snackbar::action_of(&method), e);
                 }
                 // the session is over: the composer's bar says so, not the error of each call that met it
@@ -5493,7 +5236,7 @@ impl eframe::App for App {
         } else if cache_on() && !self.me.is_empty() {
             let room_id = self.room_id.clone();
             let me_copy = if self.me_copy["email"].as_str() == Some(self.me.as_str()) { self.me_copy.to_string() } else { String::new() };
-            let threads = self.inbox.data.as_ref().filter(|_| !self.inbox.demo).and_then(|d| d.for_you.as_ref()).map(|t| t.iter().take(ACCOUNT_COPY_THREADS).cloned().collect());
+            let threads = self.inbox.data.as_ref().and_then(|d| d.for_you.as_ref()).map(|t| t.iter().take(ACCOUNT_COPY_THREADS).cloned().collect());
             eframe::set_value(storage, CACHE_KEY, &Cache { me: self.me.clone(), rooms: self.rooms.clone(), room_id, name: self.my_name.clone(), folders: self.folders.clone(), smart_id: self.smart.id.clone(), v: ACCOUNT_COPY_VERSION, saved_at: self.copy_at, me_copy, threads });
             eframe::set_value(storage, folders::OPEN_KEY, &self.rail_ui.open);
         }
@@ -5503,11 +5246,6 @@ impl eframe::App for App {
         if cache_on() {
             storage.set_string(SIDEBAR_KEY, if self.sidebar_open { "0" } else { "1" }.into());
             save_pane(self, storage);
-        }
-        if cache_on()
-            && let Some(v) = self.inbox.this_visit
-        {
-            storage.set_string(HOME_VISIT_KEY, format!("{v}"));
         }
         self.cache.save(self.room.as_ref());
         self.comp.save(storage, &self.draft, self.acts.reply);
@@ -6351,14 +6089,10 @@ impl App {
             View::Main => "main".to_string(),
             View::Epic(id) => id.clone(),
         };
-        // the home's Inbox checks need no room: the demo has none (and opening one there can't read it)
-        // (a scripted state on the home, DECO_INBOX_DEMO included, starts once the Inbox is read: no room needed)
-        let home_probe = self.probe.as_ref().is_some_and(|p| p.name.starts_with("home_inbox") || p.name == "write_inbox_resolve" || (p.name.ends_with("steps") && self.nav.home));
-        let home_ready = home_probe && self.inbox.data.is_some();
+        // a scripted state in the Inbox's frame with no room in it (smart_inbox.rs `Landing`) needs no room
+        let home_ready = self.probe.as_ref().is_some_and(|p| p.name.ends_with("steps") && self.nav.home);
         // the first run's chat (welcome.rs) has no room: its steps run on its cards
         let welcome_ready = self.onb.chat.is_some() && self.probe.as_ref().is_some_and(|p| p.name.ends_with("steps"));
-        let (inbox_trace, inbox_lists) = if home_probe { (self.inbox.trace.clone(), self.inbox.lists()) } else { Default::default() };
-        let inbox_order = if home_probe { self.inbox_order() } else { vec![] };
         // message_link_jump: once the script starts, the link to DECO_PROBE_MSG is followed (as a click on it would)
         if let Some(p) = self.probe.as_mut().filter(|p| p.name == "message_link_jump" && p.started() && p.want.is_none()) {
             let id = std::env::var("DECO_PROBE_MSG").unwrap_or_default();
@@ -6386,7 +6120,6 @@ impl App {
                     "messages_scroll" | "messages_scroll_left" | "messages_scroll_right" => self.msg_scroll,
                     "older_keeps_place" => self.room.as_ref().map_or(0, |r| r.messages.iter().filter(|m| m.epic_id.as_deref().unwrap_or("main") == thread).count()) as f32,
                     "task_toggle" => task_done as u8 as f32,
-                    "home_inbox_toast" => inbox_lists.foryou.len() as f32,
                     name => live_ui::probe_before(name, self.room.as_ref(), &thread).unwrap_or(self.doc_w),
                 };
                 if p.name == "thread_back_button" {
@@ -6405,17 +6138,6 @@ impl App {
                 if p.name == "write_rail_folder" {
                     // the room dragged and the folder it is dropped on (folders.rs records them as it draws)
                     p.want = self.rail_ui.first_loose.clone().zip(self.rail_ui.first_folder.clone()).map(|(r, f)| format!("{r}>{f}"));
-                }
-                if p.name == "write_inbox_resolve" {
-                    // the bench's seeded wait (DECO_PROBE_MSG = its message id): open it, so ✓ Ciente is on it
-                    let r = format!("m{}", std::env::var("DECO_PROBE_MSG").unwrap_or_default());
-                    if let Some(c) = inbox_lists.foryou.iter().find(|c| c.wait.as_ref().is_some_and(|w| w.r#ref == r)) {
-                        self.inbox.choose(&inbox_lists.foryou, &c.key);
-                    }
-                }
-                if p.name == "home_inbox_open" {
-                    // the list's third row: its room and thread are where "Abrir na sala" must land
-                    p.want = inbox_order.get(2).map(|c| format!("{:?}", c.target()));
                 }
                 if p.name.starts_with("esc_") && p.name.ends_with("_keeps_reply") {
                     // a draft and a reply in the composer: Esc on the expanded file must leave both
@@ -6531,40 +6253,6 @@ impl App {
             "room_switcher" => {
                 let ok = p.want.is_some() && self.room_id == p.want && !self.switcher.active();
                 (ok, format!("opened {:?}, expected {:?} ({} rooms)", self.room_id, p.want, self.rooms.len()))
-            }
-            // ⌘[ / Esc with an item open: the briefing again, still at home
-            "home_inbox_back" | "home_inbox_esc" => {
-                let open = !self.inbox.closed && self.inbox.chosen.is_some();
-                let brief = self.hits.contains_key("briefing_title");
-                (self.nav.home && !open && brief, format!("home {}, item open {open}, briefing {brief}", self.nav.home))
-            }
-            // a briefing button hovered: its row lights in the list (bg-highlight)
-            "home_inbox_briefing" => {
-                let lit = self.hits.contains_key("home_lit") && self.inbox.light.as_deref() == inbox_order.get(2).map(|c| c.key.as_str());
-                (lit, format!("light {:?}, the list's row lit: {}", self.inbox.light, self.hits.contains_key("home_lit")))
-            }
-            // ✓ hides the open card at once and offers Desfazer (nothing sent yet)
-            "home_inbox_toast" => {
-                let n = inbox_lists.foryou.len() as f32;
-                let toast = self.inbox.undoing() == 1 && self.hits.contains_key("inbox_undo");
-                (toast && n == p.before - 1.0 && inbox_trace.len() == 1, format!("Pra você {} → {n}, Desfazer shown: {toast}, trace {inbox_trace:?}", p.before))
-            }
-            // a card picked, then "Abrir na sala": the home closes on that room and thread
-            "home_inbox_open" => {
-                let at = format!("{:?}", (self.room_id.clone().unwrap_or_default(), match &self.view { View::Main => "main".to_string(), View::Epic(e) => e.clone() }));
-                (!self.nav.home && p.want.as_deref() == Some(at.as_str()), format!("opened {at}, expected {:?}, home {}", p.want, self.nav.home))
-            }
-            // ✓ then Desfazer (nothing sent), ✓ again and the window closes (sent once): inbox.rs's trace says so
-            "home_inbox_resolve" | "write_inbox_resolve" => {
-                let sent = inbox_trace.iter().filter(|t| t.starts_with("send ")).count();
-                let landed = inbox_trace.iter().any(|t| t == "landed" || t == "failed");
-                if !landed && self.frames_loaded <= 1500 {
-                    return;
-                }
-                let first = inbox_trace.first().cloned().unwrap_or_default();
-                let want = [first.clone(), "undo".into(), first.clone(), format!("send {}", first.trim_start_matches("hide ")), "landed".into()];
-                let pass = first.starts_with("hide ") && inbox_trace == want && sent == 1;
-                (pass, format!("trace {inbox_trace:?}, write {:?}", self.nav.swallowed))
             }
             "message_click_no_pin" => { let t = self.hits.contains_key("msg_toolbar"); (!t, if t { "the clicked message kept its toolbar" } else { "nothing held after the click" }.to_string()) }
             n if n.contains("waitbar") => match waited.flatten() {
@@ -6732,7 +6420,7 @@ impl App {
             }
             // now: the Undo toast lasts 5 s, a notice 2.4 s, a highlight 1.8; a scripted state is the one its last
             // step left
-            if p.name.starts_with("home_inbox") || p.name.ends_with("_jump") || p.name.ends_with("_keeps_reply") || p.name == "write_thread_start" || p.name.ends_with("steps") {
+            if p.name.ends_with("_jump") || p.name.ends_with("_keeps_reply") || p.name == "write_thread_start" || p.name.ends_with("steps") {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
             }
             return; // DECO_PROBE + DECO_SCREENSHOT: a picture of the state after the script instead of the verdict
@@ -7779,7 +7467,7 @@ impl App {
             self.open_archived();
         }
         if inbox {
-            self.home_route(true);
+            self.home_route();
         }
         if let Some(id) = open {
             self.open_room(&id);
@@ -9267,7 +8955,7 @@ impl App {
                         Some(AccessAct::Retry) => {
                             self.tx.send(Cmd::Room(id.clone())).ok();
                         }
-                        Some(AccessAct::Home) => self.home_route(false),
+                        Some(AccessAct::Home) => self.home_route(),
                         Some(AccessAct::Browser) => {
                             let _ = open_url(&thread_menu::in_browser(&thread_menu::thread_link(&jobs::origin(), id, "")));
                         }
@@ -9354,8 +9042,7 @@ impl App {
                 jump::Step::Older(before) => {
                     live_ui::ask_older(ui.ctx(), &room, &view_epic, before);
                     let thread = view_epic.clone();
-                    let cmd = if self.elsewhere { Cmd::WorkOlder { thread, before } } else { Cmd::Older { thread, before } };
-                    self.tx.send(cmd).ok();
+                    self.tx.send(Cmd::Older { thread, before }).ok();
                     if j.pages == 0 {
                         self.notice = Some((i18n::tr("Buscando a mensagem…").into(), Instant::now() + jump::NOTICE_SEARCHING));
                     }
@@ -9790,8 +9477,7 @@ impl App {
                     });
                 // the home's item's room is its own view in the worker (live.rs `work`), the open room's another
                 if room.live.as_ref().is_some_and(|l| l.thread != view_epic) {
-                    let cmd = if self.elsewhere { Cmd::Work(Some((room.room_id.clone(), view_epic.clone()))) } else { Cmd::Thread(view_epic.clone()) };
-                    self.tx.send(cmd).ok();
+                    self.tx.send(Cmd::Thread(view_epic.clone())).ok();
                 }
                 let fresh = self.anchor.as_ref().is_none_or(|a| a.key != anchor_key);
                 // older messages came in above: scroll down by what they took, so the message you read stays put
@@ -9806,8 +9492,7 @@ impl App {
                     self.anchor = Some(jump::Anchor { key: anchor_key.clone(), id, y });
                 }
                 if let Some((thread, before)) = live_ui::wants_older(ui.ctx(), &room, &view_epic, older_near) {
-                    let cmd = if self.elsewhere { Cmd::WorkOlder { thread, before } } else { Cmd::Older { thread, before } };
-                    self.tx.send(cmd).ok();
+                    self.tx.send(Cmd::Older { thread, before }).ok();
                 }
                 self.chat_notice(ui, p);
                 // armed by a scroll up in this room and thread (a new one disarms it)
@@ -10441,11 +10126,7 @@ impl App {
                                     self.card_answer(m, &v);
                                 }
                                 if let Some(l) = out.link {
-                                    if self.elsewhere {
-                                        md::click(l); // the home's workspace takes it, for its own room
-                                    } else {
-                                        self.card_link(&l);
-                                    }
+                                    self.card_link(&l);
                                 }
                             }
                             if let Some(c) = &m.choices {
@@ -10789,10 +10470,6 @@ impl App {
 
     /// Leave for this room at this thread (the home closes as you leave, web homeInboxLeave).
     pub(crate) fn open_room_at(&mut self, room: &str, thread: &str) {
-        if self.elsewhere {
-            let (room, thread) = (room.to_string(), thread.to_string());
-            return self.later.push(Box::new(move |a| a.open_room_at(&room, &thread)));
-        }
         // the room and its thread together: one step back undoes it
         self.open_at(room, thread);
         if thread != "main" {

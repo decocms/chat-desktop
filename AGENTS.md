@@ -298,7 +298,7 @@ In this repo:
   face; the thread's origin box has "Para você" and "Marcar como feito" (or "Ciente"): `epic.status` done with `via:
   "broadcast"`, live only (the server refuses the agent's /mcp write). Done, the chat ends with "✓ <recipient> fez
   isso" / "está ciente". The `c<task>` wait (text `mode|due`) is a person's ask in the Inbox, its line "Comunicado de
-  <name> · prazo <day>", its verb "Marcar como feito" (`briefing::DoneKind::C`, before an @mention of the same
+  <name> · prazo <day>", its verb "Marcar como feito" (before an @mention of the same
   thread), and ✓ resolves it (the server marks the thread done). It is never a banner (its DM line already alerted).
   Screens: `scripts/screenshots.sh broadcast-*` (mock mode `broadcast`).
 - `src/broadcast_compose.rs`: the sender's "Novo comunicado" (web BroadcastComposer.svelte, composer.ts, model.ts):
@@ -453,73 +453,14 @@ In this repo:
   (rooms.rs): every visited room on disk for 7 days (the web replica's expiry, 300 at most), `logout` deletes that account's and leaves `signed_out`, so the app (open or next launch) drops its rail, order
   and rooms and doesn't write them back;
   each file keeps the server's state with its resume point (`Room::state`), so a room opened from it resumes too.
-- `src/inbox.rs`: the web's Inbox (application/homeInboxLists.ts + roomInboxModel.ts, shared/threadWait.ts), no egui:
-  `GET /api/inbox` read leniently (`#[serde(default)]`, unknown fields ignored, a row that doesn't read is dropped) with
-  the /api/me it came after (`Who`: names, DMs, your handles), made into the web's three lists (its old tabs, still
-  compared with the web by the bench), then into the one list the home shows (Pamela's Inbox v2, `list_rows`, see
-  "Inbox v2" below). Pra você: asks (m), your
-  Claude (a/b), answers to your home asks (r), tasks in review (t), held @mentions and your threads ready to close or
-  that @vibe called you about, newest first, one row per thread (web homeInboxThreadRows: a thread's asks, mentions and
-  answers are one row, "· N mensagens"; its task in review and the thread itself fold under it, "· N itens"; your
-  Claude's questions stay one row each). Menções: the held mentions and the asks that @ your first name or email
-  handle (folded). Tarefas: every open thread of yours, then your open tasks. `Inbox` holds the answer, the tab, the
-  open item and ✓'s Undo window: ✓ hides the card (every wait and held mention it stands for, `Card::clears`, each ask
-  with its thread so the server sweeps the thread's older ones) at once, `UNDO` (5 s) later `POST /api/waits/resolve` (several:
-  `resolve-many`) as the person (panels.rs `resolve_send`, Job::Resolve); Desfazer in the window sends nothing; a
-  refusal puts it back; an accepted one prunes the answer as the server does (`prune`, web pruneResolved); closing the
-  home or quitting sends what the window held. `Inbox::done` is HomeDesk's `done`: the cursor moves past, the rows fold
-  away (`LEAVE` 200 ms, `fold`) and then leave with Undo (`tick`); a task's ✓ (its face) and an open thread's are
-  Concluir, a room command (`command`/`Act`: `task.status done`, `epic.done`), as are the open item's Aprovar
-  (`task.status done`), Reprovar (`doing`) and your Claude's choice buttons (`msg` reply_to the question): panels.rs
-  `send_command` sends it as the person (`room.command` over /api/rpc, Job::Command), `acted` hides the item and says "Tarefa
-  aprovada"… (`NOTICE` 2.4 s, not over the Undo toast). On a live session the right side is the item's thread
-  (workspace.rs, web TaskWorkspace; its header has no ✕, web #1459: Esc and ⌘[ close the item): `Cmd::Work` keeps a peek of its own (live.rs `Worker::work`: `room.here` with `peek`, `room.get` on
-  the item's thread; live events and `messages.getMany` as the warm rooms; no read, no presence), `Ev::Work` brings its Room
-  into `Work::ctx`, a `RoomCtx` (main.rs: room id, Room, thread, cards, scroll, toolbar, `acts`, the post on its way).
-  The pane swaps it in (`swap_room_ctx`, `elsewhere` set) and draws the room's own `composer` + `messages`: the same
-  rows, reactions, hover/pinned toolbar, quote, edit, delete, cards, polls, attachments, @ / # / emoji, the whole
-  thread, opened by the one open rule (`RoomCtx::at`: the room's read point under the unread line, else the end; never
-  at the asked message, decocms/chat#1502). Every write goes to the ctx's room: `Cmd::Post` /
-  `Cmd::RoomCmd` carry it and live.rs `In::Send(room, cmd)` sends on the open room's or the work view's connection;
-  `Ev::Done(room, m)` / `Ev::Failed(room, e)` land on that room's ctx (`in_room`). Under `elsewhere`, navigation
-  (`go`, `open_room`, `open_room_at`: a thread card, ↩, a DM) is queued in `later` and runs after the swap back, and a
-  link goes to `link_in` for the item's room. While the home is open the room's own chat is not drawn (one composer).
-  Over the composer the item's actions (`item_actions`); your Claude's open question takes the composer's place there
-  too (askbar.rs, below; the list's ↑↓ / Enter / Esc are the request's meanwhile, j/k still walk the list).
-  `Inbox::keep`: the item shown last stays open when it leaves the list (web `kept`), `gone` with no actions. The keys (panels.rs `inbox_home`): j/k ↓/↑ move a cursor apart
-  from the open item (the hover fill), Enter/o open it, r opens it with its composer focused, e resolves the x-picked asks (else the cursor's), x picks an
-  ask (the bar at its left; "{n} selecionados · Resolver selecionados"), ? the hints bar, Esc hides it, then closes
-  the item. `inbox_count` is the web's inboxCount (one per thread): the cube, the
-  Dock badge and the Caixa de entrada row. Tests port the web's room-inbox
-  cases and check every card against `bench/inbox.json` (what the chat checkout's own homeInboxLists gives on
-  synthetic cases, with each row's count, folded items and what ✓ clears, the Inbox number and "Resolver todos":
-  `DECO_BENCH_WEB=<chat> bun bench/inbox-ref.ts` regenerates it when the web's model changes).
-- Inbox v2 (Pamela's design, Gimenes ok, Dec 2026; web application/threadInbox.ts `inboxListRows` + briefing.ts +
-  HomeBriefing.svelte): no tabs. The home's column is one list (inbox.rs `list_rows`) in three parts with a line
-  between them: "Você" pinned on top (your own DM's main conversation, else a row "notas, rascunhos e lembretes" that
-  opens the DM); then the requests, the rows whose waits ask something of you, with the verb before the preview
-  (`text-special`, medium) and a small `special` dot at the end (never a number; none when the row has its red
-  number): the verb and the request are `briefing::request_of` (the row's first wait in b › a › m › t › e, the oldest
-  inside it; b/a/m "Responder", t "Aprovar", an e ready to close "Fechar"; a `u` wait is the red number, never a
-  request), ordered by rank (b/a 0, t 1, e 2, m 3), the oldest first; then the rest, the latest first. The list's base
-  is Pra você's rows plus your other open threads (Tarefas' threads). Nothing opens by itself: with nothing chosen the
-  right side is the briefing (panels.rs `briefing`, `src/briefing.rs`): the date line (weekday + date, the sun before
-  12 h, `sunset` 12–18 h, the moon otherwise), a title from the phrase bank, at most two sentences and at most three
-  buttons ("<verb> <thread or conversation>", the first filled), "+N marcados na lista" with the dot past three, then
-  the keys (J K anda na lista · ↵ abre · Esc volta pra cá). A button or a thread's name in a sentence lights its row
-  (`Inbox::light`, `bg-highlight`) while the pointer or the focus is on it, and opens it. No request: the cube on a
-  brand tile, a zero title, "Nada te esperando. O que anda sem você fica em Todas." and "Se chegar algo, aparece
-  aqui.". Esc and ⌘[ close the open item: back to the briefing (main.rs `back`: a ⌘[ with an item open does only
-  that). `src/briefing.rs` ports briefing.ts rule by rule (same pt/en strings, `i18n::trf_in`), its tests are the
-  web's scripts/briefing.test.ts: the first rule that matches wins, two variants take turns by the device's calendar
-  day (`local_day`), a title ≤ 32 characters and a sentence ≤ 90 (code points) with the short variant as fallback.
-  Degraded as the web where /api/me and /api/inbox lack data (no extra call): no "Voltou!" rule, no gender, no
-  "Sem gracinha". The numbers stay as they were: every one red, counting unread conversations / what waits (the Dock
-  badge does not count requests: an open decision). Divergences from the web: the list stays in the home's column
-  beside the DM sidebar (the web moved it into the sidebar), its rows are /api/inbox's cards (the web reads
-  /api/inbox/threads, which this app does not fetch), the zero tile is the brand colour mixed into the background
-  (no `brand-lime-tint` token here) and the morning sun takes the warning colour. Probes (`DECO_INBOX_DEMO=1`):
-  `home_inbox_briefing` (a button lights its row), `home_inbox_back` (⌘[), `home_inbox_esc` (Esc).
+- `src/inbox.rs`: what the Inbox reads, no egui: `GET /api/inbox/threads` as the person (`parse_threads`; the older
+  `/api/inbox` by `parse`, the parity bench) read leniently (`#[serde(default)]`, unknown fields ignored, a row that
+  doesn't read is dropped) with the /api/me it came after (`Who`: names, DMs, groups). `followed_threads` is the one
+  list of open threads for you (not done, not dismissed, each once) that Pra você and Todas draw from (smart_inbox.rs);
+  `is_done`, `thread_bold`, `fold`, `preview`, `since`, `mention_spans`, `choices_in` and `thread_wait` are read across
+  the app. `Inbox` holds the last answer (live.rs `Worker::home`, `Cmd::Home` while the Inbox's lists show). The old
+  home's model (its three tabs, the one list, ✓ and its Undo window, the filter, the briefing, the item's workspace)
+  is gone with the old home (Pamela m7440).
 - The new Inbox (`src/smart_inbox.rs`; Pamela, Dec 2026; the web's smart Inbox, decocms/chat#1238/#1254/#1267/#1270,
   with no client flag: the server decides). Out of your DMs, the rail's cube first reopens the DM or group you had open
   last, at its thread (`src/resume.rs`, eframe `last_convo`; Viktor, 2026-12-21, decocms/chat#1573); in a DM, a group, the
@@ -529,8 +470,7 @@ In this repo:
   web #1514/#1522 (this app's #328) on the computer only. The rail's cube sends `POST /api/smart-inbox` as the person (saved session
   only) on every click, as the web's open does: it answers your Inbox room's id (`si` + 20 hex) and asks your agents for
   the day's review there (server side, at most once a day). With the id known (kept in the account's `cache`) the room
-  opens at once and the POST still goes; a 403/404 forgets it and the cube is the old home again (also with no person
-  session, or no id and no answer). In that room: the sidebar's pills are Pra você, DMs, Não lidas N, Esperando você N and Abertas
+  opens at once and the POST still goes, whatever it answers (see "No Inbox to open" below). In that room: the sidebar's pills are Pra você, DMs, Não lidas N, Esperando você N and Abertas
   (`smart_nav`, also in a DM or group once the Inbox is known; version B, list_pills.rs). Each is main.rs `filter_chip`,
   the web's FilterChip at its desktop size: 26 high (`PILL_H`), 11 px, 8 either side, the chosen one inverted, 4 apart;
   the row scrolls sideways when they do not fit (trackpad or wheel), each edge with more pills past it fading into the
@@ -620,34 +560,22 @@ In this repo:
   agents are read, the plain composer. Its words are in its own `COPY`. Screenshots `chat`, `chat-dms`
   (session-mock.py `smart` has the Inbox's row and a notice). Not here: the author is still @vibe until #228 lands
   ("chat" with the mark), and the rail still shows the channel as a room until #230 lists it with the DMs.
-- The list's filter (Bia, Dec 2026; the web has none: its Inbox v2 dropped the tabs, and Gimenes took "Concluídas" out
-  of its list in chat#1167, so here done threads show only when picked): one button beside the title with the current
-  option and a chevron (panels.rs `filter_menu`, the DS dropdown, the current one checked). inbox.rs `Filter`: Pendentes
-  (a red number or a request, exactly what the row draws: `waits_on_you`), Todas (the whole list), Concluídas
-  (`Inbox::done_threads`). Every start is on Pendentes: the choice is never stored. "Você" stays pinned in each. The
-  open row is held in Pendentes once read (`hold`, until another opens or Esc; ✓ takes it at once); another filter never
-  closes the open item (`known`). j/k walk the rows on screen (`shown`) and go on from where a row left (`cursor_at`).
-  The briefing always reads every row. Concluídas is `GET /api/inbox/threads` without `limit` (the pages have only open
-  threads): the 20 latest done threads that are for you, read when the filter is on it and after each Inbox answer, 5 s
-  apart at most. What is done is `is_done`. While x has picks, "Resolver selecionados" takes the button's place.
-  Screenshots: `DECO_INBOX_FILTER=all|done|menu` (menu: held open).
-- The old home (below) is only a fallback now (Pamela m7168): every way "home" (Configurações → Início, the DM list's
-  Caixa de entrada row, `/` and `/?inbox`, Ir pro Inbox, the refused room's and the Archive's way out, a room archived
-  while open) is `smart_inbox.rs` `home_route`, which opens the Inbox room straight when it is known (no home left in
-  Back's history) and draws "Abrindo o Inbox…" while the server names it. `go_home` draws the old home only offline,
-  with no rooms yet, or on a server with no Inbox for you. Its removal is a later PR. Screenshots `settings-home` and
-  `settings-home-back`. `pins*` still draw over the old home (`DECO_HOME=1`: mode `inbox` has no Inbox room to open).
-- `src/panels.rs`: home (cube or grid on the rail; the web's HomeDesk: Caixa de entrada selected in the sidebar with
-  /api/me's wait count, the ask box over the one list (Inbox v2 above; the tabs Pra você / Menções / Tarefas are
-  gone), one card per item in the web's
-  look (face, who, where, "· N mensagens", the red "new since your last visit" dot (eframe storage `home_visit`), when;
-  the text in one line with @mentions; ✓ on hover; one red badge per row, `Card::badge`: its messages or items when
-  more than one, else 1 when the conversation is unread for you, its tooltip saying both ("2 itens · Não lida pra
-  você"); Bia, Dec 2026: the web still draws two, data-inbox-count by the time and StateBadge on the preview line —
-  a deliberate difference until decocms/chat follows), ⋯ Mais ações with "Resolver todos os pedidos (n)", the item open on the right with
-  "Abrir na sala" (open_room + its thread) and ✓ Ciente, the Undo toast; a click opens a card on the right, a double
-  click or Enter goes to its room; j/k move, e resolves. Without a person session: the rooms with news and "Entrar
-  para ver sua Inbox"), Nova sala (`/api/books/start`) and Nova mensagem (`/api/friends`)
+- No Inbox to open (Pamela m7440, m7443; the old home and its Caixa de entrada are gone): every way "home" (the cube,
+  Configurações → Início, the DM list's Caixa de entrada row, `/` and `/?inbox`, Ir pro Inbox, the refused room's and
+  the Archive's way out, a room archived while open) is `smart_inbox.rs` `home_route`. An Inbox id kept from before
+  (the account's `cache`) always opens, offline or whatever the server answers, 403/404 included (no home left in
+  Back's history). With none kept, `go_home` draws the Inbox's frame (panels.rs `home`: its sidebar, `smart_nav`, and
+  beside it `landing_view`) while `POST /api/smart-inbox` answers: "Abrindo o Inbox…", then the room. What the answer
+  leaves is `smart_inbox::after` (tested): no answer and nothing kept, the empty Inbox (`Landing::Offline`); an HTTP
+  error and nothing kept, the web's ErrorState "Não deu para abrir o Inbox." with Tentar de novo (`Landing::Failed`);
+  something kept, it stays open (`Smart::stale`). Offline or stale, the connection chip (snackbar.rs `paint_chip`,
+  the same pill) says "Sem conexão · atualizado às HH:MM" (`stale_label`: when /api/me last answered, `copy_at`;
+  EN "Offline · updated at HH:MM") and its Tentar de novo reconnects and asks for the Inbox again (`landing_retry`);
+  the connection coming back asks again by itself. Screenshots `inbox-opening`, `inbox-failed`, `inbox-offline`,
+  `inbox-offline-cache` (mock mode `smart` with `SMART_SLOW` / `SMART_FAIL` / `SMART_DOWN`, `DECO_SMART_ID` a kept id),
+  `settings-home`, `settings-home-back`; `pins*` draw over the Inbox (mode `inbox` answers the Inbox room too).
+- `src/panels.rs`: the Inbox's frame with no room in it (`home`, above), Nova sala (`/api/books/start`) and Nova
+  mensagem (`/api/friends`)
   dialogs, the right pane's Equipe / Arquivos and the file viewer (`get_file`), images under messages.
   `src/jobs.rs`: their background work (one thread per user action). Writes go as the person (`person::with`).
 - `src/people.rs`: the right pane's Equipe ("Team"; the web's People pane renamed, decocms/chat#1089) as the web's
@@ -1361,9 +1289,7 @@ In this repo:
   timestamps and metadata (a time, "Online"/status lines, an email or count beside a name, a shortcut hint):
   `ds::meta()` (`ds::META` = `text::XS`, 12); quotes; Markdown headings; jumbo emoji; count badges and status chips
   (`ds::badge`, 11); glyphs drawn inside an icon or tile (the agent's mark, ✻); the DS tooltip (`text::XS`, as the
-  web's); the sidebar's filter chips "Pra você" / "Todas" (13, Rafael's call); the Inbox briefing's title
-  (32/40 medium) and summary (17/28), the web's HomeBriefing `text-[2rem]` / `text-[17px]` (Pamela's v2: the
-  briefing is read as a headline), and its key hints' kbd (11); a card's Stat number (22/28, the web's CardStat: the
+  web's); the sidebar's filter chips "Pra você" / "Todas" (13, Rafael's call); a card's Stat number (22/28, the web's CardStat: the
   tile exists to show that number). A new exception goes into this list with its reason.
   The chat's rows follow the web's rules (`web/features/chat/model.ts`, `Message.svelte`): `src/rows.rs` (pure) says which
   row is lit (purple: it mentions you; orange: an `m<id>` wait of /api/me; neither once you reacted to it or wrote later in
@@ -1647,14 +1573,12 @@ bench/onboarding.sh [light|dark] [case regex]           # the first run's chat a
 DECO_ONBOARDING=chat[:claude|codex[@<s>],skip,room=<t>,end,settle=<0..1>,live] <live env> DECO_SKELETON=1 DECO_SCREENSHOT=… cargo run  # the chat
 DECO_RELOGIN_DEMO=first|needed|opening|failed <live env> cargo run   # the agents' card and dialog (first: never connected here)
 DECO_CORE_FAIL_DEMO=<why> <scripted env> cargo run       # the dialog of a core that failed to start (or FAKE_CORE_FAIL=1 with the fake core)
-DECO_HOME=1 <live env> cargo run                                # opens on the home (its Inbox read live)
-HOME=$(mktemp -d) VIBEBOOK_HOME=$(mktemp -d) DECO_ORIGIN=http://127.0.0.1:9 DECO_INBOX_DEMO=1 cargo run  # the home with sample Inbox data, no account
-#   + DECO_PROBE=home_inbox_resolve (✓, Desfazer, ✓, sent once after 5 s) | home_inbox_toast | home_inbox_open, + DECO_SCREENSHOT=…
-#   DECO_HOME_VISIT=<minutes ago> (the "new" dots), DECO_HOME_MENU=1 (⋯ held open)
+DECO_HOME=1 <live env> cargo run                                # opens in the Inbox's frame with no room in it (what sits under Configurações)
+DECO_SMART=1 [DECO_SMART_ID=<si…>] <live env> cargo run         # opens the Inbox (with an id kept from before: it opens even offline)
 # DECO_PROBE=steps DECO_PROBE_STEPS=wait:60,tap:<hit>,hover:<hit>,rclick:<hit>,key:<J|K|E|Escape…>,cmd:<K|1…> (with ⌘, Ctrl elsewhere),text:<s>,ime:<s>,wait:<n>
-#   + DECO_SCREENSHOT=…: the state as the last step leaves it (taken then: a 2.4 s notice is still up), to compare with the web's (targets are `hits` names, e.g. home_tab_tasks, home_card_0,
+#   + DECO_SCREENSHOT=…: the state as the last step leaves it (taken then: a 2.4 s notice is still up), to compare with the web's (targets are `hits` names, e.g. smart_new_dm, conn_chip_retry,
 #   rail_room_<title>); DECO_PROBE=write_steps does the same and its writes go out (local DECO_ORIGIN only)
-HOME=$(mktemp -d) VIBEBOOK_HOME=$(mktemp -d) DECO_ORIGIN=http://127.0.0.1:9 DECO_INBOX_DEMO=1 DECO_PROBE=traffic_lights cargo run  # macOS: resize, zoom,
+HOME=$(mktemp -d) VIBEBOOK_HOME=$(mktemp -d) DECO_ORIGIN=http://127.0.0.1:9 DECO_HOME=1 DECO_PROBE=traffic_lights cargo run  # macOS: resize, zoom,
 #   unzoom, move; the traffic lights must stay at x 8 / 29 / 50 between frames (no account, no room)
 DECO_PROBE=messages_scroll_left|messages_scroll_right <scripted env> cargo run  # the wheel over the chat's side gutters scrolls it (its ScrollArea spans the panel)
 DECO_SKELETON=1 DECO_SCREENSHOT=/tmp/x.png cargo run  # the loading skeleton (room never taken)
@@ -1681,7 +1605,7 @@ HOME=$(mktemp -d) VIBEBOOK_HOME=$(mktemp -d) DECO_ORIGIN=http://127.0.0.1:9 DECO
   DECO_ROOM=x DECO_SKELETON=1 DECO_TRAY_PANEL=demo DECO_THEME=light DECO_SCREENSHOT=/tmp/p.png cargo run   # the panel with sample data, no server
 DECO_TRAY_CLICK=close,right,panel:check,wait,right,left,panel:open,close,right,panel:quit <fake-core env> cargo run  # right click = the panel
 DECO_TRAY_MENU=0 <fake-core env> cargo run              # the CLI's menu (the escape hatch); by default the one built in Rust
-VIBEBOOK_HOME=<dir with session.json + needs-login.json> <fake-core env> DECO_HOME=1 DECO_INBOX_DEMO=1 DECO_PROBE=steps \
+VIBEBOOK_HOME=<dir with session.json + needs-login.json> <fake-core env> DECO_HOME=1 DECO_PROBE=steps \
   DECO_PROBE_STEPS=wait:60,tap:relogin_card,wait:120 [FAKE_LOGIN_FAIL=1] DECO_SCREENSHOT=/tmp/r.png cargo run  # the agents' login refused → Reconectar
 DECO_CHAT_TRAY_CLI=<wrapper running bench/fake-core.sh> <scripted env> cargo run  # a fake as the bundled CLI: probed, run as watch --app/--menu
 bench/tray-menu.sh                                     # the Rust menu end to end: loopback origin, fake setup.sh, fake core, panel PNGs
@@ -1795,8 +1719,8 @@ DECO_BENCH_WEB=<…> bun bench/bench.ts --web-only   # the web's side alone: whi
   (`DECISION_API`, port + 2000) that says "no" to the three deception questions and fails anything else.
 - The Inbox (the cube's room): states `home-light`/`home-dark` (web `/?inbox`, desktop `DECO_SMART=1`; region `inbox` =
   the list) and the checks `home_view`, `home_back`, `home_forward`. The web dropped the three counted tabs and the ✓
-  with Desfazer, so `home_inbox_counts` and `write_inbox_resolve` left the bench (the old home's own probes,
-  `home_inbox_*` with `DECO_INBOX_DEMO=1`, stay), and so did `write_task_add` (no field to add a task on the web).
+  with Desfazer, so `home_inbox_counts` and `write_inbox_resolve` left the bench (the old home's own `home_inbox_*`
+  probes went with it, Pamela m7440), and so did `write_task_add` (no field to add a task on the web).
 - `bench/GAPS.md`: the prioritized gap list, one subagent task per item.
 - `bench/ref.ts`: the reference Worker (export, start, stop) and the seeding helpers; `bench/mem.ts` uses them too.
 

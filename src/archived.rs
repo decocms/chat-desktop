@@ -242,7 +242,7 @@ impl App {
             Some(Act::Back) => {
                 self.settings.open = false;
                 self.settings.archive.open = false;
-                self.home_route(false);
+                self.home_route();
             }
             Some(Act::Open(id)) => self.open_room(&id),
             Some(Act::Retry) => self.archived_read(),

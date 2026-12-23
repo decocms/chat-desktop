@@ -9,7 +9,8 @@ mode rail   : the person's token (fake-new-access) is already good: /api/me list
               more rooms than fit at a short DECO_SIZE, the last one busy with a red 1 (DECO_RAIL_END=1: the list's end).
 mode inbox  : the person's token is good too: /api/me (three starred rooms), /api/inbox and /api/inbox/threads (open and done) carry the Pra você of 8/12 (your Claude's posts as
               `u` waits beside threads ready to close and tasks in review, an ask, a question); POST /api/waits/resolve
-              and resolve-many answer ok, log their items and drop them, for pictures of the home's Inbox and its ✓.
+              and resolve-many answer ok, log their items and drop them; POST /api/smart-inbox answers the Inbox room
+              (SMART_ID, room.get answers it as in mode smart), for scripts/screenshots.sh `pins*` (Pra você and Todas).
 mode inbox-dismissed: mode inbox where Ana dismissed the thread e4's notifications: its waits stay in /api/me with
               `thread_dismissed: 1` and /api/inbox/threads leaves it out (decocms/chat src/rooms.ts, src/forYou.ts), for
               scripts/screenshots.sh `inbox-dismissed` (the thread is not in Pra você).
@@ -31,7 +32,8 @@ mode agents : the person's token is good: room.get answers a room where one agen
 mode app-share / app-share-public: a room with a chat-authored app attachment and a private/public share state.
 mode chat-channel: one official receive-only channel with an attached room app and a normal DM in the sidebar.
 mode smart  : the person's token is good: the new Inbox (src/smart_inbox.rs). POST /api/smart-inbox logs and answers the
-              Inbox room's id (SMART_ID); room.get of it answers the daily review in its chat and the doc "Hoje";
+              Inbox room's id (SMART_ID; SMART_SLOW=1 after 30 s, SMART_FAIL=1 a 500, SMART_DOWN=1 drops the connection);
+              room.get of it answers the daily review in its chat and the doc "Hoje";
               /api/me has rooms, DMs and waits (Precisa de você), /api/inbox/threads the threads for Conversas, and
               /api/books/<id>/agents your agents with their plans' week (Claude on pace, Codex running out) and a
               computer with an agent that never joined (Ligar como), for scripts/screenshots.sh `smart*`.
@@ -428,11 +430,19 @@ class H(BaseHTTPRequestHandler):
             log(f"POST /api/smart-inbox {self.who()}")
             if self.who() != "new":
                 return self.send(401, {"error": "unauthenticated"})
-            # the home's landing states: the answer late (SMART_SLOW: "Abrindo o Inbox…") or failed (SMART_FAIL)
+            # the Inbox's landing states: the answer late (SMART_SLOW: "Abrindo o Inbox…"), failed (SMART_FAIL) or
+            # never (SMART_DOWN: the connection dropped, as offline)
             if os.environ.get("SMART_SLOW"):
                 time.sleep(30)
             if os.environ.get("SMART_FAIL"):
                 return self.send(500, {"error": "internal"})
+            if os.environ.get("SMART_DOWN"):
+                self.close_connection = True
+                return
+            return self.send(200, {"id": SMART_ID})
+        if mode == "inbox" and self.path == "/api/smart-inbox":
+            # the Inbox room for the Inbox's own shots in this mode (`pins*`): room.get of it answers smart_room()
+            log(f"POST /api/smart-inbox {self.who()}")
             return self.send(200, {"id": SMART_ID})
         if mode == "menus" and self.path.startswith("/api/") and self.path != "/api/rpc":
             # what the room menu, the folder menu and the dialogs save: logged with its body, taken (MENUS_REFUSE: 403)
@@ -516,7 +526,7 @@ class H(BaseHTTPRequestHandler):
                     result["pending"] = result["invited"] = ["davi@example.test"]
                 if TEAM and room == "r-produto":
                     result.update(team_room(now))
-            elif method == "room.get" and mode == "smart" and (call.get("params") or {}).get("room") == SMART_ID:
+            elif method == "room.get" and mode in ("smart", "inbox") and (call.get("params") or {}).get("room") == SMART_ID:
                 result = smart_room()
             elif method == "room.get" and mode == "chat-channel" and (call.get("params") or {}).get("room") == CHAT_CHANNEL_ID:
                 result = channel_room()

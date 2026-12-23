@@ -434,7 +434,7 @@ impl App {
             Act::Home => {
                 // Início: the Inbox room, as the cube (not the old Caixa de entrada; Pamela m7168)
                 self.settings.open = false;
-                self.home_route(false);
+                self.home_route();
             }
             Act::Go(sec) => (self.settings.current, self.settings.scroll_to) = (sec, Some(sec)),
             Act::Photo => {
