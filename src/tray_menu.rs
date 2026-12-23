@@ -275,13 +275,14 @@ impl Menu {
 
     /// A check without a click may start: the scans counter to hand back to `quiet`, or None (a click's check, an
     /// update or a stopped install is on: left alone). After a failed read ("Não deu para ler…") it still runs, so a
-    /// network blip at start doesn't hide updates until the next click.
+    /// network blip at start doesn't hide updates until the next click. With a version staged (its card put off with
+    /// "Depois", or waiting for the next quit) it runs too: a newer release than the staged one is offered again.
     pub fn quiet_start(&self) -> Option<u64> {
         self.quiet_ok().then_some(self.scans)
     }
 
     fn quiet_ok(&self) -> bool {
-        self.idle() || self.line == Line::Failed(Why::Unknown)
+        self.idle() || matches!(self.line, Line::Failed(Why::Unknown) | Line::Staged)
     }
 
     /// The check without a click answered. It only lights "Instalar atualização"; a read that failed changes nothing.
@@ -290,6 +291,17 @@ impl Menu {
             return; // a click's check or an update ran meanwhile: its reads are newer
         }
         let read = latest.filter(|v| !v.is_empty());
+        if self.line == Line::Staged {
+            // a release newer than the staged one: offer it ("Nova versão"), whatever "Depois" said about the staged
+            // one; the same version (or an older read) leaves the staged line and its "Depois" alone
+            if let Some(v) = read.filter(|v| crate::app_update::newer(v, &self.staged)) {
+                self.latest = v;
+                self.line = Line::Checked;
+                self.later = false;
+                self.rest_at = None;
+            }
+            return;
+        }
         let failed = self.line == Line::Failed(Why::Unknown);
         if read.is_none() && failed {
             return; // still no answer: the retry line stays
@@ -376,6 +388,9 @@ impl Menu {
         if !crate::app_update::newer(version, &self.app) {
             return;
         }
+        if self.staged != version {
+            self.later = false; // "Depois" put off that version, not this one
+        }
         self.staged = version.into();
         if !crate::app_update::newer(&self.latest, version) {
             self.latest = version.into();
@@ -433,5 +448,70 @@ impl Menu {
             self.line = Line::Idle;
             self.rest_at = None;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The app at 1.0.0 with 1.0.1 staged and its card put off with "Depois".
+    fn put_off() -> Menu {
+        let mut m = Menu::new("1.0.0");
+        m.latest = "1.0.1".into();
+        m.line = Line::Checked;
+        assert_eq!(m.click_download().as_deref(), Some("1.0.1"));
+        m.ready("1.0.1");
+        m.click_later();
+        assert_eq!(m.view(), Some(View::Ready { version: "1.0.1".into(), later: true }));
+        m
+    }
+
+    #[test]
+    fn a_put_off_version_stays_hidden_and_a_newer_one_is_offered_again() {
+        let now = Instant::now();
+        let mut m = put_off();
+        // the hourly check still runs with a version staged
+        let seen = m.quiet_start().expect("the quiet check runs after \"Depois\"");
+        // the same version again: still put off
+        m.quiet(seen, Some("1.0.1".into()), now);
+        assert_eq!(m.view(), Some(View::Ready { version: "1.0.1".into(), later: true }));
+        // a newer one: offered
+        let seen = m.quiet_start().expect("the quiet check runs after \"Depois\"");
+        m.quiet(seen, Some("1.0.2".into()), now);
+        assert_eq!(m.view(), Some(View::Offer { id: "update".into() }));
+        assert_eq!(m.click_download().as_deref(), Some("1.0.2"));
+        // once it is staged its card shows ("Depois" was for 1.0.1)
+        m.ready("1.0.2");
+        assert_eq!(m.view(), Some(View::Ready { version: "1.0.2".into(), later: false }));
+    }
+
+    #[test]
+    fn a_failed_read_leaves_the_staged_version_put_off() {
+        let mut m = put_off();
+        let seen = m.quiet_start().unwrap();
+        m.quiet(seen, None, Instant::now());
+        assert_eq!(m.view(), Some(View::Ready { version: "1.0.1".into(), later: true }));
+    }
+
+    #[test]
+    fn many_versions_behind_offers_and_downloads_only_the_newest() {
+        let now = Instant::now();
+        let mut m = Menu::new("1.11.180");
+        let seen = m.quiet_start().unwrap();
+        m.quiet(seen, Some("1.11.192".into()), now);
+        let line = m.update_line();
+        assert!(line.id == "update" && line.label.ends_with(" · deco.chat 1.11.192"), "{line:?}");
+        assert_eq!(m.click_download().as_deref(), Some("1.11.192"));
+        // an older version staged by an earlier run: the newest is offered over it, not a step through it
+        let mut m = Menu::new("1.11.180");
+        m.ready("1.11.185");
+        let seen = m.quiet_start().unwrap();
+        m.quiet(seen, Some("1.11.192".into()), now);
+        let line = m.update_line();
+        assert!(line.id == "update" && line.label.ends_with(" · deco.chat 1.11.192"), "{line:?}");
+        assert_eq!(m.click_download().as_deref(), Some("1.11.192"));
+        m.ready("1.11.192");
+        assert_eq!(m.click_restart().as_deref(), Some("1.11.192"));
     }
 }
