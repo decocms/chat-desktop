@@ -2,27 +2,32 @@
 //! chat-ux inbox.triage-focus, mock v8, Pamela in thread 2ab5c1c0): one item at a time over the room and its sidebar,
 //! the rail still beside it.
 //!
-//! - Top: "Triagem" at the left; ‹ dots › "k de n" in the middle (no item names; a dot per item: the one on screen in the
-//!   foreground, a handled one muted); "esc Sair" at the right.
+//! - Top: "Triagem" at the left; ‹ dots › "k de n" in the middle (no item names; a dot per item, of one colour: handled
+//!   and current filled, the current one wider, mock v5); "esc Sair" at the right.
 //! - Centre: the room and what to do ("Vendas · revisar"), the stamp of what you did ("concluída", "adiada"…), the title
 //!   (a click opens the thread), "Resumo da thread" (the thread doc's **Agora:** paragraph from the server, else the
 //!   summary's own line) and "Arquivos" (the pull requests the thread names, its files). Under it: E Concluir, S Adiar
-//!   (Amanhã 9h 1, Segunda 9h 2, Escolher… 3: a day on the calendar, at 9h), R Responder, M Manter aberta on a "parece
-//!   concluída", and "K J navegar".
+//!   (Amanhã 9h 1, Segunda 9h 2, Escolher… 3: a day on the calendar, at 9h), R Responder, D Dispensar (yours only, until
+//!   someone needs you; deco.chat thread 732daf8a), M Manter aberta (always there; off, with why, unless the item looks
+//!   done), and the quiet line "Dá para voltar a um item com K ou ← e escolher outra ação.". Too narrow for one row,
+//!   the keys wrap and the foot grows. A thread that came back says why next to its room ("voltou: …").
 //! - Right: the thread (triage_thread.rs: the chat's own rows, read-only, "Abrir a thread"), then "Responder na
 //!   thread…": R puts the cursor there, 2-3 short answers show while you reply, Enter sends and goes on, Esc cancels.
-//! - Keys: E, S, R, M, J/K and ← → (K goes back: the item keeps its stamp, and another action can take its place), ↵
+//! - Keys: E, S, R, D, M, J/K and ← → (K goes back: the item keeps its stamp, and another action can take its place), ↵
 //!   opens the thread, Esc closes the reply or the menu first, then leaves. When nothing open is left, it leaves by itself
 //!   (450 ms).
-//! - E, S and M go to the server at once, as a reply does (no "Desfazer" at the end on any platform: Pamela, m7349). The
+//! - E, S, D and M go to the server at once, as a reply does (no "Desfazer" at the end on any platform: Pamela, m7349). The
 //!   item gets its stamp and the triage goes on once the server took it; a failure says "Não deu para salvar." on that
 //!   item, and it stays open. Another action on a handled item first takes back what the server lets go of: a done
-//!   thread opens again (`epic.status doing`), a snooze ends (`until` now); a kept one or a reply stays as it is.
-//! - The exit: back to the chat. The summary shows the receipts and "Fim da triagem · …" in place; no snackbar.
+//!   thread opens again (`epic.status doing`), a snooze ends (`until` now); a kept one or a reply stays as it is. A
+//!   dismissed one can only still be concluded.
+//! - The exit: back to the chat. The summary shows its end in place ("Tudo em dia", or "X de Y · faltam N"); no
+//!   snackbar.
 //!
 //! The phone's sheet and its swipe are the web's only (no phone here). The pure parts (`Focus`'s moves, `next_open`,
 //! `monday_at9`, `summary`, `suggestions`) are unit-tested below. `DECO_BRIEF=triage|triage-top|
-//! triage-done|triage-snooze|triage-reply|end` opens it in that state (screenshots `brief-triage*`, `brief-end`).
+//! triage-done|triage-back|triage-dismiss|triage-snooze|triage-reply|end*` opens it in that state (screenshots
+//! `brief-triage*`, `brief-end*`).
 
 use crate::App;
 use crate::brief::{self, Brief, Did, DoneRow, Op, Receipt, Row, say, sayf};
@@ -56,6 +61,7 @@ pub enum FKey {
     E,
     S,
     R,
+    D,
     M,
     J,
     K,
@@ -92,7 +98,7 @@ pub struct Focus {
     pub did: Vec<(String, Did)>,
     /// One per item handled: its last action.
     receipts: Vec<Receipt>,
-    /// E, S and M to send now (the app takes them each frame, brief.rs `Briefs::save`).
+    /// E, S, D and M to send now (the app takes them each frame, brief.rs `Briefs::save`).
     pub outbox: Vec<Save>,
     /// The items whose action is on its way: their keys wait for the answer.
     saving: Vec<String>,
@@ -111,7 +117,7 @@ pub struct Focus {
     field_h: f32,
 }
 
-/// E, S or M on an item, sent at once: its receipt once the server took it.
+/// E, S, D or M on an item, sent at once: its receipt once the server took it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Save {
     pub receipt: Receipt,
@@ -123,6 +129,8 @@ pub struct Save {
 pub struct Exit {
     pub gone: Vec<String>,
     pub receipts: Vec<Receipt>,
+    /// An action still on its way: its answer reaches the summary (brief.rs `brief_tick`).
+    pub waiting: bool,
 }
 
 /// In the triage, the item after `at` that is still open, around the end; None: nothing open is left (web nextOpen).
@@ -192,6 +200,7 @@ pub fn stamp(did: Did, en: bool) -> (Icon, &'static str) {
         Did::Snoozed => (Icon::Clock, say(en, "adiada")),
         Did::Kept => (Icon::X, say(en, "mantida aberta")),
         Did::Replied | Did::Reminded => (Icon::CornerDownRight, say(en, "respondida")),
+        Did::Dismissed => (Icon::BellOff, say(en, "dispensada até precisar de você")),
     }
 }
 
@@ -267,15 +276,20 @@ impl Focus {
         self.keys.get(self.at).is_some_and(|k| self.unsaved.contains(k))
     }
 
-    /// E (Done), S (Snoozed, `until`) or M (Kept, only on a "parece concluída") on the item on screen: into `outbox`, to
-    /// send now. On a handled item it takes back first what the server lets go of (a done thread opens again, a snooze
-    /// ends at `now_ms`). False: the same action again (S may pick another time), M on another kind, or the item's last
-    /// action still on its way.
+    /// E (Done), S (Snoozed, `until`), D (Dismissed) or M (Kept, only on a "parece concluída") on the item on screen:
+    /// into `outbox`, to send now. On a handled item it takes back first what the server lets go of (a done thread opens
+    /// again, a snooze ends at `now_ms`). False: the same action again (S may pick another time), M on another kind,
+    /// anything but E after D (a dismissal has no way back but its own return; web canSettle), or the item's last action
+    /// still on its way.
     pub fn settle(&mut self, did: Did, until: Option<i64>, now_ms: i64) -> bool {
         let Some(row) = self.row() else { return false };
         let prev = self.did_at(self.at);
         let key = row.key().to_string();
-        if self.saving.contains(&key) || (did == Did::Kept && !matches!(row, Row::Done(_))) || (prev == Some(did) && did != Did::Snoozed) {
+        if self.saving.contains(&key)
+            || (did == Did::Kept && !matches!(row, Row::Done(_)))
+            || (prev == Some(did) && did != Did::Snoozed)
+            || (prev == Some(Did::Dismissed) && did != Did::Done)
+        {
             return false;
         }
         let (book, thread) = (row.book().to_string(), row.thread().to_string());
@@ -283,6 +297,7 @@ impl Focus {
             Did::Done => Op::Done(vec![DoneRow { book: book.clone(), thread: thread.clone(), refs: if let Row::Need(n) = row { n.refs.clone() } else { vec![] } }]),
             Did::Kept => Op::Keep { book: book.clone(), thread: thread.clone() },
             Did::Snoozed => Op::Snooze { book: book.clone(), thread: thread.clone(), until: until.unwrap_or_default() },
+            Did::Dismissed => Op::Dismiss { rows: vec![DoneRow { book: book.clone(), thread: thread.clone(), refs: row.refs() }], via: "triage" },
             Did::Replied | Did::Reminded => return false,
         };
         let back = match prev {
@@ -391,10 +406,13 @@ impl Focus {
             FKey::E if open => {
                 self.settle(Did::Done, None, now_ms);
             }
+            FKey::D if open => {
+                self.settle(Did::Dismissed, None, now_ms);
+            }
             FKey::M if open => {
                 self.settle(Did::Kept, None, now_ms);
             }
-            FKey::S if open => self.snooze = Snooze::Menu,
+            FKey::S if open && self.did_at(self.at) != Some(Did::Dismissed) => self.snooze = Snooze::Menu,
             FKey::R if open && self.did_at(self.at).is_none() => {
                 self.replying = true;
                 return Effect::Reply;
@@ -406,7 +424,7 @@ impl Focus {
 
     /// Leaving: what it did, for the summary.
     pub fn exit(self) -> Exit {
-        Exit { gone: self.receipts.iter().map(|r| r.key.clone()).collect(), receipts: self.receipts }
+        Exit { gone: self.receipts.iter().map(|r| r.key.clone()).collect(), receipts: self.receipts, waiting: !self.saving.is_empty() }
     }
 }
 
@@ -438,13 +456,17 @@ fn kbd(ui: &egui::Ui, at: egui::Pos2, k: &str, p: &Palette) -> f32 {
 
 /// A ghost button with a key cap before its word (web Button ghost sm + kbd), its left at `x`, centred on `cy`.
 #[allow(clippy::too_many_arguments)]
-fn key_button(ui: &mut egui::Ui, x: f32, cy: f32, k: &str, label: &str, quiet: bool, enabled: bool, id: &str, hits: &mut crate::probe::Hits, p: &Palette) -> (Rect, bool) {
+fn key_button(ui: &mut egui::Ui, x: f32, cy: f32, k: &str, label: &str, quiet: bool, enabled: bool, tip: Option<&str>, id: &str, hits: &mut crate::probe::Hits, p: &Palette) -> (Rect, bool) {
     let color = if quiet { p.muted_fg } else { p.foreground };
     let lg = ui.painter().layout_no_wrap(label.into(), ds::font(ds::META + 1.0, ds::weight::MEDIUM), color);
-    let kw = (ui.painter().layout_no_wrap(k.into(), ds::font(ds::text::XS2.size, ds::weight::REGULAR), color).size().x + 8.0).max(16.0);
-    let r = Rect::from_min_size(pos2(x, cy - 16.0), vec2(10.0 + kw + 6.0 + lg.size().x + 10.0, 32.0));
+    let r = Rect::from_min_size(pos2(x, cy - 16.0), vec2(key_button_w(ui, k, label), 32.0));
+    let kw = r.width() - 10.0 - 6.0 - lg.size().x - 10.0;
     let resp = ui.interact(r, Id::new(("triage_key", id)), if enabled { Sense::click() } else { Sense::hover() });
     let resp = if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
+    let resp = match tip {
+        Some(t) => resp.on_hover_text(t),
+        None => resp,
+    };
     ui.scope(|ui| {
         if !enabled {
             ui.multiply_opacity(0.5);
@@ -457,6 +479,13 @@ fn key_button(ui: &mut egui::Ui, x: f32, cy: f32, k: &str, label: &str, quiet: b
     });
     hits.insert(format!("triage_key_{id}"), r);
     (r, resp.clicked() && enabled)
+}
+
+/// A key button's width: its cap, its word, the padding.
+fn key_button_w(ui: &egui::Ui, k: &str, label: &str) -> f32 {
+    let lw = ui.painter().layout_no_wrap(label.into(), ds::font(ds::META + 1.0, ds::weight::MEDIUM), Color32::WHITE).size().x;
+    let kw = (ui.painter().layout_no_wrap(k.into(), ds::font(ds::text::XS2.size, ds::weight::REGULAR), Color32::WHITE).size().x + 8.0).max(16.0);
+    10.0 + kw + 6.0 + lw + 10.0
 }
 
 /// A round 28 px icon button (web IconButton icon-sm rounded-full).
@@ -526,6 +555,7 @@ impl App {
                     (egui::Key::E, FKey::E),
                     (egui::Key::S, FKey::S),
                     (egui::Key::R, FKey::R),
+                    (egui::Key::D, FKey::D),
                     (egui::Key::M, FKey::M),
                     (egui::Key::J, FKey::J),
                     (egui::Key::K, FKey::K),
@@ -582,8 +612,10 @@ impl App {
                     let n = f.keys.len();
                     let pos = sayf(en, "{i} de {n}", &[("i", &(f.at + 1).to_string()), ("n", &n.to_string())]);
                     let pg = ui.painter().layout_no_wrap(pos, ds::font(13.0, ds::weight::REGULAR), p.muted_fg);
-                    let dot_w = ((head.width() - 480.0) / n.max(1) as f32 - 4.0).clamp(6.0, 20.0);
-                    let dots_w = n as f32 * (dot_w + 4.0) - 4.0;
+                    // one colour (mock v5): handled and current filled, the current one wider
+                    let dot_w = ((head.width() - 480.0) / n.max(1) as f32 - 4.0).clamp(6.0, 16.0);
+                    let cur_w = (dot_w * 1.75).min(28.0);
+                    let dots_w = (n.max(1) - 1) as f32 * (dot_w + 4.0) + cur_w;
                     let total = 28.0 + 10.0 + dots_w + 10.0 + pg.size().x + 10.0 + 28.0;
                     let mut x = head.center().x - total / 2.0;
                     let cy = head.center().y;
@@ -595,22 +627,21 @@ impl App {
                     x += 38.0;
                     let mut go_to = None;
                     for i in 0..n {
-                        let hit = Rect::from_min_size(pos2(x, cy - 6.0), vec2(dot_w, 12.0));
+                        let dw = if i == f.at { cur_w } else { dot_w };
+                        let hit = Rect::from_min_size(pos2(x, cy - 6.0), vec2(dw, 12.0));
                         let resp = ui.interact(hit, Id::new(("triage_dot", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-                        let c = if i == f.at {
+                        let c = if i == f.at || f.did_at(i).is_some() {
                             p.foreground
-                        } else if f.did_at(i).is_some() {
-                            p.muted_fg
                         } else if resp.hovered() {
                             p.subtle_fg
                         } else {
                             p.accent
                         };
-                        ui.painter().rect_filled(Rect::from_center_size(hit.center(), vec2(dot_w, 4.0)), radius::FULL, c);
+                        ui.painter().rect_filled(Rect::from_center_size(hit.center(), vec2(dw, 4.0)), radius::FULL, c);
                         if resp.clicked() {
                             go_to = Some(i);
                         }
-                        x += dot_w + 4.0;
+                        x += dw + 4.0;
                     }
                     self.hits.insert("triage_dots".into(), Rect::from_min_max(pos2(x - dots_w - 4.0, cy - 6.0), pos2(x - 4.0, cy + 6.0)));
                     if let Some(i) = go_to {
@@ -651,8 +682,26 @@ impl App {
                 let Some(row) = f.keys.get(f.at).and_then(|k| brief::row(&brief, k)) else { return };
                 let did = f.did_at(f.at);
                 let (book, thread, title) = (row.book().to_string(), row.thread().to_string(), row.title().to_string());
-                // ---- the item ----
-                let foot_h = 48.0;
+                // ---- the keys under the item, laid out first: E S R D M and the quiet line, in rows when narrow ----
+                // a handled item takes another action (not the one it has; S may pick another time; after D only E), not
+                // a reply
+                let free = f.leave_at.is_none() && !f.saving_here();
+                let is_done = matches!(row, Row::Done(_));
+                let keep_tip = if is_done { say(en, "Manter aberta (M)") } else { say(en, "M só vale para o que parece concluída") };
+                let buttons: [(&str, &str, FKey, bool, Option<&str>); 5] = [
+                    ("E", "Concluir", FKey::E, false, None),
+                    ("S", "Adiar", FKey::S, false, None),
+                    ("R", "Responder", FKey::R, false, None),
+                    ("D", "Dispensar", FKey::D, false, Some(say(en, "Sai do seu Inbox e volta quando alguém precisar de você"))),
+                    ("M", "Manter aberta", FKey::M, true, Some(keep_tip)),
+                ];
+                let widths: Vec<f32> = buttons.iter().map(|(k, word, ..)| key_button_w(ui, k, say(en, word))).collect();
+                let room_w = main.width() - 24.0;
+                let rows = crate::actions::wrap_rows(&widths, room_w, 4.0);
+                let last_w: f32 = rows.last().map_or(0.0, |r| widths[r.clone()].iter().sum::<f32>() + 4.0 * (r.len().max(1) - 1) as f32);
+                let hint_text = f.error.or(f.unsaved_here().then_some("Não deu para salvar."));
+                let hint_alone = room_w - last_w - 16.0 < 160.0;
+                let foot_h = 8.0 + 40.0 * (rows.len() + usize::from(hint_alone)) as f32;
                 let item_area = Rect::from_min_max(main.min, pos2(main.right(), main.bottom() - foot_h));
                 let mut item_ui = ui.new_child(egui::UiBuilder::new().max_rect(item_area).id_salt(("triage_item", f.at)));
                 egui::ScrollArea::vertical().id_salt(("triage_item_scroll", f.at)).auto_shrink(false).show(&mut item_ui, |ui| {
@@ -668,6 +717,17 @@ impl App {
                     let hx = tile.right() + 8.0;
                     let hw = hg.size().x;
                     ui.painter().galley(pos2(hx, hr.center().y - hg.size().y / 2.0), hg, p.muted_fg);
+                    // a thread that came back: "↶ voltou: seu agent pede ok", while it is open here
+                    if let (Row::Need(n), None) = (row, did)
+                        && let Some(reason) = n.back.as_deref().and_then(|b| brief::back_text(b, en))
+                    {
+                        let cg = line(ui, format!("{}: {reason}", say(en, "voltou")), ds::font(11.0, ds::weight::REGULAR), p.link, (x0 + w - (hx + hw + 8.0) - 21.0).max(10.0));
+                        let pill = Rect::from_min_size(pos2(hx + hw + 8.0, hr.center().y - 8.0), vec2(cg.size().x + 21.0, 16.0));
+                        ui.painter().rect_filled(pill, radius::FULL, p.link.gamma_multiply(0.15));
+                        icons::paint(ui.painter(), Rect::from_center_size(pos2(pill.left() + 9.5, pill.center().y), Vec2::splat(11.0)), Icon::ReplyBack, 11.0, p.link);
+                        ui.painter().galley(pos2(pill.left() + 16.0, pill.center().y - cg.size().y / 2.0), cg, p.link);
+                        self.hits.insert("triage_back".into(), pill);
+                    }
                     if let Some(d) = did {
                         let (ic, word) = stamp(d, en);
                         let sg = ui.painter().layout_no_wrap(word.into(), ds::font(12.0, ds::weight::MEDIUM), p.foreground);
@@ -755,48 +815,47 @@ impl App {
                 // ---- the keys under the item ----
                 let foot = Rect::from_min_max(pos2(main.left(), main.bottom() - foot_h), main.max);
                 ui.painter().hline(foot.x_range(), foot.top(), Stroke::new(1.0, p.border));
-                let cy = foot.center().y;
-                // a handled item takes another action (not the one it has; S may pick another time), not a reply
-                let free = f.leave_at.is_none() && !f.saving_here();
-                let mut x = foot.left() + 12.0;
                 let mut s_rect = None;
-                let mut buttons: Vec<(&str, &str, FKey, bool)> = vec![("E", "Concluir", FKey::E, false), ("S", "Adiar", FKey::S, false), ("R", "Responder", FKey::R, false)];
-                if matches!(row, Row::Done(_)) {
-                    buttons.push(("M", "Manter aberta", FKey::M, true));
-                }
-                for (k, word, fk, quiet) in buttons {
-                    let enabled = free
-                        && match fk {
-                            FKey::E => did != Some(Did::Done),
-                            FKey::M => did != Some(Did::Kept),
-                            FKey::R => did.is_none(),
-                            _ => true,
-                        };
-                    let (r, clicked) = key_button(ui, x, cy, k, say(en, word), quiet, enabled, k, &mut self.hits, p);
-                    if fk == FKey::S {
-                        s_rect = Some(r);
-                    }
-                    x = r.right() + 4.0;
-                    if clicked {
-                        if fk == FKey::S && f.snooze != Snooze::Closed {
-                            f.snooze = Snooze::Closed;
-                        } else if f.key(fk, tomorrow, monday, now_ms) == Effect::Reply {
-                            ctx.memory_mut(|m| m.request_focus(field_id));
+                let mut x = foot.left() + 12.0;
+                let mut cy = foot.top() + 4.0 + 20.0;
+                for (ri, range) in rows.iter().enumerate() {
+                    (x, cy) = (foot.left() + 12.0, foot.top() + 4.0 + 20.0 + 40.0 * ri as f32);
+                    for &(k, word, fk, quiet, tip) in &buttons[range.clone()] {
+                        let enabled = free
+                            && match fk {
+                                FKey::E => did != Some(Did::Done),
+                                FKey::S => did != Some(Did::Dismissed),
+                                FKey::D => did != Some(Did::Dismissed),
+                                FKey::M => is_done && did != Some(Did::Kept) && did != Some(Did::Dismissed),
+                                FKey::R => did.is_none(),
+                                _ => true,
+                            };
+                        let (r, clicked) = key_button(ui, x, cy, k, say(en, word), quiet, enabled, tip, k, &mut self.hits, p);
+                        if fk == FKey::S {
+                            s_rect = Some(r);
+                        }
+                        x = r.right() + 4.0;
+                        if clicked {
+                            if fk == FKey::S && f.snooze != Snooze::Closed {
+                                f.snooze = Snooze::Closed;
+                            } else if f.key(fk, tomorrow, monday, now_ms) == Effect::Reply {
+                                ctx.memory_mut(|m| m.request_focus(field_id));
+                            }
                         }
                     }
                 }
-                // K J navegar, at the right; an error before it
+                // the quiet line at the right of the last row (its own row when there is no room), or the error there
                 {
-                    let ng = ui.painter().layout_no_wrap(say(en, "navegar").into(), ds::font(12.0, ds::weight::REGULAR), p.muted_fg);
-                    let nx = foot.right() - 16.0 - ng.size().x;
-                    ui.painter().galley(pos2(nx, cy - ng.size().y / 2.0), ng, p.muted_fg);
-                    let jx = nx - 6.0 - 16.0;
-                    kbd(ui, pos2(jx, cy), "J", p);
-                    kbd(ui, pos2(jx - 4.0 - 16.0, cy), "K", p);
-                    if let Some(e) = f.error.or(f.unsaved_here().then_some("Não deu para salvar.")) {
-                        let eg = line(ui, say(en, e), ds::font(12.0, ds::weight::REGULAR), p.destructive_text, (jx - 40.0 - x).max(10.0));
-                        ui.painter().galley(pos2(jx - 40.0 - eg.size().x, cy - eg.size().y / 2.0), eg, p.destructive_text);
-                    }
+                    let (hx, hy) = if hint_alone { (foot.left() + 12.0, cy + 40.0) } else { (x + 12.0, cy) };
+                    let (text, color) = match hint_text {
+                        Some(e) => (say(en, e), p.destructive_text),
+                        None => (say(en, "Dá para voltar a um item com K ou ← e escolher outra ação."), p.muted_fg),
+                    };
+                    let hg = line(ui, text, ds::font(12.0, ds::weight::REGULAR), color, foot.right() - 12.0 - hx);
+                    let hr = Rect::from_min_size(pos2(foot.right() - 12.0 - hg.size().x, hy - hg.size().y / 2.0), hg.size());
+                    let hr = if hint_alone { hr.translate(vec2(hx - hr.left(), 0.0)) } else { hr };
+                    ui.painter().galley(hr.min, hg, color);
+                    self.hits.insert("triage_hint".into(), hr);
                 }
                 // ---- Adiar: Amanhã 9h, Segunda 9h, Escolher… ----
                 if let (Some(sr), true) = (s_rect, f.snooze != Snooze::Closed) {
@@ -934,7 +993,7 @@ impl App {
         let view = f.view.clone();
         let x = f.exit();
         if let Some(v) = self.brief.views.get_mut(&view) {
-            v.exit_triage(x);
+            v.exit_triage(x, crate::live_ui::now_ms());
         }
         if let Some((book, thread)) = open {
             self.smart.beside = (thread != "main").then(|| book.clone());
@@ -1087,6 +1146,38 @@ mod tests {
     }
 
     #[test]
+    fn d_dismisses_privately_and_after_it_only_e_is_left() {
+        let mut f = focus();
+        f.key(FKey::D, 1, 2, 50);
+        let dismiss = |thread: &str, refs: Vec<String>| Op::Dismiss { rows: vec![DoneRow { book: "r".into(), thread: thread.into(), refs }], via: "triage" };
+        assert_eq!(f.outbox[0].op, dismiss("e1", vec!["a40".into()]));
+        f.all_saved(Instant::now());
+        assert_eq!((f.did_at(0), f.at), (Some(Did::Dismissed), 1));
+        // back on it: S, M and D again send nothing; E concludes it
+        f.go(0);
+        for k in [FKey::S, FKey::D, FKey::M] {
+            f.key(k, 1, 2, 50);
+        }
+        assert_eq!((f.outbox.len(), f.snooze), (0, Snooze::Closed));
+        f.key(FKey::E, 1, 2, 50);
+        assert_eq!(f.outbox[0].op, Op::Done(vec![DoneRow { book: "r".into(), thread: "e1".into(), refs: vec!["a40".into()] }]));
+        f.all_saved(Instant::now());
+        // D on a concluded item opens it again first; on a snoozed one, the snooze ends first
+        f.go(0);
+        f.key(FKey::D, 1, 2, 50);
+        assert_eq!(f.outbox[0].op, Op::Many(vec![Op::Reopen { book: "r".into(), thread: "e1".into() }, dismiss("e1", vec!["a40".into()])]));
+        f.all_saved(Instant::now());
+        f.go(1);
+        f.key(FKey::S, 100, 200, 50);
+        f.key(FKey::One, 100, 200, 50);
+        f.all_saved(Instant::now());
+        f.go(1);
+        f.key(FKey::D, 1, 2, 50);
+        assert_eq!(f.outbox[0].op, Op::Many(vec![Op::Snooze { book: "r".into(), thread: "e2".into(), until: 50 }, dismiss("e2", vec![])]));
+        assert_eq!(stamp(Did::Dismissed, false).1, "dispensada até precisar de você");
+    }
+
+    #[test]
     fn m_keeps_open_only_a_row_that_looks_done() {
         let mut f = focus();
         press(&mut f, FKey::M, 1, 2);
@@ -1160,12 +1251,12 @@ mod tests {
         assert_eq!(x.gone, ["r/e1", "r/e2", "r/e5"]);
         assert_eq!(x.receipts[1].until, Some(1));
         let mut v = crate::brief::View::default();
-        v.exit_triage(x);
-        assert!(v.local.end && v.pending.is_none());
+        v.exit_triage(x, 0);
+        assert!(v.local.end);
         assert_eq!(v.local.receipts.len(), 3);
         // nothing done: no end
         let mut v = crate::brief::View::default();
-        v.exit_triage(focus().exit());
+        v.exit_triage(focus().exit(), 0);
         assert!(!v.local.end);
     }
 

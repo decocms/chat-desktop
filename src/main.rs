@@ -5147,7 +5147,7 @@ impl eframe::App for App {
         self.updated_fade_in(ctx);
         self.panel_frame(ctx);
         self.inbox_frame(ctx);
-        self.brief_tick(ctx);
+        self.brief_tick();
         // The live stream of the agent browser stops while the window is minimized, covered or hidden: `ui`, which keeps
         // it on while its pane is drawn, is not called then.
         #[cfg(target_os = "macos")]
@@ -5179,7 +5179,6 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.resolve_on_exit();
-        self.brief_on_exit();
         // a version staged and not restarted into ("Depois"): it goes in once this app has ended (updater.rs)
         if let Some(t) = self.tray.as_mut() {
             t.on_quit();

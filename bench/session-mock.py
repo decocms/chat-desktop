@@ -37,8 +37,9 @@ mode smart  : the person's token is good: the new Inbox (src/smart_inbox.rs). PO
               /api/me has rooms, DMs and waits (Precisa de você), /api/inbox/threads the threads for Conversas, and
               /api/books/<id>/agents your agents with their plans' week (Claude on pace, Codex running out) and a
               computer with an agent that never joined (Ligar como), for scripts/screenshots.sh `smart*`.
-              Its chat ends with chat's summary of the day (author ai, its card's state `inbox_brief`: 4 need you, 2 look
-              done, 1 stuck), for scripts/screenshots.sh `brief*`; POST /api/smart-inbox/snooze, /api/smart-inbox/keep
+              Its chat ends with chat's summary of the day (author ai, its card's state `inbox_brief`: 7 need you (6 in
+              the card, one back after a dismissal), 3 look done, 3 stuck, 3 offered to "Dispensar N paradas…"), for
+              scripts/screenshots.sh `brief*`; POST /api/smart-inbox/snooze, /api/smart-inbox/keep
               and /api/books/<id>/threads/<epic>/done log and answer ok; the triage's POST /api/smart-inbox/triage answers
               each row's Agora paragraph and POST /api/smart-inbox/triage/thread a thread of two days with more before it
               (triage_thread(): markdown, a list, an agent's reply), for `brief-triage*`. The Inbox is the conversation "chat"
@@ -2002,22 +2003,39 @@ def brief_text():
 
 def brief_card(now):
     """chat's summary of the day (decocms/chat shared/inboxBrief.ts), as the server posts it in the Inbox: a plain card
-    for other clients, the summary in its state (`inbox_brief`), drawn by src/brief.rs. The web's screens' rows."""
-    def need(book, room, thread, title, verb, ago, who, line, refs):
-        return {"key": f"{book}/{thread}", "book": book, "room": room, "thread": thread, "title": title, "since": now - ago * 60000,
-                "verb": verb, "who": who, "line": line, "refs": refs, "msg": 31}
-    needs = [need("r-produto", "Produto", "e1", "Plano do Q1", "decide", 6, "chat", "Seu agent pergunta: fecho o plano do Q1 com a meta nova?", ["a40"]),
-             need("r-design", "Design", "e2", "Frete grátis", "approve", 3, "chat", "Seu Claude pede permissão: Bash", ["b41"]),
-             need("r-vendas", "Vendas", "e3", "Loja", "review", 180, "Bia", "Revisar o texto da busca vazia", ["t9"]),
-             need("r-produto", "Produto", "e4", "Preço do plano anual", "reply", 12, "Bia", "@ana o anual sai com 20% mesmo?", ["m31"])]
+    for other clients, the summary in its state (`inbox_brief`), drawn by src/brief.rs. The web's screens' rows (mock
+    v5: six that need you, one back after a dismissal, three that look done, three stuck, three offered to "Dispensar N
+    paradas…")."""
+    def need(book, room, thread, title, verb, ago, who, line, refs, back=None):
+        row = {"key": f"{book}/{thread}", "book": book, "room": room, "thread": thread, "title": title, "since": now - ago * 60000,
+               "verb": verb, "who": who, "line": line, "refs": refs, "msg": 31}
+        if back:
+            row["back"] = back
+        return row
+    needs = [need("r-produto", "Produto", "e1", "Plano do Q1", "decide", 2 * 1440, "chat", "Seu agent pergunta: fecho o plano do Q1 com a meta nova?", ["a40"]),
+             need("r-design", "Design", "e2", "Frete grátis acima de R$ 199", "approve", 300, "chat", "Seu Claude pede permissão: Bash", ["b41"], back="agent"),
+             need("r-vendas", "Vendas", "e3", "Loja", "review", 180, "Bia", "Revisar o texto da busca vazia", ["t9"], back="mention"),
+             need("r-produto", "Produto", "e4", "Preço do plano anual", "reply", 12, "Bia", "@ana o anual sai com 20% mesmo?", ["m31"]),
+             need("r-design", "Design", "e9", "Copy do onboarding", "reply", 5 * 1440, "Caio", "Fecha a copy do passo 2?", ["m32"]),
+             need("r-vendas", "Vendas", "e10", "Proposta da Acme", "reply", 3 * 1440, "Duda", "Viu a proposta?", ["m33"])]
     done = [{"key": "r-produto/e5", "book": "r-produto", "room": "Produto", "thread": "e5", "title": "Review #1308", "since": now - 5 * 3600000, "proof": "delivered"},
             {"key": "r-produto/e6", "book": "r-produto", "room": "Produto", "thread": "e6", "title": "Paridade do layout", "since": now - 20 * 3600000,
-             "proof": "said", "quote": "Os dois lados batem, pronto pra fechar."}]
-    stuck = [{"key": "r-produto/e7", "book": "r-produto", "room": "Produto", "thread": "e7", "title": "Webhook do PR feed", "since": now - 3 * 86400000,
-              "who": {"email": "bia@example.test", "name": "Bia", "handle": "bia-souza"},
-              "line": "Bia, é por sala. Consegue trocar o do Produto até sexta?"}]
+             "proof": "said", "quote": "Os dois lados batem, pronto pra fechar."},
+            {"key": "r-infra/e11", "book": "r-infra", "room": "Infra", "thread": "e11", "title": "Migrar o DNS", "since": now - 26 * 3600000, "proof": "tasks"}]
+    def stuck_row(book, room, thread, title, days, email, name, handle, line):
+        return {"key": f"{book}/{thread}", "book": book, "room": room, "thread": thread, "title": title, "since": now - days * 86400000,
+                "who": {"email": email, "name": name, "handle": handle}, "line": line}
+    stuck = [stuck_row("r-produto", "Produto", "e7", "Webhook do PR feed", 3, "bia@example.test", "Bia", "bia-souza", "Bia, é por sala. Consegue trocar o do Produto até sexta?"),
+             stuck_row("r-vendas", "Vendas", "e12", "Contrato da Aurora", 4, "bruno@example.test", "Bruno", "bruno", "Bruno, saiu a assinatura?"),
+             stuck_row("r-design", "Design", "e13", "Orçamento do coffee", 3, "carla@example.test", "Carla", "carla", "Carla, fechou o valor?")]
+    def sweep_row(n, why):
+        return {"key": n["key"], "book": n["book"], "room": n["room"], "thread": n["thread"], "title": n["title"], "since": n["since"],
+                "verb": n["verb"], "why": why, "refs": []}
+    sweep = [sweep_row(needs[4], "moved"), sweep_row(needs[5], "read"),
+             {"key": "r-infra/e14", "book": "r-infra", "room": "Infra", "thread": "e14", "title": "Atualizar a documentação do deploy antigo da Infra",
+              "since": now - 6 * 86400000, "verb": "reply", "why": "resolved", "refs": []}]
     brief = {"v": 1, "day": time.strftime("%Y-%m-%d"), "at": now, "name": "Ana", "needs": needs, "done": done, "stuck": stuck,
-             "total": {"needs": 4, "done": 2, "stuck": 1}}
+             "total": {"needs": 7, "done": 3, "stuck": 3}, "sweep": sweep}
     links = {"n": {"type": "Section", "props": {"title": "Precisa de você"}, "children": ["n0"]},
              "n0": {"type": "LinkButton", "props": {"label": "Plano do Q1 · decidir", "url": "/b/r-produto?t=e1"}, "children": []},
              "card": {"type": "Card", "props": {"title": "Resumo do dia"}, "children": ["n"]}}
