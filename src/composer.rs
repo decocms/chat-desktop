@@ -1409,10 +1409,7 @@ impl App {
         }
         // the thread's wait on you (waitbar.rs): opened, its bar takes the composer's place (web ComposerAsk)
         let wait = if launching { crate::waitbar::Show::None } else { self.wait_show() };
-        // (a task of yours in review is a card over the composer instead, which stays: below)
-        if let crate::waitbar::Show::Bar(w) = &wait
-            && !crate::waitbar::is_review(w)
-        {
+        if let crate::waitbar::Show::Bar(w) = &wait {
             egui::Panel::bottom("composer")
                 .frame(Frame::new().fill(p.background).inner_margin(Margin { left: 16, right: 24, top: 4, bottom: 8 }))
                 .show_separator_line(false)
@@ -1520,19 +1517,21 @@ impl App {
                     ui.painter().text(r.center(), Align2::CENTER_CENTER, tr("Anexar arquivo"), crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), p.foreground);
                     ui.add_space(8.0);
                 }
-                // folded: the wait's pill over the field (web data-ask-pill), and ✓ Feito's Desfazer
-                match &wait {
-                    crate::waitbar::Show::Pill(w) => {
-                        self.wait_pill(ui, w, p);
-                        ui.add_space(4.0);
-                    }
-                    // a task of yours in review ("Pedido de ok"): its card over the field
-                    crate::waitbar::Show::Bar(w) => {
-                        ui.add_space(4.0);
-                        self.wait_bar(ui, w, p);
-                        ui.add_space(8.0);
-                    }
-                    crate::waitbar::Show::None => {}
+                // folded: the wait's pill over the field (web data-ask-pill), and beside it the review chip that goes
+                // to the agent's ask (web data-review-chip, "Pedido de ok"); then ✓ Feito's Desfazer
+                let chip = !launching && self.has_review_chip();
+                if matches!(wait, crate::waitbar::Show::Pill(_)) || chip {
+                    ui.add_space(4.0); // pt-2, the composer's own pt-1 above it
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(8.0, 4.0);
+                        if let crate::waitbar::Show::Pill(w) = &wait {
+                            self.wait_pill(ui, w, p);
+                        }
+                        if chip {
+                            self.review_chip_ui(ui, p);
+                        }
+                    });
+                    ui.add_space(4.0);
                 }
                 if self.wbar.undo.is_some() && !launching {
                     self.wait_undo_line(ui, p);

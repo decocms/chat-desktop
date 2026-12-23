@@ -41,7 +41,8 @@ pub struct Ask<'a> {
     pub wait: &'a Wait,
     /// The request's words (empty for a thread or broadcast wait: the reason says it).
     pub text: String,
-    /// The message that asks (m/a/b<id>): opening the row goes there.
+    /// The message that asks (m/a/b<id>; a task in review: the agent's ask, the wait's `about.msg`). Only a review's
+    /// row opens there (decocms/chat#1660); the others open by the one open rule.
     pub message: Option<i64>,
     /// How many other asks the thread has.
     pub more: usize,
@@ -91,6 +92,8 @@ pub fn inbox_ask<'a>(waits: impl IntoIterator<Item = &'a Wait>) -> Option<Ask<'a
     };
     let message = match kind {
         AskKind::Blocked | AskKind::Question | AskKind::Ask => wait.r#ref[1..].parse::<i64>().ok().filter(|id| *id > 0),
+        // a task in review goes to the agent's message that asks for the ok (web threadAsk.ts waitAsk)
+        AskKind::Review => crate::waitbar::review(wait.about.as_deref()).msg,
         _ => None,
     };
     Some(Ask { kind, wait, text, message, more })
@@ -138,12 +141,42 @@ pub fn tip(title: &str, a: &Ask, en: bool) -> String {
     lines.join("\n")
 }
 
-/// web inboxDismissSeenId: the asking message, else (no draft) the last message, else 0.
+/// Where a row opens (web threadInbox.ts `inboxTarget`): a task of yours in review at the agent's message that asks
+/// for the ok, scrolled to and lit (Pamela, deco.chat thread 3bf05c29); every other row by the one open rule (None).
+pub fn open_at(ask: Option<&Ask>) -> Option<i64> {
+    ask.filter(|a| a.kind == AskKind::Review).and_then(|a| a.message)
+}
+
+/// web inboxDismissSeenId: the asking message (not a review's ask: 0), else (no draft) the last message, else 0.
 pub fn dismiss_seen(ask: Option<&Ask>, draft: bool, last: Option<i64>) -> i64 {
     match ask {
+        Some(a) if a.kind == AskKind::Review => 0,
         Some(a) => a.message.unwrap_or(0),
         None if draft => 0,
         None => last.unwrap_or(0),
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn w(r: &str, ts: i64, about: Option<&str>) -> Wait {
+        Wait { book_id: "r1".into(), r#ref: r.into(), thread: "e1".into(), text: "Tela nova".into(), ts, about: about.map(String::from), ..Default::default() }
+    }
+
+    #[test]
+    fn a_review_row_opens_at_the_agents_ask_and_is_not_a_seen_point() {
+        let waits = [w("tk1", 10, Some(r#"{"agent":"claude","msg":42}"#))];
+        let a = inbox_ask(&waits).expect("an ask");
+        assert_eq!((a.kind, a.message), (AskKind::Review, Some(42)));
+        assert_eq!(open_at(Some(&a)), Some(42), "a review opens at the agent's ask");
+        assert_eq!(dismiss_seen(Some(&a), false, Some(99)), 0, "the review's ask is not what was seen (web dismissSeenId)");
+        let old = [w("tk1", 10, None)];
+        let a = inbox_ask(&old).expect("an ask");
+        assert_eq!((a.message, open_at(Some(&a))), (None, None), "an older row: the one open rule");
+        let m = [w("m7", 10, None)];
+        let a = inbox_ask(&m).expect("an ask");
+        assert_eq!((a.message, open_at(Some(&a)), dismiss_seen(Some(&a), false, None)), (Some(7), None, 7), "an m row: not at its message");
+    }
+}

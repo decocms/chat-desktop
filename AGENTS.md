@@ -395,8 +395,9 @@ In this repo:
   unless U+FE0F follows, as in a browser. Layout stays the font's: the glyphs underneath are the full Noto Emoji
   (`assets/NotoEmoji.ttf`, OFL, after Inter and Menlo), also the fallback for an emoji Twemoji lacks.
 - `src/jump.rs`: going to a message as the web's chat viewport (chat-viewport/controller.ts): a `#m<id>` link, a link
-  to this app (`<origin>/b/<room>?t=…#m<id>`, appLinks.ts), a reply's quote, "ver na sala principal" and the @ over the
-  composer put the message in the middle and highlight it 1.8 s (`bg-accent`); not loaded, its thread's older pages are read for it (15 at
+  to this app (`<origin>/b/<room>?t=…#m<id>`, appLinks.ts), a reply's quote, "ver na sala principal", the @ over the
+  composer, the review chip over it and a Pra você row of a task of yours in review (both "Pedido de ok", decocms/chat#1660: the `t` wait's `about.msg`; the chip goes to each ask
+  in turn, the oldest first, src/waitbar.rs `review_jumps`; the row, src/inbox_ask.rs `open_at`) put the message in the middle and highlight it 1.8 s (`bg-accent`); not loaded, its thread's older pages are read for it (15 at
   most, "Buscando a mensagem…", then "Não achei essa mensagem nesta sala."). The "Carregando…" line over a thread with
   older messages loads the page before (once you scrolled up, within 150 px, or a click) and the list keeps your place
   (`Anchor`). "Criar thread" on a main-room message offers "Thread criada · Desfazer" for 5 s (`epic.del`, then back to
@@ -480,7 +481,8 @@ In this repo:
   corner, "Sala · Nome: texto", time, the red number of its waits; a thread that waits on you says why in the
   preview's place, "Sala · Ana pede algo a você", with “the request” and "Próxima ação: …" in its tooltip and a click
   that opens the thread by the one open rule (its read point under the unread line, else the end; not the asking
-  message, decocms/chat#1502): `src/inbox_ask.rs`, the web's threadInbox.ts waitAsk/inboxAsk and askView, no
+  message, decocms/chat#1502; a task of yours in review is the exception: it opens at the agent's ask, the `t` wait's
+  `about.msg`, lit, and its dismissal's seen point is not that ask, decocms/chat#1660): `src/inbox_ask.rs`, the web's threadInbox.ts waitAsk/inboxAsk and askView, no
   priority pill; a right click (or Shift+F10 on the focused row, else the open one, under it: ds/menu.rs `ContextMenu::keys`, web roomMenuTrigger.ts) opens the thread's menu, Copiar link da thread, Não tenho interesse (`thread.dismiss`; the row
   is out while it is pending, a failure brings it back with "Não deu pra dispensar as notificações. Tente de novo.", and a
   dismissal confirmed at the server's `dismiss_revision` lets the row back when a later read has it with a higher
@@ -1750,13 +1752,16 @@ DECO_BENCH_WEB=<decocms/chat checkout with node_modules> bun bench/parity.ts [--
   counts, scrollbars). `known: "<why>"`: a gap written down, reported ⚠️ and not failing; drop it when the check passes
   (the report says so).
 - `room: "waits"`: the check runs in the seed's second room, at a thread with ana's task in review (a `t` wait for
-  her): the waits bar over the composer (`waits.*`, src/waitbar.rs). `deskEnv: { DECO_WAITBAR: "open" }` opens its
+  her): the waits bar over the composer (`waits.*`, src/waitbar.rs). Since decocms/chat#1660 a `t` wait has no pill
+  or bar on either side ("Pedido de ok" is a chip that goes to the agent's ask), so these checks need the seed moved to
+  a `b` wait (as bench/waitbar.ts makes) before they run again. `deskEnv: { DECO_WAITBAR: "open" }` opens its
   pill into the bar, as the web's `webState` clicks it. A mention's `m` wait needs the server's LLM pass, which the
   local Worker does not run, so the seed uses a task.
 - The waits bar's interactions (not pixels): `DECO_BIN=<copy of the debug build> DECO_BENCH_PORT=<yours> bun
   bench/waitbar.ts [--only <check>]`. A room with ana's task in review (`t`) and ana's request her agent is blocked on
-  (MCP `ack` status blocked: `b`); each check runs the app with `DECO_PROBE` (probe.rs clicks the pill, then Aprovar,
-  Devolver, Outra coisa…, Esc, Feito then Desfazer, Feito alone, Feito then out of the thread), `wait_verdict`
+  (MCP `ack` status blocked: `b`); each check runs the app with `DECO_PROBE` (probe.rs: on the `t` thread nothing over
+  the composer, no pill and no chip, since that review has no agent ask; on the `b` thread the pill, then Esc, Feito
+  then Desfazer, Feito alone, Feito then out of the thread), `wait_verdict`
   (waitbar.rs) judges what the bar did and when, and the bench reads the server after (the task's status, ana's waits
   in /api/me). The wait is put back before each check; the Worker stops at the end unless `--keep`.
 - To add a check: mark the rect where the desktop draws it (`parity::mark`, beside the web's selector in a comment),

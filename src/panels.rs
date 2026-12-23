@@ -375,7 +375,7 @@ impl App {
                     self.nav.notice = r.is_err().then(|| tr("Não deu para criar a regra.").into());
                 }
                 Job::AppShare(target, action) => self.app_share_answered(target, action, r),
-                Job::Write("wait_resolve" | "wait_command") => self.wait_wrote(r),
+                Job::Write("wait_resolve") => self.wait_wrote(r),
                 Job::Read(kind) => {
                     if kind == "agents" {
                         self.nav.agents_reads.flight = false;
