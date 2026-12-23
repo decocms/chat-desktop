@@ -1689,7 +1689,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Qual IA você usa?", "Which AI do you use?"),
     ("Claude Code ou app do Claude", "Claude Code or the Claude app"),
     ("Codex ou app do ChatGPT", "Codex or the ChatGPT app"),
-    ("Nenhuma / pular por agora", "None / skip for now"),
+    ("Conectar depois", "Connect later"),
     ("Sem problema: o deco.chat funciona só com o seu time. Quando quiser, conecte o Claude ou o ChatGPT em Seu agent, no canto da barra lateral.", "No problem: deco.chat works with just your team. Whenever you want, connect Claude or ChatGPT in Your agent, at the corner of the sidebar."),
     ("Boa. Eu conecto o {client} deste computador pra você:", "Good. I'll connect this computer's {client} for you:"),
     ("O seu @{agent} chegou: está online e já ouve você.", "Your @{agent} is here: online and listening."),

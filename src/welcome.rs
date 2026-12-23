@@ -4,7 +4,8 @@
 //! blocks are 12 px apart, a new speaker 24.
 //!
 //! 1. Who it is and what deco.chat is, then "Qual IA você usa?" (decocms/chat#1541): Claude (its orange, "Claude Code
-//!    ou app do Claude") or ChatGPT (neutral, "Codex ou app do ChatGPT"), and a small grey "Nenhuma / pular por agora".
+//!    ou app do Claude") or ChatGPT (neutral, "Codex ou app do ChatGPT"), and "Conectar depois", a secondary
+//!    (outline) button under them and at the foot of the waiting card (decocms/chat#1656).
 //! 2. The waiting card: your agent's tile with a presence dot and one status line, "Esperando…" → "Conectando…" →
 //!    "Online ✓", that moves on its own: the app connects this computer's agent itself (the bundled deco-chat and hc,
 //!    onboarding.rs `agent_tick`), with no prompt to copy. Not installed, not logged in or this computer not connected
@@ -118,8 +119,8 @@ pub fn ai_name(kind: &str) -> &'static str {
     if kind == "codex" { "ChatGPT" } else { "Claude" }
 }
 
-/// "Nenhuma / pular por agora" (web copy.ts `skip`).
-pub const SKIP: &str = "Nenhuma / pular por agora";
+/// "Conectar depois" (web copy.ts `skip`, decocms/chat#1656).
+pub const SKIP: &str = "Conectar depois";
 
 /// "Como funciona", its three points.
 pub const HOW: [(Icon, &str); 3] = [
@@ -133,7 +134,7 @@ pub const HOW: [(Icon, &str); 3] = [
 pub enum Line {
     Guide(Say),
     You(String),
-    /// Claude or ChatGPT, and "Nenhuma / pular por agora".
+    /// Claude or ChatGPT, and "Conectar depois".
     Connect,
     /// Your agent's tile and its status.
     Waiting,
@@ -183,6 +184,10 @@ pub fn script(pr: &Progress, online: bool, facts: Facts, skip_label: &str) -> Ve
         lines.extend([Line::Guide(Say::Picked), Line::Waiting]);
         if online {
             lines.extend([Line::Guide(Say::AgentIn), Line::Guide(Say::ShowChat)]);
+        } else if pr.skipped {
+            // "Conectar depois" while waiting (Pamela, deco.chat thread 84a670d1): the AI you picked stays picked, and
+            // the guide goes on as on a skip
+            lines.extend([Line::You(skip_label.to_string()), Line::Guide(Say::Skipped)]);
         }
     } else if pr.skipped {
         lines.extend([Line::You(skip_label.to_string()), Line::Guide(Say::Skipped)]);
@@ -799,7 +804,8 @@ impl App {
         }
     }
 
-    /// "Qual IA você usa?": the two AIs in their colours, "Nenhuma / pular por agora" small and grey on the right.
+    /// "Qual IA você usa?": the two AIs in their colours, and "Conectar depois" under them, an outline button (weaker than
+    /// the two AIs, decocms/chat#1656).
     fn welcome_connect(&mut self, ui: &mut egui::Ui, w: f32, p: &Palette) -> Option<Act> {
         let pick = self.onb.agent.pick;
         let skipped = self.onb.chat.as_ref().is_some_and(|c| c.progress.skipped);
@@ -837,21 +843,15 @@ impl App {
                     act = Some(Act::Pick(kind));
                 }
             }
-        });
-        if open {
-            // "Nenhuma / pular por agora": small, grey, on the right, under the card
-            ui.add_space(2.0);
-            let (line, _) = ui.allocate_exact_size(vec2(cw, 24.0), Sense::hover());
-            let g = ui.painter().layout_no_wrap(tr(SKIP).into(), ds::meta(), p.muted_fg);
-            let r = Rect::from_min_max(pos2(line.right() - g.size().x - 8.0, line.top()), line.max);
-            let resp = ui.interact(r, Id::new("welcome_skip"), Sense::click());
-            let c = if resp.hovered() { p.foreground } else { p.muted_fg };
-            ui.painter().galley(pos2(r.left(), r.center().y - g.size().y / 2.0), g, c);
-            self.hits.insert("welcome_skip".into(), r);
-            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                act = Some(Act::Skip);
+            if open {
+                ui.add_space(10.0);
+                let b = ui.add(Button::new(tr(SKIP)).variant(Variant::Outline).size(BtnSize::Lg).full_width());
+                self.hits.insert("welcome_skip".into(), b.rect);
+                if b.clicked() {
+                    act = Some(Act::Skip);
+                }
             }
-        }
+        });
         act
     }
 
@@ -884,6 +884,7 @@ impl App {
             .unwrap_or_default();
         let login_cmd: String = report.as_ref().and_then(|r| r.login_fix(kind)).map_or_else(|| local_agents::login_command(kind).to_string(), String::from);
         let copied = self.onb.agent.copied.is_some_and(|t| t.elapsed() < Duration::from_millis(1500));
+        let skipped = self.onb.chat.as_ref().is_some_and(|c| c.progress.skipped);
         let mut act = None;
         if std::mem::replace(&mut self.onb.agent.fixing, doctor.fixing) && !doctor.fixing {
             act = Some(Act::Recheck);
@@ -1023,6 +1024,16 @@ impl App {
                         act = Some(Act::Prompt);
                     }
                 });
+            }
+            // "Conectar depois" from the first second of the wait (decocms/chat#1656): the onboarding goes on and the
+            // AI you picked stays picked
+            if !matches!(state, AgentState::Online(_)) && !skipped {
+                ui.add_space(12.0);
+                let b = ui.add(Button::new(tr(SKIP)).variant(Variant::Outline).full_width());
+                self.hits.insert("welcome_later".into(), b.rect);
+                if b.clicked() {
+                    act = Some(Act::Skip);
+                }
             }
         });
         act
