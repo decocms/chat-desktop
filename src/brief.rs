@@ -13,10 +13,10 @@
 //!   opens; a quiet hint line under the box says so.
 //! - Each stuck thread ("X · parada há 3 d", whom you wait on and your last line) with "Lembrar {nome}": it shows the
 //!   line it would send ("@bia consegue dar uma olhada aqui?") and sends it only after "Enviar".
-//! - "Triar agora" (T): one row at a time ("3 de 5"), E concluir, S adiar até amanhã, R responder, J próxima, Esc sair;
-//!   what looks done is in it too (after what needs you, before what is stuck) with E concluir, M manter aberta, Enter
-//!   abrir.
-//!   Each row that leaves folds into a one-line receipt; the end is one muted line ("Fim da triagem · …").
+//! - "Triar agora" (T) with "N itens · uns X min": the triage's focus mode over the room (triage_focus.rs): what needs
+//!   you, then what looks done, then what is stuck, one at a time, with the row's real thread beside it. After it the
+//!   summary shows one receipt per row that left and one muted line ("Fim da triagem · …"), and the snackbar says what
+//!   was done with "Desfazer".
 //! - Concluir and Adiar wait 5 s with "Desfazer" before they reach the server; a newer action, or leaving, sends the
 //!   waiting one at once. A failure puts the rows back with "Não deu para atualizar as threads." ("Não deu para
 //!   lembrar." for a reminder).
@@ -31,8 +31,8 @@
 //! ("{n} precisam de você") are also keys of the asks' foot line in another open PR (#232), and one key twice in
 //! i18n.rs' table fails its test once both land.
 //!
-//! The pure parts (`of`, `groups`, `triage_rows`, `View`'s transitions, `headline`, `end_line`, the receipts) are
-//! unit-tested below. `DECO_BRIEF=triage|triage-done|end|remind|done|gap` opens the newest summary in that state (screenshots:
+//! `DECO_BRIEF=triage|triage-top|triage-done|triage-back|triage-snooze|triage-reply|end|remind|done|gap` opens the
+//! newest summary in that state, the triage's in its focus mode (screenshots:
 //! scripts/screenshots.sh `brief*`).
 
 use crate::App;
@@ -305,11 +305,13 @@ pub struct Receipt {
     pub n: Option<usize>,
     /// Whom "Lembrar" called.
     pub who: Option<String>,
+    /// "Adiar" in the triage: until when (ms).
+    pub until: Option<i64>,
 }
 
 impl Receipt {
-    fn new(key: &str, title: &str, did: Did) -> Self {
-        Receipt { key: key.into(), title: title.into(), did, n: None, who: None }
+    pub(crate) fn new(key: &str, title: &str, did: Did) -> Self {
+        Receipt { key: key.into(), title: title.into(), did, n: None, who: None, until: None }
     }
 }
 
@@ -319,38 +321,21 @@ pub struct Counts {
     pub snoozed: usize,
     /// A reminder counts as a reply.
     pub replied: usize,
+    pub kept: usize,
 }
 
 pub fn receipt_counts(receipts: &[Receipt]) -> Counts {
     let sum = |dids: &[Did]| receipts.iter().filter(|r| dids.contains(&r.did)).map(|r| r.n.unwrap_or(1)).sum();
-    Counts { done: sum(&[Did::Done]), snoozed: sum(&[Did::Snoozed]), replied: sum(&[Did::Replied, Did::Reminded]) }
+    Counts { done: sum(&[Did::Done]), snoozed: sum(&[Did::Snoozed]), replied: sum(&[Did::Replied, Did::Reminded]), kept: sum(&[Did::Kept]) }
 }
 
-/// The triage: the keys in order when it started, and where it is.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Triage {
-    pub keys: Vec<String>,
-    pub at: usize,
-}
-
-/// What a summary keeps on this device while the app runs (per message): what left, the receipts, the triage.
+/// What a summary keeps on this device while the app runs (per message): what left, the receipts, and whether it shows
+/// the triage's end (after the focus mode, triage_focus.rs: the receipts and "Fim da triagem · …").
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Local {
     pub gone: Vec<String>,
     pub receipts: Vec<Receipt>,
-    pub triage: Option<Triage>,
-}
-
-/// The triage's row on screen and its place in the queue: the first from `at` that is still there.
-pub fn current<'a>(b: &'a Brief, local: &Local) -> Option<(Row<'a>, usize)> {
-    let t = local.triage.as_ref()?;
-    (t.at..t.keys.len()).find_map(|i| {
-        let k = &t.keys[i];
-        if local.gone.contains(k) {
-            return None;
-        }
-        row(b, k).map(|r| (r, i))
-    })
+    pub end: bool,
 }
 
 /// A thread to mark done, with the waits it clears.
@@ -369,6 +354,8 @@ pub enum Op {
     Remind { book: String, thread: String, text: String },
     /// "Não fechar": not offered as done again until a newer line.
     Keep { book: String, thread: String },
+    /// What a triage settled, sent together after its "Desfazer" (triage_focus.rs).
+    Many(Vec<Op>),
 }
 
 /// An action held for its "Desfazer".
@@ -381,16 +368,16 @@ pub struct Pending {
     pub due: Instant,
     /// A "parece concluída" handled in its list: its receipt ("Concluída · Desfazer") takes the row's place there.
     pub inline: bool,
+    /// The triage's exit: its "Desfazer" is on the snackbar, not under the summary.
+    pub snack: bool,
 }
 
-/// A key the summary takes: T starts the triage; in it E, S, R, M, J, Enter and Esc (on a "parece concluída": E, M and
-/// Enter). Outside it, in the "Parecem concluídas" list: J and K move, E, M and Enter act on the focused row.
+/// A key the summary takes: T opens the triage (triage_focus.rs has its own keys); in the "Parecem concluídas" list J
+/// and K move, E, M and Enter act on the focused row, Esc lets go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
     T,
     E,
-    S,
-    R,
     M,
     J,
     K,
@@ -428,7 +415,7 @@ impl View {
         self.error = None;
         self.local.gone.extend(keys.iter().cloned());
         self.local.receipts.extend(receipts.iter().cloned());
-        self.pending = Some(Pending { label, keys, receipts, op, due: now + UNDO, inline });
+        self.pending = Some(Pending { label, keys, receipts, op, due: now + UNDO, inline, snack: false });
         flushed
     }
 
@@ -438,15 +425,28 @@ impl View {
         self.local.receipts.retain(|r| !receipts.contains(r));
     }
 
-    /// "Desfazer": nothing is sent; in the triage, a row comes back as the current one.
+    /// "Desfazer": nothing is sent; the rows come back (after a triage with nothing left done, the whole summary).
     pub fn undo(&mut self) {
         let Some(p) = self.pending.take() else { return };
         self.put_back(&p.keys, &p.receipts);
-        if let (Some(t), [key]) = (self.local.triage.as_mut(), p.keys.as_slice())
-            && let Some(at) = t.keys.iter().position(|k| k == key)
-        {
-            t.at = at;
+        if self.local.receipts.is_empty() {
+            self.local.end = false;
         }
+    }
+
+    /// The triage's exit (triage_focus.rs `Exit`): its rows leave with their receipts and the summary shows its end; what
+    /// it settled waits for the snackbar's "Desfazer" (a reply went already). The action that was waiting comes back.
+    pub fn exit_triage(&mut self, x: crate::triage_focus::Exit, now: Instant) -> Option<Pending> {
+        self.error = None;
+        self.local.end = self.local.end || !x.receipts.is_empty() || !x.held_receipts.is_empty();
+        self.local.gone.extend(x.gone);
+        self.local.receipts.extend(x.receipts);
+        let op = x.op?;
+        let flushed = self.later_at(x.text, x.held_keys, x.held_receipts, op, now, false);
+        if let Some(p) = self.pending.as_mut() {
+            p.snack = true;
+        }
+        flushed
     }
 
     /// The waiting action, once its 5 s are over.
@@ -461,13 +461,9 @@ impl View {
         }
         let n = rows.len();
         let label = sayf(en, "{n} concluídas", &[("n", &n.to_string())]);
-        let receipt = Receipt { key: format!("batch:{n}:{batch}"), title: label.clone(), did: Did::Done, n: Some(n), who: None };
+        let receipt = Receipt { key: format!("batch:{n}:{batch}"), title: label.clone(), did: Did::Done, n: Some(n), who: None, until: None };
         let op = Op::Done(rows.iter().map(|r| DoneRow { book: r.book.clone(), thread: r.thread.clone(), refs: vec![] }).collect());
         self.later(label, rows.iter().map(|r| r.key.clone()).collect(), vec![receipt], op, now)
-    }
-
-    pub fn conclude(&mut self, row: Row, en: bool, now: Instant) -> Option<Pending> {
-        self.conclude_at(row, en, now, false)
     }
 
     /// `inline`: from the "Parecem concluídas" list, whose row turns into its receipt.
@@ -526,58 +522,6 @@ impl View {
         }
     }
 
-    pub fn snooze(&mut self, row: Row, until: i64, en: bool, now: Instant) -> Option<Pending> {
-        let op = Op::Snooze { book: row.book().into(), thread: row.thread().into(), until };
-        self.later(say(en, "Adiada até amanhã").into(), vec![row.key().into()], vec![Receipt::new(row.key(), row.title(), Did::Snoozed)], op, now)
-    }
-
-    /// "Triar agora": the queue as it is now. The action waiting goes first.
-    pub fn start_triage(&mut self, b: &Brief) -> Option<Pending> {
-        let keys: Vec<String> = triage_rows(b, &self.local.gone).iter().map(|r| r.key().to_string()).collect();
-        if keys.is_empty() {
-            return None;
-        }
-        self.local.triage = Some(Triage { keys, at: 0 });
-        self.pending.take()
-    }
-
-    /// On to the row after `index`.
-    fn next(&mut self, index: usize) {
-        if let Some(t) = self.local.triage.as_mut() {
-            t.at = index + 1;
-        }
-    }
-
-    /// A key in the triage (`until`: Adiar's tomorrow 9:00): the action to send now, and the row to open (R).
-    pub fn act<'a>(&mut self, b: &'a Brief, key: Key, until: i64, en: bool, now: Instant) -> (Option<Pending>, Option<Row<'a>>) {
-        if key == Key::Esc {
-            self.local.triage = None;
-            return (None, None);
-        }
-        let Some((row, index)) = current(b, &self.local) else { return (None, None) };
-        // a "parece concluída": E concluir, M manter aberta, Enter abrir (no S or R); the others: no M
-        let done = matches!(row, Row::Done(_));
-        if (done && matches!(key, Key::S | Key::R)) || (!done && key == Key::M) || key == Key::K || key == Key::T {
-            return (None, None);
-        }
-        if key == Key::Enter {
-            return (None, Some(row));
-        }
-        let out = match key {
-            Key::E => (self.conclude(row, en, now), None),
-            Key::M => (self.keep(row, en, now, false), None),
-            Key::S => (self.snooze(row, until, en, now), None),
-            Key::R => {
-                self.local.gone.push(row.key().into());
-                self.local.receipts.push(Receipt::new(row.key(), row.title(), Did::Replied));
-                (None, Some(row))
-            }
-            _ => (None, None),
-        };
-        self.next(index);
-        out
-    }
-
     /// The "Parecem concluídas" list: its rows, and in place of the one just handled there, its receipt's word.
     pub fn done_list<'a>(&self, b: &'a Brief) -> Vec<(&'a Done, Option<Did>)> {
         let inline = self.pending.as_ref().filter(|p| p.inline);
@@ -593,14 +537,10 @@ impl View {
             .collect()
     }
 
-    /// "Lembrar" went: the row leaves with its receipt, and the triage moves on from it.
+    /// "Lembrar" went: the row leaves with its receipt.
     pub fn reminded(&mut self, key: &str, title: &str, who: &str) {
         self.local.gone.push(key.into());
         self.local.receipts.push(Receipt { who: Some(who.into()), ..Receipt::new(key, title, Did::Reminded) });
-        let at = self.local.triage.as_ref().and_then(|t| t.keys.iter().position(|k| k == key));
-        if let Some(i) = at {
-            self.next(i);
-        }
     }
 }
 
@@ -682,6 +622,39 @@ const COPY: &[(&str, &str)] = &[
     ("abrir", "open"),
     ("andar", "move"),
     ("Abrir", "Open"),
+    // the triage's thread panel (triage_thread.rs; decocms/chat#1648)
+    ("Thread", "Thread"),
+    ("Abrir a thread", "Open the thread"),
+    ("Mensagens anteriores estão na thread", "Earlier messages are in the thread"),
+    ("Abra a thread para ver as mensagens.", "Open the thread to see the messages."),
+    // the focus mode (triage_focus.rs; decocms/chat#1618, #1643)
+    ("Triagem", "Triage"),
+    ("Sair", "Exit"),
+    ("Anterior (K)", "Previous (K)"),
+    ("Próxima (J)", "Next (J)"),
+    ("Resumo da thread", "Thread summary"),
+    ("Arquivos", "Files"),
+    ("Pull request", "Pull request"),
+    ("navegar", "navigate"),
+    ("Amanhã 9h", "Tomorrow 9am"),
+    ("Segunda 9h", "Monday 9am"),
+    ("Escolher…", "Pick a day…"),
+    ("Responder na thread…", "Reply in the thread…"),
+    ("enviar e ir pra próxima", "send and go to the next"),
+    ("cancelar", "cancel"),
+    ("Pode seguir.", "Go ahead."),
+    ("Vou olhar e volto aqui.", "I'll take a look and come back here."),
+    ("Me explica melhor?", "Can you explain a bit more?"),
+    ("Pode fechar.", "You can close it."),
+    ("Falta algo?", "Is anything missing?"),
+    ("Ainda precisa disso?", "Do you still need this?"),
+    ("adiada", "snoozed"),
+    ("respondida", "replied"),
+    ("adiada até {d}", "snoozed until {d}"),
+    ("Triagem: {did}", "Triage: {did}"),
+    ("1 mantida aberta", "1 kept open"),
+    ("{n} mantidas abertas", "{n} kept open"),
+    ("Não deu para enviar.", "Couldn't send."),
 ];
 
 pub fn say(en: bool, pt: &'static str) -> &'static str {
@@ -757,7 +730,10 @@ pub fn did_text(r: &Receipt, en: bool) -> String {
     match r.did {
         Did::Done if r.n.is_some() => say(en, "em lote").into(),
         Did::Done => say(en, "concluída").into(),
-        Did::Snoozed => say(en, "adiada até amanhã").into(),
+        Did::Snoozed => match r.until.filter(|u| *u != tomorrow_at9(chrono::Local::now())) {
+            Some(u) => sayf(en, "adiada até {d}", &[("d", &chrono::Local.timestamp_millis_opt(u).single().map_or(String::new(), |t| t.format("%d/%m").to_string()))]),
+            None => say(en, "adiada até amanhã").into(),
+        },
         Did::Replied => say(en, "respondendo").into(),
         Did::Reminded => sayf(en, "lembrei {name}", &[("name", r.who.as_deref().unwrap_or(""))]),
         Did::Kept => say(en, "mantida aberta").into(),
@@ -803,6 +779,8 @@ enum Sent {
     Undoable { view: String, keys: Vec<String>, receipts: Vec<Receipt> },
     /// Lembrar: its row leaves once it went.
     Remind { view: String, key: String, title: String, who: String },
+    /// The triage's reply (triage_focus.rs): it goes on once it went.
+    Reply { key: String },
 }
 
 /// Every summary drawn while the app runs, by message ("room:id"), and the answers of what they sent.
@@ -815,12 +793,16 @@ pub struct Briefs {
     sent: HashMap<u64, Sent>,
     tx: Sender<(u64, bool)>,
     rx: Receiver<(u64, bool)>,
+    /// The triage's threads and Agora paragraphs (triage_thread.rs).
+    pub preview: crate::triage_thread::Previews,
+    /// The triage, while it is open (triage_focus.rs).
+    pub focus: Option<crate::triage_focus::Focus>,
 }
 
 impl Default for Briefs {
     fn default() -> Self {
         let (tx, rx) = channel();
-        Briefs { views: HashMap::new(), owner: None, drawn: None, next: 0, sent: HashMap::new(), tx, rx }
+        Briefs { views: HashMap::new(), owner: None, drawn: None, next: 0, sent: HashMap::new(), tx, rx, preview: Default::default(), focus: None }
     }
 }
 
@@ -846,8 +828,13 @@ impl Briefs {
         });
     }
 
-    fn send_pending(&mut self, view: &str, p: Pending, ctx: &egui::Context) {
+    pub(crate) fn send_pending(&mut self, view: &str, p: Pending, ctx: &egui::Context) {
         self.send(Sent::Undoable { view: view.into(), keys: p.keys, receipts: p.receipts }, p.op, ctx);
+    }
+
+    /// The triage's reply: sent now, as you in the thread.
+    pub(crate) fn reply(&mut self, key: &str, book: &str, thread: &str, text: String, ctx: &egui::Context) {
+        self.send(Sent::Reply { key: key.into() }, Op::Remind { book: book.into(), thread: thread.into(), text }, ctx);
     }
 }
 
@@ -888,42 +875,51 @@ fn run(pe: &mut crate::person::Person, op: &Op) -> anyhow::Result<bool> {
             let (status, _) = pe.api_post_status("/api/smart-inbox/keep", json!({"book_id": book, "thread": thread}))?;
             Ok((200..300).contains(&status))
         }
+        Op::Many(ops) => {
+            let mut ok = true;
+            for op in ops {
+                ok &= run(pe, op)?;
+            }
+            Ok(ok)
+        }
     }
 }
 
-/// The scripted state a summary opens in (`DECO_BRIEF`), for the screenshots.
-fn preset(v: &mut View, b: &Brief, how: &str, en: bool) {
+/// The scripted state a summary opens in (`DECO_BRIEF`), for the screenshots; the triage's states open its focus mode
+/// (triage_focus.rs), and `end` leaves it at once (true).
+fn preset(v: &mut View, b: &Brief, how: &str, en: bool, key: &str) -> Option<(crate::triage_focus::Focus, bool)> {
+    use crate::triage_focus::{FKey, Focus, Snooze};
     let now = Instant::now();
     let hold = |v: &mut View| {
         if let Some(p) = v.pending.as_mut() {
             p.due = now + Duration::from_secs(3600); // its "Desfazer" stays on screen; nothing is sent
         }
     };
+    let triage = how == "end" || how.starts_with("triage");
+    let mut f = if triage { Focus::start(key, b, &v.local.gone, chrono::Local::now().date_naive()) } else { None };
+    if let Some(f) = f.as_mut() {
+        // the first one done, the second one snoozed till tomorrow: the third on screen, "3 de N"
+        f.key(FKey::E, 0, 0, now);
+        f.key(FKey::S, 0, 0, now);
+        f.key(FKey::One, tomorrow_at9(chrono::Local::now()), 0, now);
+        match how {
+            "triage-done" => {
+                // on the first row that looks done (M Manter aberta)
+                while f.row().is_some_and(|r| !matches!(r, Row::Done(_))) && f.go(f.at + 1) {}
+            }
+            "triage-back" => {
+                // K back to one handled: its stamp, its keys off
+                f.key(FKey::K, 0, 0, now);
+            }
+            "triage-snooze" => f.snooze = Snooze::Menu,
+            "triage-reply" => {
+                f.replying = true;
+                f.text = say(en, "Vou olhar e volto aqui.").into();
+            }
+            _ => {}
+        }
+    }
     match how {
-        "triage" | "end" => {
-            v.start_triage(b);
-            let keys: Vec<String> = v.local.triage.as_ref().map(|t| t.keys.clone()).unwrap_or_default();
-            v.act(b, Key::E, 0, en, now);
-            v.pending = None;
-            v.act(b, Key::S, 0, en, now);
-            if how == "end" {
-                for _ in 2..keys.len() {
-                    v.act(b, Key::J, 0, en, now);
-                }
-            }
-            hold(v);
-        }
-        "triage-done" => {
-            // the triage on its first row that looks done (mock chat-inbox-v3, item 3), two done before it
-            v.start_triage(b);
-            v.act(b, Key::E, 0, en, now);
-            v.pending = None;
-            v.act(b, Key::S, 0, en, now);
-            while current(b, &v.local).is_some_and(|(r, _)| !matches!(r, Row::Done(_))) {
-                v.act(b, Key::J, 0, en, now);
-            }
-            hold(v);
-        }
         "gap" => {
             // no stuck thread left (each one away): the "Parecem concluídas" box and its keys sit right over "Triar
             // agora", as in a summary with nothing stuck (Pamela, 2026-12-18: the gap was almost 0)
@@ -940,6 +936,8 @@ fn preset(v: &mut View, b: &Brief, how: &str, en: bool) {
         }
         _ => {}
     }
+    hold(v);
+    f.map(|f| (f, how == "end"))
 }
 
 /// A key cap inside a button (the web's KBD_CLASS): bordered, 11 px.
@@ -977,6 +975,7 @@ fn boxed(ui: &egui::Ui, r: Rect, p: &Palette) {
 /// What the summary's draw asked of the app.
 #[derive(Default)]
 struct Out {
+    preset: Option<(crate::triage_focus::Focus, bool)>,
     open: Option<(String, String)>,
     send: Vec<Pending>,
     remind: Option<(String, String, String, Op)>,
@@ -1022,6 +1021,16 @@ impl App {
                         }
                     }
                 }
+                Some(Sent::Reply { key }) => {
+                    if let Some(f) = b.focus.as_mut() {
+                        f.sending = false;
+                        if ok {
+                            f.replied(&key, now);
+                        } else {
+                            f.error = Some("Não deu para enviar.");
+                        }
+                    }
+                }
                 _ => {}
             }
         }
@@ -1050,18 +1059,16 @@ impl App {
         }
         let owns = self.brief.owner.as_ref().is_some_and(|(_, k)| *k == key);
         let mut v = self.brief.views.remove(&key).unwrap_or_default();
+        let mut out = Out::default();
         if !v.preset {
             v.preset = true;
             if let Ok(how) = std::env::var("DECO_BRIEF") {
-                preset(&mut v, b, &how, en);
+                out.preset = preset(&mut v, b, &how, en, &key);
             }
         }
-        let until = tomorrow_at9(chrono::Local::now());
-        let mut out = Out::default();
-        // the keys: T, then E S R M J Enter Esc in the triage; outside it J/K over "Parecem concluídas" and E M Enter on
-        // the focused row; never while typing or under a dialog
-        if owns && !self.keys_elsewhere(ui.ctx()) {
-            let triage = v.local.triage.is_some();
+        // the keys: T opens the triage (its focus mode has its own); J/K over "Parecem concluídas" and E M Enter Esc on
+        // the focused row; never while typing, under a dialog, or with the triage open
+        if owns && self.brief.focus.is_none() && !self.keys_elsewhere(ui.ctx()) {
             let has_done = !groups(b, &v.local.gone).done.is_empty();
             let focused = v.focus.is_some();
             let pressed = ui.input_mut(|i| {
@@ -1069,8 +1076,6 @@ impl App {
                 [
                     (egui::Key::T, Key::T),
                     (egui::Key::E, Key::E),
-                    (egui::Key::S, Key::S),
-                    (egui::Key::R, Key::R),
                     (egui::Key::M, Key::M),
                     (egui::Key::J, Key::J),
                     (egui::Key::K, Key::K),
@@ -1079,15 +1084,10 @@ impl App {
                 ]
                 .into_iter()
                 .find(|(k, mine)| {
-                    let wanted = if triage {
-                        !matches!(mine, Key::T | Key::K)
-                    } else {
-                        match mine {
-                            Key::T => !triage_rows(b, &v.local.gone).is_empty(),
-                            Key::J | Key::K => has_done,
-                            Key::E | Key::M | Key::Enter | Key::Esc => focused,
-                            _ => false,
-                        }
+                    let wanted = match mine {
+                        Key::T => !triage_rows(b, &v.local.gone).is_empty(),
+                        Key::J | Key::K => has_done,
+                        Key::E | Key::M | Key::Enter | Key::Esc => focused,
                     };
                     wanted && i.consume_key(none, *k)
                 })
@@ -1095,22 +1095,17 @@ impl App {
             });
             match pressed {
                 Some(Key::T) => out.start = true,
-                Some(k) if !triage => {
+                Some(k) => {
                     let (send, open, _) = v.done_key(b, k, en, now);
                     out.send.extend(send);
                     out.open = open.map(|r| (r.book().to_string(), r.thread().to_string()));
                 }
-                Some(k) if current(b, &v.local).is_some() || k == Key::Esc => {
-                    let (send, open) = v.act(b, k, until, en, now);
-                    out.send.extend(send);
-                    out.open = open.map(|r| (r.book().to_string(), r.thread().to_string()));
-                }
-                _ => {}
+                None => {}
             }
         }
         let w = ui.available_width().min(MAX_W);
         let g = groups(b, &v.local.gone);
-        let triage = v.local.triage.is_some();
+        let triage = v.local.end;
         // the greeting, with the counts of now
         {
             let hour = chrono::Local.timestamp_millis_opt(sent_at).single().map_or(9, |t| t.hour());
@@ -1128,12 +1123,12 @@ impl App {
         }
         ui.add_space(6.0);
         if triage {
-            self.brief_triage(ui, &mut v, b, w, until, en, now, now_ms, &mut out, p);
+            self.brief_end(ui, &mut v, b, w, en, p);
         } else {
             self.brief_groups(ui, &mut v, b, &g, w, en, now, now_ms, &mut out, p);
         }
         // the action waiting for its 5 s: "✓ Concluída  ↶ Desfazer" (one handled in its list shows there instead)
-        if let Some(label) = v.pending.as_ref().filter(|p| !p.inline).map(|p| p.label.clone()) {
+        if let Some(label) = v.pending.as_ref().filter(|p| !p.inline && !p.snack).map(|p| p.label.clone()) {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
@@ -1151,7 +1146,10 @@ impl App {
             ui.label(egui::RichText::new(say(en, e)).color(p.destructive));
         }
         if out.start {
-            out.send.extend(v.start_triage(b));
+            // the triage opens over the room (triage_focus.rs), the queue as it is now; a new one reads its threads again
+            self.brief.focus = crate::triage_focus::Focus::start(&key, b, &v.local.gone, chrono::Local::now().date_naive());
+            self.brief.preview.reset();
+            v.focus = None;
             // the keys are the triage's now, not the composer's
             ui.ctx().memory_mut(|m| {
                 if let Some(id) = m.focused() {
@@ -1169,6 +1167,19 @@ impl App {
             self.brief.send(Sent::Remind { view: key.clone(), key: rkey, title, who }, op, &ctx);
         }
         self.brief.views.insert(key, v);
+        if let Some((f, end)) = out.preset {
+            if end {
+                self.triage_exit(&ctx, f, None);
+                if let Some(v) = self.brief.views.values_mut().find_map(|v| v.pending.as_mut()) {
+                    v.due = now + Duration::from_secs(3600);
+                }
+                if let Some(s) = self.snack.shown.as_mut() {
+                    s.at = now + Duration::from_secs(3600); // the snackbar stays for the screenshot
+                }
+            } else {
+                self.brief.focus = Some(f);
+            }
+        }
         if let Some((book, thread)) = out.open {
             // a thread opens beside the Inbox's list, as its sidebar's rows do (smart_inbox.rs)
             self.smart.beside = (thread != "main").then(|| book.clone());
@@ -1467,8 +1478,9 @@ impl App {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn brief_triage(&mut self, ui: &mut egui::Ui, v: &mut View, b: &Brief, w: f32, until: i64, en: bool, now: Instant, now_ms: i64, out: &mut Out, p: &Palette) {
+    /// After the triage (triage_focus.rs): one receipt per row that left, then "Fim da triagem · …" and "voltar ao
+    /// resumo" (web SmartBrief `local.end`).
+    fn brief_end(&mut self, ui: &mut egui::Ui, v: &mut View, b: &Brief, w: f32, en: bool, p: &Palette) {
         // the receipts: one line per row that left
         for r in v.local.receipts.clone() {
             let (rr, _) = ui.allocate_exact_size(vec2(w, 22.0), Sense::hover());
@@ -1490,151 +1502,22 @@ impl App {
         if !v.local.receipts.is_empty() {
             ui.add_space(4.0);
         }
-        let Some((row, index)) = current(b, &v.local) else {
-            // the end: one quiet line, as a receipt
-            let left = triage_rows(b, &v.local.gone).len();
-            let words = end_line(receipt_counts(&v.local.receipts), left, en);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                let (r, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-                icons::paint(ui.painter(), r, Icon::Check, 14.0, p.success);
-                let head = if left > 0 { say(en, "Fim da triagem") } else { say(en, "Tudo em dia") };
-                let hr = ui.label(egui::RichText::new(head).font(crate::ds::body(crate::ds::weight::MEDIUM)).color(p.foreground));
-                self.hits.insert("brief_end".into(), hr.rect);
-                ui.label(egui::RichText::new(format!("· {words}")).font(crate::ds::body(crate::ds::weight::REGULAR)).color(p.muted_fg));
-                let back = ui.add(egui::Label::new(egui::RichText::new(say(en, "voltar ao resumo")).underline().color(p.muted_fg)).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
-                self.hits.insert("brief_back".into(), back.rect);
-                if back.clicked() {
-                    v.local.triage = None;
-                }
-            });
-            return;
-        };
-        let of = v.local.triage.as_ref().map_or(0, |t| t.keys.len());
-        let at = index + 1;
-        // the row's card: room · what to do, the progress; the title and its line; the keys
-        let line = match row {
-            Row::Need(n) => n.line.as_ref().map(|l| format!("{}{l}", n.who.as_ref().map(|w| format!("{w}: ")).unwrap_or_default())),
-            Row::Stuck(s) => Some(format!(
-                "{}{}",
-                s.who.as_ref().map(|who| sayf(en, "espera {name}", &[("name", &who.name)])).unwrap_or_default(),
-                s.line.as_ref().map(|l| format!(" · {}: {l}", say(en, "você"))).unwrap_or_default()
-            ))
-            .filter(|s| !s.is_empty()),
-            // a "parece concluída": why, as a green pill under the title (drawn below)
-            Row::Done(_) => None,
-        };
-        let proof = if let Row::Done(d) = row { Some(proof_text(d, en)) } else { None };
-        let line_g = line.map(|l| {
-            let mut job = LayoutJob::simple(l, crate::ds::body(crate::ds::weight::REGULAR), p.muted_fg, w - 32.0);
-            job.wrap.max_rows = 3;
-            ui.fonts_mut(|f| f.layout_job(job))
+        // the end: one quiet line, as a receipt
+        let left = triage_rows(b, &v.local.gone).len();
+        let words = end_line(receipt_counts(&v.local.receipts), left, en);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let (r, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+            icons::paint(ui.painter(), r, Icon::Check, 14.0, p.success);
+            let head = if left > 0 { say(en, "Fim da triagem") } else { say(en, "Tudo em dia") };
+            let hr = ui.label(egui::RichText::new(head).font(crate::ds::body(crate::ds::weight::MEDIUM)).color(p.foreground));
+            self.hits.insert("brief_end".into(), hr.rect);
+            ui.label(egui::RichText::new(format!("· {words}")).font(crate::ds::body(crate::ds::weight::REGULAR)).color(p.muted_fg));
+            let back = ui.add(egui::Label::new(egui::RichText::new(say(en, "voltar ao resumo")).underline().color(p.muted_fg)).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand);
+            self.hits.insert("brief_back".into(), back.rect);
+            if back.clicked() {
+                v.local.end = false;
+            }
         });
-        let title_g = {
-            let mut job = LayoutJob::simple(row.title().to_string(), crate::ds::font(crate::ds::text::BASE.size, crate::ds::weight::SEMIBOLD), p.foreground, w - 32.0);
-            job.wrap.max_rows = 2;
-            ui.fonts_mut(|f| f.layout_job(job))
-        };
-        let head_h = 32.0;
-        let body_h = 8.0 + title_g.size().y + line_g.as_ref().map_or(0.0, |g| 4.0 + g.size().y) + if proof.is_some() { 8.0 + 20.0 } else { 0.0 } + 12.0;
-        let foot_h = 40.0;
-        let (card, _) = ui.allocate_exact_size(vec2(w, head_h + body_h + foot_h), Sense::hover());
-        self.hits.insert("brief_card".into(), card);
-        // a card: rounded-surface, shadow-edge (web SmartBrief)
-        let edge = crate::ds::elevation::edge(crate::ds::is_dark(ui.ctx()), crate::ds::colors(ui.ctx()));
-        for s in crate::ds::elevation::surface(card, radius::SURFACE, p.card, None, &edge) {
-            ui.painter().add(s);
-        }
-        let hy = card.top() + 12.0 + 8.0;
-        let icon = self.rooms.iter().find(|x| x.room_id == row.book()).and_then(|x| x.icon);
-        let tile = Rect::from_center_size(pos2(card.left() + 16.0 + 8.0, hy), Vec2::splat(16.0));
-        crate::avatar::paint_room(ui.ctx(), ui.painter(), tile, row.room(), 4.0, icon.map(|ic| (row.book(), ic)));
-        let prog = ui.painter().layout_no_wrap(sayf(en, "{i} de {n}", &[("i", &at.to_string()), ("n", &of.to_string())]), crate::ds::meta(), p.muted_fg);
-        let px = card.right() - 16.0 - prog.size().x;
-        self.hits.insert("brief_progress".into(), Rect::from_min_size(pos2(px, hy - prog.size().y / 2.0), prog.size()));
-        ui.painter().galley(pos2(px, hy - prog.size().y / 2.0), prog, p.muted_fg);
-        let bar = Rect::from_min_max(pos2(px - 8.0 - 96.0, hy - 2.0), pos2(px - 8.0, hy + 2.0));
-        ui.painter().rect_filled(bar, radius::FULL, theme::mix(p.card, p.foreground, 0.1));
-        let fill = bar.width() * at as f32 / of.max(1) as f32;
-        ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(fill, bar.height())), 2.0, p.foreground);
-        let what = match row {
-            Row::Need(n) => verb(n.verb, en).to_string(),
-            Row::Done(_) => say(en, "parece concluída").to_string(),
-            Row::Stuck(_) => sayf(en, "parada há {t}", &[("t", &ago_at(row.since(), now_ms))]),
-        };
-        let hg = galley(ui, format!("{} · {what}", row.room()), crate::ds::meta(), p.muted_fg, bar.left() - 8.0 - (tile.right() + 8.0));
-        ui.painter().galley(pos2(tile.right() + 8.0, hy - hg.size().y / 2.0), hg, p.muted_fg);
-        let mut y = card.top() + head_h + 8.0;
-        let th = title_g.size().y;
-        ui.painter().galley(pos2(card.left() + 16.0, y), title_g, p.foreground);
-        y += th;
-        if let Some(g) = line_g {
-            ui.painter().galley(pos2(card.left() + 16.0, y + 4.0), g, p.muted_fg);
-        }
-        if let Some(text) = proof {
-            let pg = galley(ui, text, crate::ds::font(crate::ds::META, crate::ds::weight::MEDIUM), p.success, w - 64.0);
-            let pr = Rect::from_min_size(pos2(card.left() + 16.0, y + 8.0), vec2(6.0 + 12.0 + 4.0 + pg.size().x + 8.0, 20.0));
-            ui.painter().rect_filled(pr, radius::SM, p.success.gamma_multiply(0.12));
-            icons::paint(ui.painter(), Rect::from_center_size(pos2(pr.left() + 12.0, pr.center().y), Vec2::splat(12.0)), Icon::Check, 12.0, p.success);
-            ui.painter().galley(pos2(pr.left() + 22.0, pr.center().y - pg.size().y / 2.0), pg, p.success);
-            self.hits.insert("brief_card_proof".into(), pr);
-        }
-        let foot = Rect::from_min_max(pos2(card.left(), card.bottom() - foot_h), card.max);
-        ui.painter().with_clip_rect(foot).rect_filled(card.shrink(1.0), radius::SURFACE, theme::mix(p.card, p.muted, 0.4));
-        ui.painter().hline(foot.x_range(), foot.top(), Stroke::new(1.0, p.border));
-        let mut x = foot.left() + 8.0;
-        let mut pressed = None;
-        // a "parece concluída": E Concluir, M Manter aberta, ↵ Abrir; the others: E Concluir, S Adiar, R Responder
-        let keys: [(&str, &'static str, Key, bool); 4] = if matches!(row, Row::Done(_)) {
-            [("E", "Concluir", Key::E, true), ("M", "Manter aberta", Key::M, false), ("↵", "Abrir", Key::Enter, false), ("J", "Próxima", Key::J, false)]
-        } else {
-            [("E", "Concluir", Key::E, true), ("S", "Adiar", Key::S, false), ("R", "Responder", Key::R, false), ("J", "Próxima", Key::J, false)]
-        };
-        let c = crate::ds::colors(ui.ctx());
-        let mut key_button = |ui: &mut egui::Ui, x: f32, k: &str, label: &str, strong: bool, id: &str| -> (f32, bool) {
-            let font = crate::ds::font(crate::ds::META, if strong { crate::ds::weight::SEMIBOLD } else { crate::ds::weight::REGULAR });
-            let color = if strong { p.foreground } else { p.muted_fg };
-            let lg = ui.painter().layout_no_wrap(label.into(), font, color);
-            let kw = (ui.painter().layout_no_wrap(k.into(), crate::ds::font(crate::ds::text::XS2.size, crate::ds::weight::REGULAR), color).size().x + 8.0).max(16.0);
-            let r = Rect::from_min_size(pos2(x, foot.center().y - 12.0), vec2(8.0 + kw + 6.0 + lg.size().x + 8.0, 24.0));
-            let resp = ui.interact(r, egui::Id::new(("brief_key", id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-            if resp.hovered() {
-                ui.painter().rect_filled(r, radius::FULL, c.accent);
-            }
-            kbd(ui.painter(), Rect::from_min_size(pos2(r.left() + 8.0, r.center().y - 8.0), vec2(kw, 16.0)), k, p.muted_fg, p.border);
-            ui.painter().galley(pos2(r.left() + 8.0 + kw + 6.0, r.center().y - lg.size().y / 2.0), lg, color);
-            self.hits.insert(format!("brief_key_{}", id), r);
-            (r.width(), resp.clicked())
-        };
-        for (k, label, key, strong) in keys {
-            let (bw, clicked) = key_button(ui, x, k, say(en, label), strong, k);
-            x += bw + 4.0;
-            if clicked {
-                pressed = Some(key);
-            }
-        }
-        // esc Parar, at the end
-        {
-            let font = crate::ds::meta();
-            let lg = ui.painter().layout_no_wrap(say(en, "Parar").into(), font.clone(), p.muted_fg);
-            let kg = ui.painter().layout_no_wrap("esc".into(), crate::ds::font(crate::ds::text::XS2.size, crate::ds::weight::REGULAR), p.muted_fg);
-            let kw = kg.size().x + 8.0;
-            let wdt = 8.0 + kw + 6.0 + lg.size().x + 8.0;
-            let ex = foot.right() - 8.0 - wdt;
-            if ex > x {
-                let (_, clicked) = key_button(ui, ex, "esc", say(en, "Parar"), false, "esc");
-                if clicked {
-                    pressed = Some(Key::Esc);
-                }
-            }
-        }
-        boxed(ui, card, p);
-        if let Some(k) = pressed {
-            let (send, open) = v.act(b, k, until, en, now);
-            out.send.extend(send);
-            if let Some(r) = open {
-                out.open = Some((r.book().to_string(), r.thread().to_string()));
-            }
-        }
     }
 }
