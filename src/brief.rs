@@ -682,6 +682,11 @@ const COPY: &[(&str, &str)] = &[
     ("abrir", "open"),
     ("andar", "move"),
     ("Abrir", "Open"),
+    // the triage's thread panel (triage_thread.rs; decocms/chat#1648)
+    ("Thread", "Thread"),
+    ("Abrir a thread", "Open the thread"),
+    ("Mensagens anteriores estão na thread", "Earlier messages are in the thread"),
+    ("Abra a thread para ver as mensagens.", "Open the thread to see the messages."),
 ];
 
 pub fn say(en: bool, pt: &'static str) -> &'static str {
@@ -815,12 +820,14 @@ pub struct Briefs {
     sent: HashMap<u64, Sent>,
     tx: Sender<(u64, bool)>,
     rx: Receiver<(u64, bool)>,
+    /// The triage's threads and Agora paragraphs (triage_thread.rs).
+    pub preview: crate::triage_thread::Previews,
 }
 
 impl Default for Briefs {
     fn default() -> Self {
         let (tx, rx) = channel();
-        Briefs { views: HashMap::new(), owner: None, drawn: None, next: 0, sent: HashMap::new(), tx, rx }
+        Briefs { views: HashMap::new(), owner: None, drawn: None, next: 0, sent: HashMap::new(), tx, rx, preview: Default::default() }
     }
 }
 
@@ -1152,6 +1159,8 @@ impl App {
         }
         if out.start {
             out.send.extend(v.start_triage(b));
+            // a new triage reads its threads again
+            self.brief.preview.reset();
             // the keys are the triage's now, not the composer's
             ui.ctx().memory_mut(|m| {
                 if let Some(id) = m.focused() {
@@ -1512,8 +1521,19 @@ impl App {
         };
         let of = v.local.triage.as_ref().map_or(0, |t| t.keys.len());
         let at = index + 1;
-        // the row's card: room · what to do, the progress; the title and its line; the keys
-        let line = match row {
+        // the thread of the row on screen and of the next one, and every row's Agora paragraph (triage_thread.rs)
+        let ctx = ui.ctx().clone();
+        let queue: Vec<Row> = v.local.triage.as_ref().map(|t| t.keys.iter().filter_map(|k| self::row(b, k)).collect()).unwrap_or_default();
+        self.brief.preview.want_peeks(&queue.iter().map(|r| (r.book().to_string(), r.thread().to_string())).collect::<Vec<_>>(), &ctx);
+        self.brief.preview.want(row.book(), row.thread(), row.room(), &ctx);
+        let next = v.local.triage.as_ref().and_then(|t| t.keys.iter().skip(index + 1).filter(|k| !v.local.gone.contains(k)).find_map(|k| self::row(b, k)));
+        if let Some(n) = next {
+            self.brief.preview.want(n.book(), n.thread(), n.room(), &ctx);
+        }
+        let agora = self.brief.preview.summary(row.book(), row.thread()).map(str::to_string);
+        // the row's card: room · what to do, the progress; the title and its line (the thread's Agora paragraph when
+        // the server has one); the thread; the keys
+        let line = agora.clone().or(match row {
             Row::Need(n) => n.line.as_ref().map(|l| format!("{}{l}", n.who.as_ref().map(|w| format!("{w}: ")).unwrap_or_default())),
             Row::Stuck(s) => Some(format!(
                 "{}{}",
@@ -1523,11 +1543,11 @@ impl App {
             .filter(|s| !s.is_empty()),
             // a "parece concluída": why, as a green pill under the title (drawn below)
             Row::Done(_) => None,
-        };
+        });
         let proof = if let Row::Done(d) = row { Some(proof_text(d, en)) } else { None };
         let line_g = line.map(|l| {
-            let mut job = LayoutJob::simple(l, crate::ds::body(crate::ds::weight::REGULAR), p.muted_fg, w - 32.0);
-            job.wrap.max_rows = 3;
+            let mut job = LayoutJob::simple(l, crate::ds::body(crate::ds::weight::REGULAR), if agora.is_some() { p.foreground } else { p.muted_fg }, w - 32.0);
+            job.wrap.max_rows = if agora.is_some() { 5 } else { 3 };
             ui.fonts_mut(|f| f.layout_job(job))
         });
         let title_g = {
@@ -1538,7 +1558,9 @@ impl App {
         let head_h = 32.0;
         let body_h = 8.0 + title_g.size().y + line_g.as_ref().map_or(0.0, |g| 4.0 + g.size().y) + if proof.is_some() { 8.0 + 20.0 } else { 0.0 } + 12.0;
         let foot_h = 40.0;
-        let (card, _) = ui.allocate_exact_size(vec2(w, head_h + body_h + foot_h), Sense::hover());
+        let most = (ctx.content_rect().height() * 0.5).clamp(240.0, 480.0);
+        let thread_h = crate::triage_thread::panel_height(self.brief.preview.shown(row.book(), row.thread()), most);
+        let (card, _) = ui.allocate_exact_size(vec2(w, head_h + body_h + thread_h + foot_h), Sense::hover());
         self.hits.insert("brief_card".into(), card);
         // a card: rounded-surface, shadow-edge (web SmartBrief)
         let edge = crate::ds::elevation::edge(crate::ds::is_dark(ui.ctx()), crate::ds::colors(ui.ctx()));
@@ -1569,7 +1591,8 @@ impl App {
         ui.painter().galley(pos2(card.left() + 16.0, y), title_g, p.foreground);
         y += th;
         if let Some(g) = line_g {
-            ui.painter().galley(pos2(card.left() + 16.0, y + 4.0), g, p.muted_fg);
+            let color = if agora.is_some() { p.foreground } else { p.muted_fg };
+            ui.painter().galley(pos2(card.left() + 16.0, y + 4.0), g, color);
         }
         if let Some(text) = proof {
             let pg = galley(ui, text, crate::ds::font(crate::ds::META, crate::ds::weight::MEDIUM), p.success, w - 64.0);
@@ -1580,6 +1603,13 @@ impl App {
             self.hits.insert("brief_card_proof".into(), pr);
         }
         let foot = Rect::from_min_max(pos2(card.left(), card.bottom() - foot_h), card.max);
+        // the thread, between the row and its keys (web: the panel beside the item)
+        let panel = Rect::from_min_max(pos2(card.left() + 1.0, foot.top() - thread_h), pos2(card.right() - 1.0, foot.top()));
+        ui.painter().hline(card.x_range(), panel.top(), Stroke::new(1.0, p.border));
+        self.hits.insert("triage_thread".into(), panel);
+        if self.triage_thread_ui(ui, panel, row.book(), row.thread(), en, p) {
+            out.open = Some((row.book().to_string(), row.thread().to_string()));
+        }
         ui.painter().with_clip_rect(foot).rect_filled(card.shrink(1.0), radius::SURFACE, theme::mix(p.card, p.muted, 0.4));
         ui.painter().hline(foot.x_range(), foot.top(), Stroke::new(1.0, p.border));
         let mut x = foot.left() + 8.0;

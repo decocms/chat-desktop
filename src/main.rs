@@ -26,6 +26,7 @@ mod audio;
 mod avatar;
 mod board;
 mod brief;
+mod triage_thread;
 mod briefing;
 mod broadcast;
 mod chart;

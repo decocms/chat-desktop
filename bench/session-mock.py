@@ -37,7 +37,9 @@ mode smart  : the person's token is good: the new Inbox (src/smart_inbox.rs). PO
               computer with an agent that never joined (Ligar como), for scripts/screenshots.sh `smart*`.
               Its chat ends with chat's summary of the day (author ai, its card's state `inbox_brief`: 4 need you, 2 look
               done, 1 stuck), for scripts/screenshots.sh `brief*`; POST /api/smart-inbox/snooze, /api/smart-inbox/keep
-              and /api/books/<id>/threads/<epic>/done log and answer ok. The Inbox is the conversation "chat"
+              and /api/books/<id>/threads/<epic>/done log and answer ok; the triage's POST /api/smart-inbox/triage answers
+              each row's Agora paragraph and POST /api/smart-inbox/triage/thread a thread of two days with more before it
+              (triage_thread(): markdown, a list, an agent's reply), for `brief-triage*`. The Inbox is the conversation "chat"
               (decocms/chat#1379, src/inbox_chat.rs): an official notice copied from the chat channel (client_id
               chat-notice-…) comes after the summary, and /api/me has the chat channel (CHANNEL_ID) with
               that notice unread, for scripts/screenshots.sh `chat*`; POST /api/books/<id>/read logs and answers ok.
@@ -397,6 +399,16 @@ class H(BaseHTTPRequestHandler):
             if self.who() != "new":
                 return self.send(401, {"error": "unauthenticated"})
             return self.send(200, {"ok": True})
+        if mode == "smart" and self.path == "/api/smart-inbox/triage":
+            # the triage's Agora paragraphs (src/triage_thread.rs)
+            log(f"POST {self.path} {self.who()} {body}")
+            items = (json.loads(body or "{}").get("items") or [])
+            return self.send(200, {"items": [triage_peek(i.get("book_id", ""), i.get("thread", "")) for i in items]})
+        if mode == "smart" and self.path == "/api/smart-inbox/triage/thread":
+            # the triage's thread preview (src/triage_thread.rs): the room's rows, their names, more before them
+            log(f"POST {self.path} {self.who()} {body}")
+            req = json.loads(body or "{}")
+            return self.send(200, triage_thread(req.get("book_id", ""), req.get("thread", "")))
         if mode == "smart" and self.path == "/api/broadcasts/preview":
             # "Novo comunicado"'s live list (src/broadcast_compose.rs): the picks resolved, one left out of reach
             log(f"POST {self.path} {self.who()} {body}")
@@ -1934,6 +1946,38 @@ def track_detail():
               r("helo@example.test", "Helo Dias", "dismissed")]
     return {"broadcast": {"id": "bc0001", "title": "Atualizar o cadastro no portal", "closed_at": None, "total": 6},
             "body": "Atualizem o cadastro no portal até sexta.", "recipients": people}
+
+
+def triage_peek(book, thread):
+    """POST /api/smart-inbox/triage's item (decocms/chat shared/schemas.ts TriagePeekItem): the thread doc's Agora."""
+    agora = {"e3": "A Bia reescreveu o texto da busca vazia e quer o seu OK antes de subir; falta decidir o tom do botão.",
+             "e1": "O plano do Q1 está fechado, menos a meta nova: o agent espera você escolher entre 12% e 15%."}
+    now = int(time.time() * 1000)
+    return {"book_id": book, "thread": thread, "summary": agora.get(thread), "summary_at": now - 3600000, "last_ts": now - 60000,
+            "stale": False, "prs": [], "files": []}
+
+
+def triage_thread(book, thread):
+    """POST /api/smart-inbox/triage/thread (decocms/chat Book.triageThread): the thread's newest rows as the room sends
+    them, oldest first, two days of them, with older ones left in the thread (`more`)."""
+    now = int(time.time() * 1000)
+    me, bia = "ana@example.test", "bia@example.test"
+    day = 86400000
+    agent = {"author": me, "kind": "agent", "agent_name": "claude", "agent_kind": "claude"}
+    lines = [
+        (bia, 26 * 60, "Subi o rascunho do texto da busca vazia no doc. Ficou assim:\n\n> Não achamos nada com esse nome. Tente outra palavra ou veja as categorias.", {}),
+        (me, 25 * 60, "Gostei. Só tiraria o \"esse nome\", fica frio.", {}),
+        (bia, 24 * 60 + 50, "Faz sentido. Vou pedir pro agent comparar as versões.", {}),
+        (me, 3 * 60, "Comparei as duas versões:\n\n- **A**: mais curta, 9 palavras\n- **B**: sugere as categorias, 14 palavras\n\nA B converteu melhor no teste de ontem.", agent),
+        (bia, 15, "Fico com a B. @ana pode revisar o tom do botão? Está \"Ver categorias\".", {}),
+        (bia, 14, "Se estiver ok, subo hoje.", {}),
+    ]
+    rows = []
+    for i, (who, ago, text, extra) in enumerate(lines):
+        row = {"id": 400 + i, "thread": thread, "author": who, "ts": now - ago * 60000, "text": text}
+        row.update(extra)
+        rows.append(row)
+    return {"messages": rows, "names": {bia: "Bia Souza", me: "Ana"}, "me": me, "more": True}
 
 
 def brief_text():
