@@ -501,8 +501,35 @@ pub fn clean_name(raw: &str) -> Option<String> {
     (!s.is_empty()).then_some(s)
 }
 
+/// The rail's foot with names (thread ed209af5, option B): one row instead of the icons' column. Each button's centre
+/// x: grid (Salas da empresa, a company email only), search, guide and new left to right from the tiles' column `col`,
+/// 36 apart; the names button (◧) at the row's right end, 28 in from `right`. None: no such button here.
+pub fn foot_x(key: &str, corporate: bool, col: f32, right: f32) -> Option<f32> {
+    if key == "names" {
+        return Some(right - 28.0);
+    }
+    let left: &[&str] = if corporate { &["grid", "search", "guide", "new"] } else { &["search", "guide", "new"] };
+    left.iter().position(|k| *k == key).map(|i| col + 36.0 * i as f32)
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_named_foot_is_one_row_with_the_names_button_at_its_end() {
+        // the 232 pt rail (folders.rs WIDE_W) from x 0: the tiles' column at 36
+        let (col, right) = (36.0, 232.0);
+        assert_eq!(foot_x("search", false, col, right), Some(36.0));
+        assert_eq!(foot_x("new", false, col, right), Some(108.0));
+        assert_eq!(foot_x("grid", false, col, right), None);
+        // a company email: the grid first, the rest one slot right
+        assert_eq!(foot_x("grid", true, col, right), Some(36.0));
+        assert_eq!(foot_x("new", true, col, right), Some(144.0));
+        // ◧ at the right end, clear of the last button (32 pt buttons)
+        let names = foot_x("names", true, col, right).unwrap();
+        assert_eq!(names, 204.0);
+        assert!(names - 16.0 > foot_x("new", true, col, right).unwrap() + 16.0);
+    }
     use super::*;
 
     fn room(id: &str) -> RoomRef {

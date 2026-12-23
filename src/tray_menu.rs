@@ -400,12 +400,25 @@ impl Menu {
         self.rest_at = None;
     }
 
-    /// The download (or its checks) failed: nothing is staged.
+    /// The download (or its checks) failed. A version staged before it is still there, whole (updater.rs `stage` only
+    /// replaces it with a checked one): back to its "Pronto · Reiniciar agora" (the next quiet check offers the newer
+    /// one again). Else nothing is staged: "Não deu para baixar · Tentar de novo".
     pub fn download_failed(&mut self) {
         if self.line == Line::Downloading {
-            self.line = Line::Failed(Why::Download);
             self.verifying = false;
+            self.line = if self.has_staged() { Line::Staged } else { Line::Failed(Why::Download) };
         }
+    }
+
+    /// A version newer than this app is staged (from this run or an earlier one).
+    fn has_staged(&self) -> bool {
+        !self.staged.is_empty() && crate::app_update::newer(&self.staged, &self.app)
+    }
+
+    /// A normal quit may apply the staged version: it is the line's, or a newer one downloads over it (the staged one
+    /// stays whole until the new one is checked, so it still goes in; the download ends with the app).
+    pub fn apply_on_quit(&self) -> bool {
+        self.line == Line::Staged || (self.line == Line::Downloading && self.has_staged())
     }
 
     /// "Reiniciar agora": the staged version to restart into, or None.
@@ -513,5 +526,42 @@ mod tests {
         assert_eq!(m.click_download().as_deref(), Some("1.11.192"));
         m.ready("1.11.192");
         assert_eq!(m.click_restart().as_deref(), Some("1.11.192"));
+    }
+
+    /// 1.0.1 staged, put off; 1.0.2 found and its download started.
+    fn newer_downloading() -> Menu {
+        let mut m = put_off();
+        let seen = m.quiet_start().unwrap();
+        m.quiet(seen, Some("1.0.2".into()), Instant::now());
+        assert_eq!(m.click_download().as_deref(), Some("1.0.2"));
+        assert!(m.apply_on_quit(), "a quit while 1.0.2 downloads still applies the staged 1.0.1");
+        m
+    }
+
+    #[test]
+    fn a_newer_download_that_fails_leaves_the_staged_version_appliable() {
+        let mut m = newer_downloading();
+        m.download_failed();
+        assert_eq!(m.view(), Some(View::Ready { version: "1.0.1".into(), later: false }));
+        assert!(m.apply_on_quit());
+        assert_eq!(m.click_restart().as_deref(), Some("1.0.1"));
+    }
+
+    #[test]
+    fn a_newer_download_that_succeeds_replaces_the_staged_version() {
+        let mut m = newer_downloading();
+        m.ready("1.0.2");
+        assert_eq!(m.click_restart().as_deref(), Some("1.0.2"));
+    }
+
+    #[test]
+    fn a_failed_download_with_nothing_staged_offers_a_retry() {
+        let mut m = Menu::new("1.0.0");
+        m.latest = "1.0.1".into();
+        m.line = Line::Checked;
+        m.click_download();
+        m.download_failed();
+        assert_eq!(m.view(), Some(View::Failed));
+        assert!(!m.apply_on_quit());
     }
 }

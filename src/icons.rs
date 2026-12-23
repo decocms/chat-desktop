@@ -165,7 +165,8 @@ icons! {
     FileText,
     /// A box with its right third split off (layout-right): open beside.
     LayoutRight,
-    /// untitled-ui layout-left (the web's room sidebar toggle): the top bar's ◧ that closes and opens the sidebar.
+    /// untitled-ui layout-left (the web's room sidebar toggle): the top bar's ◧ that closes and opens the sidebar, and the
+    /// rail's names button (⌘⇧D) at its foot.
     LayoutLeft,
     /// untitled-ui align-left (the web's rail names button): the rail's names, not to be read as the sidebar's ◧.
     AlignLeft,

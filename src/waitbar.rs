@@ -4,7 +4,8 @@
 //! wait's text and its numbered actions (1–9, ↑/↓ and Enter, Esc writes):
 //!   m  a message for you:   Responder (your reply resolves it) · Feito (resolves it, with Desfazer)
 //!   b  your agent stuck:    Responder · Feito
-//!   t  your task in review: Aprovar (task done) · Devolver (task back to doing) · Outra coisa…
+//!   t  your task in review ("Pedido de ok", its own card: `review_card`): Aprovar (task done) · Pedir ajuste (a line
+//!      to the agent in the thread, then the task back to doing) · Depois (folds it)
 //! Responder hands over to the composer (a reply to the message that waits); the pill comes back over it. ✓ Feito
 //! leaves at once and waits 5 s for Desfazer before `POST /api/waits/resolve` (sent at once when you leave the
 //! thread or quit). Aprovar / Devolver are the room's `task.status`. Every wait in /api/me is the reader's own, so
@@ -18,7 +19,7 @@ use serde_json::{Value, json};
 
 use crate::api::Wait;
 use crate::ds::radius;
-use crate::i18n::tr;
+use crate::i18n::{tr, trf};
 use crate::icons::{self, Icon};
 use crate::md::semibold;
 use crate::theme::Palette;
@@ -30,6 +31,35 @@ pub const UNDO: Duration = Duration::from_secs(5);
 /// The kinds the bar handles in a room, highest first (web firstDone(waits, ["b", "m", "t"])).
 const ROOM_KINDS: [char; 3] = ['b', 'm', 't'];
 
+/// What a t wait's `about` says (decocms/chat shared/reviewAsk.ts `ReviewAsk`), every part optional: the agent that put
+/// the task in review (its @name, no `@`), one line of what it delivered, the delivery's link and its post (Pedir ajuste
+/// and Pedir o link answer it, so the agent gets them).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Review {
+    pub agent: Option<String>,
+    pub summary: Option<String>,
+    pub url: Option<String>,
+    pub msg: Option<i64>,
+}
+
+/// A t wait's ask (web `reviewAsk`): an older row has no `about`, and a value that is not this JSON says nothing.
+pub fn review(about: Option<&str>) -> Review {
+    let Some(v) = about.and_then(|a| serde_json::from_str::<Value>(a).ok()).filter(Value::is_object) else { return Review::default() };
+    let text = |k: &str| v[k].as_str().filter(|s| !s.is_empty()).map(String::from);
+    Review {
+        agent: text("agent"),
+        summary: text("summary"),
+        url: text("url").filter(|u| u.starts_with("https://") || u.starts_with("http://")),
+        msg: v["msg"].as_i64(),
+    }
+}
+
+/// The agent's name as the card says it (web `reviewAgentName`): "claude" → "Claude".
+pub fn agent_name(agent: &str) -> String {
+    let mut c = agent.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+}
+
 /// What an action does (web DoneEffect, the kinds a room's bar uses).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
@@ -39,6 +69,8 @@ pub enum Effect {
     Resolve { undo: bool },
     /// A room command as the person (`task.status`).
     Command(Value),
+    /// Pedir ajuste: the field for what should change, in the buttons' place.
+    Adjust,
 }
 
 /// One button of the bar (web DoneAction).
@@ -84,10 +116,14 @@ pub fn actions(w: &Wait) -> Vec<Action> {
             Action { label: "Responder", effect: Effect::Compose, primary: true },
             Action { label: "Feito", effect: Effect::Resolve { undo: true }, primary: false },
         ],
-        Some('t') => vec![
-            Action { label: "Aprovar", effect: Effect::Command(json!({"t": "task.status", "id": id, "status": "done"})), primary: true },
-            Action { label: "Devolver", effect: Effect::Command(json!({"t": "task.status", "id": id, "status": "doing"})), primary: false },
-        ],
+        // Depois folds the card into the pill, as Esc does for every wait
+        Some('t') => {
+            return vec![
+                Action { label: "Aprovar", effect: Effect::Command(json!({"t": "task.status", "id": id, "status": "done"})), primary: true },
+                Action { label: "Pedir ajuste", effect: Effect::Adjust, primary: false },
+                Action { label: "Depois", effect: Effect::Compose, primary: false },
+            ];
+        }
         _ => vec![],
     };
     if !list.is_empty() && !list.iter().any(|a| a.effect == Effect::Compose) {
@@ -102,6 +138,12 @@ pub fn first<'a>(waits: &'a [Wait], room: &str, thread: &str, done: &HashSet<Str
         .iter()
         .filter(|w| w.book_id == room && w.thread == thread && kind(w).is_some() && !done.contains(&key(room, &w.r#ref)))
         .min_by_key(|w| (kind(w).and_then(|k| ROOM_KINDS.iter().position(|x| *x == k)), w.ts))
+}
+
+/// A task of yours in review: its card stays over the composer, which stays free to write (the other kinds' bar takes
+/// the composer's place).
+pub fn is_review(w: &Wait) -> bool {
+    kind(w) == Some('t')
 }
 
 /// A wait's key here (web `${room}/${ref}`: a ref is unique only in its room).
@@ -123,9 +165,11 @@ pub struct Undo {
 pub enum Sent {
     /// ✓ Feito's `/api/waits/resolve`: the wait is off the bar already; a refusal brings it back.
     Resolve,
-    /// Aprovar / Devolver: the bar stays, busy ("Enviando…"), until it lands (then the wait leaves) or is refused
+    /// Aprovar / Pedir ajuste: the bar stays, busy ("Enviando…"), until it lands (then the wait leaves) or is refused
     /// (then the error shows on it).
     Command,
+    /// Pedir o link: a message in the thread; busy the same, and the wait stays once it lands.
+    Post,
 }
 
 /// The bar's state across frames.
@@ -148,6 +192,9 @@ pub struct WaitBar {
     pub sending: HashMap<String, Sent>,
     /// The wait whose command the server refused: "Não deu para enviar." on its open bar (web failed).
     failed: Option<String>,
+    /// Pedir ajuste open on a t wait (room/ref) and what is typed; `adjust_focus` puts the caret in it once.
+    adjust: Option<(String, String)>,
+    adjust_focus: bool,
     /// DECO_WAITBAR read (at the first wait shown).
     env_done: bool,
     /// Under a probe: what the bar did, and when (the interaction checks' verdicts read it).
@@ -191,8 +238,10 @@ impl WaitBar {
         match (self.sending.remove(k), ok) {
             (Some(Sent::Command), true) => {
                 self.done.insert(k.to_string());
+                self.adjust = self.adjust.take().filter(|(a, _)| a != k);
             }
-            (Some(Sent::Command), false) => self.failed = Some(k.to_string()),
+            (Some(Sent::Command | Sent::Post), false) => self.failed = Some(k.to_string()),
+            (Some(Sent::Post), true) => {}
             (Some(Sent::Resolve), false) => {
                 self.done.remove(k);
             }
@@ -244,12 +293,18 @@ impl App {
         let detail = format!("shows {show}, trace {:?}, held {held:?}, view {:?}", self.wbar.trace.iter().map(|(_, s)| s.as_str()).collect::<Vec<_>>(), self.view);
         let pass = match name {
             // Aprovar / Devolver: the task's status sent once, landed, the wait off the bar
-            "write_waitbar_approve" | "write_waitbar_return" => {
+            "write_waitbar_approve" => {
                 if !ended && !late {
                     return None;
                 }
-                let want = if name == "write_waitbar_approve" { "done" } else { "doing" };
-                steps == ["send", "landed"] && self.wbar.trace[0].1.ends_with(want) && show == "none"
+                steps == ["send", "landed"] && self.wbar.trace[0].1.ends_with("done") && show == "none"
+            }
+            // Pedir ajuste: its field, the line sent and then the task back to doing, landed, the wait off the bar
+            "write_waitbar_return" => {
+                if !ended && !late {
+                    return None;
+                }
+                steps == ["adjust", "send", "landed"] && self.wbar.trace[1].1.ends_with("doing") && show == "none"
             }
             // Outra coisa… / Esc: the composer back, the pill over it, nothing sent
             "waitbar_other" | "waitbar_esc" => steps == ["compose"] && show == "pill" && self.hits.contains_key("composer") && !self.hits.contains_key("wait_bar"),
@@ -370,12 +425,28 @@ impl App {
         }
     }
 
+    /// The pill's words: its title and the muted call after it. A t wait: "Claude pede seu ok · <task>" (2+ in the
+    /// thread: "· N tarefas"; no agent known: "Um agent pede seu ok") and "Revisar".
+    fn pill_words(&self, w: &Wait) -> (String, &'static str) {
+        if kind(w) != Some('t') {
+            return (tr(title(w)).to_string(), tr("Responder"));
+        }
+        let who = match review(w.about.as_deref()).agent {
+            Some(a) => trf("{agent} pede seu ok", &[("agent", &agent_name(&a))]),
+            None => tr("Um agent pede seu ok").to_string(),
+        };
+        let n = self.waits.iter().filter(|x| x.book_id == w.book_id && x.thread == w.thread && kind(x) == Some('t') && !self.wbar.done.contains(&key(&x.book_id, &x.r#ref))).count();
+        let what = if n > 1 { trf("{n} tarefas", &[("n", &n.to_string())]) } else { w.text.split_whitespace().collect::<Vec<_>>().join(" ") };
+        (format!("{who} · {what}"), tr("Revisar"))
+    }
+
     /// The pill over the composer (web data-ask-pill): h-7 rounded-full border bg-muted px-2.5, text-xs medium, its
     /// icon, the title, and "Responder" muted. A click opens the bar.
     pub(crate) fn wait_pill(&mut self, ui: &mut egui::Ui, w: &Wait, p: &Palette) {
         let font = crate::ds::font(12.0, crate::ds::weight::MEDIUM);
-        let title = ui.fonts_mut(|f| f.layout_no_wrap(tr(title(w)).to_string(), font.clone(), p.foreground));
-        let more = ui.fonts_mut(|f| f.layout_no_wrap(tr("Responder").to_string(), font.clone(), p.muted_fg));
+        let (words, call) = self.pill_words(w);
+        let title = ui.fonts_mut(|f| f.layout_no_wrap(words.clone(), font.clone(), p.foreground));
+        let more = ui.fonts_mut(|f| f.layout_no_wrap(call.to_string(), font.clone(), p.muted_fg));
         let full = 10.0 + 12.0 + 6.0 + title.size().x + 6.0 + more.size().x + 10.0;
         let width = full.min(ui.available_width());
         ui.add_space(4.0); // pt-2, the composer's own pt-1 above it
@@ -388,7 +459,7 @@ impl App {
         x += 12.0 + 6.0;
         let room_for_title = (r.right() - 10.0 - more.size().x - 6.0 - x).max(0.0);
         let title = if title.size().x > room_for_title {
-            let mut job = egui::text::LayoutJob::simple_singleline(tr(self::title(w)).to_string(), font, p.foreground);
+            let mut job = egui::text::LayoutJob::simple_singleline(words, font, p.foreground);
             job.wrap = egui::text::TextWrapping::truncate_at_width(room_for_title);
             ui.fonts_mut(|f| f.layout_job(job))
         } else {
@@ -407,7 +478,7 @@ impl App {
         if resp.clicked() {
             if let Some((room, thread)) = self.wait_scope() {
                 let scope = format!("{room}:{thread}");
-                (self.wbar.opened, self.wbar.chat_in, self.wbar.focus_at) = (Some(scope), None, 0);
+                (self.wbar.opened, self.wbar.chat_in, self.wbar.focus_at, self.wbar.adjust) = (Some(scope), None, 0, None);
             }
         }
     }
@@ -449,6 +520,9 @@ impl App {
     /// text (muted, 20 px lines, 3 at most), the actions (38 tall rounded-lg bg-background, a 20 px numbered box) and
     /// the keys' hint (16 px line).
     pub(crate) fn wait_bar(&mut self, ui: &mut egui::Ui, w: &Wait, p: &Palette) {
+        if kind(w) == Some('t') {
+            return self.review_card(ui, w, p);
+        }
         let list = actions(w);
         let n = list.len();
         let mut chose: Option<usize> = None;
@@ -589,6 +663,254 @@ impl App {
                 self.wait_trace(format!("send {what} {}", cmd["status"].as_str().unwrap_or("")));
                 self.wait_send(k, Sent::Command, "wait_command", move |pe| pe.command(&book, cmd).map(|_| Value::Null));
             }
+            Effect::Adjust => {
+                self.wbar.adjust = Some((k, String::new()));
+                self.wbar.adjust_focus = true;
+                self.wait_trace(format!("adjust {}", w.r#ref));
+            }
+        }
+    }
+
+    /// A line in the wait's thread as the person, an answer to the agent's post when the ask names it (Pedir ajuste,
+    /// Pedir o link); with `status`, the task's status after it lands (Pedir ajuste: back to doing).
+    fn review_send(&mut self, w: &Wait, ask: &Review, text: String, status: Option<&'static str>) {
+        let Some((room, _)) = self.wait_scope() else { return };
+        let k = key(&room, &w.r#ref);
+        self.wbar.failed = None;
+        self.wait_commit();
+        let mut msg = json!({"t": "msg", "thread": w.thread, "text": text, "files": [], "client_id": crate::actions::client_id(), "sent_via": crate::actions::SENT_VIA});
+        if let Some(id) = ask.msg {
+            msg["reply_to"] = json!(id);
+        }
+        let id = w.r#ref.get(1..).unwrap_or("").to_string();
+        match status {
+            Some(status) => {
+                self.wait_trace(format!("send task.status {status}"));
+                self.wait_send(k, Sent::Command, "wait_command", move |pe| {
+                    pe.command(&room, msg)?;
+                    pe.command(&room, json!({"t": "task.status", "id": id, "status": status})).map(|_| Value::Null)
+                });
+            }
+            None => {
+                self.wait_trace("send msg".into());
+                self.wait_send(k, Sent::Post, "wait_command", move |pe| pe.command(&room, msg).map(|_| Value::Null));
+            }
+        }
+    }
+
+    /// A task of yours in review, the card in the composer's place ("Pedido de ok", decocms/chat web ComposerAsk; the
+    /// ask in the wait's `about`): the agent's mark and "<Agent> terminou uma tarefa sua e pede seu ok" with the time,
+    /// the task's title (14/24 medium), what it delivered (muted, 2 lines), the delivery's link (GitHub's chip, else
+    /// Prévia; none: "Sem link da entrega · Pedir o link"), then Aprovar (1) · Pedir ajuste (2) · Depois (Esc). Pedir
+    /// ajuste turns the buttons into a field (Enviar; Esc goes back).
+    fn review_card(&mut self, ui: &mut egui::Ui, w: &Wait, p: &Palette) {
+        use crate::ds::button::{Button, Variant};
+        let ask = review(w.about.as_deref());
+        let agent = ask.agent.as_deref().map(agent_name);
+        let k = self.room_id.as_deref().map(|r| key(r, &w.r#ref)).unwrap_or_default();
+        let busy = self.wbar.sending.contains_key(&k);
+        let mut adjusting = self.wbar.adjust.as_ref().filter(|(a, _)| *a == k).map(|(_, t)| t.clone());
+        let list = actions(w);
+        let (mut chose, mut cancel, mut send, mut ask_link, mut open) = (None::<usize>, false, false, false, None::<String>);
+        let none = egui::Modifiers::NONE;
+        if adjusting.is_some() {
+            // Esc in the field: back to the buttons (before the field sees it)
+            cancel = !busy && ui.input_mut(|i| i.consume_key(none, Key::Escape));
+        } else if !busy && !self.keys_elsewhere(ui.ctx()) {
+            ui.input_mut(|i| {
+                chose = if i.consume_key(none, Key::Num1) {
+                    Some(0)
+                } else if i.consume_key(none, Key::Num2) {
+                    Some(1)
+                } else if i.consume_key(none, Key::Escape) {
+                    Some(2)
+                } else {
+                    None
+                };
+            });
+        }
+        let xs = crate::ds::font(12.0, crate::ds::weight::REGULAR);
+        let xs_medium = crate::ds::font(12.0, crate::ds::weight::MEDIUM);
+        let card = Frame::new().fill(p.muted).corner_radius(radius::XL).inner_margin(Margin::same(12)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 4.0;
+            // the head: the agent's mark (avatar 2xs), who asks, when
+            let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 16.0), Sense::hover());
+            let tile = Rect::from_min_size(pos2(head.left(), head.center().y - 8.0), Vec2::splat(16.0));
+            let tile_r = crate::ds::avatar::radius(crate::ds::avatar::Shape::Square, crate::ds::avatar::Size::Xs2);
+            match ask.agent.as_deref() {
+                Some(a) => {
+                    let (glyph, bg, fg) = crate::theme::agent_glyph(a, p);
+                    ui.painter().rect_filled(tile, tile_r, bg);
+                    ui.painter().text(tile.center(), Align2::CENTER_CENTER, glyph, FontId::proportional(10.0), fg);
+                }
+                None => {
+                    ui.painter().rect_filled(tile, tile_r, p.background);
+                    icons::paint(ui.painter(), tile.shrink(2.0), Icon::Check, 12.0, p.muted_fg);
+                }
+            }
+            let ago = crate::live_ui::ago(w.ts);
+            let when = ui.fonts_mut(|f| f.layout_no_wrap(if ago == "agora" { tr("agora").to_string() } else { ago }, xs.clone(), p.muted_fg));
+            let mut job = egui::text::LayoutJob::default();
+            match &agent {
+                Some(a) => {
+                    job.append(a, 0.0, egui::TextFormat::simple(semibold(12.0), p.foreground));
+                    job.append(&format!(" {}", tr("terminou uma tarefa sua e pede seu ok")), 0.0, egui::TextFormat::simple(xs.clone(), p.muted_fg));
+                }
+                None => job.append(tr("Um agent terminou uma tarefa sua e pede seu ok"), 0.0, egui::TextFormat::simple(xs.clone(), p.muted_fg)),
+            }
+            job.wrap = egui::text::TextWrapping::truncate_at_width((head.right() - when.size().x - 8.0 - (tile.right() + 8.0)).max(8.0));
+            let words = ui.fonts_mut(|f| f.layout_job(job));
+            ui.painter().galley(pos2(tile.right() + 8.0, head.center().y - words.size().y / 2.0), words, p.foreground);
+            ui.painter().galley(pos2(head.right() - when.size().x, head.center().y - when.size().y / 2.0), when, p.muted_fg);
+            // the task's title: 14/24 medium, 2 lines at most
+            let mut job = egui::text::LayoutJob::simple(w.text.split_whitespace().collect::<Vec<_>>().join(" "), crate::ds::font(14.0, crate::ds::weight::MEDIUM), p.foreground, ui.available_width());
+            job.wrap.max_rows = 2;
+            job.sections.iter_mut().for_each(|s| s.format.line_height = Some(24.0));
+            let g = ui.fonts_mut(|f| f.layout_job(job));
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), g.size().y), Sense::hover());
+            crate::parity::mark(ui, "waits.bar.title", Rect::from_min_size(r.min, g.size()));
+            ui.painter().galley(r.min, g, p.foreground);
+            // what it delivered and its link, in a box of the background (rounded-lg px-3 py-2.5)
+            ui.add_space(4.0);
+            let inner = Frame::new().fill(p.background).corner_radius(radius::LG).inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 6.0;
+            if let Some(summary) = &ask.summary {
+                let mut job = egui::text::LayoutJob::simple(summary.clone(), FontId::proportional(14.0), p.muted_fg, ui.available_width());
+                job.wrap.max_rows = 2;
+                job.sections.iter_mut().for_each(|s| s.format.line_height = Some(20.0));
+                let g = ui.fonts_mut(|f| f.layout_job(job));
+                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), g.size().y), Sense::hover());
+                crate::parity::mark(ui, "waits.bar.text", Rect::from_min_size(r.min, g.size()));
+                ui.painter().galley(r.min, g, p.muted_fg);
+            }
+            // the delivery's link
+            let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
+            match ask.url.as_deref() {
+                Some(url) => {
+                    // the chat's GitHub chip (md.rs github_chip): rounded-full border bg-muted px-2 py-0.5, text-xs medium,
+                    // GitHub's 16 px mark and `owner/repo #N`; another link: "Prévia" and the external-link icon
+                    let gh = crate::github::parse(url);
+                    let label = gh.as_ref().map_or_else(|| tr("Prévia").to_string(), |l| l.label());
+                    let g = ui.fonts_mut(|f| f.layout_no_wrap(label, xs_medium.clone(), p.foreground));
+                    let chip = Rect::from_min_size(pos2(row.left(), row.center().y - 11.0), vec2(8.0 + 16.0 + 4.0 + g.size().x + 8.0, 22.0));
+                    let resp = ui.interact(chip, egui::Id::new("wait_review_link"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(url);
+                    let pa = ui.painter();
+                    pa.rect(chip, chip.height() / 2.0, p.muted, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+                    let (icon_at, text_at) = match gh {
+                        Some(_) => (Rect::from_min_size(pos2(chip.left() + 8.0, chip.center().y - 8.0), Vec2::splat(16.0)), chip.left() + 8.0 + 16.0 + 4.0),
+                        None => (Rect::from_min_size(pos2(chip.right() - 8.0 - 16.0, chip.center().y - 8.0), Vec2::splat(16.0)), chip.left() + 8.0),
+                    };
+                    let tw = g.size().x;
+                    let at = pos2(text_at, chip.center().y - g.size().y / 2.0);
+                    pa.galley(at, g, p.foreground);
+                    if resp.hovered() {
+                        pa.hline(at.x..=at.x + tw, at.y + 15.0, Stroke::new(1.0, p.foreground.gamma_multiply(0.35)));
+                    }
+                    match crate::github::parse(url) {
+                        Some(_) => crate::github::paint_mark(ui.ctx(), ui.painter(), icon_at, p.foreground),
+                        None => icons::paint(ui.painter(), icon_at.shrink(2.0), Icon::LinkExternal, 12.0, p.foreground),
+                    }
+                    self.hits.insert("wait_review_link".into(), chip);
+                    if resp.clicked() {
+                        open = Some(url.to_string());
+                    }
+                }
+                None => {
+                    // "Sem link da entrega · Pedir o link": a line in the thread asks the agent for it
+                    let pa = ui.painter();
+                    icons::paint(pa, Rect::from_center_size(pos2(row.left() + 7.0, row.center().y), Vec2::splat(14.0)), Icon::Link, 14.0, p.muted_fg);
+                    let g = ui.fonts_mut(|f| f.layout_no_wrap(tr("Sem link da entrega ·").to_string(), xs.clone(), p.muted_fg));
+                    let x = row.left() + 14.0 + 6.0;
+                    let gw = g.size().x;
+                    ui.painter().galley(pos2(x, row.center().y - g.size().y / 2.0), g, p.muted_fg);
+                    let b = ui.fonts_mut(|f| f.layout_no_wrap(tr("Pedir o link").to_string(), xs_medium.clone(), p.foreground));
+                    let br = Rect::from_min_size(pos2(x + gw + 4.0, row.center().y - b.size().y / 2.0), b.size());
+                    let resp = ui.interact(br, egui::Id::new("wait_ask_link"), if busy { Sense::hover() } else { Sense::click() });
+                    let resp = if busy { resp } else { resp.on_hover_cursor(egui::CursorIcon::PointingHand) };
+                    let ink = if busy { p.foreground.gamma_multiply(0.6) } else { p.foreground };
+                    ui.painter().hline(br.x_range(), br.bottom(), Stroke::new(1.0, if resp.hovered() { ink } else { ink.gamma_multiply(0.35) }));
+                    ui.painter().galley(br.min, b, ink);
+                    self.hits.insert("wait_ask_link".into(), br);
+                    ask_link = resp.clicked();
+                }
+            }
+            });
+            crate::parity::mark(ui, "waits.bar.delivery", inner.response.rect);
+            ui.add_space(8.0);
+            match adjusting.as_mut() {
+                None => {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        let approve = Button::new(tr("Aprovar")).kbd("1").enabled(!busy).show(ui);
+                        let adjust = Button::new(tr("Pedir ajuste")).variant(Variant::Outline).kbd("2").enabled(!busy).show(ui);
+                        let later = Button::new(tr("Depois")).variant(Variant::Ghost).enabled(!busy);
+                        ui.add_space((ui.available_width() - later.measure(ui).x).max(0.0));
+                        let later = later.show(ui);
+                        for (i, r) in [&approve, &adjust, &later].into_iter().enumerate() {
+                            self.hits.insert(format!("wait_action_{i}"), r.rect);
+                            crate::parity::mark(ui, &format!("waits.bar.label{i}"), r.rect);
+                            if r.clicked() {
+                                chose = Some(i);
+                            }
+                        }
+                    });
+                }
+                Some(text) => {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        let enviar = Button::new(tr("Enviar")).enabled(!busy && !text.trim().is_empty());
+                        let room = ui.available_width() - enviar.measure(ui).x - 8.0;
+                        let id = egui::Id::new("wait_adjust");
+                        let out = crate::ds::input::Input::new(text).hint(tr("O que ajustar?")).id(id).size(crate::ds::input::Size::Sm).width(room).show(ui);
+                        if std::mem::take(&mut self.wbar.adjust_focus) {
+                            out.response.request_focus();
+                        }
+                        let enter = out.response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                        self.hits.insert("wait_adjust".into(), out.response.rect);
+                        let r = enviar.show(ui);
+                        self.hits.insert("wait_adjust_send".into(), r.rect);
+                        send = (r.clicked() || enter) && !busy && !text.trim().is_empty();
+                    });
+                    let to = match &agent {
+                        Some(a) => trf("Vai pro {agent} nesta thread · Esc cancela", &[("agent", a)]),
+                        None => tr("Vai pro agent nesta thread · Esc cancela").to_string(),
+                    };
+                    ui.label(egui::RichText::new(to).font(xs.clone()).color(p.muted_fg));
+                }
+            }
+            // web: "Enviando…" (text-xs muted) while its write is on its way, the error (text-xs destructive) after
+            if busy {
+                ui.label(egui::RichText::new(tr("Enviando…")).size(12.0).color(p.muted_fg));
+            }
+            if self.wbar.failed.as_deref() == Some(k.as_str()) {
+                ui.label(egui::RichText::new(tr("Não deu para enviar.")).size(12.0).color(p.destructive_text));
+            }
+        });
+        self.hits.insert("wait_bar".into(), card.response.rect);
+        crate::parity::mark(ui, "waits.bar", card.response.rect); // web [data-composer-ask] > div (COMPOSER_BOX)
+        if let Some(text) = adjusting.clone() {
+            if let Some((_, t)) = self.wbar.adjust.as_mut().filter(|(a, _)| *a == k) {
+                *t = text;
+            }
+        }
+        if cancel {
+            self.wbar.adjust = None;
+            self.wbar.failed = None;
+        }
+        if let Some(url) = open {
+            self.card_link_in(&url, None);
+        }
+        let title = w.text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if send {
+            let reason = adjusting.unwrap_or_default().trim().to_string();
+            self.review_send(w, &ask, format!("“{title}”: {reason}"), Some("doing"));
+        } else if ask_link {
+            self.review_send(w, &ask, trf("“{title}”: manda o link da entrega?", &[("title", &title)]), None);
+        }
+        if let Some(a) = chose.and_then(|i| list.get(i)).cloned() {
+            self.wait_act(w, a);
         }
     }
 }
@@ -606,11 +928,12 @@ mod tests {
         let labels = |r: &str| actions(&w(r, "main", 0)).into_iter().map(|a| a.label).collect::<Vec<_>>();
         assert_eq!(labels("m12"), ["Responder", "Feito"]);
         assert_eq!(labels("b3"), ["Responder", "Feito"]);
-        assert_eq!(labels("tk9"), ["Aprovar", "Devolver", "Outra coisa…"], "no compose of its own: Outra coisa… last");
+        assert_eq!(labels("tk9"), ["Aprovar", "Pedir ajuste", "Depois"], "a task in review: Depois folds it, no Outra coisa…");
         assert!(labels("a4").is_empty() && labels("e1").is_empty() && labels("ue1").is_empty(), "not the room bar's");
         let t = actions(&w("tk9", "main", 0));
         assert_eq!(t[0].effect, Effect::Command(json!({"t": "task.status", "id": "k9", "status": "done"})));
-        assert_eq!(t[1].effect, Effect::Command(json!({"t": "task.status", "id": "k9", "status": "doing"})));
+        assert_eq!(t[1].effect, Effect::Adjust);
+        assert_eq!(t[2].effect, Effect::Compose);
         assert_eq!(actions(&w("m1", "main", 0))[1].effect, Effect::Resolve { undo: true });
         assert_eq!(title(&w("b1", "main", 0)), "Seu agent espera você no terminal");
     }

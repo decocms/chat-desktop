@@ -33,6 +33,8 @@ pub struct Picker {
     pub wizard: Option<Wizard>,
     /// What was just copied (its button says ✓ Copiado for 1.5 s).
     copied: Option<(&'static str, Instant)>,
+    /// The agent whose "Atualizar" / "Instalar" just copied its command (the button says Copiado for 1.5 s).
+    copied_row: Option<(String, Instant)>,
 }
 
 /// One row of the list: an agent of yours (persona) or a session you opened by hand.
@@ -41,9 +43,12 @@ pub struct Row {
     pub id: String,
     pub name: String,
     pub kind: String,
+    /// The switch: its person's intent only (decocms/chat#1589: a drop never turns it off).
     pub on: bool,
     pub listening: bool,
     pub online: bool,
+    /// The one short line under the @name (`status_line`): its status, then, while it answers, its client ("sessão"
+    /// when opened by hand) and its computer when you have more than one. A row whose name a sandbox took says so.
     pub line: String,
     /// The key the switch sends to /delivery: "agent".
     pub key: &'static str,
@@ -51,120 +56,340 @@ pub struct Row {
     pub mine: bool,
     /// Its context use here, 0–100 (the `callable` row's `context`).
     pub ctx: Option<u8>,
-    /// Why it is off or cannot open (`why`): its message takes the line under the @name, its fix a box under the row.
-    pub why: Option<Why>,
+    /// Its status (decocms/chat shared/agentStatus.ts, `agent_status`): the dot, the line's tone, the one button.
+    pub status: Status,
+    /// The command "Atualizar" / "Instalar" copies (agentStatusCommand), for a status with that button.
+    pub command: Option<&'static str>,
+    /// A sandbox of this room has its name: its line says so, in place of a status.
+    pub taken: bool,
 }
 
-/// The web's AgentRows row for an agent whose switch went off with a reason (decocms/chat shared/agentStageText.ts), or
-/// whose computer does not have its client.
-#[derive(Debug, PartialEq, Clone)]
-pub struct Why {
-    pub message: String,
-    pub fix: String,
-    /// The web's tone: "bad" (red), else "off" (muted: its computer is offline).
-    pub bad: bool,
-    /// The server turned its switch off with this reason (`off_reason`); false for a warning from its computer's `kinds`.
-    pub off: bool,
+/// decocms/chat shared/agentStage.ts `AgentStage`: how far an agent that is on got.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum Stage {
+    Off,
+    Sending,
+    Opening,
+    Starting,
+    Waiting,
+    Reconnecting,
+    Working,
+    Listening,
+    Failed,
 }
 
-/// The reasons the server sends in `off_reason` (decocms/chat shared/agentStage.ts AGENT_STAGE_REASONS). `missing`: the
-/// computer does not have the agent's client (CLI 1.10.180). A reason this app does not know shows nothing.
-const REASONS: [&str; 8] = ["offline", "cli", "runner", "bind", "listen", "ended", "session", "missing"];
+/// decocms/chat shared/agentStage.ts `STAGE_WAIT` (ms): how long each stage may take before it failed.
+const WAIT_SENDING: i64 = 45_000;
+const WAIT_OPENING: i64 = 60_000;
+const WAIT_STARTING: i64 = 120_000;
+const WAIT_WAITING: i64 = 120_000;
+const WAIT_RECONNECTING: i64 = 7 * 60_000;
+/// decocms/chat shared/agentStage.ts `RELAUNCH_MAX`: past it the server stops opening a failed agent again until its
+/// person turns it on again (or its computer wakes, or it listens).
+pub const RELAUNCH_MAX: i64 = 8;
 
-/// The message and the fix of one reason (decocms/chat shared/agentStageText.ts `agentStageText`, ported): `agent` is
-/// the client's name, `detail` the server's `off_detail` (the screen's last lines; for `missing`, the computer's
-/// platform). A session opened by hand (`managed` false) always gets the hand fix.
-pub fn stage_text(reason: &str, kind: &str, machine: &str, managed: bool, detail: Option<&str>) -> Option<Why> {
-    let agent = kind_name(kind);
-    let listen = tr(if kind == "claude" { "rode /deco-chat:listen" } else { "peça para ele ouvir esta sala" });
-    let vars = [("agent", agent), ("machine", machine), ("listen", listen)];
-    let (message, fix) = match reason {
-        "offline" => ("máquina offline", "Abra o app deco.chat em {machine} (ou rode deco-chat watch) e ligue de novo."),
-        "cli" => ("o deco.chat da {machine} está desatualizado", "Atualize o app deco.chat em {machine} (ou rode npm i -g @decocms/chat@latest) e ligue de novo."),
-        "runner" => ("o runner não respondeu", "Reinicie o app deco.chat (ou o deco-chat watch) em {machine} e ligue de novo."),
-        "bind" => ("o {agent} abriu, mas não assumiu este agent", "Ligue de novo. Se falhar, abra o {agent} em {machine} e veja se ele pede login ou confirmação."),
-        "listen" => ("o {agent} não começou a ouvir", "Ligue de novo. Se falhar, abra o {agent} na pasta da sala e {listen}."),
-        "ended" => ("caiu: o {agent} parou de ouvir", "Ligue de novo: o app abre o {agent} outra vez."),
-        "session" => ("sem sessão do {agent}", "Abra o {agent} na pasta da sala e {listen}."),
-        "missing" => ("o {agent} não está instalado em {machine}", "Instale o {agent} em {machine} e ligue de novo."),
-        _ => return None,
-    };
-    let message = crate::i18n::trf(message, &vars);
-    let fix = if reason == "missing" {
-        let hint = install_hint(kind, detail);
-        [crate::i18n::trf(fix, &vars), hint].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" ")
-    } else if !managed {
-        crate::i18n::trf("Abra o {agent} na pasta da sala e {listen}.", &vars)
-    } else {
-        let mut f = crate::i18n::trf(fix, &vars);
-        if let Some(d) = detail.filter(|d| !d.is_empty()) {
-            f = format!("{f} {}", crate::i18n::trf("O terminal mostrava: \"{detail}\".", &[("detail", d)]));
-        }
-        f
-    };
-    Some(Why { message, fix, bad: reason != "offline", off: true })
-}
-
-/// How to install the client of this kind on a computer of this platform (`win32`, `darwin`, `linux`; None: each)
-/// (decocms/chat shared/agentStageText.ts `agentInstallHint`, ported). Windows: Claude Code's installer needs Git for
-/// Windows and often leaves %USERPROFILE%\.local\bin out of PATH.
-pub fn install_hint(kind: &str, platform: Option<&str>) -> String {
-    const UNIX: &str = "curl -fsSL https://claude.ai/install.sh | bash";
-    const WIN: &str = "irm https://claude.ai/install.ps1 | iex";
-    match (kind, platform) {
-        ("codex", _) => crate::i18n::trf("No terminal: {cmd}", &[("cmd", "npm i -g @openai/codex")]),
-        ("claude", Some("win32")) => crate::i18n::trf(
-            "No PowerShell: {cmd} (precisa do Git for Windows). Se o instalador disser que a pasta .local\\bin não está no PATH, adicione %USERPROFILE%\\.local\\bin ao PATH.",
-            &[("cmd", WIN)],
-        ),
-        ("claude", Some("darwin" | "linux")) => crate::i18n::trf("No terminal: {cmd}", &[("cmd", UNIX)]),
-        ("claude", _) => crate::i18n::trf("No macOS ou Linux: {unix}. No Windows (PowerShell): {win} (precisa do Git for Windows).", &[("unix", UNIX), ("win", WIN)]),
-        _ => String::new(),
+/// decocms/chat shared/agentStage.ts `agentStage`, ported: the stage of one of your agents (a `mine` row of
+/// `GET /api/books/<id>/agents`) at `now` (ms), and why it failed. Ages use the server's clock when it is ahead.
+pub fn agent_stage(p: &Value, now: i64) -> (Stage, Option<&'static str>) {
+    let yes = |k: &str| p[k] == true;
+    // a JS truthy number: 0 and null are none
+    let at = |k: &str| p[k].as_f64().map(|x| x as i64).filter(|x| *x != 0);
+    if !yes("on") {
+        return (Stage::Off, None);
     }
-}
-
-/// Its computer does not have its client: one of yours that a runner opens (`managed`, a kind it opens), on a computer
-/// whose check-in lists its agents (`kinds`, CLI 1.10.x and newer) without this kind. An older computer that sends no
-/// `kinds` never counts. The list is up to an hour old (or a check-in, ~4 min, after an open finds the client).
-fn lacks(p: &Value, machines: &[Value]) -> bool {
-    let kind = p["kind"].as_str().unwrap_or("");
-    p["managed"] != false
-        && RUNS.contains(&kind)
-        && machines.iter().find(|m| m["id"].is_string() && m["id"] == p["machine"]).and_then(|m| m["kinds"].as_object()).is_some_and(|k| !k.contains_key(kind))
-}
-
-/// Why one of your agents is off or cannot open: the server's reason when its switch went off with one, else (on or
-/// off) a computer that does not have its client, so the row warns before its switch is turned on.
-fn why(p: &Value, on: bool, machines: &[Value]) -> Option<Why> {
-    let kind = p["kind"].as_str().unwrap_or("");
-    let machine = machine_name(p["machine_name"].as_str().unwrap_or(""));
+    if yes("listening") {
+        return (Stage::Listening, None);
+    }
+    if yes("working") {
+        return (Stage::Working, None);
+    }
+    let server = at("server_now").unwrap_or(0);
+    let age = |t: i64| (now - t).max(server - t);
+    if at("down_at").is_some_and(|d| age(d) <= WAIT_RECONNECTING) {
+        return (Stage::Reconnecting, None);
+    }
     let managed = p["managed"] != false;
-    if !on && let Some(reason) = p["off_reason"].as_str().filter(|r| REASONS.contains(r)) {
-        return stage_text(reason, kind, &machine, managed, p["off_detail"].as_str());
+    // its session stopped: for a runner's agent only a session of this turn on counts
+    if yes("ended") && (yes("ran") || !managed) {
+        return (Stage::Failed, Some("ended"));
     }
-    lacks(p, machines).then(|| stage_text("missing", kind, &machine, true, None)).flatten().map(|w| Why { off: false, ..w })
+    let sw = at("switched_at").unwrap_or(0);
+    if !managed {
+        return if sw != 0 && age(sw) <= WAIT_WAITING {
+            (Stage::Waiting, None)
+        } else {
+            (Stage::Failed, Some(if yes("ran") { "ended" } else { "session" }))
+        };
+    }
+    if !yes("online") {
+        return (Stage::Failed, Some("offline"));
+    }
+    if yes("cli_old") {
+        return (Stage::Failed, Some("cli"));
+    }
+    // a stage counts only for the switch's latest turn on
+    let started = at("started_at").filter(|t| *t >= sw);
+    let got = at("runner_at").filter(|t| *t >= sw);
+    if let Some(t) = started {
+        return if age(t) > WAIT_STARTING {
+            (Stage::Failed, Some(if yes("bound") { "listen" } else if yes("ran") { "ended" } else { "bind" }))
+        } else {
+            (Stage::Starting, None)
+        };
+    }
+    if let Some(t) = got {
+        return if age(t) > WAIT_OPENING { (Stage::Failed, Some("runner")) } else { (Stage::Opening, None) };
+    }
+    if sw == 0 || age(sw) > WAIT_SENDING { (Stage::Failed, Some("runner")) } else { (Stage::Sending, None) }
 }
 
-/// The muted word after a row's @name: ouvindo (· N%), desligado (switched off here), or not listening yet.
-pub fn row_status(r: &Row) -> String {
-    if !r.on {
-        return tr(if r.why.as_ref().is_some_and(|w| w.off) { "desligou" } else { "desligado" }).into();
-    }
-    if !r.listening {
-        return tr(if r.online { "não ouvindo" } else { "offline" }).into();
-    }
-    r.ctx.map_or_else(|| tr("ouvindo").to_string(), |n| format!("{} · {n}%", tr("ouvindo")))
+/// decocms/chat shared/agentStatus.ts `AgentStatusKind`: the status line of one of your agents (Pamela, deco.chat
+/// thread 7320b629).
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum Kind {
+    /// Its own session waits on the room.
+    Listening,
+    /// Its own session works on a message.
+    Working,
+    /// Its computer's runner opens it (sending, opening, starting).
+    Starting,
+    /// A session opened by hand, switched on: the app waits for it to call.
+    Waiting,
+    /// It dropped (or did not start) and the server opens it again with a growing wait.
+    Retrying,
+    /// Its computer is offline or its hub dropped (a laptop that sleeps): it comes back on its own.
+    Asleep,
+    /// The server opened it again RELAUNCH_MAX times and stopped: only its person starts it again.
+    Stuck,
+    /// Its computer's deco.chat is too old to open it.
+    Update,
+    /// Its computer does not have its client.
+    Install,
+    /// A session opened by hand whose terminal closed: no switch, only edit and remove.
+    Closed,
+    /// Its person turned it off here.
+    Off,
 }
 
-/// A row's status dot: green listening, amber on but not listening yet (its computer is opening it), gray off here or
-/// offline (mock v4: a switched-off agent is gray, not amber).
+/// on: it answers (brand dot). wait: the app handles it (amber dot, muted line). off: nothing to do (grey). bad: it
+/// needs you (red dot, strong line).
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum Tone {
+    On,
+    Wait,
+    Off,
+    Bad,
+}
+
+/// A row's one button: retry turns it off and on again (a new launch, its relaunches start over); update and install
+/// copy the command its computer needs.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum Action {
+    Retry,
+    Update,
+    Install,
+}
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub struct Status {
+    pub kind: Kind,
+    pub tone: Tone,
+    pub action: Option<Action>,
+}
+
+impl Status {
+    pub fn of(kind: Kind) -> Status {
+        let tone = match kind {
+            Kind::Listening | Kind::Working => Tone::On,
+            Kind::Starting | Kind::Waiting | Kind::Retrying => Tone::Wait,
+            Kind::Asleep | Kind::Off => Tone::Off,
+            Kind::Stuck | Kind::Update | Kind::Install | Kind::Closed => Tone::Bad,
+        };
+        let action = match kind {
+            Kind::Stuck => Some(Action::Retry),
+            Kind::Update => Some(Action::Update),
+            Kind::Install => Some(Action::Install),
+            _ => None,
+        };
+        Status { kind, tone, action }
+    }
+
+    /// It needs its person (agentStatus.ts `needsYou`): the header counts it as "precisa de você", its dot is red and
+    /// its line strong.
+    pub fn needs_you(&self) -> bool {
+        self.tone == Tone::Bad
+    }
+
+    /// It opens or reconnects: a spinner before its line (AgentRows `spin`).
+    pub fn spins(&self) -> bool {
+        matches!(self.kind, Kind::Starting | Kind::Retrying)
+    }
+
+    /// Opened by hand and its session is gone: no switch can bring it back (AgentRows `down`), only edit and remove.
+    pub fn down(&self) -> bool {
+        self.kind == Kind::Closed
+    }
+}
+
+/// decocms/chat shared/agentStatus.ts `agentStatus`, ported: the status of one of your agents (a `mine` row) at `now`
+/// (ms), from its stage and, for a runner's agent that failed since it last listened, the server's optional `retries`
+/// and `fail_reason` (older servers send neither).
+pub fn agent_status(p: &Value, now: i64) -> Status {
+    let (stage, reason) = agent_stage(p, now);
+    let managed = p["managed"] != false;
+    // opened by hand, its session gone: no switch can bring it back (on: it needs you; off: nothing to do here)
+    if !managed && p["bound"] != true && matches!(stage, Stage::Off | Stage::Failed) {
+        return if stage == Stage::Off { Status { kind: Kind::Closed, tone: Tone::Off, action: None } } else { Status::of(Kind::Closed) };
+    }
+    let kind = match stage {
+        Stage::Off => Kind::Off,
+        Stage::Listening => Kind::Listening,
+        Stage::Working => Kind::Working,
+        _ if stage == Stage::Reconnecting || reason == Some("offline") => Kind::Asleep,
+        _ if reason == Some("cli") => Kind::Update,
+        // opened by hand: no runner opens it again; waiting for its session, or its terminal closed
+        _ if !managed => {
+            if stage == Stage::Waiting {
+                Kind::Waiting
+            } else {
+                Kind::Closed
+            }
+        }
+        _ => {
+            let retries = p["retries"].as_f64().map_or(0, |n| n as i64);
+            if p["fail_reason"] == "missing" && retries > 0 {
+                Kind::Install
+            } else if retries > RELAUNCH_MAX {
+                Kind::Stuck
+            } else if stage == Stage::Failed || retries > 0 {
+                Kind::Retrying
+            } else {
+                Kind::Starting
+            }
+        }
+    };
+    Status::of(kind)
+}
+
+/// decocms/chat shared/agentStageText.ts `agentStatusText` (pt keys, English in i18n.rs): the line of a status. With
+/// `machine` (the row names computers), a status about the computer names it.
+pub fn status_text(kind: Kind, agent: &str, machine: Option<&str>) -> String {
+    status_text_in(crate::i18n::english(), kind, agent, machine)
+}
+
+/// `status_text` in the language `en` picks (tests check both).
+pub fn status_text_in(en: bool, kind: Kind, agent: &str, machine: Option<&str>) -> String {
+    let named = machine.and_then(|_| match kind {
+        Kind::Asleep => Some("{machine} dormindo · volta sozinho"),
+        Kind::Update => Some("deco.chat desatualizado em {machine}"),
+        Kind::Install => Some("{agent} não instalado em {machine}"),
+        _ => None,
+    });
+    let line = named.unwrap_or(match kind {
+        Kind::Listening => "ouvindo",
+        Kind::Working => "trabalhando",
+        Kind::Starting => "abrindo o {agent}…",
+        Kind::Waiting => "esperando a sessão do {agent}…",
+        Kind::Retrying => "reconectando sozinho…",
+        Kind::Asleep => "computador dormindo · volta sozinho",
+        Kind::Stuck => "não conseguiu reconectar",
+        Kind::Update => "deco.chat desatualizado",
+        Kind::Install => "{agent} não instalado",
+        Kind::Closed => "sessão fechada · reabra no terminal",
+        Kind::Off => "desligado",
+    });
+    crate::i18n::trf_in(en, line, &[("agent", agent), ("machine", machine.unwrap_or(""))])
+}
+
+/// agentStatusButton: a button's label. "Atualizar" is "Refresh" elsewhere in i18n.rs: here it updates.
+pub fn action_label(a: Action) -> String {
+    match a {
+        Action::Retry => tr("Tentar de novo").into(),
+        Action::Update => (if crate::i18n::english() { "Update" } else { "Atualizar" }).into(),
+        Action::Install => tr("Instalar").into(),
+    }
+}
+
+/// agentStatusCommand: what "Atualizar" and "Instalar" copy, the deco.chat CLI or the client for its computer's
+/// platform (`fail_detail` of a `missing` report: `win32`, `darwin`, `linux`; none: the macOS/Linux one).
+pub fn action_command(a: Action, kind: &str, platform: Option<&str>) -> &'static str {
+    match (a, kind) {
+        (Action::Retry, _) => "",
+        (Action::Update, _) => "npm i -g @decocms/chat@latest",
+        (_, "claude") if platform == Some("win32") => "irm https://claude.ai/install.ps1 | iex",
+        (_, "claude") => "curl -fsSL https://claude.ai/install.sh | bash",
+        (_, "codex") => "npm i -g @openai/codex",
+        _ => "",
+    }
+}
+
+/// agentStatusCounts + agentStatusSummary: the line under "Seus agents", what needs you first ("1 precisa de você ·
+/// 1 ouvindo · 1 reconectando"; the sidebar cuts a long line at its end). "desligados nesta sala" only when you turned
+/// them all off; None with nothing to count.
+pub fn status_summary(all: &[Status]) -> Option<String> {
+    status_summary_in(crate::i18n::english(), all)
+}
+
+/// `status_summary` in the language `en` picks.
+pub fn status_summary_in(en: bool, all: &[Status]) -> Option<String> {
+    let n = |f: &dyn Fn(&Status) -> bool| all.iter().filter(|s| f(s)).count();
+    let need = n(&|s| s.needs_you());
+    let listening = n(&|s| s.tone == Tone::On);
+    let opening = n(&|s| matches!(s.kind, Kind::Starting | Kind::Waiting));
+    let retrying = n(&|s| s.kind == Kind::Retrying);
+    let asleep = n(&|s| s.kind == Kind::Asleep);
+    if need + listening + opening + retrying + asleep == 0 {
+        return (n(&|s| s.kind == Kind::Off) > 0).then(|| crate::i18n::tr_in(en, "desligados nesta sala").to_string());
+    }
+    let part = |c: usize, key: &'static str| (c > 0).then(|| crate::i18n::trf_in(en, key, &[("n", &c.to_string())]));
+    let parts: Vec<String> = [
+        part(need, if need == 1 { "{n} precisa de você" } else { "{n} precisam de você" }),
+        part(listening, "{n} ouvindo"),
+        part(opening, "{n} abrindo"),
+        part(retrying, "{n} reconectando"),
+        part(asleep, "{n} dormindo"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    Some(parts.join(" · "))
+}
+
+/// Name the computer only when you have more than one (Pamela, thread 7320b629; the web also names it on a phone):
+/// your agents here are on more than one computer.
+fn names_machines(personas: &[Value]) -> bool {
+    let mut ids: Vec<&str> = personas.iter().filter_map(|p| p["machine"].as_str().filter(|m| !m.is_empty())).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids.len() > 1
+}
+
+/// AgentRows' line under the @name: the status, then while it answers its client, "sessão" when opened by hand, and
+/// its computer when the rows name computers.
+fn status_line(st: Status, kind: &str, managed: bool, machine: Option<&str>) -> String {
+    let label = status_text(st.kind, kind_name(kind), machine);
+    if st.tone != Tone::On {
+        return label;
+    }
+    let mut rest = vec![kind_name(kind).to_string()];
+    if !managed {
+        rest.push(tr("sessão").into());
+    }
+    rest.extend(machine.map(String::from));
+    format!("{label} · {}", rest.join(" · "))
+}
+
+/// A row's status dot: brand listening, amber the app opens or reconnects it, grey nothing to do, red it needs you.
 pub fn row_dot(r: &Row, p: &Palette) -> Color32 {
-    if r.on && r.listening {
-        p.brand
-    } else if r.on && r.online && r.mine {
-        p.warning
-    } else {
-        p.muted_fg
+    tone_color(r.status.tone, p)
+}
+
+fn tone_color(t: Tone, p: &Palette) -> Color32 {
+    match t {
+        Tone::On => p.brand,
+        Tone::Wait => p.warning,
+        Tone::Off => p.muted_fg,
+        Tone::Bad => p.destructive,
     }
 }
 
@@ -217,70 +442,92 @@ fn mine<'a>(v: &'a Value, me: &str) -> Vec<&'a Value> {
 }
 
 /// AgentPersonas' list: your agents (with their row's switch; one whose name a sandbox here took, still listed), then
-/// your sessions opened by hand.
+/// your sessions opened by hand. Each with its status now (AgentRows, decocms/chat#1616).
 pub fn rows(v: &Value, me: &str) -> Vec<Row> {
+    rows_at(v, me, crate::live_ui::now_ms())
+}
+
+/// `rows` at `now` (ms): the stages' time limits read it.
+pub fn rows_at(v: &Value, me: &str, now: i64) -> Vec<Row> {
     let personas = yours(v);
     let machines = v["machines"].as_array().cloned().unwrap_or_default();
-    let line = |kind: &str, machine: &str, online: bool, taken: bool| {
-        let first = if taken { tr("um sandbox desta sala já usa esse nome: renomeie").to_string() } else { kind_name(kind).to_string() };
-        [first, machine_name(machine), if online { String::new() } else { tr("offline").into() }].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ")
-    };
+    let named = names_machines(&personas);
     let rows = mine(v, me);
     let mut out: Vec<Row> = rows
         .iter()
         .filter(|r| r["source"] == "agent")
         .filter_map(|r| {
             let p = personas.iter().find(|p| p["id"] == r["id"])?;
-            let online = p["online"] == true;
-            let on = r["on"] == true;
-            let why = if r["listening"] == true { None } else { why(p, on, &machines) };
+            // its row's switch and listening (the @ list's), with its computer's state from `mine` (AgentRows `agents`)
+            let mut q = p.clone();
+            q["on"] = r["on"].clone();
+            q["listening"] = r["listening"].clone();
+            let kind = r["kind"].as_str().or(p["kind"].as_str()).unwrap_or("");
+            let status = agent_status(&q, now);
+            let machine = named.then(|| machine_name(p["machine_name"].as_str().unwrap_or("")));
             Some(Row {
                 id: s(&r["id"]),
                 name: s(&r["name"]),
-                kind: s(&r["kind"]),
-                on,
+                kind: kind.to_string(),
+                on: r["on"] == true,
                 listening: r["listening"] == true,
-                online,
-                line: why.as_ref().map_or_else(|| line(r["kind"].as_str().unwrap_or(""), p["machine_name"].as_str().unwrap_or(""), online, false), |w| w.message.clone()),
+                online: p["online"] == true,
+                line: status_line(status, kind, p["managed"] != false, machine.as_deref()),
                 key: "agent",
                 mine: true,
                 ctx: ctx_of(&r["context"]),
-                why,
+                command: status.action.filter(|a| *a != Action::Retry).map(|a| action_command(a, kind, p["fail_detail"].as_str())),
+                status,
+                taken: false,
             })
         })
         .collect();
     for p in &personas {
         if !out.iter().any(|r| r.id == s(&p["id"])) {
-            let online = p["online"] == true;
+            let machine = machine_name(p["machine_name"].as_str().unwrap_or(""));
             out.push(Row {
                 id: s(&p["id"]),
                 name: s(&p["name"]),
                 kind: s(&p["kind"]),
                 on: p["on"] == true,
                 listening: p["listening"] == true,
-                online,
-                line: line("", p["machine_name"].as_str().unwrap_or(""), online, true),
+                online: p["online"] == true,
+                line: [tr("um sandbox desta sala já usa esse nome: renomeie").to_string(), machine].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · "),
                 key: "agent",
                 mine: true,
                 ctx: None,
-                why: None,
+                status: agent_status(p, now),
+                command: None,
+                taken: true,
             });
         }
     }
+    // a session opened by hand that the server lists apart (older servers): it answers, or the app waits for it
     for r in rows.iter().filter(|r| r["source"] == "session") {
         let m = machines.iter().find(|m| m["id"] == r["machine"]).and_then(|m| m["name"].as_str()).unwrap_or(tr("Computador"));
+        let kind = r["kind"].as_str().unwrap_or("");
+        let status = Status::of(if r["on"] != true {
+            Kind::Off
+        } else if r["listening"] == true {
+            Kind::Listening
+        } else {
+            Kind::Waiting
+        });
+        let machine = named.then(|| machine_name(m));
         out.push(Row {
             id: s(&r["id"]),
             name: s(&r["name"]),
-            kind: s(&r["kind"]),
+            kind: kind.to_string(),
             on: r["on"] == true,
             listening: r["listening"] == true,
             online: true,
-            line: format!("{} · {}", kind_name(r["kind"].as_str().unwrap_or("")), machine_name(m)),
+            line: status_line(status, kind, false, machine.as_deref()),
             key: "agent",
             mine: false,
             ctx: ctx_of(&r["context"]),
-            why: None,
+            status,
+            command: None,
+            taken: false,
         });
     }
     out
@@ -319,62 +566,97 @@ pub(crate) fn empty(v: &Value, me: &str) -> bool {
     listed(v).is_empty() && !has_personas(v, me)
 }
 
-/// AgentFoot's `foot` and the row's line under "Seu agent": none / off / working / listening (· N%) / opening / down /
-/// paused, and the status dot's colour (None = the dashed tile).
-pub fn foot(v: Option<&Value>, me: &str, busy: bool, p: &Palette) -> (String, Option<Color32>) {
-    let Some(v) = v else { return (tr("não conectado").into(), None) };
+/// The row under "Seu agent" at the sidebar's foot (AgentFoot `rowSub`): its line, its dot's colour (None = the dashed
+/// tile), strong (one of your agents needs you: the dot is red and the line in the foreground), and whether it is
+/// opening Claude Code (main.rs says "desconectado · entre de novo" then, when the agents' login was refused).
+#[derive(Debug, PartialEq)]
+pub struct Foot {
+    pub text: String,
+    pub dot: Option<Color32>,
+    pub strong: bool,
+    pub opening_claude: bool,
+}
+
+/// AgentFoot's `foot` state (none / off / working / listening / opening / down / paused).
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+enum FootState {
+    None,
+    Off,
+    Working,
+    Listening,
+    Opening,
+    Down,
+    Paused,
+}
+
+/// AgentFoot's `summary` of the foot's state, and that state.
+fn foot_summary(v: &Value, me: &str, busy: bool) -> (String, FootState) {
     if empty(v, me) {
-        return (tr("não conectado").into(), None);
+        return (tr("não conectado").into(), FootState::None);
     }
     let rows = mine(v, me);
     let personas = yours(v);
-    let machines = v["machines"].as_array().cloned().unwrap_or_default();
-    // (on, online, a computer, the kind its computer does not have)
-    let mut on: Vec<(bool, bool, bool, Option<&str>)> = rows
+    // (on, online, a computer)
+    let mut on: Vec<(bool, bool, bool)> = rows
         .iter()
         .filter(|r| r["source"] == "agent")
-        .map(|r| {
-            let p = personas.iter().find(|p| p["id"] == r["id"]);
-            let missing = p.filter(|p| lacks(p, &machines)).and_then(|p| p["kind"].as_str());
-            (r["on"] == true, p.is_some_and(|p| p["online"] == true), true, missing)
-        })
+        .map(|r| (r["on"] == true, personas.iter().find(|p| p["id"] == r["id"]).is_some_and(|p| p["online"] == true), true))
         .collect();
-    on.extend(rows.iter().filter(|r| r["source"] == "session" && r["on"] == true).map(|_| (true, true, true, None)));
-    on.extend(listed(v).iter().map(|m| (m["on"] == true, m["online"] == true, m["kind"] != "sandbox", None)));
+    on.extend(rows.iter().filter(|r| r["source"] == "session" && r["on"] == true).map(|_| (true, true, true)));
+    on.extend(listed(v).iter().map(|m| (m["on"] == true, m["online"] == true, m["kind"] != "sandbox")));
     on.retain(|x| x.0);
     let live: Vec<&&Value> = rows.iter().filter(|r| r["listening"] == true && r["process"].is_string()).collect();
-    let missing = |kind: &str| (crate::i18n::trf("{agent} não está instalado", &[("agent", kind_name(kind))]), Some(p.destructive));
     if on.is_empty() {
-        // its switch went off because its computer does not have its client (CLI 1.10.180): say so, not just "off"
-        if let Some(kind) = personas.iter().find(|p| p["on"] != true && p["off_reason"] == "missing").and_then(|p| p["kind"].as_str()) {
-            return missing(kind);
-        }
-        return (tr("desligado nesta sala").into(), Some(p.muted_fg));
+        return (tr("desligado nesta sala").into(), FootState::Off);
     }
     if !live.is_empty() {
         if busy {
-            return (tr("trabalhando").into(), Some(p.brand));
+            return (tr("trabalhando").into(), FootState::Working);
         }
         if live.len() > 1 {
-            return (crate::i18n::trf("{n} ouvindo", &[("n", &live.len().to_string())]), Some(p.brand));
+            return (crate::i18n::trf("{n} ouvindo", &[("n", &live.len().to_string())]), FootState::Listening);
         }
-        let c = &live[0]["context"];
-        let pct = match (c["tokens"].as_f64(), c["window"].as_f64()) {
-            (Some(t), Some(w)) if w > 0.0 => Some((t / w * 100.0).round() as i64),
-            _ => None,
-        };
-        return (pct.map_or_else(|| tr("ouvindo").to_string(), |n| format!("{} · {n}%", tr("ouvindo"))), Some(p.brand));
+        let pct = ctx_of(&live[0]["context"]);
+        return (pct.map_or_else(|| tr("ouvindo").to_string(), |n| format!("{} · {n}%", tr("ouvindo"))), FootState::Listening);
     }
-    // "Abrindo…" only for an agent its computer can open: one whose computer lacks its client never opens. The client
-    // being opened (Codex, Claude Code…), from its row's kind; mixed or unknown = "your agent" (web AgentFoot)
-    if on.iter().any(|x| x.1 && x.3.is_none()) {
+    // the client being opened (Codex, Claude Code…), from its row's kind; mixed or unknown = "your agent" (web AgentFoot)
+    if on.iter().any(|x| x.1) {
         let kinds: Vec<Option<&str>> = rows.iter().filter(|r| r["on"] == true && r["listening"] != true).map(|r| r["kind"].as_str()).collect();
-        return (opening_text(&kinds), Some(p.warning));
+        return (opening_text(&kinds), FootState::Opening);
     }
-    if let Some(kind) = on.iter().find_map(|x| x.3) {
-        return missing(kind);
-    }
-    if on.iter().any(|x| x.2) { (tr("computador offline").into(), Some(p.warning)) } else { (tr("pausado").into(), Some(p.muted_fg)) }
+    if on.iter().any(|x| x.2) { (tr("computador offline").into(), FootState::Down) } else { (tr("pausado").into(), FootState::Paused) }
+}
+
+/// AgentFoot's row under "Seu agent" (decocms/chat#1616): one agent says its own status ("reconectando sozinho…"),
+/// more say their counts with what needs you first ("1 precisa de você · 1 ouvindo"); listening alone "ouvindo · N%".
+pub fn foot(v: Option<&Value>, me: &str, busy: bool, p: &Palette) -> Foot {
+    foot_at(v, me, busy, crate::live_ui::now_ms(), p)
+}
+
+pub fn foot_at(v: Option<&Value>, me: &str, busy: bool, now: i64, p: &Palette) -> Foot {
+    let Some(v) = v else { return Foot { text: tr("não conectado").into(), dot: None, strong: false, opening_claude: false } };
+    let (summary, state) = foot_summary(v, me, busy);
+    let personas = yours(v);
+    let statuses: Vec<Status> = personas.iter().map(|p| agent_status(p, now)).collect();
+    let needs = statuses.iter().any(Status::needs_you);
+    let only = (statuses.len() == 1).then(|| statuses[0]);
+    let opening_claude = state == FootState::Opening && summary == opening_text(&[Some("claude")]);
+    let text = if (state == FootState::Listening && only.is_some_and(|s| s.tone == Tone::On)) || state == FootState::Working || statuses.is_empty() {
+        summary
+    } else if let Some(s) = only.filter(|s| s.kind != Kind::Off) {
+        status_text(s.kind, kind_name(personas[0]["kind"].as_str().unwrap_or("claude")), None)
+    } else {
+        status_summary(&statuses).unwrap_or(summary)
+    };
+    let dot = match state {
+        FootState::None => None,
+        _ if needs => Some(p.destructive),
+        FootState::Working | FootState::Listening => Some(p.brand),
+        FootState::Opening => Some(p.warning),
+        // its computer sleeps: it comes back on its own, grey as its rows (Pamela, thread 7320b629)
+        FootState::Off | FootState::Down | FootState::Paused => Some(p.muted_fg),
+    };
+    Foot { text, dot, strong: needs, opening_claude }
 }
 
 /// The agent's tile: its kind's mark on its colour.
@@ -467,6 +749,7 @@ impl App {
         let mut switched: Option<(&'static str, String, bool)> = None;
         let mut removed: Option<String> = None;
         let mut edited: Option<(String, String)> = None;
+        let mut retried: Option<String> = None;
         if personas {
             if !team {
                 title(ui, tr("Seus agents nesta sala"));
@@ -476,7 +759,10 @@ impl App {
             for (i, row) in rows(v, me).iter().enumerate() {
                 let u = usage.iter().find(|a| a.name.as_deref() == Some(row.name.as_str()));
                 let ctx = u.and_then(|a| a.ctx);
-                let (r, _) = ui.allocate_exact_size(vec2(w, if ctx.is_some() { 50.0 } else { 44.0 }), Sense::hover());
+                // AgentRows: the name and the switch, the status on the whole width under it, the one button on its own
+                // line
+                let action = row.status.action.filter(|_| !row.taken);
+                let (r, _) = ui.allocate_exact_size(vec2(w, 44.0 + if action.is_some() { 30.0 } else { 0.0 } + if ctx.is_some() { 6.0 } else { 0.0 }), Sense::hover());
                 let cy = r.top() + 22.0;
                 let hot = ui.rect_contains_pointer(r);
                 if hot {
@@ -486,14 +772,17 @@ impl App {
                 logo(ui.painter(), tile, &row.kind, !row.on, p);
                 let c = row_dot(row, p);
                 dot(ui.painter(), tile, c, p);
-                let sw = Rect::from_min_size(pos2(r.right() - 4.0 - 32.0, cy - 9.0), vec2(32.0, 18.0));
+                let down = row.status.down();
+                // the switch, pencil and trash on the name's line: the status under it takes the row's whole width
+                let sw = Rect::from_min_size(pos2(r.right() - 4.0 - 32.0, cy - 8.0 - 9.0), vec2(32.0, 18.0));
                 let fg = if row.on { p.foreground } else { p.muted_fg };
-                // The trash (AgentRows.svelte): on the row's hover, left of its switch; every agent of yours here.
-                let trash = Rect::from_center_size(pos2(sw.left() - 18.0, cy), Vec2::splat(24.0));
+                // The trash (AgentRows.svelte): on the row's hover, left of its switch; every agent of yours here. A
+                // session closed by hand has no switch: its pencil and trash stay, where the switch was.
+                let trash = if down { Rect::from_center_size(pos2(sw.right() - 12.0, sw.center().y), Vec2::splat(24.0)) } else { Rect::from_center_size(pos2(sw.left() - 18.0, sw.center().y), Vec2::splat(24.0)) };
                 // its pencil, left of the trash: "Editar agent" (AgentAddWizard `edit`: the name)
                 let pencil = trash.translate(vec2(-26.0, 0.0));
-                let removable = hot && writes && row.mine;
-                let right = if removable { pencil.left() - 4.0 } else { sw.left() - 8.0 };
+                let removable = (hot || down) && writes && row.mine;
+                let right = if removable { pencil.left() - 4.0 } else if down { r.right() - 8.0 } else { sw.left() - 8.0 };
                 if removable {
                     let e = ui.interact(pencil, egui::Id::new(("agent_edit", &row.id)), Sense::click());
                     icons::paint(ui.painter(), pencil, Icon::Pencil, 16.0, if e.hovered() { p.foreground } else { p.muted_fg });
@@ -507,46 +796,76 @@ impl App {
                         removed = Some(row.id.clone());
                     }
                 }
-                let line_c = if row.why.as_ref().is_some_and(|w| w.bad) { p.destructive } else { p.muted_fg };
-                two_lines(ui, tile.right() + 10.0, cy, right, &format!("@{}", row.name), &row.line, fg, line_c);
-                // its status after the @name (ouvindo · N%, desligado…), muted, where it fits: the % is here, not on the
-                // line under it
-                let at = tile.right() + 10.0 + ui.painter().layout_no_wrap(format!("@{}", row.name), crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), fg).size().x + 8.0;
-                if at < right - 30.0 {
-                    let mut job = egui::text::LayoutJob::simple_singleline(row_status(row), crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.muted_fg);
-                    job.wrap = egui::text::TextWrapping::truncate_at_width(right - at);
-                    let g = ui.fonts_mut(|f| f.layout_job(job));
-                    ui.painter().galley(pos2(at, cy - 8.0 - g.size().y / 2.0 + 1.0), g, p.muted_fg);
+                let x = tile.right() + 10.0;
+                let mut job = egui::text::LayoutJob::simple_singleline(format!("@{}", row.name), crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::MEDIUM), fg);
+                job.wrap = egui::text::TextWrapping::truncate_at_width((right - x).max(10.0));
+                let g = ui.fonts_mut(|f| f.layout_job(job));
+                ui.painter().galley(pos2(x, cy - 8.0 - g.size().y / 2.0), g, fg);
+                // its status under the name, on the row's whole width: one line cut with …, its full text on
+                // hover; muted while the app handles it, strong only when it needs you; a spinner while it opens or
+                // reconnects
+                let bad = row.status.needs_you() && !row.taken;
+                let (line_c, weight) = if bad || row.taken { (p.foreground, if bad { crate::ds::weight::MEDIUM } else { crate::ds::weight::REGULAR }) } else { (p.muted_fg, crate::ds::weight::REGULAR) };
+                let line_right = r.right() - 8.0;
+                let mut lx = x;
+                if row.status.spins() && !row.taken {
+                    let reduced = crate::ds::motion::reduce_motion();
+                    crate::ds::spinner::paint(ui.painter(), pos2(lx + 5.0, cy + 10.0), 10.0, p.muted_fg, crate::ds::spinner::angle(ui.input(|i| i.time), reduced));
+                    ui.ctx().request_repaint();
+                    lx += 14.0;
                 }
+                let mut job = egui::text::LayoutJob::simple_singleline(row.line.clone(), crate::ds::font(crate::ds::text::XS.size, weight), line_c);
+                job.wrap = egui::text::TextWrapping::truncate_at_width((line_right - lx).max(10.0));
+                let g = ui.fonts_mut(|f| f.layout_job(job));
+                let line_r = Rect::from_min_size(pos2(lx, cy + 10.0 - g.size().y / 2.0), g.size());
+                ui.painter().galley(line_r.min, g, line_c);
+                if i == 0 {
+                    self.hits.insert("agent_status".into(), line_r);
+                }
+                ui.interact(line_r, egui::Id::new(("agent_status", &row.id)), Sense::hover()).ds_tooltip(&row.line);
                 if let Some(n) = ctx {
-                    crate::people::meter(ui.painter(), Rect::from_min_max(pos2(tile.right() + 10.0, r.bottom() - 7.0), pos2(sw.right(), r.bottom() - 3.0)), n, p);
+                    crate::people::meter(ui.painter(), Rect::from_min_max(pos2(x, r.bottom() - 7.0), pos2(sw.right(), r.bottom() - 3.0)), n, p);
                 }
                 if let (Some(a), true) = (u, hot) {
                     self.agent_card(ui.ctx(), r, a, tr("você"), p);
                 }
-                crate::people::switch(ui.painter(), sw, row.on, writes, p);
-                let b = ui.interact(sw, egui::Id::new(("agent_switch", &row.id)), if writes { Sense::click() } else { Sense::hover() });
-                if i == 0 {
-                    self.hits.insert("agent_switch".into(), sw);
+                if !down {
+                    crate::people::switch(ui.painter(), sw, row.on, writes, p);
+                    let b = ui.interact(sw, egui::Id::new(("agent_switch", &row.id)), if writes { Sense::click() } else { Sense::hover() });
+                    if i == 0 {
+                        self.hits.insert("agent_switch".into(), sw);
+                    }
+                    if b.ds_tooltip(crate::i18n::trf("{name} nesta sala", &[("name", &format!("@{}", row.name))])).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        switched = Some((row.key, row.id.clone(), !row.on));
+                    }
                 }
-                if b.ds_tooltip(crate::i18n::trf("{name} nesta sala", &[("name", &format!("@{}", row.name))])).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                    switched = Some((row.key, row.id.clone(), !row.on));
-                }
-                // the fix, in full, in a muted box under the row (the web's AgentRows): what to do before turning it on
-                if let Some(why) = &row.why {
-                    let left = tile.right() + 10.0 - r.left();
-                    egui::Frame::new()
-                        .fill(p.muted)
-                        .corner_radius(radius::CONTROL)
-                        .inner_margin(8.0)
-                        .outer_margin(egui::Margin { left: left as i8, right: 4, top: 0, bottom: 4 })
-                        .show(ui, |ui| {
-                            ui.set_width(w - left - 4.0 - 16.0);
-                            let fix = ui.add(egui::Label::new(egui::RichText::new(&why.fix).size(crate::ds::text::XS.size).color(p.muted_fg)).wrap());
-                            if i == 0 {
-                                self.hits.insert("agent_fix".into(), fix.rect);
+                // the one button, only when you must act: "Tentar de novo" turns it off and on again, "Atualizar" and
+                // "Instalar" copy the command its computer needs
+                if let Some(a) = action {
+                    let copied = self.picker.copied_row.as_ref().is_some_and(|(id, t)| *id == row.id && t.elapsed() < Duration::from_millis(1500));
+                    let label = if copied { tr("Copiado").to_string() } else { action_label(a) };
+                    let mut b = crate::ds::button::Button::new(label).variant(crate::ds::button::Variant::Outline).size(crate::ds::button::Size::Xs).enabled(a != Action::Retry || writes);
+                    if let Some(cmd) = row.command.filter(|c| !c.is_empty()) {
+                        b = b.tooltip(crate::i18n::trf("Copia o comando: {command}", &[("command", cmd)]));
+                    }
+                    let size = b.measure(ui);
+                    let br = Rect::from_min_size(pos2(x, cy + 22.0), size);
+                    if i == 0 {
+                        self.hits.insert("agent_action".into(), br);
+                    }
+                    if ui.put(br, b).clicked() {
+                        match (a, row.command) {
+                            (Action::Retry, _) => retried = Some(row.id.clone()),
+                            (_, Some(cmd)) => {
+                                ui.ctx().copy_text(cmd.to_string());
+                                self.picker.copied_row = Some((row.id.clone(), Instant::now()));
                             }
-                        });
+                            _ => {}
+                        }
+                    }
+                    if copied {
+                        ui.ctx().request_repaint_after(Duration::from_millis(200));
+                    }
                 }
             }
             if self.add_row(ui, w, tr(if team { "Conectar agent" } else { "Adicionar agent" }), p) {
@@ -593,6 +912,9 @@ impl App {
         }
         if let Some(id) = removed {
             self.remove(room, &id);
+        }
+        if let Some(id) = retried {
+            self.retry(room, &id);
         }
         if let Some((id, name)) = edited {
             self.open_edit(id, name);
@@ -656,6 +978,16 @@ impl App {
         let (rid, target) = (room.to_string(), id.to_string());
         self.person_write("delivery", format!("{room} {key} {id} {on}"), move |pe| {
             pe.api_post(&format!("/api/books/{rid}/delivery"), json!({"on": on, key: target}))
+        });
+    }
+
+    /// "Tentar de novo" (AgentFoot `retry`): off and on again, a new launch (decocms/chat src/seatSwitch.ts): its runner
+    /// opens it fresh and its relaunches start over. Both in one write, in order; then the room's agents are read again.
+    fn retry(&mut self, room: &str, id: &str) {
+        let (rid, target) = (room.to_string(), id.to_string());
+        self.person_write("delivery", format!("{room} agent {id} retry"), move |pe| {
+            pe.api_post(&format!("/api/books/{rid}/delivery"), json!({"on": false, "agent": target}))?;
+            pe.api_post(&format!("/api/books/{rid}/delivery"), json!({"on": true, "agent": target}))
         });
     }
 
@@ -1566,6 +1898,203 @@ pub fn working(room: &crate::api::Room, now_ms: i64) -> Vec<(String, Option<Stri
 #[cfg(test)]
 mod tests {
     use super::opening_client;
+
+    // The status line of "Seus agents" (decocms/chat#1616, scripts/agent-status.test.ts): the switch is the person's
+    // intent, the status one short line under the name, and only a status that needs the person has a button.
+    use super::{Action, Kind, RELAUNCH_MAX, Status, Tone, action_command, agent_status, status_text};
+    use crate::i18n::tr;
+
+    /// The tests read pt (the keys) and en whatever the machine's language: `status_text_in` / `status_summary_in`.
+    fn status_summary(all: &[Status]) -> Option<String> {
+        super::status_summary_in(false, all)
+    }
+    use serde_json::{Value, json};
+
+    const NOW: i64 = 1_800_000_000_000;
+
+    /// A runner's agent on an online computer, switched on a minute ago, with `p` over it.
+    fn row(p: Value) -> Value {
+        let mut r = json!({"on": true, "online": true, "listening": false, "managed": true, "switched_at": NOW - 60_000, "server_now": NOW});
+        for (k, v) in p.as_object().unwrap() {
+            r[k] = v.clone();
+        }
+        r
+    }
+    fn kind(p: Value) -> Status {
+        agent_status(&row(p), NOW)
+    }
+    fn st(kind: Kind, tone: Tone, action: Option<Action>) -> Status {
+        Status { kind, tone, action }
+    }
+
+    #[test]
+    fn listening_and_working_are_on_with_no_button() {
+        assert_eq!(kind(json!({"listening": true})), st(Kind::Listening, Tone::On, None));
+        assert_eq!(kind(json!({"working": true})), st(Kind::Working, Tone::On, None));
+    }
+
+    #[test]
+    fn off_is_only_the_persons_switch() {
+        assert_eq!(kind(json!({"on": false})), st(Kind::Off, Tone::Off, None));
+        // a drop never shows as off: the switch stays on and the line says what happens
+        assert_eq!(kind(json!({"ended": true, "ran": true, "retries": 1})).kind, Kind::Retrying);
+    }
+
+    #[test]
+    fn a_runners_agent_that_opens_says_so() {
+        for p in [
+            json!({"switched_at": NOW - 2_000}),
+            json!({"switched_at": NOW - 6_000, "runner_at": NOW - 4_000}),
+            json!({"switched_at": NOW - 20_000, "runner_at": NOW - 18_000, "started_at": NOW - 15_000}),
+        ] {
+            assert_eq!(kind(p), st(Kind::Starting, Tone::Wait, None));
+        }
+    }
+
+    #[test]
+    fn a_computer_that_sleeps_comes_back_on_its_own() {
+        assert_eq!(kind(json!({"online": false})), st(Kind::Asleep, Tone::Off, None));
+        assert_eq!(kind(json!({"online": false, "down_at": NOW - 30_000, "switched_at": NOW - 3_600_000})), st(Kind::Asleep, Tone::Off, None));
+        // asleep wins over a parked count
+        assert_eq!(kind(json!({"online": false, "retries": RELAUNCH_MAX + 1, "fail_reason": "ended"})).kind, Kind::Asleep);
+    }
+
+    #[test]
+    fn a_dropped_agent_that_the_server_opens_again_is_reconnecting() {
+        assert_eq!(kind(json!({"switched_at": NOW - 600_000, "runner_at": NOW - 590_000, "started_at": NOW - 580_000})), st(Kind::Retrying, Tone::Wait, None));
+        // in a relaunch's wait (switched_at in the future)
+        assert_eq!(kind(json!({"switched_at": NOW + 4 * 60_000, "retries": 3, "fail_reason": "ended"})), st(Kind::Retrying, Tone::Wait, None));
+        assert_eq!(kind(json!({"switched_at": NOW - 6_000, "runner_at": NOW - 4_000, "retries": 2, "fail_reason": "bind"})).kind, Kind::Retrying);
+        assert_eq!(kind(json!({"retries": RELAUNCH_MAX, "fail_reason": "ended", "switched_at": NOW})).kind, Kind::Retrying);
+        assert!(kind(json!({"retries": 1})).spins() && kind(json!({})).spins(), "a spinner while it opens or reconnects");
+    }
+
+    #[test]
+    fn past_relaunch_max_it_needs_the_person() {
+        let s = kind(json!({"retries": RELAUNCH_MAX + 1, "fail_reason": "ended", "switched_at": NOW - 3_600_000}));
+        assert_eq!(s, st(Kind::Stuck, Tone::Bad, Some(Action::Retry)));
+        assert!(s.needs_you());
+    }
+
+    #[test]
+    fn an_old_deco_chat_and_a_missing_client_need_the_person_with_one_button() {
+        assert_eq!(kind(json!({"cli_old": true})), st(Kind::Update, Tone::Bad, Some(Action::Update)));
+        assert_eq!(kind(json!({"retries": RELAUNCH_MAX + 1, "fail_reason": "missing", "switched_at": NOW + 60_000})), st(Kind::Install, Tone::Bad, Some(Action::Install)));
+        // an older server sends neither retries nor fail_reason: no install without a report
+        assert_eq!(kind(json!({"fail_reason": "missing", "switched_at": NOW - 2_000})).kind, Kind::Starting);
+    }
+
+    #[test]
+    fn a_session_opened_by_hand_waits_then_closes() {
+        assert_eq!(kind(json!({"managed": false, "switched_at": NOW - 10_000})), st(Kind::Waiting, Tone::Wait, None));
+        let closed = kind(json!({"managed": false, "switched_at": NOW - 3_600_000, "ended": true}));
+        assert_eq!(closed, st(Kind::Closed, Tone::Bad, None));
+        assert!(closed.down(), "no switch");
+        assert_eq!(kind(json!({"managed": false, "on": false})), st(Kind::Closed, Tone::Off, None));
+        assert_eq!(kind(json!({"managed": false, "on": false, "bound": true})).kind, Kind::Off);
+    }
+
+    #[test]
+    fn the_lines_and_buttons_of_the_approved_table() {
+        let line = |k: Kind, m: Option<&str>| super::status_text_in(false, k, "Claude Code", m);
+        assert_eq!(line(Kind::Listening, None), "ouvindo");
+        assert_eq!(line(Kind::Asleep, None), "computador dormindo · volta sozinho");
+        assert_eq!(line(Kind::Starting, None), "abrindo o Claude Code…");
+        assert_eq!(line(Kind::Waiting, None), "esperando a sessão do Claude Code…");
+        assert_eq!(line(Kind::Retrying, None), "reconectando sozinho…");
+        assert_eq!(line(Kind::Stuck, None), "não conseguiu reconectar");
+        assert_eq!(line(Kind::Update, None), "deco.chat desatualizado");
+        assert_eq!(line(Kind::Install, None), "Claude Code não instalado");
+        assert_eq!(line(Kind::Closed, None), "sessão fechada · reabra no terminal");
+        assert_eq!(line(Kind::Off, None), "desligado");
+        // the computer only when the row names computers
+        assert_eq!(line(Kind::Asleep, Some("Mac de teste")), "Mac de teste dormindo · volta sozinho");
+        assert_eq!(line(Kind::Install, Some("PC")), "Claude Code não instalado em PC");
+        assert_eq!(line(Kind::Listening, Some("Mac de teste")), "ouvindo");
+        assert_eq!(super::status_text_in(true, Kind::Install, "Claude Code", Some("PC")), "Claude Code not installed on PC");
+        assert_eq!(super::status_summary_in(true, &[Status::of(Kind::Stuck), Status::of(Kind::Listening)]).as_deref(), Some("1 needs you · 1 listening"));
+        let en = |k: &'static str| crate::i18n::tr_in(true, k);
+        assert_eq!(en("reconectando sozinho…"), "reconnecting on its own…");
+        assert_eq!(en("computador dormindo · volta sozinho"), "computer asleep · comes back on its own");
+        assert_eq!(en("não conseguiu reconectar"), "couldn't reconnect");
+        assert_eq!(en("Tentar de novo"), "Try again");
+        assert_eq!(en("Instalar"), "Install");
+    }
+
+    #[test]
+    fn the_commands_that_atualizar_and_instalar_copy() {
+        assert_eq!(action_command(Action::Update, "claude", None), "npm i -g @decocms/chat@latest");
+        assert!(action_command(Action::Install, "claude", Some("darwin")).contains("install.sh"));
+        assert!(action_command(Action::Install, "claude", Some("win32")).contains("install.ps1"));
+        assert_eq!(action_command(Action::Install, "codex", None), "npm i -g @openai/codex");
+    }
+
+    #[test]
+    fn the_header_counts_what_needs_you_first() {
+        let all = [kind(json!({"listening": true})), kind(json!({"retries": 1, "fail_reason": "ended", "switched_at": NOW + 60_000})), kind(json!({"retries": RELAUNCH_MAX + 1, "fail_reason": "ended"}))];
+        assert_eq!(status_summary(&all).as_deref(), Some("1 precisa de você · 1 ouvindo · 1 reconectando"));
+        let two = [kind(json!({"cli_old": true})), kind(json!({"cli_old": true}))];
+        assert_eq!(status_summary(&two).as_deref(), Some("2 precisam de você"));
+        let off = [kind(json!({"on": false})), kind(json!({"on": false}))];
+        assert_eq!(status_summary(&off).as_deref(), Some("desligados nesta sala"));
+        assert_eq!(status_summary(&[off[0], off[1], kind(json!({"online": false}))]).as_deref(), Some("1 dormindo"));
+        assert_eq!(status_summary(&[]), None);
+    }
+
+    #[test]
+    fn a_row_has_one_line_and_names_the_computer_only_with_more_than_one() {
+        let me = "ana@example.test";
+        let data = |two: bool| {
+            json!({
+                "mine": [
+                    {"id": "a1", "name": "claude", "kind": "claude", "machine": "m1", "machine_name": "MacBook", "managed": true, "online": true, "on": true, "switched_at": NOW - 600_000, "server_now": NOW, "retries": RELAUNCH_MAX + 1, "fail_reason": "ended"},
+                    {"id": "a2", "name": "claude-2", "kind": "claude", "machine": if two { "m2" } else { "m1" }, "machine_name": "PC", "managed": true, "online": true, "on": true, "server_now": NOW, "retries": 1, "fail_reason": "missing", "fail_detail": "win32"},
+                    {"id": "a3", "name": "codex", "kind": "codex", "machine": "m1", "machine_name": "MacBook", "managed": true, "online": true, "on": true}
+                ],
+                "callable": [
+                    {"id": "a1", "email": me, "source": "agent", "name": "claude", "kind": "claude", "on": true, "listening": false},
+                    {"id": "a2", "email": me, "source": "agent", "name": "claude-2", "kind": "claude", "on": true, "listening": false},
+                    {"id": "a3", "email": me, "source": "agent", "name": "codex", "kind": "codex", "on": true, "listening": true, "process": "p3"}
+                ],
+                "machines": []
+            })
+        };
+        let rows = super::rows_at(&data(false), me, NOW);
+        let cc = "Claude Code";
+        let listening = |m: &str| format!("{} · Codex{m}", tr("ouvindo"));
+        assert_eq!(rows.iter().map(|r| r.line.clone()).collect::<Vec<_>>(), [status_text(Kind::Stuck, cc, None), status_text(Kind::Install, cc, None), listening("")]);
+        assert!(rows.iter().all(|r| r.on), "the switch stays on: a failure is a line, never a switch that looks off");
+        assert_eq!(rows[1].command, Some("irm https://claude.ai/install.ps1 | iex"), "the installer for its computer's platform");
+        assert_eq!(rows[0].command, None, "Tentar de novo copies nothing");
+        let rows = super::rows_at(&data(true), me, NOW);
+        assert_eq!(rows.iter().map(|r| r.line.clone()).collect::<Vec<_>>(), [status_text(Kind::Stuck, cc, None), status_text(Kind::Install, cc, Some("PC")), listening(" · MacBook")]);
+    }
+
+    #[test]
+    fn the_foot_says_what_needs_you_first() {
+        let me = "ana@example.test";
+        let p = crate::theme::LIGHT;
+        let v = json!({
+            "mine": [
+                {"id": "a1", "name": "claude", "kind": "claude", "machine": "m1", "online": true, "on": true, "server_now": NOW, "retries": RELAUNCH_MAX + 1, "fail_reason": "ended"},
+                {"id": "a2", "name": "codex", "kind": "codex", "machine": "m1", "online": true, "on": true, "listening": true}
+            ],
+            "callable": [
+                {"id": "a1", "email": me, "source": "agent", "name": "claude", "kind": "claude", "on": true, "listening": false},
+                {"id": "a2", "email": me, "source": "agent", "name": "codex", "kind": "codex", "on": true, "listening": true, "process": "p2"}
+            ],
+            "machines": []
+        });
+        let f = super::foot_at(Some(&v), me, false, NOW, &p);
+        assert_eq!(Some(f.text), super::status_summary(&[Status::of(Kind::Stuck), Status::of(Kind::Listening)]));
+        assert!(f.strong);
+        assert_eq!(f.dot, Some(p.destructive));
+        // one agent: its own line
+        let one = json!({"mine": [{"id": "a1", "name": "claude", "kind": "claude", "machine": "m1", "online": true, "on": true, "server_now": NOW, "switched_at": NOW + 60_000, "retries": 2, "fail_reason": "ended"}],
+                         "callable": [{"id": "a1", "email": me, "source": "agent", "name": "claude", "kind": "claude", "on": true, "listening": false}], "machines": []});
+        let f = super::foot_at(Some(&one), me, false, NOW, &p);
+        assert_eq!((f.text, f.strong, f.dot), (status_text(Kind::Retrying, "Claude Code", None), false, Some(p.warning)));
+    }
 
     #[test]
     fn an_agent_picture_is_png_jpeg_or_webp_up_to_256_kb() {

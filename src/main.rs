@@ -4123,6 +4123,29 @@ mod account_copy_tests {
 }
 
 #[cfg(test)]
+mod chip_landing_tests {
+    use super::ChipLanding;
+
+    /// Pamela (deco.chat c0078524, m6025): a room opens on "Pra você", also when it has nothing for you.
+    #[test]
+    fn a_room_opens_on_for_you_even_when_empty() {
+        let (mut chips, mut filter) = (ChipLanding::default(), "all");
+        chips.land("a", false, &mut filter);
+        assert_eq!(filter, "you");
+    }
+
+    /// A chip you click follows you to the next room.
+    #[test]
+    fn the_last_pick_follows_you() {
+        let (mut chips, mut filter) = (ChipLanding::default(), "you");
+        chips.land("a", false, &mut filter);
+        chips.pick("a", "all", &mut filter);
+        chips.land("b", false, &mut filter);
+        assert_eq!(filter, "all");
+    }
+}
+
+#[cfg(test)]
 mod composer_thread_tests {
     use super::{View, composer_thread};
 
@@ -4349,14 +4372,9 @@ fn line_facts(r: &InboxLine, room: &Room) -> list_pills::Facts {
     list_pills::room_facts(r.at, r.unread, r.needs_you, r.need, r.done, room.dismissed(&r.id))
 }
 
-/// The chip a room opens on (web inbox.ts `inboxLanding`): the one you last picked, but "Todas" when "Pra você" has
-/// nothing.
-fn inbox_landing(picked: &'static str, n_you: usize) -> &'static str {
-    if picked == "you" && n_you == 0 { "all" } else { picked }
-}
-
-/// Which room's landing chip is decided and the chip you last picked (web InboxList `landed` / `picked`). One pick
-/// follows you from room to room, as before; there is no per-room memory of the chip.
+/// Which room's chip is decided and the chip you last picked (web InboxList `picked`). A room opens on "Pra você", also
+/// when it has nothing for you: its empty state points to Todas (Pamela, deco.chat b1e9be13fb69 thread c0078524,
+/// m6025). One pick follows you from room to room while the app runs; a new launch opens on "Pra você".
 struct ChipLanding {
     picked: &'static str,
     room: String,
@@ -4369,9 +4387,8 @@ impl Default for ChipLanding {
 }
 
 impl ChipLanding {
-    /// Once per room, when its threads are there (`loading` false): `filter` becomes `inbox_landing`. A later change in
-    /// the room does not move it, so "Pra você" shows its empty state after you close your last thread there.
-    fn land(&mut self, room: &str, loading: bool, n_you: usize, filter: &mut &'static str) {
+    /// Once per room, when its threads are there (`loading` false): `filter` becomes the chip you last picked.
+    fn land(&mut self, room: &str, loading: bool, filter: &mut &'static str) {
         if self.room == room {
             return;
         }
@@ -4380,7 +4397,7 @@ impl ChipLanding {
             return;
         }
         self.room = room.to_string();
-        *filter = inbox_landing(self.picked, n_you);
+        *filter = self.picked;
     }
 
     /// A chip (or the open-threads pill) picked in `room`.
@@ -6731,6 +6748,15 @@ impl App {
                 let home_c = pos2(col, full.top() + lift + 42.0);
                 // the rooms you starred (convos.rs): tiles under the cube, in one block with it; 0 when off (DECO_ACTIVE_CONVOS=0)
                 let below = self.rail_convos(ui, home_c, full.left(), p);
+                // the cube is Home (web RailButton "home"); with names, its row with "Caixa de entrada" beside it (under the
+                // cube: the row's band is painted first)
+                let home_row = egui::Rect::from_min_max(pos2(full.left(), home_c.y - 18.0), pos2(full.right(), home_c.y + 18.0));
+                let home = if named { home_row } else { egui::Rect::from_center_size(home_c, Vec2::splat(40.0)) };
+                let home_resp = ui.interact(home, egui::Id::new("rail_home"), Sense::click());
+                if named {
+                    let tile = egui::Rect::from_center_size(home_c, Vec2::splat(36.0));
+                    live_ui::rail_name(ui.painter(), home_row, tile, i18n::tr("Caixa de entrada"), self.cube > 0, false, home_resp.hovered(), p);
+                }
                 ui.painter().add(cube::callback(egui::Rect::from_center_size(home_c, Vec2::splat(48.0)), &self.spin, ui.visuals().dark_mode));
                 if self.cube > 0 {
                     let tile = egui::Rect::from_center_size(home_c, Vec2::splat(36.0));
@@ -6738,41 +6764,51 @@ impl App {
                 }
                 // the ✻'s turn: one a second (animate-spin)
                 let star = if still { 0.0 } else { (ui.input(|i| i.time) % 1.0) as f32 };
-                // the cube is Home (web RailButton "home")
-                let home = egui::Rect::from_center_size(home_c, Vec2::splat(40.0));
                 self.hits.insert("rail_home".into(), home);
                 let tip = match (working, self.waiting) {
                     (true, _) => format!("{} · {}", i18n::tr("Caixa de entrada"), i18n::tr("um agente está trabalhando")),
                     _ => i18n::tr("Caixa de entrada").to_string(),
                 };
-                if ui.interact(home, egui::Id::new("rail_home"), Sense::click()).ds_tooltip_side(tip, Side::Right, 8.0).clicked() {
+                if home_resp.ds_tooltip_side(tip, Side::Right, 8.0).clicked() {
                     // the Inbox room (smart_inbox.rs); the old home when the server has none for you
                     self.cube_click();
                 }
                 // 8 under the cube's 40 pt button (or the stars' block, `below`), 8 over the first tile (web gap-2, the
                 // list's py-1.5 taken back by the rule's -mb-1.5)
                 rule(ui.painter(), full.top() + lift + 70.0 + below);
-                // bottom: home (grid), search (⌘K), new room
+                // bottom: home (grid), search (⌘K), new room, the names button
                 let mut y = full.bottom() - 28.0;
                 let search = format!("{} ({MOD_KEY}K)", i18n::tr("Buscar")); // RailButton: `${label} (${hint})`
                 let names = format!("{} ({MOD_KEY}{SHIFT_KEY}D)", i18n::tr(if self.rail_ui.wide { "Esconder nomes" } else { "Mostrar nomes" }));
-                // bottom up, the web's order top down: … search, guide (book-open-01 → /guide), new, names
+                // the sidebar's ◧ (layout-left, the top bar's ⌘\ and the panels' own toggle), the same in both states as
+                // theirs; the tooltip says which (Pamela, thread ed209af5 m6880: » / « did not read as the sidebar)
+                let names_icon = Icon::LayoutLeft;
+                let corporate = company::corporate_domain(&self.me).is_some();
+                // With names (option B, thread ed209af5): one row at the rail's foot, left to right grid, search, guide,
+                // new, and the names button at its right end, under a rule; the tooltips above them. Only icons: the
+                // column, bottom up, the web's order top down: … search, guide (book-open-01 → /guide), new, names.
+                let row_y = full.bottom() - 28.0;
+                let slot = |key: &str| rail::foot_x(key, corporate, col, full.right()).unwrap_or(col);
+                let side = if named { Side::Top } else { Side::Right };
+                if named {
+                    rule(ui.painter(), row_y - 16.0 - 6.0);
+                }
                 // the grid is Salas da empresa (company.rs), above search, for a company email only; the cube is the home
-                for (icon, tip) in [(Icon::AlignLeft, names.as_str()), (Icon::Plus, i18n::tr("Nova sala")), (Icon::BookOpen, i18n::tr("Guia do deco.chat")), (Icon::Search, search.as_str()), (Icon::Grid, "")] {
-                    let r = egui::Rect::from_center_size(pos2(col, y), Vec2::splat(32.0));
-                    if matches!(icon, Icon::Grid) {
-                        if company::corporate_domain(&self.me).is_some() {
-                            self.company_button(ui, r, p);
+                for (key, icon, tip) in [("names", names_icon, names.as_str()), ("new", Icon::Plus, i18n::tr("Nova sala")), ("guide", Icon::BookOpen, i18n::tr("Guia do deco.chat")), ("search", Icon::Search, search.as_str()), ("grid", Icon::Grid, "")] {
+                    let r = egui::Rect::from_center_size(if named { pos2(slot(key), row_y) } else { pos2(col, y) }, Vec2::splat(32.0));
+                    if key == "grid" {
+                        if corporate {
+                            self.company_button(ui, r, side, p);
                             y -= 36.0;
                         }
                         continue;
                     }
-                    let resp = ui.interact(r, egui::Id::new(("rail_btn", y as i32)), Sense::click()).ds_tooltip_side(tip, Side::Right, 8.0);
+                    let resp = ui.interact(r, egui::Id::new(("rail_btn", key)), Sense::click()).ds_tooltip_side(tip, side, 8.0);
                     // 📖: the guide room or the app's tour again (onboarding.rs)
                     let mut help = None;
                     let mut again = false;
-                    if matches!(icon, Icon::BookOpen) {
-                        ds::menu::Dropdown::new(&resp).side(Side::Right, 8.0).align(ds::float::Align::End).show(|m| {
+                    if key == "guide" {
+                        ds::menu::Dropdown::new(&resp).side(side, 8.0).align(ds::float::Align::End).show(|m| {
                             if m.item(ds::menu::Item::new(i18n::tr("Abrir o guia")).icon(Icon::BookOpen)).clicked() {
                                 help = Some(false);
                             }
@@ -6797,17 +6833,21 @@ impl App {
                         ui.painter().rect_filled(r, radius::MD, p.sidebar_accent);
                     }
                     icons::paint(ui.painter(), r, icon, 18.0, if resp.hovered() { p.foreground } else { p.muted_fg });
-                    self.hits.insert(format!("rail_{}", ["names", "new", "guide", "search", "grid"][((full.bottom() - 28.0 - y) / 36.0) as usize]), r);
+                    self.hits.insert(format!("rail_{key}"), r);
                     if resp.clicked() {
-                        match icon {
-                            Icon::AlignLeft => self.toggle_rail_names(ui.ctx()),
-                            Icon::Plus => self.nav.dialog = Some(panels::Dialog::NewRoom { text: String::new() }),
-                            Icon::Search => self.nav.search.open(),
+                        match key {
+                            "names" => self.toggle_rail_names(ui.ctx()),
+                            "new" => self.nav.dialog = Some(panels::Dialog::NewRoom { text: String::new() }),
+                            "search" => self.nav.search.open(),
                             // its menu above
                             _ => {}
                         }
                     }
                     y -= 36.0;
+                }
+                if named {
+                    // the list ends 8 over the foot's rule: as if the column were one button tall
+                    y = row_y - 16.0 - 6.0 - 8.0 - 20.0;
                 }
                 // DMs with something new, right under Home (web RailDm, like Discord): the person's face (size-9, round),
                 // the new messages as the red number inside its bottom right corner; a click opens the DM, a right
@@ -7013,7 +7053,7 @@ impl App {
                     l.for_you = scoped.contains(&l.id);
                 }
                 let n_you = lines.iter().filter(|r| r.for_you).count();
-                // the room lands on Todas when Pra você is empty (inbox_landing), once, when its threads are there
+                // the room opens on the chip you last picked, "Pra você" until you pick another (ChipLanding)
                 if self.filter == "done" {
                     self.filter = "all"; // no Done chip any more (decocms/chat#1402)
                 }
@@ -7021,7 +7061,7 @@ impl App {
                 // while that read failed (web InboxList `wait = … || scopedForYou?.retry`)
                 let scope_loading = self.room_for_you.loading() && n_you == 0;
                 let scope_failed = self.room_for_you.failed();
-                self.chip_landing.land(&room.room_id, loading || scope_loading || scope_failed, n_you, &mut self.filter);
+                self.chip_landing.land(&room.room_id, loading || scope_loading || scope_failed, &mut self.filter);
                 let landed_on = self.filter;
                 // version B (web list-pills, decocms/chat#1564): the top bar (the search, always open, and + Nova thread
                 // in this room when you are in it), then the pills Pra você, Todas, Não lidas N and Fixados (the room's
@@ -7671,9 +7711,9 @@ impl App {
             self.hits.insert("agent_foot".into(), agent);
             let listening: Vec<&people::AgentRow> = rows.iter().filter(|r| r.listening).collect();
             let busy = agents::busy(room, &me, live_ui::now_ms());
-            let (status, dot) = agents::foot(data.as_ref(), &me, busy, p);
+            let agents::Foot { text: status, dot, strong, opening_claude } = agents::foot(data.as_ref(), &me, busy, p);
             // the agents' login refused (tray.rs): no Claude opens until a new login, whatever the room's list wants
-            let out = self.relogin() != crate::tray_menu::Relogin::Fine && status == agents::opening_text(&[Some("claude")]);
+            let out = self.relogin() != crate::tray_menu::Relogin::Fine && opening_claude;
             let status = if out { i18n::tr("desconectado · entre de novo").to_string() } else { status };
             if resp.hovered() {
                 ui.painter().rect_filled(agent, radius::MD, p.sidebar_accent);
@@ -7697,15 +7737,21 @@ impl App {
             let tx = tile.right() + 10.0;
             let title = if listening.len() > 1 { i18n::tr("Seus agents") } else { i18n::tr("Seu agent") };
             ui.painter().text(pos2(tx, agent.center().y - 8.0), egui::Align2::LEFT_CENTER, title, ds::body(ds::weight::REGULAR), p.foreground);
-            // red dot (agents.rs foot): its computer does not have its client ("Claude Code não está instalado")
-            let sub_c = if dot == Some(p.destructive) {
-                p.destructive
-            } else if out || status == i18n::tr("computador offline") {
-                p.warning
+            // one of your agents needs you (agents.rs foot, decocms/chat#1616): strong words next to the red dot; else
+            // muted, the app handles it alone
+            let (sub_c, sub_f) = if strong {
+                (p.foreground, ds::font(ds::text::XS.size, ds::weight::MEDIUM))
+            } else if out {
+                (p.warning, ds::meta())
             } else {
-                p.muted_fg
+                (p.muted_fg, ds::meta())
             };
-            ui.painter().text(pos2(tx, agent.center().y + 9.0), egui::Align2::LEFT_CENTER, &status, ds::meta(), sub_c);
+            let mut job = egui::text::LayoutJob::simple_singleline(status.clone(), sub_f, sub_c);
+            job.wrap = egui::text::TextWrapping::truncate_at_width((agent.right() - 30.0 - tx).max(10.0));
+            let g = ui.fonts_mut(|f| f.layout_job(job));
+            let sub_r = egui::Rect::from_min_size(pos2(tx, agent.center().y + 9.0 - g.size().y / 2.0), g.size());
+            ui.painter().galley(sub_r.min, g, sub_c);
+            self.hits.insert("agent_foot_sub".into(), sub_r);
             if dot.is_none() {
                 // the web's "Conectar" (AgentFoot: Button size xs): opens the picker on its three ways in; the row takes
                 // the click, the button is its look

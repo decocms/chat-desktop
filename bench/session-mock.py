@@ -46,12 +46,13 @@ mode team   : mode groups, and the room Produto has six people (four online), GE
               Caio's four, Edu's Claude seen hours ago) and the room's acks say Caio's Claude is doing a line, for
               scripts/screenshots.sh `team*` (Equipe's one row per person with their agents' chip, a chip's "Agents de
               <Nome>" card, the remove icon on a row's hover, and the "Conectar agent" dialog).
-mode missing: mode groups, and GET /api/books/r-produto/agents answers Ana's Claude turned off because its PC has no
-              Claude Code (off_reason missing), and a claude-2 on a computer whose kinds list only Codex.
+mode status : mode groups, and GET /api/books/r-produto/agents answers Ana's agents on two computers, one per status
+              of "Seus agents" (decocms/chat#1616): listening, reconnecting on its own (retries), couldn't reconnect
+              (retries past RELAUNCH_MAX), Claude Code not installed (fail_reason missing, fail_detail win32), asleep.
 mode smart-off: mode smart with none of your agents on (the sidebar foot's "Seu agent" without one).
 mode foryou : the person's token is good: room.get of r-foryou-<n> answers a room with n open threads (n = 0, 1 or 3)
               where colleagues and Caio's Claude wrote and nothing is for Ana, and one done thread of hers, for
-              scripts/screenshots.sh `for-you-*` (the room lands on Todas; its empty Pra você and the open-threads pill).
+              scripts/screenshots.sh `for-you-*` (the room opens on its empty Pra você and the open-threads pill).
 mode big    : the person's token is good: room.get answers a code review room the PR feed filled (the decentralized code
               review room, Dec 2026): BIG_THREADS threads (default 1400; 44% in review, 34% todo, 22% done), each with a short
               doc and the hook's line in main, the open ones with three lines each (as a room open sends them), for bench/big-room.sh (DECO_FRAMES).
@@ -74,6 +75,9 @@ mode asks   : the person's token is good: room.get of r-ask-<what> answers a roo
               Each room.command is logged as "command <json>"; r-ask-norule is `site` in a room that refuses approveRule.add,
               and r-ask-nomsg `bash` in one that refuses msg.
               For bench/asks.sh and scripts/screenshots.sh `ask-*`.
+mode review : mode asks where Ana's tasks are in review (t waits, "Pedido de ok"): r-pedido-gh (its `about` names the
+              agent, the summary and a PR), r-pedido-previa (another link), r-pedido-semlink (no `about`: an old row),
+              r-pedido-dois (two tasks), for scripts/screenshots.sh `review-*`.
 mode busca  : the person's token is good: /api/me has four rooms and two DMs with ids a link accepts, room.get answers each
               (aurora000001 with the thread "Preparar a demo de sexta"; atalhos00001 with twelve threads, for ⌘1 to ⌘8) and
               refuses any other room (-32001, not a member); GET /api/search logs the words and finds nothing; POST
@@ -156,9 +160,14 @@ if AGENTS_OFF:
 BOARDS_SAY = mode.removeprefix("boards-") if mode.startswith("boards-") else ""
 if BOARDS_SAY:
     mode = "boards"
+# mode review: mode asks where Ana's tasks wait in review ("Pedido de ok", decocms/chat shared/reviewAsk.ts): t waits
+# whose `about` says which agent asks, what it delivered and its link (a PR, a preview, none: an old row), one room two
+REVIEW = mode == "review"
+if REVIEW:
+    mode = "asks"
 TEAM = mode == "team"
-MISSING = mode == "missing"
-if TEAM or MISSING:
+STATUS = mode == "status"
+if TEAM or STATUS:
     mode = "groups"
 NEW = "fake-new-access"
 CHAT_CHANNEL_ID = "ch0123456789abcdef0123"
@@ -738,8 +747,8 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, BUSCA_ME)
         if TEAM and self.path == "/api/books/r-produto/agents":
             return self.send(200, team_agents())
-        if MISSING and self.path == "/api/books/r-produto/agents":
-            return self.send(200, missing_agents())
+        if STATUS and self.path == "/api/books/r-produto/agents":
+            return self.send(200, status_agents())
         if mode == "threads" and self.path.startswith("/api/books/") and self.path.endswith("/agents"):
             return self.send(200, threads_agents())
         if mode == "groups" and self.path.startswith("/api/books/") and self.path.endswith("/org"):
@@ -1019,7 +1028,7 @@ def asks_room(room):
     now = int(time.time() * 1000)
     ana, bia = "ana@example.test", "bia@example.test"
     what = room.rsplit("-", 1)[-1]
-    thread = "e1" if what == "thread" else "main"
+    thread = "e1" if what in ("thread",) + REVIEW_ROOMS else "main"
     what = {"norule": "site", "nomsg": "bash", "thread": "bash"}.get(what, what)
     own = "\n\nSó vale a resposta da sua conta logada aqui."
     msgs = []
@@ -1038,6 +1047,13 @@ def asks_room(room):
     say(bia, "Bom dia! A vitrine nova já pode ir pro ar?", 600)
     say(ana, "Pode. Pedi pro meu Claude publicar o tema.", 540)
     say(ana, "Vou publicar o tema e conferir a página de produto.", 500, kind="agent", agent_name="claude", via="claude-opus-5-5")
+    if what in REVIEW_ROOMS:
+        link = {"gh": " PR: https://github.com/loja-teste/vitrine/pull/1612", "previa": " Prévia: https://vitrine-pr-1612.loja-teste.example"}.get(what, "")
+        say(ana, "A tela explica que o link venceu e oferece mandar um novo." + link, 120, kind="agent", agent_name="claude", via="claude-opus-5-5")
+        tasks = [{"id": f"k{i}", "title": t, "status": "review", "owner": ana} for i, t in enumerate(REVIEW_TASKS[: 2 if what == "dois" else 1])]
+        return {"t": "state", "me": ana, "book": {"title": "Loja de teste", "owner": ana}, "messages": msgs, "members": [ana, bia],
+                "epics": [{"id": "e1", "title": "Vitrine nova", "tasks": tasks, "from_msg": None}],
+                "names": {ana: "Ana Teste", bia: "Bia Teste"}, "online": [ana, bia], "doc": "", "approveRules": []}
     if what == "bash":
         permit("Bash", "Publica o tema na loja de teste", "shopify theme push --store loja-teste --live")
     elif what in ("site", "rules"):
@@ -1068,8 +1084,29 @@ def asks_room(room):
             "names": {ana: "Ana Teste", bia: "Bia Teste"}, "online": [ana, bia], "doc": "", "approveRules": rules if what in ("done", "rules") else []}
 
 
+REVIEW_ROOMS = ("gh", "previa", "semlink", "dois")
+REVIEW_TASKS = ("Tela de link vencido explica o que fazer", "Botão de reenviar o link no e-mail")
+
+
+def review_me():
+    """/api/me for mode review: Ana's tasks in review (t waits), one room per kind of `about`."""
+    now = int(time.time() * 1000)
+    ana = "ana@example.test"
+    books = [{"id": f"r-pedido-{k}", "title": "Loja de teste", "dm": 0, "members": ana, "updated_at": now - 60000} for k in REVIEW_ROOMS]
+    url = {"gh": "https://github.com/loja-teste/vitrine/pull/1612", "previa": "https://vitrine-pr-1612.loja-teste.example"}
+    summary = "A tela explica que o link venceu e oferece mandar um novo."
+
+    def t(room, i):
+        about = None if room == "semlink" else json.dumps({"agent": "claude", "summary": summary, **({"url": url[room]} if room in url else {}), "msg": 4})
+        return {"book_id": f"r-pedido-{room}", "room": "Loja de teste", "ref": f"tk{i}", "thread": "e1", "topic": "Vitrine nova", "author": ana,
+                "text": REVIEW_TASKS[i], "ts": now - (12 - i) * 60000, "about": about}
+    return {"email": ana, "name": "Ana Teste", "books": books, "waits": [t(k, 0) for k in REVIEW_ROOMS] + [t("dois", 1)]}
+
+
 def asks_me():
     """/api/me for mode asks: two questions of Ana's agents, in two rooms (the foot's line), and a message that is not one."""
+    if REVIEW:
+        return review_me()
     now = int(time.time() * 1000)
     ana = "ana@example.test"
     books = [{"id": i, "title": t, "dm": 0, "members": ana, "updated_at": now - 60000} for i, t in (("r-ask-thread", "Loja de teste"), ("r-outra", "Outra sala"))]
@@ -2066,22 +2103,36 @@ def team_agents():
             "roster": [], "claude_on": True}
 
 
-def missing_agents():
-    """GET /api/books/r-produto/agents in mode missing: Ana's Claude on the PC was turned off by the server because that
-    computer has no Claude Code (off_reason missing, off_detail its platform, CLI 1.10.180), and her claude-2 on the
-    Notebook, off, whose computer lists only Codex (kinds): its row warns before the switch is turned on."""
+def status_agents():
+    """GET /api/books/r-produto/agents in mode status: Ana's agents on her MacBook and her PC (two computers: each line
+    names its computer), one per status of "Seus agents" (decocms/chat#1616, shared/agentStatus.ts): claude listening,
+    claude-2 reconnecting on its own (2 relaunches, the next one in a minute), codex couldn't reconnect (9 relaunches,
+    past RELAUNCH_MAX: "Tentar de novo"), claude-pc not installed on the PC (fail_reason missing, its platform win32:
+    "Instalar"), and claude-mini on a Mac mini that sleeps. Every switch is on: a failure is a line, never a switch off."""
     ana = "ana@example.test"
-    mine = [{"id": "a1", "name": "claude", "kind": "claude", "machine": "m2", "machine_name": "PC da Ana", "managed": True,
-             "online": True, "on": False, "listening": False, "off_reason": "missing", "off_detail": "win32"},
-            {"id": "a2", "name": "claude-2", "kind": "claude", "machine": "m3", "machine_name": "Notebook", "managed": True,
-             "online": True, "on": False, "listening": False}]
-    return {"mine": mine, "agents": [],
+    now = int(time.time() * 1000)
+    base = {"managed": True, "on": True, "listening": False, "server_now": now, "switched_at": now - 3600_000}
+    mine = [{**base, "id": "a1", "name": "claude", "kind": "claude", "machine": "m1", "machine_name": "MacBook da Ana",
+             "online": True, "listening": True},
+            {**base, "id": "a2", "name": "claude-2", "kind": "claude", "machine": "m1", "machine_name": "MacBook da Ana",
+             "online": True, "switched_at": now + 60_000, "retries": 2, "fail_reason": "ended"},
+            {**base, "id": "a3", "name": "codex", "kind": "codex", "machine": "m1", "machine_name": "MacBook da Ana",
+             "online": True, "retries": 9, "fail_reason": "bind"},
+            {**base, "id": "a4", "name": "claude-pc", "kind": "claude", "machine": "m2", "machine_name": "PC da Ana",
+             "online": True, "retries": 1, "fail_reason": "missing", "fail_detail": "win32"},
+            {**base, "id": "a5", "name": "claude-mini", "kind": "claude", "machine": "m3", "machine_name": "Mac mini",
+             "online": False}]
+    return {"mine": mine, "agents": [{"id": "p1", "email": ana, "name": "claude", "who": "claude-opus-5-5", "listening": True,
+                                      "seen_at": now - 60_000, "machine": "m1"}],
             "callable": [{"id": a["id"], "email": ana, "source": "agent", "name": a["name"], "kind": a["kind"],
-                          "machine": a["machine"], "on": False, "listening": False} for a in mine],
-            "machines": [{"id": "m2", "name": "PC da Ana", "kind": "app", "online": True, "on": True, "kinds": {}},
-                         {"id": "m3", "name": "Notebook", "kind": "herdr", "online": True, "on": True,
-                          "kinds": {"codex": "0.50.0"}}],
-            "roster": [], "claude_on": False}
+                          "machine": a["machine"], "on": True, "listening": a["listening"],
+                          **({"process": "p1"} if a["listening"] else {})} for a in mine],
+            "machines": [{"id": "m1", "name": "MacBook da Ana", "kind": "app", "online": True, "on": True,
+                          "kinds": {"claude": "2.1.0", "codex": "0.50.0"}},
+                         {"id": "m2", "name": "PC da Ana", "kind": "app", "online": True, "on": True, "kinds": {}},
+                         {"id": "m3", "name": "Mac mini", "kind": "app", "online": False, "on": True,
+                          "kinds": {"claude": "2.1.0"}}],
+            "roster": [], "claude_on": True}
 
 
 BROADCAST_ME = broadcast_me() if mode == "broadcast" else None

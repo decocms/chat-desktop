@@ -769,8 +769,7 @@ In this repo:
   keeps the window with why and "Tentar de novo" (tray.rs `core_end`); later it still quits the app, as before.
 - `src/agents.rs`: the sidebar foot's agent picker, as the web's AgentFoot/AgentPersonas: ⌃⌄ on "Seu agent" opens a
   popover above the row (288 wide, rounded 16, shadow). "Seus agents nesta sala": each agent (persona) and hand-opened
-  session with its logo + status dot, @name and its status (ouvindo · N%, desligado, `row_status`), "Claude Code ·
-  <computer>", and a switch → `POST /api/books/<id>/delivery
+  session with its logo + status dot, @name, one status line under it (below), and a switch → `POST /api/books/<id>/delivery
   {on, persona|agent|machine}` as the person (optimistic, then `/agents` read again). "Adicionar agent" (and "Conectar
   outro", the foot's "Conectar" with no agent and no computer, and Equipe's "+ Conectar agent") opens "Conectar agent"
   as an egui Modal (`add_wizard`, drawn from `overlays` so it opens with the sidebar closed too, probe
@@ -788,14 +787,23 @@ In this repo:
   is the one way in. Computers are never listed in the
   popover (AgentFoot since chat #587; they are the wizard's step 1 cards): only your agents and the room's sandboxes, with
   their switches; no agent and no sandbox = the foot's "Conectar", which opens the wizard. The foot's line is AgentFoot's (ouvindo · N%, trabalhando only while one of your messages is `doing`,
-  Abrindo o {client}… (Abrindo seu agent… when the kinds are mixed or unknown, web `openingClient`), computador offline, desligado nesta sala), plus "Claude Code não está instalado" (red dot) when an
-  agent of yours is on and its computer's `kinds` lack its kind, or all are off and one went off with `off_reason`
-  `missing` (decocms/chat CLI 1.10.180): never "Abrindo…" for an agent its computer cannot open. A row whose switch
-  went off with a reason (`off_reason`, `off_detail`) shows the web's message in red on its second line ("desligou"
-  after the @name) and the fix in a muted box under it (`stage_text`, ported from decocms/chat
-  shared/agentStageText.ts; `missing` adds the install command for `off_detail`'s platform). A row whose computer's
-  `kinds` lack its kind warns the same way before its switch is turned on. Mock: `session-mock.py missing`, print
-  `agents-missing`. `DECO_AGENTS_OPEN=1` holds it open.
+  Abrindo o {client}… (Abrindo seu agent… when the kinds are mixed or unknown, web `openingClient`), computador offline, desligado nesta sala)
+  read through AgentFoot's `rowSub` (decocms/chat#1616): one agent says its own status line, more their counts with
+  what needs you first ("1 precisa de você · 1 ouvindo · 1 reconectando", `status_summary`; "desligados nesta sala"
+  only when you turned them all off); one that needs you makes the dot red and the line strong (foreground, medium).
+  The status line (Pamela, deco.chat thread 7320b629; `agent_stage` / `agent_status` / `status_text`, ported from
+  decocms/chat shared/agentStage.ts, agentStatus.ts, agentStageText.ts; tests in agents.rs from scripts/agent-status.test.ts):
+  the switch is only the person's intent (a drop never turns it off), the line says ouvindo / trabalhando (then
+  "· Claude Code", "· sessão" when opened by hand), abrindo o {agent}… and reconectando sozinho… (amber, a spinner),
+  esperando a sessão do {agent}…, computador dormindo · volta sozinho (grey), and, red with a strong line and at most one
+  outline xs button under it: não conseguiu reconectar (`retries` > RELAUNCH_MAX 8: "Tentar de novo" = off then on, one
+  write), deco.chat desatualizado ("Atualizar" copies `npm i -g @decocms/chat@latest`), {agent} não instalado
+  (`fail_reason` missing with `retries`: "Instalar" copies the installer for `fail_detail`'s platform; the tooltip
+  "Copia o comando: …"), sessão fechada · reabra no terminal (no switch, its pencil and trash stay). `retries`,
+  `fail_reason`, `fail_detail` are optional (`mine` rows of a runner's agent that is on and failed; older servers send
+  none). The computer is named only when your agents here are on more than one (`names_machines`). No help block under
+  a row, no "desligou", no `deco-chat watch` text. Mock: `session-mock.py status`, print `agents-status`.
+  `DECO_AGENTS_OPEN=1` holds it open.
 - `src/convos.rs`: the rooms you starred, pinned on the rail (Gui, 2026-12-15, in place of "Conversas ativas", its 3
   recent rooms). A star right under the home cube (Gui, 2026-12-16) opens and closes their folder; it stays as you
   left it (eframe storage `pins_closed`, open when never set, `DECO_PINS=closed|open` for a run; opening it reads the

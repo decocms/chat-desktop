@@ -326,9 +326,9 @@ impl Probe {
             "home_inbox_briefing" => Some([vec![Step::Hover("briefing_action_1")], wait(4)].concat()),
             "home_inbox_toast" => Some([tap("home_card_1"), wait(3), tap("home_ack"), wait(3)].concat()),
             // the waits bar (waitbar.rs, bench/waitbar.ts): the pill opens the bar, then one of its actions; a t wait's
-            // Aprovar, Devolver, Outra coisa…, Esc; a b wait's Feito then Desfazer, Feito alone, Feito then out of the thread
+            // Aprovar, Pedir ajuste (a line, Enviar), Depois, Esc; a b wait's Feito then Desfazer, Feito alone, Feito then out of the thread
             "write_waitbar_approve" => Some([tap("wait_pill"), wait(3), tap("wait_action_0"), wait(3)].concat()),
-            "write_waitbar_return" => Some([tap("wait_pill"), wait(3), tap("wait_action_1"), wait(3)].concat()),
+            "write_waitbar_return" => Some([tap("wait_pill"), wait(3), tap("wait_action_1"), wait(3), text("o botão fica embaixo do texto"), wait(3), tap("wait_adjust_send"), wait(3)].concat()),
             "waitbar_other" => Some([tap("wait_pill"), wait(3), tap("wait_action_2"), wait(3)].concat()),
             "waitbar_esc" => Some([tap("wait_pill"), wait(3), steps(key(Key::Escape, Modifiers::NONE)), wait(3)].concat()),
             "write_waitbar_undo" => Some([tap("wait_pill"), wait(3), tap("wait_action_1"), wait(3), tap("wait_undo"), wait(3)].concat()),
