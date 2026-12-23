@@ -9405,7 +9405,14 @@ impl App {
                         let me = self.me.clone();
                         let seen_at = msgs.iter().rev().find(|m| !(m.by_agent && person(&m.from).1 == me)).map(|m| m.id);
                         // Live: every agent's acks and receipts (web messageFooters) instead of your own agent's face.
-                        let footers = live_ui::footers(&room, &view_epic);
+                        let mut footers = live_ui::footers(&room, &view_epic);
+                        // "Pedir de novo" on its way waits; an agent of yours that is off here gets "Ligar <agent>"
+                        let agents = self.nav.agents.as_ref().filter(|(r, _)| *r == room.room_id).map(|(_, v)| v);
+                        live_ui::mark_resume(
+                            &mut footers,
+                            |id| self.answers.values().any(|(r, c)| *r == room.room_id && c["reply_to"].as_i64() == Some(id)),
+                            |ack| agents.and_then(|v| agents::own_row(v, &me, ack)).is_some_and(|(_, _, on)| !on),
+                        );
                         let works = live_ui::works(&room, live_ui::now_ms());
                         // a jump's message: the row that holds it (a hidden notice's is the row it sits under)
                         let target = reveal.and_then(|id| rows.iter().position(|r| r.holds(id)));
@@ -9873,6 +9880,16 @@ impl App {
         });
         if joined {
             self.call_join(true);
+        }
+    }
+
+    /// A footer's resume button clicked this frame (live_ui `ResumeAct`): "Pedir de novo" replies to the request,
+    /// "Ligar <agent>" turns that agent of yours on here.
+    fn resume_clicked(&mut self, ctx: &egui::Context) {
+        match live_ui::take_resume(ctx) {
+            Some(live_ui::ResumeAct::Ask { msg, tag }) => self.ask_again(msg, &tag),
+            Some(live_ui::ResumeAct::TurnOn(ack)) => self.turn_on_agent(&ack),
+            None => {}
         }
     }
 
@@ -10447,7 +10464,7 @@ impl App {
         let reacted = m.reactions.as_ref().is_some_and(|rx| rx.values().any(|w| w.as_array().is_some_and(|a| !a.is_empty())));
         let foot = if origin || self.editing(m.id) { Foot::None } else { foot };
         let body = ui.max_rect();
-        let paint = |ui: &egui::Ui, line: egui::Rect, hits: &mut Hits| match foot {
+        let paint = |ui: &mut egui::Ui, line: egui::Rect, hits: &mut Hits| match foot {
             Foot::Live(f, live) => live_ui::footer(ui, line, m.id, f, live, p, hits),
             Foot::Seen(email) => receipt_at(ui, line, email, p),
             Foot::None => line.right(),
@@ -10462,6 +10479,7 @@ impl App {
         ui.add_space(under_row_gap(under)); // the body's 4 px item spacing is in it
         let line = egui::Rect::from_min_size(pos2(body.left(), ui.cursor().top()), vec2(body_w, 24.0));
         let stop = paint(ui, line, &mut self.hits);
+        self.resume_clicked(ui.ctx());
         // gap-x-3 only when the footer shares the line
         let gap = if matches!(foot, Foot::None) { 0.0 } else { ds::sp(3.0) };
         let chips_w = (stop - line.left() - gap).max(0.0);

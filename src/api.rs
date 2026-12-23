@@ -407,6 +407,9 @@ pub struct Message {
     /// without `refs` (its mention links say it).
     #[serde(default)]
     pub mentions: Option<Vec<String>>,
+    /// Live only: the ids (`a_…`) of the agents it mentions, as the server read them (`refs.agents`).
+    #[serde(default)]
+    pub mention_agents: Vec<String>,
 }
 
 /// A bot's line (web shared/avatar.ts botAvatarUrl): where its picture is under `/api/books/<room>/`

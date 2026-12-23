@@ -216,7 +216,12 @@ In this repo:
   `DECO_LIVE=0`) reads poll `/mcp` as before. No code opens the deprecated `/ws/<room>` (`?peek=1`, `?call=1`) or
   `/ws-me` (decocms/chat#794): a test scans src/ and examples/ for them, and person.rs `socket` refuses any path but
   `/realtime`. Protocol: `docs/realtime.md`. `src/live_ui.rs` draws what only live gives (ack lines and readers' faces under messages,
-  who is working, your online dot) and the rail's badges as the web's RailRoom (from /api/me: the news pill on the rail's
+  who is working, your online dot; "Pedir de novo", web model.ts resumeStatuses, Pamela thread 3a2c316c: under a request
+  of yours that an agent took and went quiet on, no message of it since, a "– claude de Caio parou · 25 min" line with
+  an outline xs button that replies "@<full form> retoma isto?" (`resumed`; your replies that mention it are tries,
+  their acks count for the request, a fresh try reads "está fazendo isso" for 5 min, two tries say "sem resposta"), or
+  "Ligar <agent>" for an agent of yours that is off here (agents.rs `own_row`, the "Seus agents" switch); others still
+  see its face. Print: screenshots.sh `resume`, session-mock.py midia r-pedir) and the rail's badges as the web's RailRoom (from /api/me: the news pill on the rail's
   edge, the turning ✻ while an agent works, the green call speaker, the red number of what waits on you there; the
   cube carries every wait). Under the cube, the DMs with something new (web RailDm, home/model.ts unreadDms: live.rs
   `unread_dms`, not "Você", not the open one, newest first): the person's round face, the new messages (the id gap since

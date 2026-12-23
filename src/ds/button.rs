@@ -193,6 +193,8 @@ pub struct Button {
     passive: bool,
     /// An icon-only button's glyph (a call site's `<Icon size={18}>`); `ICON` by default.
     glyph: f32,
+    /// A labelled button's icons (`icon_size`); `ICON` by default.
+    icon_size: f32,
     /// A key after the label, in a `<kbd>` (`rounded border border-current/30 px-1 text-[11px] leading-4`).
     kbd: Option<String>,
 }
@@ -222,6 +224,7 @@ impl Button {
             backdrop: None,
             passive: false,
             glyph: ICON,
+            icon_size: ICON,
             kbd: None,
         }
     }
@@ -325,6 +328,12 @@ impl Button {
         self
     }
 
+    /// A labelled button's icon size (the web's `<Icon size={12}>` beside the label); `ICON` (16) when not set.
+    pub fn icon_size(mut self, size: f32) -> Self {
+        self.icon_size = size;
+        self
+    }
+
     /// An icon-only button's glyph size (the web's `<Icon size={18}>` inside an IconButton).
     pub fn glyph(mut self, size: f32) -> Self {
         self.glyph = size;
@@ -391,7 +400,7 @@ impl Button {
         let has_icon = self.icon.is_some() || self.trailing.is_some();
         let mut w = 2.0 * self.size.pad(has_icon) + g.size().x;
         for _ in self.icon.iter().chain(self.trailing.iter()) {
-            w += ICON + self.size.gap();
+            w += self.icon_size + self.size.gap();
         }
         if let Some(k) = self.kbd_galley(ui) {
             w += self.size.gap() + k.size().x + 8.0;
@@ -466,22 +475,23 @@ impl Button {
             let g = label_galley;
             let has_icon = self.icon.is_some() || self.trailing.is_some();
             let kbd = self.kbd_galley(ui);
-            let content_w = g.size().x + self.icon.map_or(0.0, |_| ICON + self.size.gap()) + self.trailing.map_or(0.0, |_| ICON + self.size.gap()) + kbd.as_ref().map_or(0.0, |k| self.size.gap() + k.size().x + 8.0);
+            let ic = self.icon_size;
+            let content_w = g.size().x + self.icon.map_or(0.0, |_| ic + self.size.gap()) + self.trailing.map_or(0.0, |_| ic + self.size.gap()) + kbd.as_ref().map_or(0.0, |k| self.size.gap() + k.size().x + 8.0);
             let mut x = if self.variant == Variant::Menu {
                 r.left() + self.size.pad(has_icon)
             } else {
                 r.center().x - content_w / 2.0
             };
             if let Some(i) = self.icon {
-                icons::paint(&painter, Rect::from_min_size(pos2(x, r.center().y - ICON / 2.0), Vec2::splat(ICON)), i, ICON, fg);
-                x += ICON + self.size.gap();
+                icons::paint(&painter, Rect::from_min_size(pos2(x, r.center().y - ic / 2.0), Vec2::splat(ic)), i, ic, fg);
+                x += ic + self.size.gap();
             }
             let gw = g.size().x;
             painter.galley(text_pos(x, r.center().y, &g), g, fg);
             x += gw + self.size.gap();
             if let Some(i) = self.trailing {
-                icons::paint(&painter, Rect::from_min_size(pos2(x, r.center().y - ICON / 2.0), Vec2::splat(ICON)), i, ICON, fg);
-                x += ICON + self.size.gap();
+                icons::paint(&painter, Rect::from_min_size(pos2(x, r.center().y - ic / 2.0), Vec2::splat(ic)), i, ic, fg);
+                x += ic + self.size.gap();
             }
             if let Some(k) = kbd {
                 let b = Rect::from_min_size(pos2(x, r.center().y - 9.0), vec2(k.size().x + 8.0, 18.0));
