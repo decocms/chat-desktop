@@ -1,7 +1,8 @@
 //! A room's menu and its dialogs, as the web's (app-navigation/RoomMenu.svelte, AppNavigationDialogs.svelte,
 //! TintPicker.svelte; chat-ux navigation.room-menu, edit-room, leave-archive). A right click on a room in the rail
-//! (or on a DM row) opens it at the pointer: Marcar como lido, Editar sala…, Mover ▸ (folders.rs), Copiar link da
-//! sala, Arquivar and, for a room you don't own, Sair da sala; for one you own, Apagar sala (for everyone). A DM gets Marcar como lido, Copiar link da conversa
+//! (or on a DM row) opens it at the pointer: Marcar como lida (with news; else Marcar como não lida, never a disabled
+//! item), Editar sala…, Mover ▸ (folders.rs), Copiar link da
+//! sala, Arquivar and, for a room you don't own, Sair da sala; for one you own, Apagar sala (for everyone). A DM gets Marcar como lida, Copiar link da conversa
 //! and Arquivar conversa (not "Você"). The desktop adds its own Notificações ▸ Tudo / Só @menções / Nada (mute.rs),
 //! also in a folder's menu.
 //!
@@ -119,7 +120,7 @@ pub struct Shown {
     pub broadcast: bool,
 }
 
-/// RoomMenu's rules: "Marcar como lido" only with news or a wait (also when its level hides them); a room has Editar / Mover / Arquivar and, when
+/// RoomMenu's rules: "Marcar como lida" only with news or a wait (also when its level hides them); a room has Editar / Mover / Arquivar and, when
 /// someone else made it, Sair, when you made it, Apagar sala (never a DM or a group: those are only archived); a DM
 /// has "Arquivar conversa" unless it is your own ("Você").
 pub fn shown(r: &RoomRef, dm: bool, own_dm: bool, me: &str) -> Shown {
@@ -171,7 +172,14 @@ pub fn delete_room(pe: &mut crate::person::Person, id: &str) -> anyhow::Result<V
 
 /// The writes whose answers `room_wrote` takes (panels.rs nav_frame hands them over).
 pub fn answers(kind: &str) -> bool {
-    matches!(kind, "room_read" | "room_tint" | "room_favorite" | "room_agent_on" | "room_icon" | "room_title" | "room_restore") || drops_room(kind)
+    matches!(kind, "room_read" | "room_tint" | "room_favorite" | "room_agent_on" | "room_icon" | "room_title" | "room_restore") || drops_room(kind) || reads(kind)
+}
+
+/// The writes of a conversation's read state (`POST /api/books/<id>/threads/<thread>/read {read}`): the room's main
+/// marked unread from its menu, a thread marked read or unread from its menu. A refusal reads /api/me again, so the
+/// numbers drawn at once go back to what the server says.
+pub fn reads(kind: &str) -> bool {
+    matches!(kind, "room_unread" | "thread_read" | "thread_unread")
 }
 
 /// Writes after which the room is off your rail (archived, left, deleted for everyone).
@@ -259,8 +267,17 @@ impl App {
     pub(crate) fn room_menu_items(&mut self, m: &mut MenuUi, r: &RoomRef, dm: bool, own_dm: bool, p: &Palette) {
         let s = shown(r, dm, own_dm, &self.me_email());
         let id = r.room_id.clone();
-        if m.item(MenuItem::new(tr("Marcar como lido")).icon(Icon::CircleCheck).enabled(s.read)).clicked() {
-            self.room_menu_mark_read(&id);
+        // one item, never disabled (Pamela, deco.chat 04b8d09e): with news "Marcar como lida", else "Marcar como não
+        // lida" (the room's main conversation unread for you); a DM row the same
+        let (label, icon) = crate::thread_menu::read_item(s.read);
+        let item = m.item(MenuItem::new(tr(label)).icon(icon));
+        self.hits.insert(if s.read { "room_menu_read" } else { "room_menu_unread" }.into(), item.rect);
+        if item.clicked() {
+            if s.read {
+                self.room_menu_mark_read(&id);
+            } else {
+                self.room_menu_mark_unread(&id);
+            }
         }
         if s.edit {
             m.separator();
@@ -398,7 +415,7 @@ impl App {
         (self.cube, self.waiting) = (cube, all);
     }
 
-    /// "Marcar como lido": the dot and what waits on you there go now (web rooms.read: the cube's count too); the
+    /// "Marcar como lida": the dot and what waits on you there go now (web rooms.read: the cube's count too); the
     /// server keeps it for your other devices.
     pub(crate) fn room_menu_mark_read(&mut self, id: &str) {
         for r in self.rooms.iter_mut().chain(self.dms.iter_mut().map(|(r, _)| r)).chain(self.groups.iter_mut().map(|g| &mut g.room)).chain(self.own_dm_ref.iter_mut()).filter(|r| r.room_id == id) {
@@ -409,6 +426,15 @@ impl App {
         self.recount();
         let id = id.to_string();
         self.person_write("room_read", id.clone(), move |pe| pe.api_post(&format!("/api/books/{id}/read"), json!({})));
+    }
+
+    /// "Marcar como não lida": the room's main conversation unread for you (`POST /api/books/<id>/threads/main/read
+    /// {read: false}`: a `umain` wait in /api/me, its red 1), drawn at once as /api/me will (`live::unread_now`).
+    pub(crate) fn room_menu_mark_unread(&mut self, id: &str) {
+        crate::live::unread_now(&mut self.thread_counts, id, "main");
+        self.recount();
+        let id = id.to_string();
+        self.person_write("room_unread", id.clone(), move |pe| pe.api_post(&crate::thread_menu::read_path(&id, "main"), json!({ "read": false })));
     }
 
     /// The star on the room's name (web FavoriteStar): the room joins or leaves your Favoritos, `POST
@@ -558,8 +584,9 @@ impl App {
                 }
             }
             self.tx.send(Cmd::Me).ok();
-        } else if kind == "room_delete" {
-            self.tx.send(Cmd::Me).ok(); // a room already deleted elsewhere (404) leaves the rail with /api/me
+        } else if kind == "room_delete" || reads(kind) {
+            // a room already deleted elsewhere (404) leaves the rail with /api/me; a refused read puts the numbers back
+            self.tx.send(Cmd::Me).ok();
         }
     }
 
@@ -866,6 +893,21 @@ mod archive_tests {
             assert!(!archive_for_all(&room(id, false), false), "{id}");
         }
         assert!(archive_for_all(&room("dm0123456789abcdefXYZ1", false), false));
+    }
+
+    /// The read item, a room's and a DM row's alike (Pamela, deco.chat 04b8d09e): with news "Marcar como lida", read
+    /// "Marcar como não lida", never disabled.
+    #[test]
+    fn a_dm_row_has_the_read_item_both_ways() {
+        let item = |r: &RoomRef, dm: bool| crate::thread_menu::read_item(shown(r, dm, false, "ana@example.test").read).0;
+        let mut dm = room("dm0123456789abcdef0123", false);
+        assert_eq!(item(&dm, true), "Marcar como não lida");
+        dm.waits = 1;
+        assert_eq!(item(&dm, true), "Marcar como lida");
+        let mut r = room("b1e9be13fb69", false);
+        assert_eq!(item(&r, false), "Marcar como não lida");
+        r.unread = Some("9".into());
+        assert_eq!(item(&r, false), "Marcar como lida");
     }
 
     #[test]

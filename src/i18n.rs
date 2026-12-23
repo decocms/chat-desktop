@@ -1348,7 +1348,9 @@ const TABLE: &[(&str, &str)] = &[
     ("abrir um link", "open a link"),
     ("sala principal", "main room"),
     // the room menu (web RoomMenu.svelte, RoomEditDialog, the archive and leave confirms)
-    ("Marcar como lido", "Mark as read"),
+    // the thread menu's and the room menu's read item (thread_menu.rs `read_item`)
+    ("Marcar como lida", "Mark as read"),
+    ("Marcar como não lida", "Mark as unread"),
     ("Editar sala…", "Edit room…"),
     ("Editar sala", "Edit room"),
     ("Copiar link da conversa", "Copy conversation link"),
@@ -1786,6 +1788,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Não deu para marcar a tarefa.", "Couldn't mark the task."),
     ("Não deu para marcar como feita.", "Couldn't mark it as done."),
     ("Não deu para marcar como lida.", "Couldn't mark it as read."),
+    ("Não deu para marcar como não lida.", "Couldn't mark it as unread."),
     ("Não deu para matar a thread.", "Couldn't kill the thread."),
     ("Não deu para mover a sala.", "Couldn't move the room."),
     ("Não deu para mudar o status da thread.", "Couldn't change the thread's status."),

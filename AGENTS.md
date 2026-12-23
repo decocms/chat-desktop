@@ -282,6 +282,11 @@ In this repo:
 - `src/thread_menu.rs`: also ⌘⇧E (Ctrl+Shift+E off a Mac), the web's RoomHeader key: the open thread is done, or open again
   (the same `row_status` as the menu, its notice). Nothing in the main thread; the composer keeps it for its code block.
   The status pill's tooltip and the menu's status item show the keys.
+- The thread menu's order (web ThreadMenu): Copiar link da thread, Renomear thread (`can_rename_thread`; the open
+  thread's title becomes its field, another thread opens first), one read item never disabled (Pamela, deco.chat
+  04b8d09e: "Marcar como lida" while the row is bold, `inbox::thread_bold`, else "Marcar como não lida"; `POST
+  /api/books/<id>/threads/<thread>/read {read}`, decocms/chat; drawn at once, a refusal reads /api/me again; the open
+  thread marked unread gives way to the room's main), Não tenho interesse, the status item, Webhooks, then Matar thread.
 - "Não tenho interesse" (the web's words for dismissing a thread's notifications; `src/thread_actions.rs`, web ThreadMenu, decocms/chat#1363): in the thread menu after Copiar
   link, for an open thread you have not dismissed. `thread.dismiss {id, seen_id}`, `seen_id` the last message the menu
   showed when it opened; the thread leaves Pra você and stops counting until someone takes part again (`room.get`
@@ -925,14 +930,15 @@ In this repo:
   red under the composer but the composer's own line (`comp.error`). Not the room menu's pill. `DECO_SNACK_DEMO=conn|back|
   answer|rate|generic` draws one (screenshots). Tests: the reason → copy mapping and the timing.
 - `src/room_menu.rs`: a room's menu and dialogs as the web's (RoomMenu.svelte, AppNavigationDialogs.svelte,
-  TintPicker): right click on a rail room → Marcar como lido (only with news or a wait; `POST /api/books/<id>/read`, the
-  dot goes at once), Editar sala…, Mover para pasta ▸ and Reordenar ▸ (folders.rs), Favoritar sala / Tirar dos favoritos (`POST /favorite`, not a DM), Copiar link da sala (`<origin>/b/<id>`, then the web's
+  TintPicker): right click on a rail room → Marcar como lida (with news or a wait; `POST /api/books/<id>/read`, the
+  dot goes at once), else Marcar como não lida (never a disabled item: the room's main unread for you, `POST
+  /api/books/<id>/threads/main/read {read:false}`, its red 1 at once), Editar sala…, Mover para pasta ▸ and Reordenar ▸ (folders.rs), Favoritar sala / Tirar dos favoritos (`POST /favorite`, not a DM), Copiar link da sala (`<origin>/b/<id>`, then the web's
   "Copiado" pill at the window's foot, 2.5 s), Webhooks (the room's, as its header's button; not a DM), the desktop's Notificações ▸ Tudo / Só @menções / Nada (src/mute.rs, Discord's levels: per room and per rail folder, kept on this device since the server has no mute; also in a folder's menu; `DECO_MUTE=<room>=mentions,folder:<id>=nothing,all=on` and `DECO_NAV=menu-notify:<room>` for screenshots), Arquivar and, when someone else
   made the room (/api/me `owner`), Sair da sala, and when you made it (not a DM or a group), Apagar sala (all red, solid
   on hover, each behind the web's confirm: `POST /archive {archived:true}`, `POST /leave`, `DELETE /api/books/<id>`
   (decocms/chat#1147: 400 a DM/group, 403 not the owner, 404 gone; a server without the route, 404/405, says "Este
   servidor ainda não apaga salas." in the confirm and nothing changes); leaving or deleting the open room goes home, a
-  deleted room also leaves the room cache on disk and the switcher). A DM row: Marcar como lido, Copiar
+  deleted room also leaves the room cache on disk and the switcher). A DM row: Marcar como lida, Copiar
   link da conversa, Arquivar conversa (not "Você"). Editar sala (on another room it opens that room first, as the
   web): the icon (click → file picker, fitted into a 128×128 transparent PNG like roomIconPng, `POST /icon` raw;
   Tirar ícone = `{}`), Cor (Sem cor + six, applied on click: `POST /tint`), Nome da sala (≤ 120) and Salvar over the
