@@ -1017,6 +1017,20 @@ impl Wire {
     }
 }
 
+/// One thread of another room as the chat draws it, from its messages as the room sends them (Book.messageRows) and
+/// the names of their authors: the smart Inbox triage's preview (triage_thread.rs, `POST
+/// /api/smart-inbox/triage/thread`). None: the answer is not that shape.
+pub fn preview_room(room_id: &str, title: &str, thread: &str, me: &str, messages: &Value, names: &Value) -> Option<Room> {
+    let w: Wire = serde_json::from_value(serde_json::json!({
+        "me": me,
+        "book": {"title": title},
+        "messages": messages,
+        "names": names,
+    }))
+    .ok()?;
+    Some(w.room(room_id, &HashSet::new(), false, thread))
+}
+
 // ---- the rail: /api/me's rooms with their unread state ----
 
 /// The web's `unread` (home/model.ts): people wrote after what you read → "human" (with about how many), else agents.
