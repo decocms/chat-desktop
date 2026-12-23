@@ -1065,7 +1065,16 @@ impl App {
             match rx.try_recv() {
                 Err(std::sync::mpsc::TryRecvError::Empty) => w.saving = Some((rx, restart)),
                 Err(_) => w.folder_error = Some(crate::runner::error_text("failed")),
-                Ok(crate::runner::Saved::Refused(e)) => w.folder_error = Some(crate::runner::error_text(&e)),
+                Ok(crate::runner::Saved::Refused { code, profile }) => {
+                    if !restart {
+                        w.sent = Default::default(); // nothing was saved
+                    }
+                    if profile {
+                        w.profile_error = Some(crate::runner::profile_error_text(&code));
+                    } else {
+                        w.folder_error = Some(crate::runner::error_text(&code));
+                    }
+                }
                 Ok(crate::runner::Saved::Ok { folder, running }) => {
                     crate::runner::forget(&room);
                     if restart {
@@ -1074,11 +1083,12 @@ impl App {
                     }
                     w.saved = Some(w.folder.trim().to_string());
                     w.running = running && !hand && w.step == Step::Edit;
-                    if let Some(x) = local {
-                        w.folder = crate::runner::path(x, Some(&folder));
+                    if let (Some(x), Some(folder)) = (local, &folder) {
+                        w.folder = crate::runner::path(x, Some(folder));
                         w.saved = Some(w.folder.clone());
                     }
-                    w.saved_folder = folder;
+                    // the runner's answer to the next /where shows it
+                    w.profile = None;
                     w.resume = true;
                 }
             }
@@ -1198,6 +1208,9 @@ impl App {
                     if let Some(x) = local {
                         ui.add_space(16.0);
                         self.hits.extend(folder_field(ui, &mut w, x, width, false, p));
+                        if w.kind == "claude" {
+                            self.hits.extend(profile_field(ui, &mut w, x, width, p));
+                        }
                     }
                     ui.add_space(16.0);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1230,20 +1243,28 @@ impl App {
                     if let Some(x) = local {
                         ui.add_space(16.0);
                         self.hits.extend(folder_field(ui, &mut w, x, width, hand, p));
+                        if kind == "claude" && !hand {
+                            self.hits.extend(profile_field(ui, &mut w, x, width, p));
+                        }
                     }
                     // the runner's agent runs in another folder: "Religar nessa pasta" (POST /folder with restart)
                     if w.running {
+                        let (says, again) = match w.sent.profile {
+                            None => (tr("O agent está ligado em outra pasta."), tr("Religar nessa pasta")),
+                            Some(_) => (tr("O agent está ligado com a pasta ou o perfil de antes."), tr("Religar agora")),
+                        };
                         ui.add_space(12.0);
                         egui::Frame::new().fill(p.muted).corner_radius(radius::CONTROL).inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
                             ui.set_width(width - 20.0);
                             ui.horizontal(|ui| {
-                                ui.label(egui::RichText::new(tr("O agent está ligado em outra pasta.")).size(crate::ds::text::XS.size).color(p.foreground));
+                                ui.label(egui::RichText::new(says).size(crate::ds::text::XS.size).color(p.foreground));
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    let b = crate::ds::button::Button::new(tr("Religar nessa pasta")).variant(crate::ds::button::Variant::Outline).size(crate::ds::button::Size::Xs).show(ui);
+                                    let b = crate::ds::button::Button::new(again).variant(crate::ds::button::Variant::Outline).size(crate::ds::button::Size::Xs).show(ui);
                                     self.hits.insert("folder_restart".into(), b.rect);
                                     if b.clicked() && w.saving.is_none() {
                                         w.folder_error = None;
-                                        w.saving = Some((save_in_background(&room, &w.saved_folder, true), true));
+                                        w.profile_error = None;
+                                        w.saving = Some((save_in_background(&room, &w.sent, true), true));
                                     }
                                 });
                             });
@@ -1272,18 +1293,16 @@ impl App {
             self.connect_way(ctx, key, &room);
         }
         add |= std::mem::take(&mut w.resume);
-        // a changed folder first (a refusal stops here), so the runner opens the agent in it (AgentAddWizard add/save)
-        let path = w.folder.trim().to_string();
-        if add
-            && let Some(x) = local
-            && !path.is_empty()
-            && path != crate::runner::path(x, None)
-            && w.saved.as_deref() != Some(path.as_str())
-        {
+        // a changed folder or profile first (a refusal stops here), so the runner opens the agent with it (AgentAddWizard
+        // saveHere)
+        let change = local.map(|x| w.change(x)).unwrap_or_default();
+        if add && !change.is_empty() {
             if w.saving.is_none() && !busy && !w.name.trim().is_empty() {
                 w.folder_error = None;
+                w.profile_error = None;
                 w.running = false;
-                w.saving = Some((save_in_background(&room, &path, false), false));
+                w.saving = Some((save_in_background(&room, &change, false), false));
+                w.sent = crate::runner::Change { path: change.path.or(w.sent.path.take()), profile: change.profile.or(w.sent.profile.take()) };
             }
             add = false;
         }
@@ -1415,11 +1434,11 @@ pub(crate) fn login_words(kind: &str) -> (String, String) {
 }
 
 /// POST /folder off the UI thread.
-fn save_in_background(room: &str, path: &str, restart: bool) -> std::sync::mpsc::Receiver<crate::runner::Saved> {
+fn save_in_background(room: &str, change: &crate::runner::Change, restart: bool) -> std::sync::mpsc::Receiver<crate::runner::Saved> {
     let (tx, rx) = std::sync::mpsc::channel();
-    let (room, path) = (room.to_string(), path.to_string());
+    let (room, change) = (room.to_string(), change.clone());
     std::thread::spawn(move || {
-        let _ = tx.send(crate::runner::save_folder(&room, &path, restart));
+        let _ = tx.send(crate::runner::save_folder(&room, &change, restart));
     });
     rx
 }
@@ -1482,6 +1501,36 @@ fn folder_field(ui: &mut egui::Ui, w: &mut Wizard, x: &crate::runner::Where, wid
     };
     hits.push(("agent_folder".into(), field.rect));
     hits
+}
+
+/// The room's Claude Code profile (web AgentAddWizard `data-agent-profile`), optional: a configuration folder with another
+/// claude.ai account. Nothing when the runner has no profiles.
+fn profile_field(ui: &mut egui::Ui, w: &mut Wizard, x: &crate::runner::Where, width: f32, p: &Palette) -> Option<(String, Rect)> {
+    let saved = crate::runner::path(x, Some(x.profile.as_deref()?));
+    let xs = crate::ds::text::XS.size;
+    ui.add_space(16.0);
+    ui.label(egui::RichText::new(tr("Perfil do Claude Code (opcional)")).size(xs).color(p.muted_fg));
+    ui.add_space(6.0);
+    let mut value = w.profile.clone().unwrap_or(saved);
+    let field = egui::TextEdit::singleline(&mut value)
+        .id(egui::Id::new("add_agent_profile"))
+        .hint_text("~/.claude")
+        .desired_width(width)
+        .margin(egui::Margin::symmetric(10, 6))
+        .font(FontId::monospace(xs));
+    let field = ui.add(field);
+    if field.changed() {
+        w.profile = Some(value);
+        w.profile_error = None;
+        w.running = false;
+    }
+    ui.add_space(6.0);
+    let (says, color) = match w.profile_error {
+        Some(e) => (e, p.destructive),
+        None => (tr("Pasta de configuração com outra conta do claude.ai. Vazio: ~/.claude. A conversa atual não vai junto."), p.muted_fg),
+    };
+    ui.add(egui::Label::new(egui::RichText::new(says).size(xs).color(color)).wrap());
+    Some(("agent_profile".into(), field.rect))
 }
 
 /// "Editar agent"'s picture beside the name: the agent's kind (its tile without a picture), its picture's path, busy.
@@ -1652,14 +1701,28 @@ pub struct Wizard {
     saving: Option<(std::sync::mpsc::Receiver<crate::runner::Saved>, bool)>,
     /// The field's value the runner last saved, and the folder it answered.
     saved: Option<String>,
-    saved_folder: String,
+    /// The Claude Code profile typed here; None: the runner's saved one shows.
+    profile: Option<String>,
+    /// The runner's refusal of the profile, in the web's words.
+    profile_error: Option<&'static str>,
+    /// What the saves changed: "Religar" sends it again with restart.
+    sent: crate::runner::Change,
     /// The folder saved: go on with the add or the rename.
     resume: bool,
-    /// Saved while the runner's agent runs in another folder.
+    /// Saved while the runner's agent runs in another folder or profile.
     running: bool,
 }
 
 impl Wizard {
+    /// The folder and the profile typed here that the runner does not have yet.
+    fn change(&self, x: &crate::runner::Where) -> crate::runner::Change {
+        let path = self.folder.trim();
+        let new = !path.is_empty() && path != crate::runner::path(x, None) && self.saved.as_deref() != Some(path);
+        let had = x.profile.as_deref().map(|f| crate::runner::path(x, Some(f)));
+        let profile = self.profile.as_deref().map(str::trim).filter(|f| had.as_deref().is_some_and(|h| h != *f));
+        crate::runner::Change { path: new.then(|| path.to_string()), profile: profile.map(String::from) }
+    }
+
     fn choose(&mut self, machine: String, kind: &str, taken: &[String]) {
         self.machine = machine;
         self.kind = kind.into();
@@ -1898,6 +1961,22 @@ pub fn working(room: &crate::api::Room, now_ms: i64) -> Vec<(String, Option<Stri
 #[cfg(test)]
 mod tests {
     use super::opening_client;
+
+    #[test]
+    fn the_wizard_sends_only_a_typed_profile() {
+        let mut w = super::Wizard { folder: "~/r".into(), ..Default::default() };
+        let mut x = crate::runner::Where { folder: Some("/h/r".into()), home: Some("/h".into()), profile: Some("/h/.p".into()), ..Default::default() };
+        assert!(w.change(&x).is_empty());
+        w.profile = Some("~/.p".into());
+        assert!(w.change(&x).is_empty());
+        w.profile = Some(" ".into());
+        assert_eq!(w.change(&x), crate::runner::Change { path: None, profile: Some(String::new()) });
+        w.folder = "~/other".into();
+        assert_eq!(w.change(&x).path.as_deref(), Some("~/other"));
+        // a runner with no profiles never gets one
+        x.profile = None;
+        assert_eq!(w.change(&x).profile, None);
+    }
 
     // The status line of "Seus agents" (decocms/chat#1616, scripts/agent-status.test.ts): the switch is the person's
     // intent, the status one short line under the name, and only a status that needs the person has a button.
