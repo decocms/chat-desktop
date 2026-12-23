@@ -773,11 +773,12 @@ impl App {
                 let c = row_dot(row, p);
                 dot(ui.painter(), tile, c, p);
                 let down = row.status.down();
-                let sw = Rect::from_min_size(pos2(r.right() - 4.0 - 32.0, cy - 9.0), vec2(32.0, 18.0));
+                // the switch, pencil and trash on the name's line: the status under it takes the row's whole width
+                let sw = Rect::from_min_size(pos2(r.right() - 4.0 - 32.0, cy - 8.0 - 9.0), vec2(32.0, 18.0));
                 let fg = if row.on { p.foreground } else { p.muted_fg };
                 // The trash (AgentRows.svelte): on the row's hover, left of its switch; every agent of yours here. A
                 // session closed by hand has no switch: its pencil and trash stay, where the switch was.
-                let trash = if down { Rect::from_center_size(pos2(sw.right() - 12.0, cy), Vec2::splat(24.0)) } else { Rect::from_center_size(pos2(sw.left() - 18.0, cy), Vec2::splat(24.0)) };
+                let trash = if down { Rect::from_center_size(pos2(sw.right() - 12.0, sw.center().y), Vec2::splat(24.0)) } else { Rect::from_center_size(pos2(sw.left() - 18.0, sw.center().y), Vec2::splat(24.0)) };
                 // its pencil, left of the trash: "Editar agent" (AgentAddWizard `edit`: the name)
                 let pencil = trash.translate(vec2(-26.0, 0.0));
                 let removable = (hot || down) && writes && row.mine;
@@ -800,12 +801,12 @@ impl App {
                 job.wrap = egui::text::TextWrapping::truncate_at_width((right - x).max(10.0));
                 let g = ui.fonts_mut(|f| f.layout_job(job));
                 ui.painter().galley(pos2(x, cy - 8.0 - g.size().y / 2.0), g, fg);
-                // its status under the name, on the whole width up to the switch: one line cut with …, its full text on
+                // its status under the name, on the row's whole width: one line cut with …, its full text on
                 // hover; muted while the app handles it, strong only when it needs you; a spinner while it opens or
                 // reconnects
                 let bad = row.status.needs_you() && !row.taken;
                 let (line_c, weight) = if bad || row.taken { (p.foreground, if bad { crate::ds::weight::MEDIUM } else { crate::ds::weight::REGULAR }) } else { (p.muted_fg, crate::ds::weight::REGULAR) };
-                let line_right = if down { right } else { sw.left() - 8.0 };
+                let line_right = r.right() - 8.0;
                 let mut lx = x;
                 if row.status.spins() && !row.taken {
                     let reduced = crate::ds::motion::reduce_motion();
