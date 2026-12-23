@@ -275,7 +275,7 @@ for theme in $THEMES; do
       folder-drag-combine) shot folder-drag-combine "$theme" rail DECO_ROOM=room-expiry DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,hover:rail_room_Suporte,press,glide:rail_room_Design,wait:20 ;;
       folder-drag-into) shot folder-drag-into "$theme" rail DECO_ROOM=room-expiry DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,hover:rail_room_Suporte,press,glide:rail_folder_Clientes,wait:20 ;;
       folder-drag-out) shot folder-drag-out "$theme" rail DECO_ROOM=room-expiry DECO_RAIL_OPEN=all DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,hover:rail_room_Acme,press,glide:rail_room_Ops@0.1,wait:20 ;;
-      # the rail's active rooms (rail.rs is_active_room): Lab and Eventos in "Outras salas (2)", Globex behind Clientes' "+1"
+      # the rail's active rooms (rail.rs is_active_room): Eventos (opened 2 h ago) on the rail, Lab in "Outras salas (1)", Globex behind Clientes' "+1"
       rail-more) shot rail-more "$theme" rail DECO_ROOM=room-expiry DECO_RAIL_OPEN=all DECO_SIZE=1000x860 DECO_RAIL_END=1 ;;
       rail-more-open) shot rail-more-open "$theme" rail DECO_ROOM=room-expiry DECO_RAIL_OPEN=all DECO_SIZE=1000x860 DECO_RAIL_END=1 DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:rail_more_Clientes,wait:20,hover:rail_more_Clientes,wait:30 ;;
       rail-others) shot rail-others "$theme" rail DECO_ROOM=room-expiry DECO_RAIL_OPEN=all DECO_SIZE=1000x860 DECO_RAIL_END=1 DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:rail_more,wait:40 ;;

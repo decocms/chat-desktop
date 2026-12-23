@@ -843,7 +843,10 @@ In this repo:
   of your agents has a live seat switched on, decocms/chat room_agents.on_), starred (a click not confirmed yet wins),
   news or a red number (also in a muted room: its level stops the alerts, not the news, Pamela Dec 2026 as the web; the
   tile then shows the edge pill and the bold name, its red number stays hidden; mute.rs `Hidden::news`), or the room
-  open. No "you wrote here in the last 24 h" (Gui's mock). A server without `agent_on`: it reads as no. Inside an open
+  open, or you opened it in the last 24 h (/api/me `opened_at` newer than `now - rail::RECENT_OPEN_MS`; the server writes
+  it on each open of the room on any of your devices, and writing there opens it first: Pamela, deco.chat m7666, thread
+  ee29f46e, a room you came to by a link and left stays; folders.rs reads the clock each frame). No separate "you wrote
+  here" (`posted_at` is gone). A server without `agent_on`: it reads as no. Inside an open
   folder its active rooms keep their order and a chip "+N" (36 × 28, dashed, the count; tooltip "N salas sem
   atividade") ends it; a click shows every room in its place and the chip becomes a muted chevron-up ("Recolher salas
   sem atividade") that folds them again (`rail::split_quiet`, per run, in memory: `RailUi::more`). The quiet loose rooms
@@ -853,7 +856,7 @@ In this repo:
   on, the room joins the rail. A closed folder's tile still draws its first four rooms and sums the signals of all of
   them. Only the drawing hides: the shape (drags, Reordenar, `POST /api/rail`) keeps every room. Hits `rail_more`,
   `rail_more_<folder>`, `palette_agent_switch_<i>`; prints: screenshots.sh `rail-more`, `rail-more-open`, `rail-others`
-  (session-mock.py `rail`: Lab and Eventos loose, Globex in Clientes).
+  (session-mock.py `rail`: Lab and Eventos loose, Eventos opened 2 h ago and Lab 3 days ago, Globex in Clientes).
 - The rail with names (Slack's sidebar, Hugo Dec 2026; the web has it too): the rail's foot button (align-left, not the sidebar's layout-left; under +,
   hit `rail_names`) or ⌘⇧D / Ctrl+Shift+D widens it to 232 pt (`folders::WIDE_W`) with each room's, folder's and new
   DM's name beside its tile (`live_ui::rail_name`: news from people semibold, the open one on the inbox rows' highlight,

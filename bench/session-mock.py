@@ -1374,9 +1374,11 @@ def rail_me():
         ("r-agente", "Agente", 14, 11, 20, 3, None, True, None, ["e7"]),
         ("r-eventos", "Eventos", 15, 4, 0, 4, None, False, None, []),
     ]
-    # the rail's active rooms (decocms/chat#1592, /api/me `agent_on`): RH stays by its agent; Lab and Eventos (loose)
-    # and Globex (in Clientes) have nothing going on: quiet, in "Outras salas (2)" and behind the folder's "+1"
-    extra = {"r-rh": {"agent_on": 1}}
+    # the rail's active rooms (decocms/chat#1592, /api/me `agent_on`): RH stays by its agent; Eventos stays because you
+    # opened it 2 h ago (`opened_at`, the 24 h window, thread ee29f46e: a room opened by a link and left); Lab (loose)
+    # and Globex (in Clientes) have nothing going on: quiet, in "Outras salas (1)" and behind the folder's "+1"
+    extra = {"r-rh": {"agent_on": 1}, "r-eventos": {"opened_at": now - 2 * 3600000},
+             "r-lab": {"opened_at": now - 3 * 86400000}}
     books, waits, counts = [], [], {}
     for rid, title, pos, human, agent, read, folder, busy, call, threads in rooms:
         books.append({"id": rid, "title": title, "position": pos, "created_at": pos, "updated_at": now - pos * 60000,
