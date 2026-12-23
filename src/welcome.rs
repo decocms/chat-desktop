@@ -5,7 +5,7 @@
 //!
 //! 1. Who it is and what deco.chat is, then "Qual IA você usa?" (decocms/chat#1541): Claude (its orange, "Claude Code
 //!    ou app do Claude") or ChatGPT (neutral, "Codex ou app do ChatGPT"), and "Conectar depois", a secondary
-//!    (outline) button under them and at the foot of the waiting card (decocms/chat#1656).
+//!    button of its own width below that card and below the waiting card (decocms/chat#1656).
 //! 2. The waiting card: your agent's tile with a presence dot and one status line, "Esperando…" → "Conectando…" →
 //!    "Online ✓", that moves on its own: the app connects this computer's agent itself (the bundled deco-chat and hc,
 //!    onboarding.rs `agent_tick`), with no prompt to copy. Not installed, not logged in or this computer not connected
@@ -804,8 +804,8 @@ impl App {
         }
     }
 
-    /// "Qual IA você usa?": the two AIs in their colours, and "Conectar depois" under them, an outline button (weaker than
-    /// the two AIs, decocms/chat#1656).
+    /// "Qual IA você usa?": the two AIs in their colours, and "Conectar depois" below the card, a secondary button of its
+    /// own width (the DS's, weaker than the two AIs, decocms/chat#1656).
     fn welcome_connect(&mut self, ui: &mut egui::Ui, w: f32, p: &Palette) -> Option<Act> {
         let pick = self.onb.agent.pick;
         let skipped = self.onb.chat.as_ref().is_some_and(|c| c.progress.skipped);
@@ -843,15 +843,15 @@ impl App {
                     act = Some(Act::Pick(kind));
                 }
             }
-            if open {
-                ui.add_space(10.0);
-                let b = ui.add(Button::new(tr(SKIP)).variant(Variant::Outline).size(BtnSize::Lg).full_width());
-                self.hits.insert("welcome_skip".into(), b.rect);
-                if b.clicked() {
-                    act = Some(Act::Skip);
-                }
-            }
         });
+        if open {
+            ui.add_space(8.0);
+            let b = ui.add(Button::new(tr(SKIP)).variant(Variant::Secondary));
+            self.hits.insert("welcome_skip".into(), b.rect);
+            if b.clicked() {
+                act = Some(Act::Skip);
+            }
+        }
         act
     }
 
@@ -1025,17 +1025,17 @@ impl App {
                     }
                 });
             }
-            // "Conectar depois" from the first second of the wait (decocms/chat#1656): the onboarding goes on and the
-            // AI you picked stays picked
-            if !matches!(state, AgentState::Online(_)) && !skipped {
-                ui.add_space(12.0);
-                let b = ui.add(Button::new(tr(SKIP)).variant(Variant::Outline).full_width());
-                self.hits.insert("welcome_later".into(), b.rect);
-                if b.clicked() {
-                    act = Some(Act::Skip);
-                }
-            }
         });
+        // "Conectar depois" from the first second of the wait (decocms/chat#1656), below the card: the onboarding goes
+        // on and the AI you picked stays picked
+        if !matches!(state, AgentState::Online(_)) && !skipped {
+            ui.add_space(8.0);
+            let b = ui.add(Button::new(tr(SKIP)).variant(Variant::Secondary));
+            self.hits.insert("welcome_later".into(), b.rect);
+            if b.clicked() {
+                act = Some(Act::Skip);
+            }
+        }
         act
     }
 
