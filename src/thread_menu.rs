@@ -1,6 +1,10 @@
 //! A thread's menu, as the web's (room-sidebar/ThreadMenu.svelte, Sidebar.svelte): a right click on a thread's row in
 //! the sidebar (or on the open thread's title in the top bar) opens it at the pointer; Shift+F10 on the focused row, else
-//! the open one, opens it under the row (web roomMenuTrigger.ts). Copiar link da thread, then
+//! the open one, opens it under the row (web roomMenuTrigger.ts). Copiar link da thread, Renomear thread (only for who
+//! may, thread_actions.rs `can_rename_thread`: the open thread's title becomes its field; another thread opens first),
+//! one read item never disabled (`read_item`: "Marcar como lida" while the row is bold, else "Marcar como não lida";
+//! `POST /api/books/<id>/threads/<thread>/read {read}`; the open thread marked unread gives way to the room's main, as
+//! the web), then
 //! Não tenho interesse (web's words; it dismisses the thread's notifications: an open thread of a room you are in, not dismissed yet), Marcar como feita (Reabrir thread when it is done), then Webhooks, each with the web's icon; then, after a
 //! separator and only for who may (thread_actions.rs `can_kill_thread`), "Matar thread" in red. The thread's card
 //! under its message opens it too, without the status item and Webhooks (web ThreadCards.svelte). Here too: deleting
@@ -15,7 +19,7 @@ use crate::i18n::tr;
 use crate::icons::Icon;
 use crate::person::url_encode;
 use crate::theme::Palette;
-use crate::thread_actions::{self, Command, TITLE_MAX, Via, can_dismiss, can_kill_thread, last_seen};
+use crate::thread_actions::{self, Command, TITLE_MAX, Via, can_dismiss, can_kill_thread, can_rename_thread, last_seen};
 use crate::{App, Cmd, PENCIL_W, RowAction, View, actions, ds, epic_action, jobs, open_url};
 use egui::{Margin, Sense, vec2};
 use std::time::Instant;
@@ -26,6 +30,17 @@ pub(crate) fn thread_after_done<'a>(rows: &[&'a str], id: &str, open: impl Fn(&s
     let at = rows.iter().position(|r| *r == id)?;
     let open = |r: &&&'a str| **r != id && open(r);
     Some(rows[at + 1..].iter().find(open).or_else(|| rows[..at].iter().rev().find(open)).copied())
+}
+
+/// The read item of a thread's menu (and of a room's, for its main): `new` (the row is bold, `inbox::thread_bold`)
+/// → "Marcar como lida", else "Marcar como não lida". Never disabled (Pamela, deco.chat 04b8d09e).
+pub fn read_item(new: bool) -> (&'static str, Icon) {
+    if new { ("Marcar como lida", Icon::CircleCheck) } else { ("Marcar como não lida", Icon::Mail) }
+}
+
+/// `POST` here `{read}` reads a conversation for you or makes it unread (decocms/chat; thread "main": the room's own).
+pub fn read_path(room: &str, thread: &str) -> String {
+    format!("/api/books/{}/threads/{}/read", url_encode(room), url_encode(thread))
 }
 
 /// The menu's width (`w-56`).
@@ -71,6 +86,20 @@ impl App {
             self.copy_thread_link(room, epic);
         }
         let me = self.me_email();
+        if self.room.as_ref().filter(|r| r.room_id == room).is_some_and(|r| can_rename_thread(r, epic, &me)) {
+            let rename = m.item(Item::new(tr("Renomear thread")).icon(Icon::Pencil));
+            self.hits.insert("thread_menu_rename".into(), rename.rect);
+            if rename.clicked() {
+                self.menu_rename(room, epic);
+            }
+        }
+        let new = self.thread_new(room, epic);
+        let (label, icon) = read_item(new);
+        let read = m.item(Item::new(tr(label)).icon(icon));
+        self.hits.insert("thread_menu_read".into(), read.rect);
+        if read.clicked() {
+            self.mark_thread(room, epic, new);
+        }
         let mine = self.room.as_ref().filter(|r| r.room_id == room);
         if let Some(r) = mine.filter(|r| can_dismiss(r, epic, &me)) {
             let seen = self.thread_acts.seen_at_open(room, epic, m.ui.ctx().cumulative_pass_nr(), last_seen(r, epic));
@@ -105,6 +134,63 @@ impl App {
             if kill.clicked() {
                 self.kill_thread(room, epic, via);
             }
+        }
+    }
+
+    /// The thread's row is bold in the open room's list (`inbox::thread_bold` as main.rs `InboxLine::bold`): its red
+    /// number (/api/me `counts`, unless done or dismissed) or a line you have not seen.
+    pub(crate) fn thread_new(&self, room: &str, epic: &str) -> bool {
+        let Some(r) = self.room.as_ref().filter(|r| r.room_id == room) else { return false };
+        let hidden = self.hidden_threads();
+        let red = self.thread_counts.get(room).and_then(|t| t.get(epic)).copied().filter(|_| crate::live::counted(room, epic, &hidden)).unwrap_or(0);
+        let unread = r.live.as_ref().is_some_and(|l| l.unread.contains(epic));
+        crate::inbox::thread_bold(red.into(), 1, i64::from(!unread), r.dismissed(epic))
+    }
+
+    /// "Marcar como lida" (`read`) / "Marcar como não lida": drawn at once (the row's bold and red number, the room's
+    /// number), then `POST /threads/<thread>/read {read}`; /api/me follows (room_menu.rs `room_wrote`). The open thread
+    /// marked unread gives way to the room's main first, or the open view would read it again at once (as the web).
+    pub(crate) fn mark_thread(&mut self, room: &str, epic: &str, read: bool) {
+        let key = format!("{room}/{epic}");
+        if read {
+            crate::live::read_now(&mut self.thread_counts, &mut self.waits, room, epic);
+            let seen = self.room.as_ref().filter(|r| r.room_id == room).map_or(0, |r| last_seen(r, epic));
+            let at = self.thread_reads.entry(key).or_default();
+            *at = (*at).max(seen);
+        } else {
+            if self.room_id.as_deref() == Some(room) && self.view == View::Epic(epic.to_string()) {
+                self.go(View::Main);
+            }
+            crate::live::unread_now(&mut self.thread_counts, room, epic);
+            self.thread_reads.remove(&key);
+        }
+        if let Some(l) = self.room.as_mut().filter(|r| r.room_id == room).and_then(|r| r.live.as_mut()) {
+            if read {
+                l.unread.remove(epic);
+            } else {
+                l.unread.insert(epic.to_string());
+            }
+        }
+        self.recount();
+        let (room, epic) = (room.to_string(), epic.to_string());
+        let kind = if read { "thread_read" } else { "thread_unread" };
+        self.person_write(kind, format!("{room}/{epic}"), move |pe| pe.api_post(&read_path(&room, &epic), serde_json::json!({ "read": read })));
+    }
+
+    /// "Renomear thread": the open thread's title becomes its field (the top bar's rename, `thread_title_field`);
+    /// another thread opens first.
+    pub(crate) fn menu_rename(&mut self, room: &str, epic: &str) {
+        let Some(title) = self.room.as_ref().filter(|r| r.room_id == room).and_then(|r| r.epics.iter().find(|e| e.id == epic)).map(|e| e.title.clone()) else { return };
+        let here = self.room_id.as_deref() == Some(room) && self.view == View::Epic(epic.to_string());
+        if !here {
+            self.go(View::Epic(epic.to_string()));
+        }
+        if self.elsewhere {
+            // the home's item's conversation: the room opens at the thread later, and the field after it
+            let (room, epic) = (room.to_string(), epic.to_string());
+            self.later.push(Box::new(move |a| a.thread_acts.start_edit(&room, &epic, &title)));
+        } else {
+            self.thread_acts.start_edit(room, epic, &title);
         }
     }
 
@@ -273,5 +359,26 @@ mod after_done_tests {
         assert_eq!(thread_after_done(&rows, "d", open(&["d", "c"])), Some(Some("b"))); // the last: the one above
         assert_eq!(thread_after_done(&rows, "a", open(&["a", "b", "c", "d"])), Some(None)); // none left: main
         assert_eq!(thread_after_done(&rows, "x", open(&[])), None); // not in the list: stay
+    }
+}
+
+#[cfg(test)]
+mod read_item_tests {
+    use super::{read_item, read_path};
+    use crate::icons::Icon;
+
+    /// one item, never disabled: "Marcar como lida" with news, else "Marcar como não lida" (Pamela, deco.chat 04b8d09e)
+    #[test]
+    fn read_or_unread() {
+        assert_eq!(read_item(true), ("Marcar como lida", Icon::CircleCheck));
+        assert_eq!(read_item(false), ("Marcar como não lida", Icon::Mail));
+        assert_eq!(crate::i18n::tr_in(true, "Marcar como não lida"), "Mark as unread");
+        assert_eq!(crate::i18n::tr_in(true, "Marcar como lida"), "Mark as read");
+    }
+
+    #[test]
+    fn the_route() {
+        assert_eq!(read_path("r-produto", "e1"), "/api/books/r-produto/threads/e1/read");
+        assert_eq!(read_path("r produto", "main"), "/api/books/r%20produto/threads/main/read");
     }
 }

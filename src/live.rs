@@ -1232,6 +1232,14 @@ pub fn read_now(counts: &mut ThreadCounts, waits: &mut Vec<crate::api::Wait>, ro
     n
 }
 
+/// The conversation (room, thread) marked unread for you ("Marcar como não lida", `POST /threads/<thread>/read
+/// {read: false}`): the server adds a `u<thread>` wait, so /api/me counts it 1; drawn so at once. A number already
+/// there stays. The next /api/me read replaces all of it.
+pub fn unread_now(counts: &mut ThreadCounts, room: &str, thread: &str) {
+    let n = counts.entry(room.to_string()).or_default().entry(thread.to_string()).or_default();
+    *n = (*n).max(1);
+}
+
 /// One /api/me book as a list row: its unread state, waits (`needs`, needs_you), busy_until and call.
 fn room_ref(b: &Value, seen: &HashMap<String, i64>, needs: &HashMap<String, u32>) -> RoomRef {
     let n = |k: &str| b[k].as_f64().unwrap_or(0.0) as i64;
@@ -2867,6 +2875,19 @@ mod tests {
         assert_eq!(read_now(&mut counts, &mut waits, "r2", "pre:x"), 0);
         assert_eq!(read_now(&mut counts, &mut waits, "r3", "t1"), 0);
         assert_eq!(counts["r2"]["t1"], 1);
+    }
+
+    /// "Marcar como não lida": the conversation counts 1 at once (the server's `u<thread>` wait), a number already
+    /// there stays, and a room not counted yet gets its entry; reading it again takes it out.
+    #[test]
+    fn unread_now_counts_one() {
+        let mut counts = thread_counts(&json!({"r1": {"t1": 3}}), &[]);
+        unread_now(&mut counts, "r1", "t1");
+        unread_now(&mut counts, "r1", "t2");
+        unread_now(&mut counts, "r2", "main");
+        assert_eq!((counts["r1"]["t1"], counts["r1"]["t2"], counts["r2"]["main"]), (3, 1, 1));
+        assert_eq!(read_now(&mut counts, &mut vec![], "r2", "main"), 1);
+        assert!(!counts.contains_key("r2"));
     }
     use super::*;
 

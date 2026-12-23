@@ -1,6 +1,7 @@
 //! A room's menu and its dialogs, as the web's (app-navigation/RoomMenu.svelte, AppNavigationDialogs.svelte,
 //! TintPicker.svelte; chat-ux navigation.room-menu, edit-room, leave-archive). A right click on a room in the rail
-//! (or on a DM row) opens it at the pointer: Marcar como lido, Editar sala…, Mover ▸ (folders.rs), Copiar link da
+//! (or on a DM row) opens it at the pointer: Marcar como lido (with news; else Marcar como não lida, never a disabled
+//! item), Editar sala…, Mover ▸ (folders.rs), Copiar link da
 //! sala, Arquivar and, for a room you don't own, Sair da sala; for one you own, Apagar sala (for everyone). A DM gets Marcar como lido, Copiar link da conversa
 //! and Arquivar conversa (not "Você"). The desktop adds its own Notificações ▸ Tudo / Só @menções / Nada (mute.rs),
 //! also in a folder's menu.
@@ -171,7 +172,14 @@ pub fn delete_room(pe: &mut crate::person::Person, id: &str) -> anyhow::Result<V
 
 /// The writes whose answers `room_wrote` takes (panels.rs nav_frame hands them over).
 pub fn answers(kind: &str) -> bool {
-    matches!(kind, "room_read" | "room_tint" | "room_favorite" | "room_agent_on" | "room_icon" | "room_title" | "room_restore") || drops_room(kind)
+    matches!(kind, "room_read" | "room_tint" | "room_favorite" | "room_agent_on" | "room_icon" | "room_title" | "room_restore") || drops_room(kind) || reads(kind)
+}
+
+/// The writes of a conversation's read state (`POST /api/books/<id>/threads/<thread>/read {read}`): the room's main
+/// marked unread from its menu, a thread marked read or unread from its menu. A refusal reads /api/me again, so the
+/// numbers drawn at once go back to what the server says.
+pub fn reads(kind: &str) -> bool {
+    matches!(kind, "room_unread" | "thread_read" | "thread_unread")
 }
 
 /// Writes after which the room is off your rail (archived, left, deleted for everyone).
@@ -259,8 +267,21 @@ impl App {
     pub(crate) fn room_menu_items(&mut self, m: &mut MenuUi, r: &RoomRef, dm: bool, own_dm: bool, p: &Palette) {
         let s = shown(r, dm, own_dm, &self.me_email());
         let id = r.room_id.clone();
-        if m.item(MenuItem::new(tr("Marcar como lido")).icon(Icon::CircleCheck).enabled(s.read)).clicked() {
-            self.room_menu_mark_read(&id);
+        // one item, never disabled (Pamela, deco.chat 04b8d09e): with news "Marcar como lido", else "Marcar como não
+        // lida" (the room's main conversation unread for you)
+        if s.read {
+            let read = m.item(MenuItem::new(tr("Marcar como lido")).icon(Icon::CircleCheck));
+            self.hits.insert("room_menu_read".into(), read.rect);
+            if read.clicked() {
+                self.room_menu_mark_read(&id);
+            }
+        } else {
+            let (label, icon) = crate::thread_menu::read_item(false);
+            let unread = m.item(MenuItem::new(tr(label)).icon(icon));
+            self.hits.insert("room_menu_unread".into(), unread.rect);
+            if unread.clicked() {
+                self.room_menu_mark_unread(&id);
+            }
         }
         if s.edit {
             m.separator();
@@ -411,6 +432,15 @@ impl App {
         self.person_write("room_read", id.clone(), move |pe| pe.api_post(&format!("/api/books/{id}/read"), json!({})));
     }
 
+    /// "Marcar como não lida": the room's main conversation unread for you (`POST /api/books/<id>/threads/main/read
+    /// {read: false}`: a `umain` wait in /api/me, its red 1), drawn at once as /api/me will (`live::unread_now`).
+    pub(crate) fn room_menu_mark_unread(&mut self, id: &str) {
+        crate::live::unread_now(&mut self.thread_counts, id, "main");
+        self.recount();
+        let id = id.to_string();
+        self.person_write("room_unread", id.clone(), move |pe| pe.api_post(&crate::thread_menu::read_path(&id, "main"), json!({ "read": false })));
+    }
+
     /// The star on the room's name (web FavoriteStar): the room joins or leaves your Favoritos, `POST
     /// /api/books/<id>/favorite {favorite}`. The star changes at once (`stars`).
     pub(crate) fn toggle_favorite(&mut self, id: &str) {
@@ -558,8 +588,9 @@ impl App {
                 }
             }
             self.tx.send(Cmd::Me).ok();
-        } else if kind == "room_delete" {
-            self.tx.send(Cmd::Me).ok(); // a room already deleted elsewhere (404) leaves the rail with /api/me
+        } else if kind == "room_delete" || reads(kind) {
+            // a room already deleted elsewhere (404) leaves the rail with /api/me; a refused read puts the numbers back
+            self.tx.send(Cmd::Me).ok();
         }
     }
 
