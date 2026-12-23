@@ -1868,6 +1868,8 @@ impl App {
                 let (ok, d) = self.company.probe();
                 out(ok && self.hits.contains_key("company_rooms"), d)
             }
+            // the Inbox room shows its doc "Hoje" beside the chat (smart_inbox.rs open_smart), never as a DM without one
+            "smart_doc" => out(self.in_smart() && self.hits.contains_key("doc"), format!("Inbox room open: {}, its doc drawn: {}", self.in_smart(), self.hits.contains_key("doc"))),
             "home_forward" => out(self.in_smart(), format!("Inbox room open: {}, room {:?}", self.in_smart(), self.room_id)),
             "new_room_dialog" => out(self.nav.swallowed.as_deref().is_some_and(|s| s.starts_with("room ")), format!("write: {:?}", self.nav.swallowed)),
             "new_dm_dialog" => out(self.nav.swallowed.as_deref().is_some_and(|s| s.starts_with("dm ")), format!("write: {:?}", self.nav.swallowed)),
