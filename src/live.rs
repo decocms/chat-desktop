@@ -137,6 +137,9 @@ pub struct Extra {
     pub me: String,
     pub online: Vec<String>,
     pub receipts: Vec<Receipt>,
+    /// Each person's "seen" per thread (state and `receipts` event `seen`, decocms/chat#1627): what "Lido" under a
+    /// thread's messages reads for people. None: a server without it (the person rows of `receipts`, as before).
+    pub seen: Option<Vec<Seen>>,
     pub acks: Vec<Ack>,
     /// email → display name (the room's `names`).
     pub names: HashMap<String, String>,
@@ -236,6 +239,20 @@ pub struct Receipt {
     pub kind: Option<String>,
 }
 
+/// A person saw `thread` up to `read` (a message id), with the app shown and focused, or posted there (shared/room.ts
+/// SeenSchema): the "Lido" under that thread's messages. An agent's read is never one.
+#[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq)]
+pub struct Seen {
+    #[serde(default)]
+    pub email: String,
+    #[serde(default)]
+    pub thread: String,
+    #[serde(default)]
+    pub read: i64,
+    #[serde(default)]
+    pub ts: Option<f64>,
+}
+
 /// An agent on a message: doing / done / idle / blocked / dismissed.
 #[derive(Deserialize, Serialize, Clone, Debug, Default)]
 pub struct Ack {
@@ -318,6 +335,9 @@ struct Wire {
     requests: Vec<Value>,
     #[serde(default)]
     receipts: Vec<Receipt>,
+    /// Per person and thread, what they saw (`Extra::seen`); absent from an older server.
+    #[serde(default)]
+    seen: Option<Vec<Seen>>,
     #[serde(default)]
     acks: Vec<Ack>,
     #[serde(default)]
@@ -641,6 +661,7 @@ impl Wire {
                 me: self.me.clone(),
                 online: self.online.clone(),
                 receipts: self.receipts.clone(),
+                seen: self.seen.clone(),
                 acks: self.acks.clone(),
                 names: self.names.clone(),
                 uids: self.uids.clone(),
@@ -841,7 +862,13 @@ impl Wire {
                 }
             }
             "docVersion" => self.doc_version = Some(p.clone()),
-            "receipts" => self.receipts = get(&p["receipts"]).unwrap_or_default(),
+            // `seen` rides along from a server that has it (reduce.ts: an event without it keeps the room's)
+            "receipts" => {
+                self.receipts = get(&p["receipts"]).unwrap_or_default();
+                if let Some(seen) = get(&p["seen"]) {
+                    self.seen = Some(seen);
+                }
+            }
             "acks" => self.acks = get(&p["acks"]).unwrap_or_default(),
             "ackRows" => {
                 let rows: Vec<Ack> = get(&p["acks"]).unwrap_or_default();
@@ -932,7 +959,7 @@ impl Wire {
         }
         keep!(me: "me", book: "book", origins: "origins", doc: "doc", online: "online", names: "names",
             handles: "handles", uids: "uids", members: "members", avatars: "avatars", pending: "pending",
-            invited: "invited", declined: "declined", requests: "requests", receipts: "receipts", pins: "pins",
+            invited: "invited", declined: "declined", requests: "requests", receipts: "receipts", seen: "seen", pins: "pins",
             files_n: "filesN", decisions: "decisions", reminders: "reminders", suggestions: "suggestions", counts: "counts", counts_at: "countsAt",
             at: "at", eh: "eh", rev: "rev", unread: "unread", dismissed: "dismissedThreads", for_you: "forYou",
             polls: "polls", approve_rules: "approveRules", full: "full", room_tasks: "roomTasks");
@@ -3033,5 +3060,35 @@ mod tests {
         assert!(w.members.is_empty());
         // older lines this app had stay (merged)
         assert_eq!(w.messages.len(), 2);
+    }
+
+    /// decocms/chat#1627: a person's "seen" per thread, in the state and in the `receipts` event (reduce.ts).
+    #[test]
+    fn seen_comes_with_the_state_and_the_receipts_event() {
+        let bia = |thread: &str, read: i64| Seen { email: "b@x".into(), thread: thread.into(), read, ts: Some(5.0) };
+        let mut w = wire(json!({"messages": [msg(1, "main", "um")], "seen": [{"email": "b@x", "thread": "e1", "read": 1, "ts": 5}]}));
+        assert_eq!(w.seen, Some(vec![bia("e1", 1)]));
+        let mut complete = HashSet::new();
+        let seen = json!([{"email": "b@x", "thread": "main", "read": 2, "ts": 5}]);
+        assert!(w.apply("receipts", &json!({"receipts": [{"email": "b@x", "person": true, "read": 2}], "seen": seen}), &mut complete));
+        assert_eq!(w.seen, Some(vec![bia("main", 2)]));
+        assert_eq!(w.receipts.len(), 1);
+        // an event without it keeps the room's (as reduce.ts)
+        w.apply("receipts", &json!({"receipts": []}), &mut complete);
+        assert_eq!(w.seen, Some(vec![bia("main", 2)]));
+        assert!(w.receipts.is_empty());
+        // the room hands it to the UI; an older server has none
+        let live = w.room("r", &complete, true, "main").live.unwrap();
+        assert_eq!(live.seen, Some(vec![bia("main", 2)]));
+        assert_eq!(wire(json!({"messages": []})).seen, None);
+    }
+
+    #[test]
+    fn a_resume_without_seen_keeps_it() {
+        let old = json!({"messages": [msg(1, "main", "um")], "seen": [{"email": "b@x", "thread": "main", "read": 1}], "at": 1, "rev": 1});
+        let w = resumed(old.clone(), json!({"t": "state", "resume": true, "epicsSame": true, "messages": [], "at": 2, "rev": 2}));
+        assert_eq!(w.seen.as_ref().map(|s| s[0].read), Some(1));
+        let w = resumed(old, json!({"t": "state", "resume": true, "epicsSame": true, "messages": [], "seen": [], "at": 2, "rev": 2}));
+        assert_eq!(w.seen, Some(vec![]));
     }
 }
