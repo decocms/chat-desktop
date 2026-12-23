@@ -15,9 +15,9 @@
 //!   line it would send ("@bia consegue dar uma olhada aqui?") and sends it only after "Enviar".
 //! - "Triar agora" (T) with "N itens · uns X min": the triage's focus mode over the room (triage_focus.rs): what needs
 //!   you, then what looks done, then what is stuck, one at a time, with the row's real thread beside it. After it the
-//!   summary shows one receipt per row that left and one muted line ("Fim da triagem · …"), and the snackbar says what
-//!   was done with "Desfazer".
-//! - Concluir and Adiar wait 5 s with "Desfazer" before they reach the server; a newer action, or leaving, sends the
+//!   summary shows one receipt per row that left and one muted line ("Fim da triagem · …"). The triage's actions go to
+//!   the server at once, with no "Desfazer" (Pamela, m7349).
+//! - Concluir and Adiar in the summary itself wait 5 s with "Desfazer" before they reach the server; a newer action, or leaving, sends the
 //!   waiting one at once. A failure puts the rows back with "Não deu para atualizar as threads." ("Não deu para
 //!   lembrar." for a reminder).
 //!
@@ -354,7 +354,10 @@ pub enum Op {
     Remind { book: String, thread: String, text: String },
     /// "Não fechar": not offered as done again until a newer line.
     Keep { book: String, thread: String },
-    /// What a triage settled, sent together after its "Desfazer" (triage_focus.rs).
+    /// A done thread open again (the room command `epic.status doing`, as the sidebar's "Reabrir thread"): the triage's
+    /// other action on an item it concluded (triage_focus.rs).
+    Reopen { book: String, thread: String },
+    /// One after the other: what the triage takes back, then its new action.
     Many(Vec<Op>),
 }
 
@@ -368,8 +371,6 @@ pub struct Pending {
     pub due: Instant,
     /// A "parece concluída" handled in its list: its receipt ("Concluída · Desfazer") takes the row's place there.
     pub inline: bool,
-    /// The triage's exit: its "Desfazer" is on the snackbar, not under the summary.
-    pub snack: bool,
 }
 
 /// A key the summary takes: T opens the triage (triage_focus.rs has its own keys); in the "Parecem concluídas" list J
@@ -415,7 +416,7 @@ impl View {
         self.error = None;
         self.local.gone.extend(keys.iter().cloned());
         self.local.receipts.extend(receipts.iter().cloned());
-        self.pending = Some(Pending { label, keys, receipts, op, due: now + UNDO, inline, snack: false });
+        self.pending = Some(Pending { label, keys, receipts, op, due: now + UNDO, inline });
         flushed
     }
 
@@ -434,19 +435,24 @@ impl View {
         }
     }
 
-    /// The triage's exit (triage_focus.rs `Exit`): its rows leave with their receipts and the summary shows its end; what
-    /// it settled waits for the snackbar's "Desfazer" (a reply went already). The action that was waiting comes back.
-    pub fn exit_triage(&mut self, x: crate::triage_focus::Exit, now: Instant) -> Option<Pending> {
+    /// The triage's exit (triage_focus.rs `Exit`): its rows leave with their receipts (all sent already) and the summary
+    /// shows its end.
+    pub fn exit_triage(&mut self, x: crate::triage_focus::Exit) {
         self.error = None;
-        self.local.end = self.local.end || !x.receipts.is_empty() || !x.held_receipts.is_empty();
+        self.local.end = self.local.end || !x.receipts.is_empty();
         self.local.gone.extend(x.gone);
-        self.local.receipts.extend(x.receipts);
-        let op = x.op?;
-        let flushed = self.later_at(x.text, x.held_keys, x.held_receipts, op, now, false);
-        if let Some(p) = self.pending.as_mut() {
-            p.snack = true;
+        for r in x.receipts {
+            self.triage_receipt(r);
         }
-        flushed
+    }
+
+    /// One row the triage handled: its receipt, in place of one it had (another action on it).
+    fn triage_receipt(&mut self, r: Receipt) {
+        if !self.local.gone.contains(&r.key) {
+            self.local.gone.push(r.key.clone());
+        }
+        self.local.receipts.retain(|x| x.key != r.key);
+        self.local.receipts.push(r);
     }
 
     /// The waiting action, once its 5 s are over.
@@ -651,9 +657,7 @@ const COPY: &[(&str, &str)] = &[
     ("adiada", "snoozed"),
     ("respondida", "replied"),
     ("adiada até {d}", "snoozed until {d}"),
-    ("Triagem: {did}", "Triage: {did}"),
-    ("1 mantida aberta", "1 kept open"),
-    ("{n} mantidas abertas", "{n} kept open"),
+    ("Não deu para salvar.", "Couldn't save."),
     ("Não deu para enviar.", "Couldn't send."),
 ];
 
@@ -781,6 +785,8 @@ enum Sent {
     Remind { view: String, key: String, title: String, who: String },
     /// The triage's reply (triage_focus.rs): it goes on once it went.
     Reply { key: String },
+    /// The triage's E, S or M (triage_focus.rs `Save`): its stamp once it went, "Não deu para salvar." if not.
+    Triage { view: String, receipt: Receipt },
 }
 
 /// Every summary drawn while the app runs, by message ("room:id"), and the answers of what they sent.
@@ -832,6 +838,11 @@ impl Briefs {
         self.send(Sent::Undoable { view: view.into(), keys: p.keys, receipts: p.receipts }, p.op, ctx);
     }
 
+    /// The triage's E, S or M: sent now; its answer goes to the triage (or to its summary, once it left).
+    pub(crate) fn save(&mut self, view: &str, s: crate::triage_focus::Save, ctx: &egui::Context) {
+        self.send(Sent::Triage { view: view.into(), receipt: s.receipt }, s.op, ctx);
+    }
+
     /// The triage's reply: sent now, as you in the thread.
     pub(crate) fn reply(&mut self, key: &str, book: &str, thread: &str, text: String, ctx: &egui::Context) {
         self.send(Sent::Reply { key: key.into() }, Op::Remind { book: book.into(), thread: thread.into(), text }, ctx);
@@ -875,12 +886,17 @@ fn run(pe: &mut crate::person::Person, op: &Op) -> anyhow::Result<bool> {
             let (status, _) = pe.api_post_status("/api/smart-inbox/keep", json!({"book_id": book, "thread": thread}))?;
             Ok((200..300).contains(&status))
         }
+        Op::Reopen { book, thread } => {
+            pe.command(book, json!({"t": "epic.status", "id": thread, "status": "doing"}))?;
+            Ok(true)
+        }
         Op::Many(ops) => {
-            let mut ok = true;
             for op in ops {
-                ok &= run(pe, op)?;
+                if !run(pe, op)? {
+                    return Ok(false);
+                }
             }
-            Ok(ok)
+            Ok(true)
         }
     }
 }
@@ -898,18 +914,21 @@ fn preset(v: &mut View, b: &Brief, how: &str, en: bool, key: &str) -> Option<(cr
     let triage = how == "end" || how.starts_with("triage");
     let mut f = if triage { Focus::start(key, b, &v.local.gone, chrono::Local::now().date_naive()) } else { None };
     if let Some(f) = f.as_mut() {
-        // the first one done, the second one snoozed till tomorrow: the third on screen, "3 de N"
-        f.key(FKey::E, 0, 0, now);
-        f.key(FKey::S, 0, 0, now);
-        f.key(FKey::One, tomorrow_at9(chrono::Local::now()), 0, now);
+        // the first one done, the second one snoozed till tomorrow: the third on screen, "3 de N" (nothing is sent: the
+        // server's yes is taken as said)
+        f.key(FKey::E, 0, 0, 0);
+        f.all_saved(now);
+        f.key(FKey::S, 0, 0, 0);
+        f.key(FKey::One, tomorrow_at9(chrono::Local::now()), 0, 0);
+        f.all_saved(now);
         match how {
             "triage-done" => {
                 // on the first row that looks done (M Manter aberta)
                 while f.row().is_some_and(|r| !matches!(r, Row::Done(_))) && f.go(f.at + 1) {}
             }
             "triage-back" => {
-                // K back to one handled: its stamp, its keys off
-                f.key(FKey::K, 0, 0, now);
+                // K back to one handled: its stamp; another action can take its place (not the one it has)
+                f.key(FKey::K, 0, 0, 0);
             }
             "triage-snooze" => f.snooze = Snooze::Menu,
             "triage-reply" => {
@@ -1021,6 +1040,20 @@ impl App {
                         }
                     }
                 }
+                Some(Sent::Triage { view, receipt }) => match b.focus.as_mut().filter(|f| f.view == view) {
+                    Some(f) => f.saved(receipt, ok, now),
+                    // the triage left before the answer: its summary shows it (or says it failed)
+                    None => {
+                        if let Some(v) = b.views.get_mut(&view) {
+                            if ok {
+                                v.local.end = true;
+                                v.triage_receipt(receipt);
+                            } else {
+                                v.error = Some("Não deu para salvar.");
+                            }
+                        }
+                    }
+                },
                 Some(Sent::Reply { key }) => {
                     if let Some(f) = b.focus.as_mut() {
                         f.sending = false;
@@ -1128,7 +1161,7 @@ impl App {
             self.brief_groups(ui, &mut v, b, &g, w, en, now, now_ms, &mut out, p);
         }
         // the action waiting for its 5 s: "✓ Concluída  ↶ Desfazer" (one handled in its list shows there instead)
-        if let Some(label) = v.pending.as_ref().filter(|p| !p.inline && !p.snack).map(|p| p.label.clone()) {
+        if let Some(label) = v.pending.as_ref().filter(|p| !p.inline).map(|p| p.label.clone()) {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
@@ -1170,12 +1203,6 @@ impl App {
         if let Some((f, end)) = out.preset {
             if end {
                 self.triage_exit(&ctx, f, None);
-                if let Some(v) = self.brief.views.values_mut().find_map(|v| v.pending.as_mut()) {
-                    v.due = now + Duration::from_secs(3600);
-                }
-                if let Some(s) = self.snack.shown.as_mut() {
-                    s.at = now + Duration::from_secs(3600); // the snackbar stays for the screenshot
-                }
             } else {
                 self.brief.focus = Some(f);
             }
