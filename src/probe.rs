@@ -152,6 +152,11 @@ fn script_steps(spec: &str) -> Vec<Step> {
                     Step::Frame(vec![Event::Ime(egui::ImeEvent::Commit(v.into()))]),
                 ],
                 "wait" => wait(v.parse().unwrap_or(3)),
+                // `scroll:<hit>@<dy>`: the wheel over a target, dy points (positive scrolls up, to older content)
+                "scroll" => {
+                    let (target, dy) = v.split_once('@').map(|(t, d)| (t, d.parse().unwrap_or(600.0))).unwrap_or((v, 600.0));
+                    [vec![Step::Hover(name(target))], steps(wheel(Pos2::ZERO, vec2(0.0, dy)).split_off(1))].concat()
+                }
                 _ => vec![],
             }
         })
