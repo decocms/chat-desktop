@@ -515,6 +515,12 @@ pub fn stale_label(at_ms: i64, en: bool) -> String {
     crate::i18n::trf_in(en, "Sem conexão · atualizado às {t}", &[("t", &hm)])
 }
 
+/// The rail cube's name and tooltip (web AppNavigation's RailButton `label`/`name`): "Inbox" where it opens the Inbox
+/// room (a person session, or the room known), else the home's "Início" ("Home"). It said "Caixa de entrada" (m7359).
+pub fn cube_name(smart: bool) -> &'static str {
+    if smart { "Inbox" } else { crate::i18n::tr("Início") }
+}
+
 /// The Inbox's state in the app.
 #[derive(Default)]
 pub struct Smart {
@@ -1668,6 +1674,13 @@ mod landing_tests {
         let at = chrono::Local.with_ymd_and_hms(2026, 12, 23, 14, 32, 0).unwrap().timestamp_millis();
         assert_eq!(stale_label(at, false), "Sem conexão · atualizado às 14:32");
         assert_eq!(stale_label(at, true), "Offline · updated at 14:32");
+    }
+
+    #[test]
+    fn the_cube_is_named_inbox_as_on_the_web() {
+        assert_eq!(cube_name(true), "Inbox");
+        assert_eq!(crate::i18n::tr_in(false, "Início"), "Início");
+        assert_eq!(crate::i18n::tr_in(true, "Início"), "Home");
     }
 
     /// Every way "home" opens the Inbox room through `home_route`; only its fallbacks here draw the old home

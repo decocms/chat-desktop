@@ -8,7 +8,7 @@
 # Inbox, on Pendentes), inbox-dismissed (the same Inbox after "Dispensar notificações" on the thread e4: not in Pra você), inbox-filter (its filter open), inbox-done (on Concluídas), pins (the star under the cube, its folder open with the starred rooms, the first one's hover list open), pins-closed (the folder closed: only the star), group (a group conversation), dm-sent (Nova mensagem with a request of yours under Enviados: "esperando resposta", Cancelar), notifications (a room's Notificações menu), folder-menu, folder-color, folder-rename, folder-move, folder-move-none, folder-new, folder-drag-combine, folder-drag-into, folder-drag-out, folder-deleted (the rail's folders: the folder's menu, its Cor submenu, its name field, a room's "Mover para pasta", the same with no folder yet, a folder a drop just made, the drag labels, Excluir's notice),
 # wide-rail-<w>, wide-pins-<w>, icons-rail-<w> and icons-pins-<w>, <w> 1440 or 1280, asked by name only (the rail with names, ⌘⇧D, and with
 # only icons: the folders and "Outras salas", then the starred rooms' block; the names' foot as one row with ◧, thread ed209af5),
-# threads-closed, threads-peek and rail-me, asked by name only (decocms/chat#1632/#1645, thread 1cc52090: the room's sidebar
+# threads-closed, threads-peek, rail-me and cube-tip (the cube's tooltip, "Inbox", m7359), asked by name only (decocms/chat#1632/#1645, thread 1cc52090: the room's sidebar
 # closed with ◧; closed with the pointer on ◧, the sidebar over the chat; your face at the rail's foot with its tooltip),
 # rail-more, rail-more-open and rail-others (the rail's active rooms, decocms/chat#1592: the quiet rooms behind an open folder's "+N" and in "Outras salas (N)"; the folder's open with the chevron-up; "Outras salas (N)" open in ⌘K with "Ligar agent"), panel (the menu bar panel),
 # settings (Configurações, your row's page), settings-home (its Início clicked: the Inbox room, not the old Caixa de
@@ -185,6 +185,7 @@ for theme in $THEMES; do
       threads-closed) shot threads-closed "$theme" rail DECO_ROOM=room-expiry DECO_SIDEBAR=closed ;;
       threads-peek) shot threads-peek "$theme" rail DECO_ROOM=room-expiry DECO_SIDEBAR=closed DECO_PROBE=steps DECO_PROBE_STEPS=wait:60,hover:sidebar_toggle,wait:90 ;;
       rail-me) shot rail-me "$theme" rail DECO_ROOM=room-expiry DECO_PROBE=steps DECO_PROBE_STEPS=wait:60,hover:rail_me,wait:40 ;;
+      cube-tip) shot cube-tip "$theme" rail DECO_ROOM=room-expiry DECO_PROBE=steps DECO_PROBE_STEPS=wait:60,hover:rail_home,wait:40 ;;
       icons-rail-1280) shot icons-rail-1280 "$theme" rail DECO_ROOM=room-expiry DECO_RAIL_OPEN=all DECO_RAIL_END=1 DECO_SIZE=1280x860 ;;
       snack-conn) shot snack-conn "$theme" rail DECO_ROOM=room-expiry DECO_SNACK_DEMO=conn ;;
       snack-offline) shot snack-offline "$theme" rail DECO_ROOM=room-expiry DECO_SNACK_DEMO=offline ;;
