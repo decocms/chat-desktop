@@ -22,7 +22,7 @@
 //!
 //! It is also the one place for the app's other notices (chat-ux warnings pass 2: one notice at a time): a line of
 //! our own (`Kind::Note`: "Copiado", a file too big, "Aguarde os anexos.", 4 s, no button; what the room menu's pill
-//! and the red line under the composer said before) and an undo (`Kind::Undo`: "Thread morta", "Pasta excluída",
+//! and the red line under the composer said before) and an undo (`Kind::Undo`: "Thread deletada", "Pasta excluída",
 //! with "Desfazer", for thread_actions.rs `UNDO`).
 
 use std::time::{Duration, Instant};
@@ -234,7 +234,7 @@ pub fn action_of(method: &str) -> &'static str {
         "pin.del" => "Não deu para desafixar.",
         "epic" => "Não deu para criar a thread.",
         "epic.del" => "Não deu para apagar a thread.",
-        "epic.kill" => "Não deu para matar a thread.",
+        "epic.kill" => "Não deu para deletar a thread.",
         "epic.restore" => "Não deu para desfazer.",
         "epic.rename" => "Não deu para renomear a thread.",
         "epic.status" | "epic.done" => "Não deu para mudar o status da thread.",
@@ -444,7 +444,7 @@ impl Snackbar {
                     s.text = Some("Não deu para mover a sala.");
                 }
             }
-            "undo" if self.shown.is_none() => self.note(tr("Thread morta").into(), true, now),
+            "undo" if self.shown.is_none() => self.note(tr("Thread deletada").into(), true, now),
             _ => {}
         }
     }

@@ -309,14 +309,14 @@ In this repo:
   then `POST /api/broadcasts` with the draft's client_id, and opens the tracker thread (`GET /api/broadcasts/<id>`).
   The draft lives in memory per account until sent. Screens: `broadcast-new`, `broadcast-new-write`,
   `broadcast-new-undo` (mock mode `smart`, `DECO_BROADCAST=pick|write|undo`).
-- `src/thread_actions.rs`: "Matar thread" and "Renomear thread" (web threadActions.ts, session.ts, shared/threadKill.ts;
-  contract decocms/chat-ux `room-sidebar.kill-thread`, `room-shell.rename-thread`). Matar: the thread menu's last
+- `src/thread_actions.rs`: "Deletar thread" and "Renomear thread" (web threadActions.ts, session.ts, shared/threadKill.ts;
+  contract decocms/chat-ux `room-sidebar.kill-thread`, `room-shell.rename-thread`). Deletar: the thread menu's last
   item, after a separator, red, only for who may (`can_kill_thread`: your email in the epic's `can_kill`, or without it
   its owner); no confirmation, the row leaves at once (a room copy that still has it is drawn without it), `epic.kill
   {id, via}` (`menu` from the row, `header` from the title's right click), the open thread goes back to main, and the
-  room's notice says "Thread morta" with "Desfazer" for 5 s (`epic.restore`; "Thread de volta" or "Não deu pra
+  room's notice says "Thread deletada" with "Desfazer" for 5 s (`epic.restore`; "Thread de volta" or "Não deu pra
   desfazer…"; the thread comes back with the room's copy). A refusal puts the row back in its place and says "Não deu
-  pra matar a thread…". Renomear: a click on the open thread's title (any member, not main/call; `can_rename_thread`)
+  pra deletar a thread…". Renomear: a click on the open thread's title (any member, not main/call; `can_rename_thread`)
   makes it a frameless field, all selected, ≤ 200 characters; on hover the title is on `accent` with a pencil after
   it (its place always kept). Enter or a click away saves the trimmed title when it is new (`renamed_title`), drawn at
   once; Esc cancels; a refusal puts the old title back with "Não deu pra renomear a thread…". These answers come back

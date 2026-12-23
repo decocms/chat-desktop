@@ -1,10 +1,10 @@
-//! "Matar thread" and "Renomear thread", as the web's (room-sidebar/threadActions.ts, room-sidebar/session.ts
+//! "Deletar thread" and "Renomear thread", as the web's (room-sidebar/threadActions.ts, room-sidebar/session.ts
 //! RoomMutations, shared/threadKill.ts): who may do them, the command each sends, what is drawn at once and what a
 //! refusal puts back. Pure state, no egui: thread_menu.rs (the menu's item, the notice's Desfazer) and main.rs
 //! (`top_bar`: the title that becomes a field) draw it and send the commands it hands back.
 //!
 //! Deletar: no confirmation. The thread leaves the list at once (drawn as gone until the room's copy drops it), the
-//! room gets `epic.kill {id, via}`, and the room's notice says "Thread morta" with "Desfazer" for `UNDO`; Desfazer
+//! room gets `epic.kill {id, via}`, and the room's notice says "Thread deletada" with "Desfazer" for `UNDO`; Desfazer
 //! sends `epic.restore {id}` (the thread comes back with the room's copy, it is not opened again). A refused kill puts
 //! the row back where it was and says why. Renomear: the new title, trimmed, is drawn at once in the bar and the list,
 //! the room gets `epic.rename {id, title}`; a refusal puts the old title back and says why.
@@ -18,7 +18,7 @@ use crate::api::{Epic, Room, split_from};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
-/// How long "Thread morta · Desfazer" stays (web THREAD_KILL_UNDO_MS).
+/// How long "Thread deletada · Desfazer" stays (web THREAD_KILL_UNDO_MS).
 pub const UNDO: Duration = Duration::from_millis(5000);
 /// The title field's limit (web `maxlength={200}`; the server cuts at 200 after its trim, Book.renameEpic).
 pub const TITLE_MAX: usize = 200;
@@ -46,7 +46,7 @@ pub enum Failure {
     Lost,
 }
 
-/// Where "Matar thread" was chosen: the `via` of `epic.kill` (shared/commands.ts).
+/// Where "Deletar thread" was chosen: the `via` of `epic.kill` (shared/commands.ts).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Via {
     /// The thread's row in the sidebar.
@@ -227,7 +227,7 @@ impl ThreadActs {
         seen
     }
 
-    /// "Matar thread": the thread leaves `room` at once, Desfazer opens for UNDO, and the command to send. None when
+    /// "Deletar thread": the thread leaves `room` at once, Desfazer opens for UNDO, and the command to send. None when
     /// the room has no such thread.
     pub fn kill(&mut self, room: &mut Room, id: &str, via: Via, now: Instant) -> Option<Command> {
         let at = room.epics.iter().position(|e| e.id == id)?;
@@ -342,7 +342,7 @@ impl ThreadActs {
                     let at = k.at.min(r.epics.len());
                     r.epics.insert(at, k.epic);
                 }
-                Some(known.unwrap_or("Não deu para matar a thread."))
+                Some(known.unwrap_or("Não deu para deletar a thread."))
             }
             STATUS => {
                 let k = status?;
@@ -492,7 +492,7 @@ mod tests {
         acts.answered("r1", "epic.kill", "e1", Some(Failure::Lost), "timeout", Some(&mut r), now);
         assert_eq!(acts.status(Some("r1")), None, "lost may have landed: no error line");
         acts.answered("r1", "epic.kill", "e1", Some(Failure::Refused), "", Some(&mut r), now);
-        assert_eq!(acts.status(Some("r1")).as_deref(), Some(crate::i18n::tr("Não deu para matar a thread.")));
+        assert_eq!(acts.status(Some("r1")).as_deref(), Some(crate::i18n::tr("Não deu para deletar a thread.")));
         assert_eq!(acts.status(Some("r2")), None, "another room open: forgotten");
         assert_eq!(acts.status(Some("r1")), None);
     }

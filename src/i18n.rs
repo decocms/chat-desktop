@@ -1220,9 +1220,9 @@ const TABLE: &[(&str, &str)] = &[
     ("Reabrir thread ({keys})", "Reopen thread ({keys})"),
     ("Webhooks", "Webhooks"),
     ("Webhooks abrem no navegador", "Webhooks open in the browser"),
-    // "Matar thread" and "Renomear thread" (thread_actions.rs, web application/copy.ts)
-    ("Matar thread", "Kill thread"),
-    ("Thread morta", "Thread killed"),
+    // "Deletar thread" and "Renomear thread" (thread_actions.rs, web application/copy.ts)
+    ("Deletar thread", "Delete thread"),
+    ("Thread deletada", "Thread deleted"),
     ("Thread de volta", "Thread restored"),
     ("Renomear thread", "Rename thread"),
     // an agent's card (mention.rs agent_card, web profile/copy.ts)
@@ -1704,7 +1704,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Não deu para marcar como feita.", "Couldn't mark it as done."),
     ("Não deu para marcar como lida.", "Couldn't mark it as read."),
     ("Não deu para marcar como não lida.", "Couldn't mark it as unread."),
-    ("Não deu para matar a thread.", "Couldn't kill the thread."),
+    ("Não deu para deletar a thread.", "Couldn't delete the thread."),
     ("Não deu para mover a sala.", "Couldn't move the room."),
     ("Não deu para mudar o status da thread.", "Couldn't change the thread's status."),
     ("Não deu para reagir.", "Couldn't react."),

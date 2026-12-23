@@ -892,7 +892,7 @@ struct App {
     /// The welcome's end over the room it landed in (landing.rs): "Sua sala está pronta", once.
     welcome_landing: Option<landing::Landing>,
     room_menu: room_menu::RoomMenuUi,
-    /// "Matar thread" and "Renomear thread" (thread_actions.rs): what is drawn before the room takes it, the
+    /// "Deletar thread" and "Renomear thread" (thread_actions.rs): what is drawn before the room takes it, the
     /// notice's Desfazer, the title being edited.
     thread_acts: thread_actions::ThreadActs,
     /// Picking messages to copy or forward, and a forward on its way to a composer (forward.rs).
@@ -10323,7 +10323,7 @@ impl App {
                 self.go(View::Epic(e.id.clone()));
             }
             // a right click (Shift+F10) on the card: the thread's menu without its status or Webhooks (web ThreadCards
-            // → ThreadMenu: Copiar link, Não tenho interesse, Matar thread)
+            // → ThreadMenu: Copiar link, Não tenho interesse, Deletar thread)
             ds::menu::ContextMenu::new(&card).kind(ds::menu::Kind::Dropdown).width(thread_menu::WIDTH).show(|m| self.thread_menu_items(m, &room.room_id, &e.id, None, thread_actions::Via::Card));
             any = true;
         }
