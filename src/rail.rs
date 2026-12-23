@@ -503,7 +503,7 @@ pub fn clean_name(raw: &str) -> Option<String> {
 
 /// The rail's foot with names (thread ed209af5, option B): one row instead of the icons' column. Each button's centre
 /// x: grid (Salas da empresa, a company email only), search, guide and new left to right from the tiles' column `col`,
-/// 36 apart; the names button (« / ») at the row's right end, 28 in from `right`. None: no such button here.
+/// 36 apart; the names button (◧) at the row's right end, 28 in from `right`. None: no such button here.
 pub fn foot_x(key: &str, corporate: bool, col: f32, right: f32) -> Option<f32> {
     if key == "names" {
         return Some(right - 28.0);
@@ -525,7 +525,7 @@ mod tests {
         // a company email: the grid first, the rest one slot right
         assert_eq!(foot_x("grid", true, col, right), Some(36.0));
         assert_eq!(foot_x("new", true, col, right), Some(144.0));
-        // « at the right end, clear of the last button (32 pt buttons)
+        // ◧ at the right end, clear of the last button (32 pt buttons)
         let names = foot_x("names", true, col, right).unwrap();
         assert_eq!(names, 204.0);
         assert!(names - 16.0 > foot_x("new", true, col, right).unwrap() + 16.0);
