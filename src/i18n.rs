@@ -245,6 +245,7 @@ const TABLE: &[(&str, &str)] = &[
     ("O agent está ligado com a pasta ou o perfil de antes.", "The agent is on with the folder or profile from before."),
     ("Religar agora", "Turn on again now"),
     ("Use o caminho completo do perfil, como ~/.claude-pessoal.", "Use the full path of the profile, like ~/.claude-personal."),
+    ("Essa pasta precisa ser sua, e só você pode gravar nela (chmod go-w).", "This folder must be yours, and only you can write in it (chmod go-w)."),
     ("Use o caminho completo, como ~/Projects/meu-repo.", "Use the full path, like ~/Projects/my-repo."),
     ("Essa pasta não existe neste computador.", "This folder does not exist on this computer."),
     ("Esse caminho é um arquivo, não uma pasta.", "This path is a file, not a folder."),

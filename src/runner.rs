@@ -96,6 +96,7 @@ pub fn error_text(code: &str) -> &'static str {
 pub fn profile_error_text(code: &str) -> &'static str {
     match code {
         "absolute" | "home" => crate::i18n::tr("Use o caminho completo do perfil, como ~/.claude-pessoal."),
+        "unsafe" => crate::i18n::tr("Essa pasta precisa ser sua, e só você pode gravar nela (chmod go-w)."),
         _ => error_text(code),
     }
 }
@@ -240,6 +241,7 @@ mod tests {
         assert_eq!(parse_saved(false, &json!({"error": "missing", "field": "profile"})), Saved::Refused { code: "missing".into(), profile: true });
         assert_eq!(parse_saved(true, &json!(null)), Saved::failed());
         assert_ne!(profile_error_text("home"), error_text("home"));
+        assert!(profile_error_text("unsafe").contains("chmod go-w"));
         assert_eq!(profile_error_text("missing"), error_text("missing"));
     }
 }
