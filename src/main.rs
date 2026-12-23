@@ -26,6 +26,7 @@ mod audio;
 mod avatar;
 mod board;
 mod brief;
+mod triage_focus;
 mod triage_thread;
 mod briefing;
 mod broadcast;
@@ -5850,6 +5851,8 @@ impl App {
         window_drag(ui, egui::Rect::from_min_max(full.min, pos2(full.max.x, surface.min.y)), "surface_drag");
         ui.painter().rect_filled(full, 0.0, p.sidebar); // nothing else paints the window's corners
         ui.painter().rect_filled(surface, radius::SURFACE, p.background);
+        // "Triar agora": its focus mode over the room and its sidebar, the rail beside it; first, so its keys are its own
+        self.triage_focus(ui.ctx(), surface, &p);
         let ui = &mut ui.new_child(egui::UiBuilder::new().id_salt("room").max_rect(surface.shrink(1.0)));
         // a file expanded (web paneFocus) takes the whole room, its sidebar and bar too
         let file_full = self.nav.full && self.show_doc && matches!(self.nav.side, Some(panels::Side::File(_))) && !self.nav.home;

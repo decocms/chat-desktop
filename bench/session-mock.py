@@ -1949,12 +1949,16 @@ def track_detail():
 
 
 def triage_peek(book, thread):
-    """POST /api/smart-inbox/triage's item (decocms/chat shared/schemas.ts TriagePeekItem): the thread doc's Agora."""
+    """POST /api/smart-inbox/triage's item (decocms/chat shared/schemas.ts TriagePeekItem): the thread doc's Agora,
+    a pull request and a file."""
     agora = {"e3": "A Bia reescreveu o texto da busca vazia e quer o seu OK antes de subir; falta decidir o tom do botão.",
              "e1": "O plano do Q1 está fechado, menos a meta nova: o agent espera você escolher entre 12% e 15%."}
     now = int(time.time() * 1000)
     return {"book_id": book, "thread": thread, "summary": agora.get(thread), "summary_at": now - 3600000, "last_ts": now - 60000,
-            "stale": False, "prs": [], "files": []}
+            "stale": False,
+            # its "Arquivos" (the focus mode's chips): the pull requests the thread names, its files
+            "prs": [{"url": "https://github.com/decocms/chat/pull/1643", "repo": "decocms/chat", "n": 1643}],
+            "files": [{"id": "f-" + thread, "name": "busca-vazia-v2.pdf", "type": "application/pdf"}]}
 
 
 def triage_thread(book, thread):

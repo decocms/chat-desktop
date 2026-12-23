@@ -300,6 +300,8 @@ pub enum Retry {
     Command { room: String, cmd: serde_json::Value },
     /// "Desfazer": the folder just deleted comes back (`rail_ui.gone`), else the thread just killed.
     Undo,
+    /// "Desfazer" after a triage (triage_focus.rs): what it settled, in that summary ("room:msg"), comes back.
+    Brief(String),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -490,7 +492,7 @@ pub fn paint(ctx: &Context, s: &Snack, composer: Option<Rect>, p: &Palette) -> (
     // Button sm secondary: text-sm medium (14, not a loose 13), secondary bg / hover / text
     let c = crate::ds::colors(ctx);
     let button_font = crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::MEDIUM);
-    let word = if s.retry == Some(Retry::Undo) { tr("Desfazer") } else { tr("Tentar de novo") };
+    let word = if matches!(s.retry, Some(Retry::Undo | Retry::Brief(_))) { tr("Desfazer") } else { tr("Tentar de novo") };
     let label = s.retry.as_ref().map(|_| ctx.fonts_mut(|f| f.layout_no_wrap(word.into(), button_font.clone(), c.secondary_foreground)));
     let button_w = label.as_ref().map_or(0.0, |g| g.size().x + 2.0 * BUTTON_PX);
     // everything but the text, then the text in what is left of MAX_W (one line, cut with …)
@@ -725,6 +727,11 @@ impl crate::App {
                     Some(g) => self.undo_folder_delete(g),
                     None => self.thread_undo(),
                 },
+                Some(Retry::Brief(view)) => {
+                    if let Some(v) = self.brief.views.get_mut(&view) {
+                        v.undo();
+                    }
+                }
                 None => {}
             },
             None => {}

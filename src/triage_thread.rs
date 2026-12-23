@@ -1,5 +1,5 @@
 //! The triage's preview of a row's thread (decocms/chat#1643 and #1648, web TriageFocus.svelte; chat-ux
-//! inbox.triage-focus): under the row on screen, the thread's newest messages drawn with the chat's own rows
+//! inbox.triage-focus): beside the item on screen (triage_focus.rs), the thread's newest messages drawn with the chat's own rows
 //! (main.rs `message_row` in its `origin` mode: no toolbar, no thread cards), read-only, opened at the newest message
 //! and scrolling up to a quiet one-line notice "Mensagens anteriores estão na thread" when the thread has older ones.
 //! The panel's head has "Abrir a thread"; a click on the rows opens the thread too (what would act in the room).
@@ -8,9 +8,9 @@
 //! room sends them (Book.messageRows), at least the last 30, all of the last 2 days when there are more, up to 80
 //! (shared/triagePeek.ts triageThreadCount). Asked for the row on screen and the next one, once per triage.
 //! `POST /api/smart-inbox/triage {items: [{book_id, thread}]}` (≤ 20) gives each row's **Agora:** paragraph (`summary`),
-//! shown in place of the summary's own line under the title.
+//! its pull requests (`prs`) and files (`files`): triage_focus.rs shows them under the title.
 //!
-//! The pure parts (`parse`, `summaries`, `pad`) are unit-tested below.
+//! The pure parts (`parse`, `peeks`, `pad`) are unit-tested below.
 
 use crate::App;
 use crate::api::{Message, Room};
@@ -28,8 +28,6 @@ pub const ID_SHIFT: i64 = 1 << 40;
 pub const PEEK_MAX: usize = 20;
 /// The panel's head: "THREAD" and "Abrir a thread".
 pub const HEAD_H: f32 = 32.0;
-/// The scroller's height while the thread loads, and the least it takes.
-pub const MIN_H: f32 = 120.0;
 
 /// A thread as the preview draws it.
 pub struct Thread {
@@ -54,15 +52,49 @@ pub fn parse(v: &Value, book: &str, title: &str, thread: &str) -> Option<Thread>
     Some(Thread { room, more: v["more"].as_bool().unwrap_or(false) })
 }
 
-/// `POST /api/smart-inbox/triage`'s answer: each row's **Agora:** paragraph, by (room, thread).
-pub fn summaries(v: &Value) -> HashMap<(String, String), String> {
+/// A pull request a thread names (its "Arquivos" chip: repo#n).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pr {
+    pub url: String,
+    pub repo: String,
+    pub n: i64,
+}
+
+/// A file of the thread.
+#[derive(Clone, Debug, PartialEq)]
+pub struct File {
+    pub name: String,
+    /// Its MIME type.
+    pub kind: String,
+}
+
+/// What the triage shows of a row besides its thread: its **Agora:** paragraph, its pull requests, its files.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Peek {
+    pub summary: Option<String>,
+    pub prs: Vec<Pr>,
+    pub files: Vec<File>,
+}
+
+/// `POST /api/smart-inbox/triage`'s answer, by (room, thread).
+pub fn peeks(v: &Value) -> HashMap<(String, String), Peek> {
     v["items"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|i| {
-            let summary = i["summary"].as_str().map(str::trim).filter(|s| !s.is_empty())?;
-            Some(((i["book_id"].as_str()?.to_string(), i["thread"].as_str()?.to_string()), summary.to_string()))
+            let key = (i["book_id"].as_str()?.to_string(), i["thread"].as_str()?.to_string());
+            let summary = i["summary"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+            let list = |k: &str| i[k].as_array().cloned().unwrap_or_default();
+            let prs = list("prs")
+                .iter()
+                .filter_map(|p| Some(Pr { url: p["url"].as_str()?.into(), repo: p["repo"].as_str()?.into(), n: p["n"].as_i64()? }))
+                .collect();
+            let files = list("files")
+                .iter()
+                .filter_map(|f| Some(File { name: f["name"].as_str()?.into(), kind: f["type"].as_str().unwrap_or("").into() }))
+                .collect();
+            Some((key, Peek { summary, prs, files }))
         })
         .collect()
 }
@@ -88,8 +120,8 @@ enum Answer {
 /// The triage's threads and Agora paragraphs, kept for one triage.
 pub struct Previews {
     threads: HashMap<(String, String), Got>,
-    summaries: HashMap<(String, String), String>,
-    /// Each thread's rows' height, last frame: the panel's height and the space over a short thread.
+    peeks: HashMap<(String, String), Peek>,
+    /// Each thread's rows' height, last frame: the space over a short thread.
     heights: HashMap<(String, String), f32>,
     peeked: bool,
     tx: Sender<Answer>,
@@ -99,7 +131,7 @@ pub struct Previews {
 impl Default for Previews {
     fn default() -> Self {
         let (tx, rx) = channel();
-        Previews { threads: HashMap::new(), summaries: HashMap::new(), heights: HashMap::new(), peeked: false, tx, rx }
+        Previews { threads: HashMap::new(), peeks: HashMap::new(), heights: HashMap::new(), peeked: false, tx, rx }
     }
 }
 
@@ -107,7 +139,7 @@ impl Previews {
     /// A new triage reads again.
     pub fn reset(&mut self) {
         self.threads.clear();
-        self.summaries.clear();
+        self.peeks.clear();
         self.heights.clear();
         self.peeked = false;
     }
@@ -120,14 +152,14 @@ impl Previews {
                     let got = body.as_ref().and_then(|b| parse(b, &book, &title, &thread)).map_or(Got::Failed, Got::Thread);
                     self.threads.insert((book, thread), got);
                 }
-                Answer::Peeks(body) => self.summaries.extend(body.as_ref().map(summaries).unwrap_or_default()),
+                Answer::Peeks(body) => self.peeks.extend(body.as_ref().map(peeks).unwrap_or_default()),
             }
         }
     }
 
-    /// The row's **Agora:** paragraph, when the server has one.
-    pub fn summary(&self, book: &str, thread: &str) -> Option<&str> {
-        self.summaries.get(&(book.to_string(), thread.to_string())).map(String::as_str)
+    /// The row's Agora paragraph, pull requests and files, once they came.
+    pub fn peek(&self, book: &str, thread: &str) -> Option<&Peek> {
+        self.peeks.get(&(book.to_string(), thread.to_string()))
     }
 
     /// Asks for a row's thread once (as the person, on a thread of its own).
@@ -169,37 +201,6 @@ impl Previews {
             let _ = tx.send(Answer::Peeks(body));
             ctx.request_repaint();
         });
-    }
-}
-
-/// What the panel shows of a thread, by what came.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Shown {
-    Loading,
-    /// Its rows, so tall last frame (0: not measured yet).
-    Rows(f32),
-    /// Nothing to draw: "Abra a thread para ver as mensagens."
-    Empty,
-}
-
-/// The panel's height: its head, then the rows up to `max` (at least `MIN_H`), or one line when there is nothing.
-pub fn panel_height(shown: Shown, max: f32) -> f32 {
-    HEAD_H
-        + match shown {
-            Shown::Loading => MIN_H,
-            Shown::Rows(h) => (if h > 0.0 { h } else { max }).clamp(MIN_H, max.max(MIN_H)),
-            Shown::Empty => 44.0,
-        }
-}
-
-impl Previews {
-    pub fn shown(&self, book: &str, thread: &str) -> Shown {
-        let key = (book.to_string(), thread.to_string());
-        match self.threads.get(&key) {
-            None | Some(Got::Loading) => Shown::Loading,
-            Some(Got::Thread(t)) if !t.room.messages.is_empty() => Shown::Rows(self.heights.get(&key).copied().unwrap_or(0.0)),
-            Some(_) => Shown::Empty,
-        }
     }
 }
 
@@ -359,27 +360,27 @@ mod tests {
     }
 
     #[test]
-    fn summaries_by_room_and_thread_skip_the_empty_ones() {
-        let s = summaries(&json!({"items": [
-            {"book_id": "r1", "thread": "e1", "summary": " Falta o OK do preço. "},
+    fn peeks_by_room_and_thread_with_their_prs_and_files() {
+        let s = peeks(&json!({"items": [
+            {"book_id": "r1", "thread": "e1", "summary": " Falta o OK do preço. ",
+             "prs": [{"url": "https://github.com/decocms/chat/pull/1643", "repo": "decocms/chat", "n": 1643}, {"repo": "x"}],
+             "files": [{"id": "f1", "name": "plano.pdf", "type": "application/pdf"}]},
             {"book_id": "r1", "thread": "e2", "summary": ""},
-            {"book_id": "r2", "thread": "e3", "summary": null}
+            {"book_id": "r2", "thread": "e3", "summary": null, "prs": [], "files": []},
+            {"thread": "e4", "summary": "sem sala"}
         ]}));
-        assert_eq!(s.len(), 1);
-        assert_eq!(s.get(&("r1".into(), "e1".into())).map(String::as_str), Some("Falta o OK do preço."));
+        assert_eq!(s.len(), 3);
+        let e1 = &s[&("r1".into(), "e1".into())];
+        assert_eq!(e1.summary.as_deref(), Some("Falta o OK do preço."));
+        assert_eq!(e1.prs, [Pr { url: "https://github.com/decocms/chat/pull/1643".into(), repo: "decocms/chat".into(), n: 1643 }]);
+        assert_eq!(e1.files[0].name, "plano.pdf");
+        assert_eq!(s[&("r1".into(), "e2".into())], Peek::default());
     }
 
     #[test]
-    fn a_short_thread_sits_at_the_foot_and_the_panel_fits_it() {
+    fn a_short_thread_sits_at_the_foot() {
         assert_eq!(pad(400.0, 0.0), 0.0);
         assert_eq!(pad(400.0, 150.0), 250.0);
         assert_eq!(pad(400.0, 900.0), 0.0);
-        assert_eq!(panel_height(Shown::Loading, 400.0), HEAD_H + MIN_H);
-        assert_eq!(panel_height(Shown::Rows(200.0), 400.0), HEAD_H + 200.0);
-        assert_eq!(panel_height(Shown::Rows(900.0), 400.0), HEAD_H + 400.0);
-        assert_eq!(panel_height(Shown::Rows(40.0), 400.0), HEAD_H + MIN_H);
-        // not measured yet: as tall as it may be, then it shrinks to its rows
-        assert_eq!(panel_height(Shown::Rows(0.0), 400.0), HEAD_H + 400.0);
-        assert_eq!(panel_height(Shown::Empty, 400.0), HEAD_H + 44.0);
     }
 }
