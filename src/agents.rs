@@ -1,7 +1,7 @@
 //! The sidebar foot's agent picker, as the web's (agents/AgentFoot.svelte + AgentPersonas.svelte): ⌃⌄ on "Seu agent"
 //! opens a popover above the row (w-72, p-1.5, rounded 16, shadow-md). With your agents (personas) it is "Seus agents
 //! nesta sala": each one's logo and status dot, @name, "Claude Code · <computer>", and its switch for this room; your
-//! hand-opened sessions the same; then "Adicionar agent", which opens "Conectar agent" (the web's AgentAddWizard, a
+//! hand-opened sessions the same; then "Adicionar agent", which opens its dialog (the web's AgentAddWizard, a
 //! dialog with three ways, each one line and its action: on your computer, a row per computer with the agents installed
 //! on it → the name → `POST /api/books/<id>/room-agents {machine, kind, name}`, plus the setup command to copy and the
 //! Windows .msi; in the cloud, Configurar; in an open session, Copiar prompt). Without agents: the room's sandboxes with
@@ -735,7 +735,7 @@ impl App {
     }
 
     /// The popover's list, or (`team`) the same in the Inbox's "Seus agents" (smart_inbox.rs) and in Equipe's popover on
-    /// your row (people.rs `team_agents`): no title, and "Conectar agent". One code path for every switch of yours.
+    /// your row (people.rs `team_agents`): no title, and "Adicionar agent". One code path for every switch of yours.
     pub(crate) fn picker_body(&mut self, ui: &mut egui::Ui, v: &Value, room: &str, me: &str, team: bool, p: &Palette) {
         let w = ui.available_width();
         let writes = self.live && !self.nav.busy;
@@ -868,7 +868,7 @@ impl App {
                     }
                 }
             }
-            if self.add_row(ui, w, tr(if team { "Conectar agent" } else { "Adicionar agent" }), p) {
+            if self.add_row(ui, w, tr("Adicionar agent"), p) {
                 return;
             }
         }
@@ -903,8 +903,8 @@ impl App {
                 }
             }
         }
-        // no agent of yours: the row to the dialog, under the sandboxes ("Conectar outro") or alone
-        if !personas && self.add_row(ui, w, tr(if empty { "Conectar agent" } else { "Conectar outro" }), p) {
+        // no agent of yours: the row to the dialog, under the sandboxes ("Adicionar outro") or alone
+        if !personas && self.add_row(ui, w, tr(if empty { "Adicionar agent" } else { "Adicionar outro" }), p) {
             return;
         }
         if let Some((key, id, on)) = switched {
@@ -929,7 +929,7 @@ impl App {
         self.picker.wizard = Some(Wizard { step: Step::Edit, edit: Some(id), was: name.clone(), name, focus: true, ..Default::default() });
     }
 
-    /// The list's last row: + and its label; a click opens "Conectar agent" (true: the caller stops drawing).
+    /// The list's last row: + and its label; a click opens "Adicionar agent" (true: the caller stops drawing).
     fn add_row(&mut self, ui: &mut egui::Ui, w: f32, label: &str, p: &Palette) -> bool {
         let (r, resp) = ui.allocate_exact_size(vec2(w, 40.0), Sense::click());
         let hot = resp.hovered();
@@ -1005,7 +1005,7 @@ impl App {
         self.person_write("agent_remove", format!("{room} {id}"), move |pe| pe.api_delete(&format!("/api/books/{rid}/room-agents/{aid}")));
     }
 
-    /// "Conectar agent" (the web's AgentAddWizard): opens the dialog on its three ways, over a closed popover.
+    /// "Adicionar agent" (the web's AgentAddWizard): opens the dialog on its three ways, over a closed popover.
     pub(crate) fn open_wizard(&mut self) {
         self.picker.open = false;
         self.picker.team = false;
@@ -1013,7 +1013,7 @@ impl App {
     }
 
     /// The dialog, once a frame while it is open (a modal over the window), from `overlays` (panels.rs): every place
-    /// that opens it (the foot, Equipe's "+ Conectar agent", the Inbox) gets it, with the sidebar closed too (the foot
+    /// that opens it (the foot, Equipe's "+ Adicionar agent", the Inbox) gets it, with the sidebar closed too (the foot
     /// is not drawn then). `DECO_ADD_AGENT=1|2|edit` holds it open at
     /// that step (2: the first agent of the first computer that has one picked; `other`, the old third step, is 1; edit:
     /// "Editar agent" on the first of your agents), for
@@ -1117,7 +1117,7 @@ impl App {
             };
             match w.step {
                 Step::Pick => {
-                    heading(ui, tr("Conectar agent"), tr("Ele ouve esta sala e responde quando alguém chama."));
+                    heading(ui, tr("Adicionar agent"), tr("Ele ouve esta sala e responde quando alguém chama."));
                     // 1. No seu computador: its computers (a click picks the agent → the name), the setup command, the .msi
                     way_card(ui, p, |ui| {
                         let iw = width - 28.0;
@@ -1618,7 +1618,7 @@ pub(crate) fn connect_prompt(origin: &str, room: &str) -> String {
 
 #[derive(Default, Debug, PartialEq, Clone, Copy)]
 pub enum Step {
-    /// "Conectar agent": the three ways (your computers, the cloud, an open session).
+    /// "Adicionar agent": the three ways (your computers, the cloud, an open session).
     #[default]
     Pick,
     /// The name of the agent picked on a computer, filled with the next free one.
@@ -1627,7 +1627,7 @@ pub enum Step {
     Edit,
 }
 
-/// "Conectar agent" (web agents/AgentAddWizard.svelte): the ways, then the name.
+/// "Adicionar agent" (web agents/AgentAddWizard.svelte): the ways, then the name.
 #[derive(Default)]
 pub struct Wizard {
     pub step: Step,
@@ -1844,7 +1844,7 @@ fn ghost(ui: &mut egui::Ui, label: &str, _p: &Palette) -> egui::Response {
     ui.add(crate::ds::button::Button::new(label).variant(crate::ds::button::Variant::Ghost))
 }
 
-/// A rounded rectangle's outline, dashed (the web's `border-dashed`): Equipe's "Conectar agent" box.
+/// A rounded rectangle's outline, dashed (the web's `border-dashed`): Equipe's "Adicionar agent" box.
 pub(crate) fn dashed_round(painter: &egui::Painter, r: Rect, radius: f32, stroke: Stroke) {
     let mut pts = vec![];
     for (cx, cy, a0) in [(r.right() - radius, r.top() + radius, -90.0f32), (r.right() - radius, r.bottom() - radius, 0.0), (r.left() + radius, r.bottom() - radius, 90.0), (r.left() + radius, r.top() + radius, 180.0)] {

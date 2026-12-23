@@ -343,7 +343,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Computador", "Computer"),
     ("Copiado", "Copied"),
     ("Copiar código", "Copy code"),
-    ("Conectar outro", "Connect another"),
+    ("Adicionar outro", "Add another"),
     ("Ouvindo nesta sala", "Listening in this room"),
     ("um sandbox desta sala já usa esse nome: renomeie", "a sandbox in this room has this name: rename it"),
     // "Adicionar agent" (web agents/AgentAddWizard.svelte, roomCopy.ts wiz*)
@@ -526,8 +526,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Pessoas", "People"),
     // the right pane: people and their agents (web Equipe, decocms/chat#1089)
     ("Equipe", "Team"),
-    ("Conectar agent", "Connect agent"),
-    // Equipe "B" v3 (people.rs, web TeamAgentsCard / AgentUsage): a person's agents card; then "Conectar agent"'s three
+    // Equipe "B" v3 (people.rs, web TeamAgentsCard / AgentUsage): a person's agents card; then "Adicionar agent"'s three
     // ways (agents.rs)
     ("Agents de {person}", "{person}'s agents"),
     ("Sem uso informado", "No usage reported"),

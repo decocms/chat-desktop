@@ -45,7 +45,7 @@ mode team   : mode groups, and the room Produto has six people (four online), GE
               everyone's agents (Ana's five, her Claude listening with its plan's usage and her Codex off, Bia's Claude,
               Caio's four, Edu's Claude seen hours ago) and the room's acks say Caio's Claude is doing a line, for
               scripts/screenshots.sh `team*` (Equipe's one row per person with their agents' chip, a chip's "Agents de
-              <Nome>" card, the remove icon on a row's hover, and the "Conectar agent" dialog).
+              <Nome>" card, the remove icon on a row's hover, and the "Adicionar agent" dialog).
 mode status : mode groups, and GET /api/books/r-produto/agents answers Ana's agents on two computers, one per status
               of "Seus agents" (decocms/chat#1616): listening, reconnecting on its own (retries), couldn't reconnect
               (retries past RELAUNCH_MAX), Claude Code not installed (fail_reason missing, fail_detail win32), asleep.
