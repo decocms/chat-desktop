@@ -1859,17 +1859,20 @@ fn way_head(ui: &mut egui::Ui, w: f32, icon: Icon, title: &str, line: &str, butt
     // its button: Button secondary sm (web AgentAddWizard)
     let make = |b: &str| Button::new(b).variant(Variant::Secondary).size(Size::Sm).id(egui::Id::new(("way", title)));
     let bw = button.map_or(0.0, |b| make(b).measure(ui).x);
-    let (r, _) = ui.allocate_exact_size(vec2(w, 36.0), Sense::hover());
+    // the title on one line, cut with … (a label); the line under it says what the way is: it wraps, and the head
+    // grows with it (never cut)
+    let text_w = (w - if button.is_some() { bw + 10.0 } else { 0.0 } - 32.0 - 12.0).max(20.0);
+    let tg = crate::welcome::one_line(ui.painter(), title, crate::md::semibold(crate::ds::text::SM.size), p.foreground, text_w);
+    let lg = ui.painter().layout(line.into(), crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.muted_fg, text_w);
+    let block = tg.size().y + 2.0 + lg.size().y;
+    let (r, _) = ui.allocate_exact_size(vec2(w, (block + 4.0).max(36.0)), Sense::hover());
     let tile = Rect::from_min_size(pos2(r.left(), r.center().y - 16.0), Vec2::splat(32.0));
     ui.painter().rect_filled(tile, radius::MD, p.muted);
     icons::paint(ui.painter(), tile, icon, 16.0, p.foreground);
-    let right = r.right() - if button.is_some() { bw + 10.0 } else { 0.0 };
-    for (t, font, c, y) in [(title, crate::md::semibold(crate::ds::text::SM.size), p.foreground, r.center().y - 9.0), (line, crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.muted_fg, r.center().y + 9.0)] {
-        let mut job = egui::text::LayoutJob::simple_singleline(t.into(), font, c);
-        job.wrap = egui::text::TextWrapping::truncate_at_width((right - tile.right() - 12.0).max(20.0));
-        let g = ui.fonts_mut(|f| f.layout_job(job));
-        ui.painter().galley(pos2(tile.right() + 12.0, y - g.size().y / 2.0), g, c);
-    }
+    let top = r.center().y - block / 2.0;
+    let line_top = top + tg.size().y + 2.0;
+    ui.painter().galley(pos2(tile.right() + 12.0, top), tg, p.foreground);
+    ui.painter().galley(pos2(tile.right() + 12.0, line_top), lg, p.muted_fg);
     let label = button?;
     let b = Rect::from_center_size(pos2(r.right() - bw / 2.0, r.center().y), vec2(bw, Size::Sm.height()));
     Some(ui.put(b, make(label)))
