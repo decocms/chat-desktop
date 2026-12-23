@@ -781,15 +781,12 @@ impl App {
         painter.rect_filled(side, egui::CornerRadius { nw: 16, sw: 16, ne: 0, se: 0 }, p.sidebar);
         painter.vline(side.right(), side.y_range(), Stroke::new(1.0, p.border));
         let (l, r) = (side.left() + 9.0, side.right() - 8.0);
-        // the foot: you, and over you in the same card the update card when there is one (the room foot's place)
+        // the foot: the update card and the invites when there are (you are on the rail's foot, decocms/chat#1632)
         let update = self.foot_update();
-        let foot = home_foot_rect(l, r, full.bottom(), update.as_ref(), self.foot_cards_height());
+        let foot = cards_foot_rect(l, r, full.bottom(), update.as_ref(), self.foot_cards_height());
         // DmNav: the same sidebar a DM shows (main.rs `dm_nav`), the Caixa de entrada selected
         self.dm_nav(ui, egui::Rect::from_min_max(side.min, pos2(side.right(), foot.top() - 8.0)), None, p);
-        let (row, account) = home_foot(ui, foot, "home_update_row", &self.me, update.as_ref(), p);
-        if account {
-            self.open_settings();
-        }
+        let row = cards_foot(ui, foot, "home_update_row", update.as_ref(), p);
         self.foot_cards(ui, foot.left(), foot.right(), foot.top() + update_space(update.as_ref()), p);
         if let Some((rect, clicked)) = row {
             self.hits.insert("update_row".into(), rect);
@@ -3146,12 +3143,26 @@ pub(crate) fn home_foot_rect(l: f32, r: f32, bottom: f32, update: Option<&crate:
     egui::Rect::from_min_max(pos2(l, bottom - 8.0 - 60.0 - update_space(update) - invites), pos2(r, bottom - 8.0))
 }
 
-/// Draws the home's foot in `foot` (home_foot_rect): the muted card, the update card first when `update` is up
-/// (update_ui.rs, as main.rs `sidebar_foot`'s: 4 pt in), then you (photo, name, Online) in the bottom 60. The update
-/// card's rect and the item a click on it sends, when drawn, and whether you were clicked (web AccountRow: your
-/// settings); `id` is its widget id (the home is drawn over the room's sidebar, which can draw this foot too).
-pub(crate) fn home_foot(ui: &mut egui::Ui, foot: egui::Rect, id: &str, me: &str, update: Option<&crate::tray_menu::View>, p: &Palette) -> (Option<(egui::Rect, Option<String>)>, bool) {
-    account_foot(ui, foot, id, (me, me), update, false, p)
+/// The home's foot without you (you are on the rail's foot, decocms/chat#1632): the update card's room and `invites`
+/// (invites.rs rows, under it), 4 pt in. Nothing to show: 0 tall, and no card is drawn (web: an empty user center).
+pub(crate) fn cards_foot_rect(l: f32, r: f32, bottom: f32, update: Option<&crate::tray_menu::View>, invites: f32) -> egui::Rect {
+    let h = update_space(update) + invites;
+    let h = if h > 0.0 { h + 6.0 } else { 0.0 };
+    egui::Rect::from_min_max(pos2(l, bottom - 8.0 - h), pos2(r, bottom - 8.0))
+}
+
+/// Draws the home's foot in `foot` (cards_foot_rect): the muted card and the update card first when `update` is up
+/// (update_ui.rs, as main.rs `sidebar_foot`'s: 4 pt in). The update card's rect and the item a click on it sends, when
+/// drawn; `id` is its widget id (the home is drawn over the room's sidebar, which can draw this foot too).
+pub(crate) fn cards_foot(ui: &mut egui::Ui, foot: egui::Rect, id: &str, update: Option<&crate::tray_menu::View>, p: &Palette) -> Option<(egui::Rect, Option<String>)> {
+    if foot.height() < 1.0 {
+        return None;
+    }
+    ui.painter().rect_filled(foot, radius::SURFACE, p.muted);
+    update.filter(|v| crate::update_ui::card_height(v) > 0.0).map(|v| {
+        let row = egui::Rect::from_min_size(pos2(foot.left() + 4.0, foot.top() + 4.0), vec2(foot.width() - 8.0, crate::update_ui::card_height(v)));
+        (row, crate::update_ui::card(ui, row, v, id, p))
+    })
 }
 
 /// `home_foot` for `(email, name)`, its row marked as the page you are on when `current` (web AccountRow `aria-current`: the settings).

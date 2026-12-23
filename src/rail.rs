@@ -512,8 +512,55 @@ pub fn foot_x(key: &str, corporate: bool, col: f32, right: f32) -> Option<f32> {
     left.iter().position(|k| *k == key).map(|i| col + 36.0 * i as f32)
 }
 
+/// Only icons: from your face's centre at the rail's foot up to the next button's (the 32 pt buttons are 36 apart; your
+/// face and its dot take a little more).
+pub const ME_STEP: f32 = 40.0;
+
+/// Where you sit at the rail's foot (web AccountRow `rail`, decocms/chat#1632). Only icons: a 36 square on the tiles'
+/// column `col`, centred on the foot's line `row_y`, under the buttons. With names: a 44 row across the rail (8 in from
+/// `left` and `right`), right over the buttons' row (32 tall, centred on `row_y`), 8 above it.
+pub fn me_rect(named: bool, col: f32, left: f32, right: f32, row_y: f32) -> egui::Rect {
+    if named {
+        egui::Rect::from_min_max(egui::pos2(left + 8.0, row_y - 16.0 - 8.0 - 44.0), egui::pos2(right - 8.0, row_y - 16.0 - 8.0))
+    } else {
+        egui::Rect::from_center_size(egui::pos2(col, row_y), egui::Vec2::splat(36.0))
+    }
+}
+
+/// Your online dot's centre: on your face's bottom-right corner (web decocms/chat#1645: the dot sits on the face, never
+/// beside it).
+pub fn me_dot(face: egui::Rect) -> egui::Pos2 {
+    face.right_bottom() - egui::vec2(3.0, 3.0)
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn you_sit_at_the_rails_foot_clear_of_its_buttons() {
+        // the 72 pt rail, its foot line 28 over a 900 pt window's bottom
+        let (col, row_y) = (36.0, 872.0);
+        let me = me_rect(false, col, 0.0, 72.0, row_y);
+        assert_eq!(me.center(), egui::pos2(36.0, 872.0));
+        // the button over you (32 tall) ends above your square
+        let next = row_y - ME_STEP;
+        assert!(next + 16.0 <= me.top());
+        // with names: a row across the 232 pt rail, right over the buttons' row and clear of it
+        let row = me_rect(true, col, 0.0, 232.0, row_y);
+        assert_eq!((row.left(), row.right(), row.height()), (8.0, 224.0, 44.0));
+        assert!(row.bottom() < row_y - 16.0);
+        assert!(row.bottom() >= row_y - 16.0 - 8.0);
+    }
+
+    #[test]
+    fn your_dot_is_on_your_faces_corner() {
+        // decocms/chat#1645: in WebKit the dot floated left of the tile; here it is drawn from the face's own rect
+        let face = egui::Rect::from_center_size(egui::pos2(36.0, 872.0), egui::Vec2::splat(28.0));
+        let dot = me_dot(face);
+        assert!(dot.x > face.center().x && dot.y > face.center().y, "bottom-right quarter");
+        assert!(face.expand(1.0).contains(dot), "on the face, not beside it");
+        assert!(face.right_bottom().distance(dot) < 5.0);
+    }
 
     #[test]
     fn the_named_foot_is_one_row_with_the_names_button_at_its_end() {
