@@ -286,7 +286,7 @@ In this repo:
   thread's title becomes its field, another thread opens first), one read item never disabled (Pamela, deco.chat
   04b8d09e: "Marcar como lida" while the row is bold, `inbox::thread_bold`, else "Marcar como não lida"; `POST
   /api/books/<id>/threads/<thread>/read {read}`, decocms/chat; drawn at once, a refusal reads /api/me again; the open
-  thread marked unread gives way to the room's main), Não tenho interesse, the status item, Webhooks, then Matar thread.
+  thread marked unread gives way to the room's main), Não tenho interesse, the status item, Webhooks, then Deletar thread.
 - "Não tenho interesse" (the web's words for dismissing a thread's notifications; `src/thread_actions.rs`, web ThreadMenu, decocms/chat#1363): in the thread menu after Copiar
   link, for an open thread you have not dismissed. `thread.dismiss {id, seen_id}`, `seen_id` the last message the menu
   showed when it opened; the thread leaves Pra você and stops counting until someone takes part again (`room.get`
