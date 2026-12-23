@@ -1592,11 +1592,19 @@ fn composer_send(cmd: &Value) -> bool {
     cmd["t"] == "msg" && cmd["client_id"].is_string()
 }
 
+/// The commands on the sends' lane: the composer's sends, and a thread's creation (`epic`), so a message written in
+/// a thread just made (Nova thread's first message, sent right after its `epic`) never reaches the room before the
+/// thread does. On the other lane it could, and the room refused it ("unknown thread": "Esta thread não existe
+/// mais."), leaving the thread with only its title (deco.chat thread f102795b, m7019).
+fn on_sends_lane(cmd: &Value) -> bool {
+    composer_send(cmd) || cmd["t"] == "epic"
+}
+
 impl Jobs {
     fn send(&self, j: Job) -> Result<(), ()> {
         match j {
             Job::Here { .. } => self.beats.send(j),
-            Job::Command { ref cmd, .. } if composer_send(cmd) => self.sends.send(j),
+            Job::Command { ref cmd, .. } if on_sends_lane(cmd) => self.sends.send(j),
             Job::Command { .. } => self.commands.send(j),
         }
         .map_err(|_| ())
@@ -2759,6 +2767,29 @@ fn read_ids(person: &mut Person, room: &str, ids: &[i64]) -> anyhow::Result<(Vec
 
 #[cfg(test)]
 mod tests {
+    // deco.chat thread f102795b (m7019): Nova thread's `epic` and its first `msg` go one after the other on the same
+    // lane, so the message never reaches the room before its thread ("unknown thread")
+    #[test]
+    fn a_new_thread_and_its_first_message_share_a_lane() {
+        use super::{Job, Jobs};
+        use serde_json::json;
+        use std::sync::mpsc::channel;
+        let (commands, commands_rx) = channel::<Job>();
+        let (sends, sends_rx) = channel::<Job>();
+        let (beats, _beats_rx) = channel::<Job>();
+        let jobs = Jobs { commands, sends, beats };
+        let first = crate::new_thread::first_message("abcd1234", "Ajustes básicos UI", vec![]);
+        jobs.send(Job::Command { room: "r".into(), cmd: json!({"t": "epic", "title": "Ajustes básicos UI", "id": "abcd1234"}), report: true }).unwrap();
+        jobs.send(Job::Command { room: "r".into(), cmd: first, report: true }).unwrap();
+        jobs.send(Job::Command { room: "r".into(), cmd: json!({"t": "thread.open", "thread": "abcd1234"}), report: false }).unwrap();
+        let lane: Vec<String> = sends_rx.try_iter().map(|j| match j {
+            Job::Command { cmd, .. } => cmd["t"].as_str().unwrap_or("").to_string(),
+            _ => String::new(),
+        }).collect();
+        assert_eq!(lane, ["epic", "msg"], "the thread first, then its message, on one lane");
+        assert_eq!(commands_rx.try_iter().count(), 1, "the reads stay on the commands' lane");
+    }
+
     #[test]
     fn me_pokes_wait_for_the_gap() {
         use super::{ME_GAP, ME_POKE_WAIT, me_alert_due, me_poke_due};
