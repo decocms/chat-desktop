@@ -1095,17 +1095,11 @@ pub fn count_badge(painter: &egui::Painter, corner: egui::Pos2, n: u32, p: &Pale
     ds::badge::corner(painter, corner, n as u64, p.sidebar, p)
 }
 
-/// Your status dot (the sidebar foot): lime while the open room has you online, grey while it is not. Its words:
-/// "Online", or none: a connection that is down or reconnecting is the chip's (snackbar.rs `Chip`, ds.aviso), never
-/// said twice.
-pub fn presence_dot(painter: &egui::Painter, c: egui::Pos2, room: &Room, me: &str, offline: bool, p: &Palette, hits: &mut Hits) -> &'static str {
-    let online = !offline && room.live.as_ref().is_none_or(|l| l.connected && l.online.iter().any(|e| e == me || e == &l.me));
-    painter.circle_filled(c, 6.0, p.muted);
-    painter.circle_filled(c, 4.5, if online { p.brand } else { p.subtle_fg });
-    if online && room.live.is_some() {
-        hits.insert("presence".into(), Rect::from_center_size(c, Vec2::splat(9.0)));
-    }
-    if online { "Online" } else { "" }
+/// You are online (your dot at the rail's foot, main.rs `rail_me`): while the open room has you online (or no room is
+/// live yet); not while `offline` (no network, or the session expired). A connection that is down or reconnecting is
+/// also the chip's (snackbar.rs `Chip`, ds.aviso).
+pub fn you_online(room: Option<&Room>, me: &str, offline: bool) -> bool {
+    !offline && room.and_then(|r| r.live.as_ref()).is_none_or(|l| l.connected && l.online.iter().any(|e| e == me || e == &l.me))
 }
 
 /// Whether the thread has older messages to page in: live, and no page said it was the last (the web's `more`).

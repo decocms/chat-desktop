@@ -198,7 +198,7 @@ In this repo:
   call fails at once with `Expired` (no browser pops up from a write); `Person::login` installs the new session and
   bumps `logins`. The UI (login.rs `session_bar`): over the composer "Sua sessão expirou · Entre de novo pra enviar e
   receber mensagens" with "Entrar de novo" (the same browser login, on a thread of its own), Enter keeps the draft,
-  a message on its way comes back to the composer, the foot says "Sessão expirada" (grey dot), the room stays on its
+  a message on its way comes back to the composer, your face at the rail's foot says "Sessão expirada" (grey dot, its tooltip), the room stays on its
   cache; no raw error banner (a failed login says "Não deu pra entrar. Tente de novo.", the why on hover).
 - `src/live.rs`: with a person session the app is live, like the web's data flow (web/features/ws-me-dataflow): one
   socket, `/realtime` (content-free `room` notices with message ids, the shown rooms' `live` events, and `me` → refetch
@@ -950,6 +950,21 @@ In this repo:
   `show_collapsible`, the DS float time, none with reduced motion) and the chat and doc take its width. Kept in eframe
   storage (`sidebar_closed`, this computer's choice like the theme); the home keeps its own sidebar. `DECO_SIDEBAR=closed`
   starts closed (screenshots); probes `sidebar_shortcut`, `sidebar_toggle_button`, `shot_sidebar_tip`.
+- The sidebar's peek (`src/threads_peek.rs`, main.rs `sidebar_peek`; web decocms/chat#1632 + #1645, Pamela's mock "J evoluída",
+  deco.chat thread 1cc52090): closed, the pointer resting 150 ms on ◧, on the room's name in the top bar (hits
+  `room_home` / `room_heading`) or on the chat's left 8 pt shows the same sidebar (`sidebar_body`) over the chat, under
+  the top bar (an `Order::Middle` area, border, shadow-lg; it pushes nothing; hit `sidebar_peek`). Leaving it closes it
+  after 300 ms of grace (an open popover or menu of its own keeps it); Esc or picking a thread closes it; a click on ◧ or
+  ⌘\ pins the sidebar open. Nothing on ◧ says what is new while it is closed (Pamela, m6849). Prints: screenshots.sh
+  `threads-closed`, `threads-peek`.
+- You at the rail's foot (main.rs `rail_me`, `rail::me_rect` / `me_dot`; web AccountRow `rail`, decocms/chat#1632):
+  your face under the rail's buttons, its online dot on the face's corner (`live_ui::you_online`: the open room has you
+  online; grey offline or with the session expired), "Nome · Online" as its tooltip; with names (⌘⇧D) a row (face, name,
+  Online, ›) right over the buttons' row, the rule over it. A click opens Configurações (its foot still shows your row
+  and the app's version). The sidebar's foot no longer has you: a room's, a DM's and the Inbox's have your agent's row
+  (`FOOT_AGENT_H`), the chat channel's and the home's only the update card and invites, and no card when empty
+  (`panels::cards_foot`). "Seus agents nesta sala" stays its own popover over "Seu agent" (agents.rs), each status
+  dot drawn from its tile's corner. Hits `rail_me`, `rail_me_dot`; print `rail-me`.
 - Sidebar inbox (main.rs `sidebar`, `inbox_lines`, `inbox_row`; web room-sidebar/InboxList + InboxRow + inbox.ts): a
   bar of 30 pt chips "Pra você" / "Todas" (always the two, in this order, no count, each with its tooltip: `INBOX_CHIPS`;
   the selected one inverted; Pamela, 2026-12-16, web decocms/chat#1322; no "Done" since Gimenes, 2026-12-18, web
