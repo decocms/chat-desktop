@@ -531,7 +531,8 @@ class H(BaseHTTPRequestHandler):
             elif method == "room.get" and mode == "quote":
                 result = quote_room()
             elif method == "room.get" and mode == "linhas":
-                result = notices_room() if (call.get("params") or {}).get("room") == "r-avisos" else rows_room()
+                room = (call.get("params") or {}).get("room")
+                result = notices_room() if room == "r-avisos" else news_room() if room == "r-novas" else rows_room()
             elif method == "room.get" and mode == "broadcast":
                 result = broadcast_room((call.get("params") or {}).get("room", ""))
             elif method == "room.get" and mode == "big":
@@ -821,7 +822,10 @@ class H(BaseHTTPRequestHandler):
                 with lock:
                     return self.send(200, MENUS_ME)
             if mode == "linhas":
-                return self.send(200, {"email": "ana@example.test", "name": "Ana Teste", "books": [], "waits": [
+                # r-novas (thread-card-news): read up to 9, before the threads' news
+                return self.send(200, {"email": "ana@example.test", "name": "Ana Teste", "books": [
+                    {"id": "r-novas", "title": "Cartões", "position": 1, "created_at": 1, "updated_at": now, "last_human_id": 16,
+                     "last_agent_id": 0, "read_id": 9, "owner": "ana@example.test"}], "waits": [
                     {"book_id": "r-linhas", "room": "Sala de teste", "ref": "m14", "thread": "main", "author": "bia@example.test",
                      "author_name": "Bia Teste", "text": "Posso fechar com o fornecedor hoje?", "ts": now}]})
             return self.send(200, RAIL_ME if mode == "rail" else {"email": "ana@example.test", "name": "Ana Teste", "books": [], "waits": []})
@@ -948,6 +952,43 @@ def rows_room():
                        "tasks": []}],
             "counts": {"main": 16, "e1": 3}, "countsAt": 22,
             "members": [ana, bia, caio], "names": {ana: "Ana Teste", bia: "Bia Teste", caio: "Caio Teste"}, "online": [ana], "doc": ""}
+
+
+def news_room():
+    """r-novas (thread-card-news, decocms/chat#1615): Ana read the room up to message 9; four main messages became threads,
+    then Bia wrote more in them. Only the threads Ana follows show "N novas" on their card: "Lançamento" (Ana wrote there:
+    3 novas) and "Revisão do design" (Bia @mentions Ana there: 2 novas) and "Deploy da API" (Ana's claude wrote there:
+    1 nova); "Notas da reunião" (only Bia) and "Checklist antigo" (done) show none."""
+    now = int(time.time() * 1000)
+    ana, bia = "ana@example.test", "bia@example.test"
+    claude = {"kind": "agent", "agent_name": "claude", "agent_kind": "claude"}
+    lines = [(1, "main", ana, "Vamos fechar o lançamento desta semana?", {}),
+             (2, "main", bia, "Notas da reunião de ontem.", {}),
+             (3, "main", bia, "Revisão do design da home.", {}),
+             (4, "main", ana, "Checklist da versão anterior.", {}),
+             (5, "main", bia, "A API nova sobe hoje.", {}),
+             (6, "e1", ana, "Abri a thread pra gente combinar.", {}),
+             (7, "e2", bia, "Primeiro rascunho das notas.", {}),
+             (8, "e5", ana, "Subi a API no staging.", claude),
+             (9, "e4", ana, "Tudo certo por aqui.", {}),
+             (10, "e1", bia, "Fechei a data: quinta.", {}),
+             (11, "e1", bia, "O texto do post está no doc.", {}),
+             (12, "e1", bia, "Falta só a imagem.", {}),
+             (13, "e2", bia, "Segunda parte das notas.", {}),
+             (14, "e3", bia, "@ana pode olhar o topo da home?", {}),
+             (15, "e3", bia, "Mudei o espaçamento também.", {}),
+             (16, "e4", bia, "Achei mais um item.", {}),
+             (17, "e5", bia, "Conferi: está no ar.", {})]
+    msgs = [{"id": i, "thread": t, "author": who, "ts": now - (30 - i) * 60000, "text": text, **extra}
+            for i, t, who, text, extra in lines]
+    epic = lambda eid, title, owner, frm, status="doing": {"id": eid, "title": title, "status": status, "owner": owner,
+                                                            "created": now - (40 - frm) * 60000, "from_msg": frm, "tasks": []}
+    return {"t": "state", "me": ana, "book": {"title": "Cartões", "owner": ana}, "messages": msgs,
+            "epics": [epic("e1", "Lançamento", ana, 1), epic("e2", "Notas da reunião", bia, 2),
+                      epic("e3", "Revisão do design", bia, 3), epic("e4", "Checklist antigo", ana, 4, "done"),
+                      epic("e5", "Deploy da API", bia, 5)],
+            "unread": ["e1", "e2", "e3", "e4", "e5"],
+            "members": [ana, bia], "names": {ana: "Ana Teste", bia: "Bia Teste"}, "online": [ana], "doc": ""}
 
 
 def notices_room():

@@ -409,6 +409,14 @@ In this repo:
   above the end first; a list that grows meanwhile is aimed at its new end; with reduced motion it jumps. Within 80 px
   of the newest counts as there (the list follows new lines; controller.ts `atBottom`). What came while the window was
   in the background (unfocused, minimized) gets the line when you come back, where the list is (web `visibility`).
+  A thread card under its message (main.rs `thread_card`) shows "N novas" ("1 nova"; en "N new") at the end of its title
+  line, only on a thread you follow (main.rs `follows_thread`, web inbox.ts `followsThread`: open, not dismissed, and you
+  made it, wrote there, your agent wrote there or you were @mentioned there, its first message too) that the live room
+  lists as unread; N is `State::unread_in`, the number its line would show if it opened now (decocms/chat#1615,
+  chat-ux `room-sidebar.thread-card-news`). The DS Badge (`Brand` = the web's `lime`, `sm`) with its text in the token
+  `brand_lime_text` (`--vb-brand-lime-text`: `#4a6b00` light, `#d0ec1a` dark). The same limit as the line: an open of the
+  room reads it, so a thread you did not open shows no pill at the room's next open. Prints: screenshots.sh
+  `thread-card-news*` (session-mock.py `linhas`, room `r-novas`).
 - `src/palette.rs`: ⌘K and the rail's 🔍, the web's SearchPalette: Salas and Mensagens diretas from /api/me at once (the
   query inside a title or folder, lower case, accents off, punctuation as spaces, every word in any order or the query
   without separators, so "deco chat", "decochat" and "desktop deco" find "deco.chat desktop"; 12 at most, the same name

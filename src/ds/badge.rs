@@ -137,11 +137,13 @@ pub struct Badge {
     variant: Variant,
     size: Size,
     icon: Option<crate::icons::Icon>,
+    /// The text's colour in place of `foreground` (web `class="text-…"`, e.g. a thread card's `text-brand-lime-text`).
+    text_color: Option<Color32>,
 }
 
 impl Badge {
     pub fn new(text: impl Into<String>) -> Self {
-        Self { text: text.into(), variant: Variant::Default, size: Size::Default, icon: None }
+        Self { text: text.into(), variant: Variant::Default, size: Size::Default, icon: None, text_color: None }
     }
     pub fn variant(mut self, v: Variant) -> Self {
         self.variant = v;
@@ -151,10 +153,25 @@ impl Badge {
         self.size = s;
         self
     }
+    /// The text in `c` (the web's `text-…` class on a Badge).
+    pub fn text_color(mut self, c: Color32) -> Self {
+        self.text_color = Some(c);
+        self
+    }
     /// A leading icon, in the tone (it takes the dot's place).
     pub fn icon(mut self, i: crate::icons::Icon) -> Self {
         self.icon = Some(i);
         self
+    }
+}
+
+impl Badge {
+    /// The size it takes (to leave its room before it is added).
+    pub fn size_in(&self, painter: &Painter) -> egui::Vec2 {
+        let (h, pad, gap, size, icon) = metrics(self.size);
+        let g = painter.layout_no_wrap(self.text.clone(), super::font(size, super::weight::MEDIUM), Color32::WHITE);
+        let lead = if self.icon.is_some() { icon + gap } else if tone(self.variant, super::colors(painter.ctx())).is_some() { 6.0 + gap } else { 0.0 };
+        vec2(pad * 2.0 + lead + g.size().x, h)
     }
 }
 
@@ -163,7 +180,7 @@ impl egui::Widget for Badge {
         let ctx = ui.ctx().clone();
         let c = super::colors(&ctx);
         let (h, pad, gap, size, icon) = metrics(self.size);
-        let fg = if self.variant == Variant::Muted { c.muted_foreground } else { c.foreground };
+        let fg = self.text_color.unwrap_or(if self.variant == Variant::Muted { c.muted_foreground } else { c.foreground });
         let tone = tone(self.variant, c);
         let g = ui.painter().layout_no_wrap(self.text.clone(), super::font(size, super::weight::MEDIUM), fg);
         let lead = if self.icon.is_some() { icon + gap } else if tone.is_some() { 6.0 + gap } else { 0.0 };
