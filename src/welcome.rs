@@ -119,6 +119,28 @@ pub fn ai_name(kind: &str) -> &'static str {
     if kind == "codex" { "ChatGPT" } else { "Claude" }
 }
 
+/// An AI tile in "Qual IA você usa?": 48 pt at least, 7 pt above and below its two lines, 1 pt between them.
+const AI_TILE_MIN_H: f32 = 48.0;
+const AI_TILE_PAD_Y: f32 = 7.0;
+const AI_TILE_GAP: f32 = 1.0;
+
+/// An AI tile's words for a tile `tile_w` wide: its name (Claude, ChatGPT) on one line, cut with … (a name), and the
+/// tool it opens under it, wrapped on as many rows as it takes (it says what you pick: never cut). Both in the
+/// placeholder colour: the tile paints them in its own.
+fn ai_tile_text(painter: &egui::Painter, kind: &str, tile_w: f32) -> (std::sync::Arc<egui::Galley>, std::sync::Arc<egui::Galley>) {
+    // 12 pad + 28 mark + 10 gap on the left; the 16 pt arrow with 8 + 12 on the right
+    let text_w = (tile_w - 12.0 - 28.0 - 10.0 - 8.0 - 16.0 - 12.0).max(10.0);
+    let title = one_line(painter, ai_name(kind), ds::font(14.0, weight::SEMIBOLD), Color32::PLACEHOLDER, text_w);
+    let via = tr(if kind == "claude" { "Claude Code ou app do Claude" } else { "Codex ou app do ChatGPT" });
+    let via = painter.layout(via.into(), ds::font(12.0, weight::REGULAR), Color32::PLACEHOLDER, text_w);
+    (title, via)
+}
+
+/// An AI tile's height for its two lines: what they take with the padding, 48 pt at least.
+fn ai_tile_height(title_h: f32, via_h: f32) -> f32 {
+    (AI_TILE_PAD_Y + title_h + AI_TILE_GAP + via_h + AI_TILE_PAD_Y).max(AI_TILE_MIN_H)
+}
+
 /// "Conectar depois" (web copy.ts `skip`, decocms/chat#1656).
 pub const SKIP: &str = "Conectar depois";
 
@@ -789,9 +811,12 @@ impl App {
             }
             Line::How => {
                 for (icon, words) in HOW {
-                    let (row, _) = ui.allocate_exact_size(vec2(w, 26.0), Sense::hover());
-                    icons::paint(ui.painter(), Rect::from_center_size(pos2(row.left() + 8.0, row.center().y), Vec2::splat(16.0)), icon, 16.0, p.muted_fg);
-                    ui.painter().text(pos2(row.left() + 28.0, row.center().y), Align2::LEFT_CENTER, tr(words), ds::body(weight::REGULAR), p.foreground);
+                    // what deco.chat is: wraps, and its row grows with it (never cut)
+                    let g = ui.painter().layout(tr(words).into(), ds::body(weight::REGULAR), p.foreground, (w - 28.0).max(10.0));
+                    let (row, _) = ui.allocate_exact_size(vec2(w, (g.size().y + 6.0).max(26.0)), Sense::hover());
+                    let first = row.top() + (if g.rows.len() > 1 { 3.0 + g.rows[0].height() / 2.0 } else { row.height() / 2.0 });
+                    icons::paint(ui.painter(), Rect::from_center_size(pos2(row.left() + 8.0, first), Vec2::splat(16.0)), icon, 16.0, p.muted_fg);
+                    ui.painter().galley(pos2(row.left() + 28.0, row.center().y - g.size().y / 2.0), g, p.foreground);
                 }
                 None
             }
@@ -816,9 +841,13 @@ impl App {
         card(ui, cw, p, |ui, iw| {
             ui.label(egui::RichText::new(tr("Qual IA você usa?")).font(ds::font(14.0, weight::MEDIUM)).color(p.foreground));
             ui.add_space(10.0);
-            let (band, _) = ui.allocate_exact_size(vec2(iw, 48.0), Sense::hover());
+            // the tiles grow to fit their words (the "via" line wraps, never cut: Pamela, thread 84a670d1), the two
+            // in the row one height
             let tw = (iw - 10.0) / 2.0;
-            for (i, kind) in local_agents::KINDS.iter().copied().enumerate() {
+            let texts: Vec<_> = local_agents::KINDS.iter().map(|k| ai_tile_text(ui.painter(), k, tw)).collect();
+            let band_h = texts.iter().map(|(t, v)| ai_tile_height(t.size().y, v.size().y)).fold(AI_TILE_MIN_H, f32::max);
+            let (band, _) = ui.allocate_exact_size(vec2(iw, band_h), Sense::hover());
+            for ((i, kind), (title, via)) in local_agents::KINDS.iter().copied().enumerate().zip(texts) {
                 let r = Rect::from_min_size(pos2(band.left() + i as f32 * (tw + 10.0), band.top()), vec2(tw, band.height()));
                 let resp = ui.interact(r, Id::new(("welcome_pick", kind)), if open { Sense::click() } else { Sense::hover() });
                 self.hits.insert(format!("welcome_pick_{kind}"), r);
@@ -832,11 +861,10 @@ impl App {
                 ui.painter().circle_stroke(mark.center(), 14.0, Stroke::new(1.5, fg.gamma_multiply(0.35)));
                 ui.painter().text(mark.center(), Align2::CENTER_CENTER, crate::theme::agent_glyph(kind, p).0, ds::font(14.0, weight::REGULAR), fg);
                 // the AI you use (Claude, ChatGPT), the tool it opens under it (web ConnectCard, decocms/chat#1541)
-                ui.painter().text(pos2(mark.right() + 10.0, r.center().y - 8.0), Align2::LEFT_CENTER, ai_name(kind), ds::font(14.0, weight::SEMIBOLD), fg);
-                let via = tr(if kind == "claude" { "Claude Code ou app do Claude" } else { "Codex ou app do ChatGPT" });
-                let max = (r.right() - 12.0 - 16.0 - 8.0) - (mark.right() + 10.0);
-                let g = ui.painter().layout(via.into(), ds::font(12.0, weight::REGULAR), fg.gamma_multiply(0.8), max.max(10.0));
-                ui.painter().galley(pos2(mark.right() + 10.0, r.center().y + 1.0), g, fg.gamma_multiply(0.8));
+                let top = r.center().y - (title.size().y + AI_TILE_GAP + via.size().y) / 2.0;
+                let via_top = top + title.size().y + AI_TILE_GAP;
+                ui.painter().galley(pos2(mark.right() + 10.0, top), title, fg);
+                ui.painter().galley(pos2(mark.right() + 10.0, via_top), via, fg.gamma_multiply(0.8));
                 let icon = if picked { Icon::CircleCheck } else { Icon::ArrowRight };
                 icons::paint(ui.painter(), Rect::from_center_size(pos2(r.right() - 12.0 - 8.0, r.center().y), Vec2::splat(16.0)), icon, 16.0, fg.gamma_multiply(0.85));
                 if resp.on_hover_cursor(if open { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Default }).clicked() && open {
@@ -890,11 +918,7 @@ impl App {
             act = Some(Act::Recheck);
         }
         card(ui, w.min(560.0), p, |ui, iw| {
-            let (row, _) = ui.allocate_exact_size(vec2(iw, 40.0), Sense::hover());
-            let tile = Rect::from_min_size(pos2(row.left(), row.center().y - 18.0), Vec2::splat(36.0));
             let (bg, fg) = if kind == "claude" { (p.agent_claude, Color32::WHITE) } else if dark { (p.foreground, p.background) } else { (crate::theme::agent_glyph("codex", p).1, Color32::WHITE) };
-            ui.painter().rect_filled(tile, radius::MD, bg);
-            ui.painter().text(tile.center(), Align2::CENTER_CENTER, crate::theme::agent_glyph(kind, p).0, ds::font(16.0, weight::REGULAR), fg);
             let (dot, status, status_c) = match &state {
                 AgentState::Online(_) => (p.brand, format!("{} ✓", tr("Online")), p.foreground),
                 AgentState::Connecting => (p.warning, tr("Conectando…").to_string(), p.muted_fg),
@@ -904,17 +928,29 @@ impl App {
                 AgentState::Installing => (p.warning, trf("Instalando o {client}…", &[("client", name)]), p.muted_fg),
                 AgentState::NoComputer => (p.subtle_fg, tr("Este computador ainda não está conectado").to_string(), p.foreground),
             };
-            // the presence dot at the tile's corner, ringed by the card
-            let c = tile.right_bottom() - vec2(1.0, 1.0);
-            ui.painter().circle_filled(c, 6.5, p.card);
-            ui.painter().circle_filled(c, 4.5, dot);
             let title = match &state {
                 AgentState::Online(n) => format!("@{n}"),
                 _ => name.to_string(),
             };
+            // the name on one line, cut with … (an agent's @name is unbounded); the status wraps and the row grows
+            // with it (it says what to do: never cut)
+            let text_w = (iw - 48.0).max(10.0);
+            let title_g = one_line(ui.painter(), &title, ds::font(14.0, weight::SEMIBOLD), p.foreground, text_w);
+            let status_g = ui.painter().layout(status, ds::meta(), status_c, text_w);
+            let block = title_g.size().y + 2.0 + status_g.size().y;
+            let (row, _) = ui.allocate_exact_size(vec2(iw, (block + 4.0).max(40.0)), Sense::hover());
+            let tile = Rect::from_min_size(pos2(row.left(), row.center().y - 18.0), Vec2::splat(36.0));
+            ui.painter().rect_filled(tile, radius::MD, bg);
+            ui.painter().text(tile.center(), Align2::CENTER_CENTER, crate::theme::agent_glyph(kind, p).0, ds::font(16.0, weight::REGULAR), fg);
+            // the presence dot at the tile's corner, ringed by the card
+            let c = tile.right_bottom() - vec2(1.0, 1.0);
+            ui.painter().circle_filled(c, 6.5, p.card);
+            ui.painter().circle_filled(c, 4.5, dot);
             let x = tile.right() + 12.0;
-            ui.painter().text(pos2(x, row.center().y - 9.0), Align2::LEFT_CENTER, title, ds::font(14.0, weight::SEMIBOLD), p.foreground);
-            ui.painter().text(pos2(x, row.center().y + 10.0), Align2::LEFT_CENTER, status, ds::meta(), status_c);
+            let top = row.center().y - block / 2.0;
+            let status_top = top + title_g.size().y + 2.0;
+            ui.painter().galley(pos2(x, top), title_g, p.foreground);
+            ui.painter().galley(pos2(x, status_top), status_g, status_c);
             self.hits.insert("welcome_waiting".into(), row);
             // what this computer needs first, in the card
             let sub = match &state {
@@ -1289,7 +1325,9 @@ impl App {
         chat_face(ui, face);
         let x = face.right() + 10.0;
         ui.painter().text(pos2(x, row.center().y - 8.0), Align2::LEFT_CENTER, "chat", ds::body(weight::MEDIUM), p.foreground);
-        ui.painter().text(pos2(x, row.center().y + 9.0), Align2::LEFT_CENTER, tr("Só você e o @chat"), ds::meta(), p.muted_fg);
+        // who is in it, a secondary line in a row of fixed height: one line, cut with …
+        let g = one_line(ui.painter(), tr("Só você e o @chat"), ds::meta(), p.muted_fg, row.right() - 8.0 - x);
+        ui.painter().galley(pos2(x, row.center().y + 9.0 - g.size().y / 2.0), g, p.muted_fg);
         self.hits.insert("welcome_dm_row".into(), row);
         if resp.clicked() && !here {
             self.open_room(DM_ID);
@@ -1314,9 +1352,13 @@ impl App {
                 let g = ui.painter().layout_no_wrap("chat".into(), ds::body(weight::MEDIUM), p.foreground);
                 let gw = g.size().x;
                 ui.painter().galley(pos2(face.right() + 8.0, m.center().y - g.size().y / 2.0), g, p.foreground);
-                ui.painter().text(pos2(face.right() + 8.0 + gw + 8.0, m.center().y), Align2::LEFT_CENTER, tr("Só você e o @chat"), ds::meta(), p.muted_fg);
+                let b = Button::new(tr("Ir pro Inbox")).size(BtnSize::Sm).variant(Variant::Outline).leading(Icon::Inbox);
+                let sx = face.right() + 8.0 + gw + 8.0;
+                // secondary, in a bar of fixed height beside the button: one line, cut with …
+                let sub = one_line(ui.painter(), tr("Só você e o @chat"), ds::meta(), p.muted_fg, m.right() - b.measure(ui).x - 12.0 - sx);
+                ui.painter().galley(pos2(sx, m.center().y - sub.size().y / 2.0), sub, p.muted_fg);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let b = ui.add(Button::new(tr("Ir pro Inbox")).size(BtnSize::Sm).variant(Variant::Outline).leading(Icon::Inbox));
+                    let b = ui.add(b);
                     self.hits.insert("welcome_dm_inbox".into(), b.rect);
                     inbox = b.clicked();
                 });
@@ -1328,9 +1370,19 @@ impl App {
 
     /// Under the DM's composer: @chat does not read; what you write goes to your Inbox.
     pub(crate) fn welcome_dm_foot(&mut self, ui: &mut egui::Ui, p: &Palette) {
-        egui::Panel::bottom("welcome_dm_foot").exact_size(22.0).frame(egui::Frame::new().fill(p.background)).show_separator_line(false).show(ui, |ui| {
+        // it says where your words go: wraps (centred), and the foot grows with it (never cut)
+        let mut job = egui::text::LayoutJob::simple(
+            tr("O @chat não lê mensagens: o que você escrever aqui vai pro seu Inbox, onde o seu agent responde.").into(),
+            ds::meta(),
+            p.muted_fg,
+            (ui.available_width() - 32.0).max(40.0),
+        );
+        job.halign = egui::Align::Center;
+        let g = ui.painter().layout_job(job);
+        let h = (g.size().y + 6.0).max(22.0);
+        egui::Panel::bottom("welcome_dm_foot").exact_size(h).frame(egui::Frame::new().fill(p.background)).show_separator_line(false).show(ui, |ui| {
             let m = ui.max_rect();
-            ui.painter().text(m.center(), Align2::CENTER_CENTER, tr("O @chat não lê mensagens: o que você escrever aqui vai pro seu Inbox, onde o seu agent responde."), ds::meta(), p.muted_fg);
+            ui.painter().galley(pos2(m.center().x, m.center().y - g.size().y / 2.0), g, p.muted_fg);
         });
     }
 }
@@ -1358,7 +1410,17 @@ fn welcome_header(ui: &egui::Ui, head: Rect, p: &Palette) {
     let g = ui.painter().layout_no_wrap("chat".into(), ds::body(weight::MEDIUM), p.foreground);
     let gw = g.size().x;
     ui.painter().galley(pos2(face.right() + 8.0, head.center().y - g.size().y / 2.0), g, p.foreground);
-    ui.painter().text(pos2(face.right() + 8.0 + gw + 8.0, head.center().y), Align2::LEFT_CENTER, tr("Só você e o @chat"), ds::meta(), p.muted_fg);
+    let sx = face.right() + 8.0 + gw + 8.0;
+    let sub = one_line(ui.painter(), tr("Só você e o @chat"), ds::meta(), p.muted_fg, head.right() - 20.0 - sx);
+    ui.painter().galley(pos2(sx, head.center().y - sub.size().y / 2.0), sub, p.muted_fg);
+}
+
+/// `text` on one line at most `width` wide, cut with … when longer: for names and secondary lines in a box of fixed
+/// height (what must be read whole wraps instead, and its box grows).
+pub(crate) fn one_line(painter: &egui::Painter, text: &str, font: egui::FontId, color: Color32, width: f32) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.into(), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(1.0));
+    painter.layout_job(job)
 }
 
 /// A card in the body column: the room's card look, `w` wide; `inside` gets its inner width.
@@ -1369,4 +1431,55 @@ fn card(ui: &mut egui::Ui, w: f32, p: &Palette, inside: impl FnOnce(&mut egui::U
         ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
         inside(ui, iw);
     });
+}
+
+#[cfg(test)]
+mod fit_tests {
+    use super::{AI_TILE_MIN_H, ai_tile_height, one_line};
+    use crate::ds::{self, weight};
+    use egui::Color32;
+
+    /// Runs `f` with a painter that has the app's fonts.
+    fn with_painter(f: impl FnOnce(&egui::Painter)) {
+        let ctx = egui::Context::default();
+        crate::install_fonts(&ctx);
+        let mut f = Some(f);
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            if let Some(f) = f.take() {
+                f(ui.painter());
+            }
+        });
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn one_line_cuts_a_long_text_with_an_ellipsis() {
+        with_painter(|p| {
+            let g = one_line(p, "Claude Code or the Claude app, and much more than fits here", ds::meta(), Color32::WHITE, 80.0);
+            assert_eq!(g.rows.len(), 1);
+            // the galley keeps its source text; what it draws ends with the … glyph
+            let last = g.rows[0].glyphs.last().map(|gl| gl.chr);
+            assert_eq!(last, Some('…'));
+            assert!(g.size().x <= 80.5, "{}", g.size().x);
+            let short = one_line(p, "Claude", ds::meta(), Color32::WHITE, 200.0);
+            assert_eq!(short.rows[0].glyphs.iter().map(|gl| gl.chr).collect::<String>(), "Claude");
+        });
+    }
+
+    #[test]
+    fn an_ai_tile_grows_to_fit_its_wrapped_line() {
+        with_painter(|p| {
+            let font = ds::font(12.0, weight::REGULAR);
+            let title = one_line(p, "Claude", ds::font(14.0, weight::SEMIBOLD), Color32::WHITE, 120.0).size().y;
+            // narrow: the English line wraps, whole, and the tile takes its rows
+            let narrow = p.layout("Claude Code or the Claude app".into(), font.clone(), Color32::WHITE, 120.0);
+            assert!(narrow.rows.len() >= 2 && !narrow.rows.iter().flat_map(|r| &r.glyphs).any(|gl| gl.chr == '…'));
+            let h = ai_tile_height(title, narrow.size().y);
+            assert!(h > AI_TILE_MIN_H && h >= title + narrow.size().y + 8.0, "{h}");
+            // wide: one row, the tile keeps its 48
+            let wide = p.layout("Claude Code or the Claude app".into(), font, Color32::WHITE, 400.0);
+            assert_eq!(wide.rows.len(), 1);
+            assert_eq!(ai_tile_height(title, wide.size().y), AI_TILE_MIN_H);
+        });
+    }
 }
