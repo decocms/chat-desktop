@@ -6731,6 +6731,15 @@ impl App {
                 let home_c = pos2(col, full.top() + lift + 42.0);
                 // the rooms you starred (convos.rs): tiles under the cube, in one block with it; 0 when off (DECO_ACTIVE_CONVOS=0)
                 let below = self.rail_convos(ui, home_c, full.left(), p);
+                // the cube is Home (web RailButton "home"); with names, its row with "Caixa de entrada" beside it (under the
+                // cube: the row's band is painted first)
+                let home_row = egui::Rect::from_min_max(pos2(full.left(), home_c.y - 18.0), pos2(full.right(), home_c.y + 18.0));
+                let home = if named { home_row } else { egui::Rect::from_center_size(home_c, Vec2::splat(40.0)) };
+                let home_resp = ui.interact(home, egui::Id::new("rail_home"), Sense::click());
+                if named {
+                    let tile = egui::Rect::from_center_size(home_c, Vec2::splat(36.0));
+                    live_ui::rail_name(ui.painter(), home_row, tile, i18n::tr("Caixa de entrada"), self.cube > 0, false, home_resp.hovered(), p);
+                }
                 ui.painter().add(cube::callback(egui::Rect::from_center_size(home_c, Vec2::splat(48.0)), &self.spin, ui.visuals().dark_mode));
                 if self.cube > 0 {
                     let tile = egui::Rect::from_center_size(home_c, Vec2::splat(36.0));
@@ -6738,41 +6747,50 @@ impl App {
                 }
                 // the ✻'s turn: one a second (animate-spin)
                 let star = if still { 0.0 } else { (ui.input(|i| i.time) % 1.0) as f32 };
-                // the cube is Home (web RailButton "home")
-                let home = egui::Rect::from_center_size(home_c, Vec2::splat(40.0));
                 self.hits.insert("rail_home".into(), home);
                 let tip = match (working, self.waiting) {
                     (true, _) => format!("{} · {}", i18n::tr("Caixa de entrada"), i18n::tr("um agente está trabalhando")),
                     _ => i18n::tr("Caixa de entrada").to_string(),
                 };
-                if ui.interact(home, egui::Id::new("rail_home"), Sense::click()).ds_tooltip_side(tip, Side::Right, 8.0).clicked() {
+                if home_resp.ds_tooltip_side(tip, Side::Right, 8.0).clicked() {
                     // the Inbox room (smart_inbox.rs); the old home when the server has none for you
                     self.cube_click();
                 }
                 // 8 under the cube's 40 pt button (or the stars' block, `below`), 8 over the first tile (web gap-2, the
                 // list's py-1.5 taken back by the rule's -mb-1.5)
                 rule(ui.painter(), full.top() + lift + 70.0 + below);
-                // bottom: home (grid), search (⌘K), new room
+                // bottom: home (grid), search (⌘K), new room, the names button
                 let mut y = full.bottom() - 28.0;
                 let search = format!("{} ({MOD_KEY}K)", i18n::tr("Buscar")); // RailButton: `${label} (${hint})`
                 let names = format!("{} ({MOD_KEY}{SHIFT_KEY}D)", i18n::tr(if self.rail_ui.wide { "Esconder nomes" } else { "Mostrar nomes" }));
-                // bottom up, the web's order top down: … search, guide (book-open-01 → /guide), new, names
+                // » shows the names, « hides them (chat-ux thread ed209af5: align-left did not read as "open")
+                let names_icon = if named { Icon::ChevronLeftDouble } else { Icon::ChevronRightDouble };
+                let corporate = company::corporate_domain(&self.me).is_some();
+                // With names (option B, thread ed209af5): one row at the rail's foot, left to right grid, search, guide,
+                // new, and the names button at its right end, under a rule; the tooltips above them. Only icons: the
+                // column, bottom up, the web's order top down: … search, guide (book-open-01 → /guide), new, names.
+                let row_y = full.bottom() - 28.0;
+                let slot = |key: &str| rail::foot_x(key, corporate, col, full.right()).unwrap_or(col);
+                let side = if named { Side::Top } else { Side::Right };
+                if named {
+                    rule(ui.painter(), row_y - 16.0 - 6.0);
+                }
                 // the grid is Salas da empresa (company.rs), above search, for a company email only; the cube is the home
-                for (icon, tip) in [(Icon::AlignLeft, names.as_str()), (Icon::Plus, i18n::tr("Nova sala")), (Icon::BookOpen, i18n::tr("Guia do deco.chat")), (Icon::Search, search.as_str()), (Icon::Grid, "")] {
-                    let r = egui::Rect::from_center_size(pos2(col, y), Vec2::splat(32.0));
-                    if matches!(icon, Icon::Grid) {
-                        if company::corporate_domain(&self.me).is_some() {
+                for (key, icon, tip) in [("names", names_icon, names.as_str()), ("new", Icon::Plus, i18n::tr("Nova sala")), ("guide", Icon::BookOpen, i18n::tr("Guia do deco.chat")), ("search", Icon::Search, search.as_str()), ("grid", Icon::Grid, "")] {
+                    let r = egui::Rect::from_center_size(if named { pos2(slot(key), row_y) } else { pos2(col, y) }, Vec2::splat(32.0));
+                    if key == "grid" {
+                        if corporate {
                             self.company_button(ui, r, p);
                             y -= 36.0;
                         }
                         continue;
                     }
-                    let resp = ui.interact(r, egui::Id::new(("rail_btn", y as i32)), Sense::click()).ds_tooltip_side(tip, Side::Right, 8.0);
+                    let resp = ui.interact(r, egui::Id::new(("rail_btn", key)), Sense::click()).ds_tooltip_side(tip, side, 8.0);
                     // 📖: the guide room or the app's tour again (onboarding.rs)
                     let mut help = None;
                     let mut again = false;
-                    if matches!(icon, Icon::BookOpen) {
-                        ds::menu::Dropdown::new(&resp).side(Side::Right, 8.0).align(ds::float::Align::End).show(|m| {
+                    if key == "guide" {
+                        ds::menu::Dropdown::new(&resp).side(side, 8.0).align(ds::float::Align::End).show(|m| {
                             if m.item(ds::menu::Item::new(i18n::tr("Abrir o guia")).icon(Icon::BookOpen)).clicked() {
                                 help = Some(false);
                             }
@@ -6797,17 +6815,21 @@ impl App {
                         ui.painter().rect_filled(r, radius::MD, p.sidebar_accent);
                     }
                     icons::paint(ui.painter(), r, icon, 18.0, if resp.hovered() { p.foreground } else { p.muted_fg });
-                    self.hits.insert(format!("rail_{}", ["names", "new", "guide", "search", "grid"][((full.bottom() - 28.0 - y) / 36.0) as usize]), r);
+                    self.hits.insert(format!("rail_{key}"), r);
                     if resp.clicked() {
-                        match icon {
-                            Icon::AlignLeft => self.toggle_rail_names(ui.ctx()),
-                            Icon::Plus => self.nav.dialog = Some(panels::Dialog::NewRoom { text: String::new() }),
-                            Icon::Search => self.nav.search.open(),
+                        match key {
+                            "names" => self.toggle_rail_names(ui.ctx()),
+                            "new" => self.nav.dialog = Some(panels::Dialog::NewRoom { text: String::new() }),
+                            "search" => self.nav.search.open(),
                             // its menu above
                             _ => {}
                         }
                     }
                     y -= 36.0;
+                }
+                if named {
+                    // the list ends 8 over the foot's rule: as if the column were one button tall
+                    y = row_y - 16.0 - 6.0 - 8.0 - 20.0;
                 }
                 // DMs with something new, right under Home (web RailDm, like Discord): the person's face (size-9, round),
                 // the new messages as the red number inside its bottom right corner; a click opens the DM, a right

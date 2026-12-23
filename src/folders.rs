@@ -354,7 +354,7 @@ impl App {
                     if quiet > 0 {
                         let chip = Rect::from_center_size(pos2(x, head.bottom() + 10.0 + FOLDER_STEP * shown.len() as f32 + MORE_H / 2.0), vec2(MORE_W, MORE_H));
                         let name = folder_name(folder.as_ref(), members.first().map(|r| r.title.as_str()));
-                        self.rail_more(&mut inner, Some(id), chip, quiet, &format!("rail_more_{name}"), p);
+                        self.rail_more(&mut inner, Some(id), chip, None, quiet, &format!("rail_more_{name}"), p);
                     }
                 }
             }
@@ -364,7 +364,9 @@ impl App {
             ui.add_space(10.0);
             let (row, _) = ui.allocate_exact_size(vec2(self.rail_ui.width, MORE_H), Sense::hover());
             let chip = Rect::from_center_size(column(row), vec2(MORE_W, MORE_H));
-            if self.rail_more(ui, None, chip, loose_quiet.len(), "rail_more", p) {
+            // with names, the whole row is the chip's, "Outras salas" beside it (the tooltip's words without the count)
+            let named = self.rail_ui.named().then_some(row);
+            if self.rail_more(ui, None, chip, named, loose_quiet.len(), "rail_more", p) {
                 self.nav.search.open_only(loose_quiet);
             }
         }
@@ -378,17 +380,22 @@ impl App {
     /// The "+N" chip (web RailQuiet.svelte): at the end of an open folder (`folder`), a click shows its quiet rooms in
     /// their places and the chip turns into a muted chevron-up that folds them again; at the end of the loose rooms
     /// (`None`) it is "Outras salas (N)", and true = clicked (the caller opens ⌘K with only them). Folded: a dashed
-    /// outline with "+N".
-    fn rail_more(&mut self, ui: &mut egui::Ui, folder: Option<&str>, chip: Rect, quiet: usize, hit: &str, p: &Palette) -> bool {
+    /// outline with "+N". `named`: the rail's row when it shows names, the chip's label beside it ("Outras salas").
+    #[allow(clippy::too_many_arguments)]
+    fn rail_more(&mut self, ui: &mut egui::Ui, folder: Option<&str>, chip: Rect, named: Option<Rect>, quiet: usize, hit: &str, p: &Palette) -> bool {
         let expanded = folder.is_some_and(|f| self.rail_ui.more.contains(f));
-        let resp = ui.interact(chip, Id::new(("rail_more", folder.unwrap_or(""))), Sense::click());
+        let resp = ui.interact(named.unwrap_or(chip), Id::new(("rail_more", folder.unwrap_or(""))), Sense::click());
         let hover = resp.hovered() && self.rail_ui.drag.is_none();
         let painter = ui.painter();
+        if let Some(row) = named {
+            live_ui::rail_name(painter, row, Rect::from_center_size(chip.center(), Vec2::splat(36.0)), tr("Outras salas"), false, false, hover, p);
+        }
         if expanded {
             painter.rect_filled(chip, radius::CONTROL, if hover { p.muted } else { p.sidebar_accent });
             icons::paint(painter, chip, Icon::ChevronUp, 16.0, p.muted_fg);
         } else {
-            if hover {
+            // with names the row's band is the hover (rail_name)
+            if hover && named.is_none() {
                 painter.rect_filled(chip, radius::CONTROL, p.sidebar_accent);
             }
             crate::agents::dashed_round(painter, chip, radius::CONTROL, Stroke::new(1.0, p.border));
