@@ -52,7 +52,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// The key of the summary in its message's card state (inboxBrief.ts BRIEF_STATE_KEY).
 pub const STATE_KEY: &str = "inbox_brief";
@@ -424,6 +424,8 @@ pub enum Op {
     Done(Vec<DoneRow>),
     Snooze { book: String, thread: String, until: i64 },
     Remind { book: String, thread: String, text: String },
+    /// The triage's reply: the room composer's `msg` (outbox.rs `Item::command`, its client_id), as the person.
+    Reply { book: String, cmd: Value },
     /// "Não fechar": not offered as done again until a newer line.
     Keep { book: String, thread: String },
     /// "Dispensar até precisar de você": `thread.dismiss` with `private: true` on a thread; on a room's main, its waits
@@ -803,6 +805,8 @@ const COPY: &[(&str, &str)] = &[
     ("Dá para voltar a um item com K ou ← e escolher outra ação.", "You can go back to an item with K or ← and pick another action."),
     ("Não deu para salvar.", "Couldn't save."),
     ("Não deu para enviar.", "Couldn't send."),
+    ("enviando…", "sending…"),
+    ("Não dá para ler esta sala agora.", "Can't read this room right now."),
 ];
 
 pub fn say(en: bool, pt: &'static str) -> &'static str {
@@ -960,8 +964,8 @@ enum Sent {
     Row { view: String, keys: Vec<String>, receipts: Vec<Receipt>, failed: &'static str },
     /// Lembrar: its row leaves once it went.
     Remind { view: String, key: String, title: String, who: String },
-    /// The triage's reply (triage_focus.rs): it goes on once it went.
-    Reply { key: String },
+    /// The triage's reply (triage_focus.rs): the outbox row's answer; the stamp waits for the thread's copy.
+    Reply { client: String },
     /// The triage's E, S, D or M (triage_focus.rs `Save`): its stamp once it went, "Não deu para salvar." if not.
     Triage { view: String, receipt: Receipt },
 }
@@ -980,12 +984,42 @@ pub struct Briefs {
     pub preview: crate::triage_thread::Previews,
     /// The triage, while it is open (triage_focus.rs).
     pub focus: Option<crate::triage_focus::Focus>,
+    /// The triage reply's composer state (the room composer's, bound to the item's room: triage_focus.rs).
+    pub reply_comp: Option<crate::composer::Composer>,
+    /// Enter or ↑ in the triage reply's composer (composer.rs `composer_send`).
+    pub reply_send: bool,
+    /// The triage reply on its way: shown in the thread at once (outbox.rs), stamped when the thread's copy came.
+    pub reply_wait: Option<ReplyWait>,
+    /// "Tentar de novo" on the triage reply's failed row: its room and the same `msg` (main.rs `outbox_retry`).
+    pub reply_retry: Option<(String, Value)>,
+    /// The triage item's room and thread on screen: a retry there goes the triage's way.
+    pub reply_scope: Option<(String, String)>,
+    /// Rooms asked for once for the reply's @ list (`Cmd::Warm`).
+    pub reply_warm: std::collections::HashSet<String>,
 }
+
+/// A triage reply sent and not landed yet (web TriageFocus `replying` + triageReply.ts).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReplyWait {
+    pub key: String,
+    pub book: String,
+    pub thread: String,
+    pub client: String,
+    /// The server took it: the thread is read again for its copy.
+    pub acked: Option<Instant>,
+    /// The copy is drawn (or the wait for it ran out): "respondida", then on after REPLY_BEAT.
+    pub landed: Option<Instant>,
+}
+
+/// After a reply's copy shows, the triage stays on the item this long, then goes on (web triageReply.ts REPLY_BEAT_MS).
+pub const REPLY_BEAT: Duration = Duration::from_millis(900);
+/// A reply the server took whose copy the re-read never shows: it counts as landed after this.
+pub const REPLY_COPY_WAIT: Duration = Duration::from_secs(4);
 
 impl Default for Briefs {
     fn default() -> Self {
         let (tx, rx) = channel();
-        Briefs { views: HashMap::new(), owner: None, drawn: None, next: 0, sent: HashMap::new(), tx, rx, preview: Default::default(), focus: None }
+        Briefs { views: HashMap::new(), owner: None, drawn: None, next: 0, sent: HashMap::new(), tx, rx, preview: Default::default(), focus: None, reply_comp: None, reply_send: false, reply_wait: None, reply_retry: None, reply_scope: None, reply_warm: Default::default() }
     }
 }
 
@@ -1020,9 +1054,10 @@ impl Briefs {
         self.send(Sent::Triage { view: view.into(), receipt: s.receipt }, s.op, ctx);
     }
 
-    /// The triage's reply: sent now, as you in the thread.
-    pub(crate) fn reply(&mut self, key: &str, book: &str, thread: &str, text: String, ctx: &egui::Context) {
-        self.send(Sent::Reply { key: key.into() }, Op::Remind { book: book.into(), thread: thread.into(), text }, ctx);
+    /// The triage's reply: the outbox row's `msg`, sent now as you in the item's room (a retry sends the same one).
+    pub(crate) fn reply(&mut self, book: &str, cmd: Value, ctx: &egui::Context) {
+        let client = cmd["client_id"].as_str().unwrap_or_default().to_string();
+        self.send(Sent::Reply { client }, Op::Reply { book: book.into(), cmd }, ctx);
     }
 }
 
@@ -1074,6 +1109,7 @@ fn run(pe: &mut crate::person::Person, op: &Op) -> anyhow::Result<bool> {
             Ok((200..300).contains(&status))
         }
         Op::Remind { book, thread, text } => pe.post(book, thread, text, &[]).map(|_| true),
+        Op::Reply { book, cmd } => pe.command(book, cmd.clone()).map(|_| true),
         Op::Keep { book, thread } => {
             let (status, _) = pe.api_post_status("/api/smart-inbox/keep", json!({"book_id": book, "thread": thread}))?;
             Ok((200..300).contains(&status))
@@ -1241,7 +1277,7 @@ struct RowOut {
 
 impl App {
     /// The answers of what the summaries sent. Every frame (main.rs `ui`).
-    pub(crate) fn brief_tick(&mut self) {
+    pub(crate) fn brief_tick(&mut self, ctx: &egui::Context) {
         let smart = self.in_smart();
         let b = &mut self.brief;
         b.owner = b.drawn.take().or(b.owner.take()).filter(|_| smart);
@@ -1284,13 +1320,18 @@ impl App {
                         }
                     }
                 },
-                Some(Sent::Reply { key }) => {
-                    if let Some(f) = b.focus.as_mut() {
-                        f.sending = false;
+                Some(Sent::Reply { client }) => {
+                    // the row in the thread: ok waits for the copy, a refusal stays "Não enviada · Tentar de novo"
+                    self.outbox.answer(&client, if ok { Ok(()) } else { Err("failed".into()) }, now);
+                    if let Some(w) = b.reply_wait.as_mut().filter(|w| w.client == client) {
                         if ok {
-                            f.replied(&key, now);
+                            w.acked = Some(now);
+                            b.preview.reread(&w.book, &w.thread, ctx);
                         } else {
-                            f.error = Some("Não deu para enviar.");
+                            b.reply_wait = None;
+                            if let Some(f) = b.focus.as_mut() {
+                                f.sending = false;
+                            }
                         }
                     }
                 }

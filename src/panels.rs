@@ -320,6 +320,7 @@ impl App {
         for (job, r) in self.nav.jobs.drain() {
             match job {
                 // Nova thread's composer (new_thread.rs): its own files
+                Job::Upload(id) if id >= crate::composer::TRIAGE_UPLOADS => self.triage_uploaded(id, r),
                 Job::Upload(id) if id >= crate::composer::LAUNCHER_UPLOADS => self.new_thread_uploaded(id, r),
                 Job::Upload(id) => {
                     self.comp.uploaded(id, r);

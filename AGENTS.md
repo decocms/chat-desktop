@@ -535,9 +535,14 @@ In this repo:
   line "Dá para voltar a um item com K ou ← e escolher outra ação." (the error in its place); too narrow, the keys wrap
   and the foot grows. Right (460 px): the row's thread (`src/triage_thread.rs`: "THREAD" and "Abrir a thread", the newest
   messages drawn with the chat's own rows, `message_row` in its `origin` mode, read-only: a click opens the thread;
-  opened at the newest, scrolling up to "Mensagens anteriores estão na thread"), then "Responder na thread…" (R puts the
-  cursor there; 2-3 answers by kind while you reply; Enter sends as you and goes on, Shift+Enter breaks the line, Esc
-  cancels; "Não deu para enviar."). Keys: E S R D M, J/K and ← → (bounded; K goes back without undoing), ↵ opens the
+  opened at the newest, scrolling up to "Mensagens anteriores estão na thread"), then R Responder: the room's own composer (composer.rs `composer` drawn by triage_focus.rs
+  `triage_composer` for the item's room and thread, as Nova thread binds it; decocms/chat#1677, Pamela m7815/m7825):
+  its @ list (the room's members, named from the thread as read), # rooms, emoji and files (`TRIAGE_UPLOADS`); 2-3
+  answers by kind while you reply; Enter sends and goes on, Shift+Enter breaks the line, Esc cancels. The send is the
+  room's optimistic one (outbox.rs, by `room.command msg` as the person): the reply is at the end of the thread at
+  once, faded with "enviando…", and the item's other actions wait; on the server's yes the thread is read again and its
+  copy (same client_id) takes the row's place, the item gets "respondida" and after `REPLY_BEAT` (900 ms) the triage
+  goes on; a refusal stays as "Não enviada · Tentar de novo · Apagar", with no stamp. Keys: E S R D M, J/K and ← → (bounded; K goes back without undoing), ↵ opens the
   thread (leaving), Esc closes the reply or the menu first, then leaves; after the last open item it leaves by itself
   (450 ms). E, S, D and M go to the server at once; the stamp shows once it took them ("Não deu para salvar." if not).
   Another action on a handled item first takes back what the routes let go of (a done thread opens again with

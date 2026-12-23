@@ -344,10 +344,22 @@ impl Focus {
 
     /// Your reply to `key` went: it leaves the queue, and the triage goes on when it is the one on screen.
     pub fn replied(&mut self, key: &str, now: Instant) {
+        self.reply_landed(key);
+        self.go_on(key, now);
+    }
+
+    /// Your reply's copy is in the thread: the item gets "respondida" (the triage stays on it a beat).
+    pub fn reply_landed(&mut self, key: &str) {
         let Some(row) = brief::row(&self.brief, key) else { return };
         self.receipts.retain(|x| x.key != key);
         self.receipts.push(Receipt::new(key, row.title(), Did::Replied));
+        self.did.retain(|(k, _)| k != key);
         self.did.push((key.into(), Did::Replied));
+    }
+
+    /// After the beat: on to the next open item, when the replied one is still on screen.
+    pub fn go_on(&mut self, key: &str, now: Instant) {
+        self.sending = false;
         if self.keys.get(self.at).is_some_and(|k| k == key) {
             self.advance(now);
         }
@@ -391,7 +403,8 @@ impl Focus {
             return Effect::None;
         }
         // a handled item takes another action too; not while its last one is on its way, nor once the triage leaves
-        let open = self.leave_at.is_none() && !self.saving_here();
+        // a reply on its way: the item's other actions wait for it (web TriageFocus `replying`)
+        let open = self.leave_at.is_none() && !self.saving_here() && !self.sending;
         match k {
             FKey::Esc => return Effect::Exit,
             FKey::Enter => return Effect::Open,
@@ -426,6 +439,11 @@ impl Focus {
     pub fn exit(self) -> Exit {
         Exit { gone: self.receipts.iter().map(|r| r.key.clone()).collect(), receipts: self.receipts, waiting: !self.saving.is_empty() }
     }
+}
+
+/// A `msg` command's thread.
+fn thread_of(cmd: &serde_json::Value) -> String {
+    cmd["thread"].as_str().unwrap_or("main").to_string()
 }
 
 // ---- drawing ----
@@ -531,7 +549,7 @@ impl App {
         }
         let local = chrono::Local::now();
         let (tomorrow, monday) = (brief::tomorrow_at9(local), monday_at9(local));
-        let field_id = Id::new("triage_reply_field");
+        let field_id = crate::composer::triage_composer_id();
         let mut effect = Effect::None;
         let mut send = false;
         // the keys: its own while it is open, before the chat and the sidebar's lists see them; never under a dialog
@@ -543,10 +561,8 @@ impl App {
         if !blocked {
             let typing = ctx.memory(|m| m.has_focus(field_id));
             if typing {
-                // Enter sends and goes on, Shift+Enter breaks the line, Esc cancels
-                if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
-                    send = true;
-                } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+                // the room composer has Enter (its @ list, else send and go on) and Shift+Enter; Esc cancels
+                if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
                     f.key(FKey::Esc, tomorrow, monday, now_ms);
                     ctx.memory_mut(|m| m.surrender_focus(field_id));
                 }
@@ -685,7 +701,7 @@ impl App {
                 // ---- the keys under the item, laid out first: E S R D M and the quiet line, in rows when narrow ----
                 // a handled item takes another action (not the one it has; S may pick another time; after D only E), not
                 // a reply
-                let free = f.leave_at.is_none() && !f.saving_here();
+                let free = f.leave_at.is_none() && !f.saving_here() && !f.sending;
                 let is_done = matches!(row, Row::Done(_));
                 let keep_tip = if is_done { say(en, "Manter aberta (M)") } else { say(en, "M só vale para o que parece concluída") };
                 let buttons: [(&str, &str, FKey, bool, Option<&str>); 5] = [
@@ -908,8 +924,8 @@ impl App {
                 }
                 // ---- the thread, and the reply under it ----
                 let chips = if f.replying { suggestions(row, en) } else { vec![] };
-                let field_h = f.field_h.max(28.0).min(120.0);
-                let box_h = (field_h + 20.0).max(48.0);
+                // the room's composer, as tall as it drew last frame (it grows with the text and its files)
+                let box_h = f.field_h.max(56.0).min(aside.height() * 0.5);
                 let reply_h = 8.0 + if chips.is_empty() { 0.0 } else { 32.0 } + box_h + if f.replying { 28.0 } else { 0.0 } + 12.0;
                 let panel = Rect::from_min_max(pos2(aside.left() + 1.0, aside.top() + 4.0), pos2(aside.right(), aside.bottom() - reply_h));
                 self.hits.insert("triage_thread".into(), panel);
@@ -938,36 +954,21 @@ impl App {
                     y += 32.0;
                 }
                 let bx = Rect::from_min_max(pos2(lx, y), pos2(rx, y + box_h));
-                ui.painter().rect_filled(bx, 12.0, p.muted);
-                if f.replying {
-                    ui.painter().rect_stroke(bx, 12.0, Stroke::new(1.0, p.muted_fg), egui::StrokeKind::Outside);
-                }
                 self.hits.insert("triage_reply".into(), bx);
-                let field_rect = Rect::from_min_max(pos2(bx.left() + 14.0, bx.top() + 10.0), pos2(bx.right() - 48.0, bx.bottom() - 10.0));
-                let mut fu = ui.new_child(egui::UiBuilder::new().max_rect(field_rect).id_salt("triage_reply_ui"));
+                // R: the room's own composer for the item's room and thread (its @ list, # rooms, emoji, files), as
+                // "Nova thread" binds it (decocms/chat#1677; Pamela m7815, m7825)
                 let enabled = did.is_none() && !f.sending && f.leave_at.is_none();
-                let resp = fu.add_enabled(
-                    enabled,
-                    egui::TextEdit::multiline(&mut f.text)
-                        .id(field_id)
-                        .frame(egui::Frame::NONE)
-                        .desired_rows(1)
-                        .desired_width(field_rect.width())
-                        .font(ds::body(ds::weight::REGULAR))
-                        .hint_text(egui::RichText::new(say(en, "Responder na thread…")).color(p.subtle_fg)),
-                );
-                f.field_h = resp.rect.height();
-                if resp.has_focus() {
+                if let Some(r) = f.row() {
+                    let (book, thread) = (r.book().to_string(), r.thread().to_string());
+                    let mut cu = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(bx.min, pos2(rx, aside.bottom()))).id_salt("triage_reply_ui"));
+                    if !enabled {
+                        cu.disable();
+                    }
+                    f.field_h = self.triage_composer(&mut cu, &book, &thread, bx, &mut f.text, p);
+                }
+                if ctx.memory(|m| m.has_focus(field_id)) {
                     f.replying = true;
                 }
-                let sc = pos2(bx.right() - 24.0, bx.bottom() - 24.0);
-                let can = !f.text.trim().is_empty() && !f.sending && did.is_none();
-                let sr = Rect::from_center_size(sc, Vec2::splat(32.0));
-                let sresp = ui.interact(sr, Id::new("triage_send"), if can { Sense::click() } else { Sense::hover() });
-                ui.painter().circle_filled(sc, 16.0, if can { p.primary } else { p.primary.gamma_multiply(0.4) });
-                icons::paint(ui.painter(), Rect::from_center_size(sc, Vec2::splat(16.0)), Icon::ArrowUp, 16.0, p.primary_fg);
-                self.hits.insert("triage_send".into(), sr);
-                send |= can && sresp.on_hover_text(say(en, "Enviar")).clicked();
                 if f.replying {
                     let hy = bx.bottom() + 16.0;
                     let w = kbd(ui, pos2(lx, hy), "↵", p);
@@ -980,15 +981,16 @@ impl App {
                     kbd(ui, pos2(cx - 6.0 - ew, hy), "esc", p);
                 }
             });
-        // the reply: sent now, as you in the thread (the room command `msg`); it goes on when it went
-        if send && !f.sending && !f.text.trim().is_empty() && f.did_at(f.at).is_none() {
-            if let Some(r) = f.row() {
-                let (key, book, thread) = (r.key().to_string(), r.book().to_string(), r.thread().to_string());
-                f.sending = true;
-                f.error = None;
-                self.brief.reply(&key, &book, &thread, f.text.trim().to_string(), ctx);
-            }
+        // the reply: the room's optimistic send (outbox.rs): in the thread at once, "respondida" once its copy is there
+        send |= std::mem::take(&mut self.brief.reply_send);
+        if send && !f.sending && f.did_at(f.at).is_none() {
+            self.triage_reply_send(&mut f, ctx);
         }
+        if let Some(retry) = self.brief.reply_retry.take() {
+            self.triage_reply_retry(&mut f, retry, ctx);
+        }
+        self.triage_reply_wait(&mut f, now, ctx);
+        self.brief.reply_scope = f.row().map(|r| (r.book().to_string(), r.thread().to_string()));
         // E, S and M: sent now; the item gets its stamp once the server took it (brief.rs `brief_tick`)
         for s in std::mem::take(&mut f.outbox) {
             self.brief.save(&f.view, s, ctx);
@@ -1003,10 +1005,163 @@ impl App {
         }
     }
 
+    /// The room composer (composer.rs `composer`) drawn as the triage's reply, for `book`'s thread `thread`: that room
+    /// in the open room's place, the reply's draft, files and suggestions in the composer's, for this one drawing; all
+    /// of it put back after (as new_thread.rs `new_thread_composer`). Its @ list is the room's members (the open room's
+    /// copy, else the one read before; a room not read yet is read now). Returns the height it took.
+    pub(crate) fn triage_composer(&mut self, ui: &mut egui::Ui, book: &str, thread: &str, host: Rect, text: &mut String, p: &Palette) -> f32 {
+        // the thread's messages as read (the triage's preview) give the @ list its names
+        let seen = self.brief.preview.room(book, thread);
+        let picked = match &self.room {
+            Some(r) if r.room_id == book => None,
+            _ => {
+                let cached = self.cache.list().iter().find(|r| r.room_id == book).map(|r| (r.title.clone(), r.members.clone()));
+                if cached.is_none() && self.brief.reply_warm.insert(book.to_string()) {
+                    self.tx.send(crate::Cmd::Warm(vec![book.to_string()])).ok();
+                }
+                let (title, mut members) = cached.unwrap_or_default();
+                for m in seen.iter().flat_map(|s| s.members.iter()) {
+                    if !members.contains(m) {
+                        members.push(m.clone());
+                    }
+                }
+                let messages = seen.map(|s| s.messages).unwrap_or_default();
+                Some(Some(crate::api::Room { room_id: book.to_string(), title, members, messages, ..Default::default() }))
+            }
+        };
+        let mut comp = self.brief.reply_comp.take().unwrap_or_else(crate::composer::Composer::triage);
+        // the @ list opens above the field, over the thread (the field is at the card's foot)
+        comp.suggestions = crate::composer::Suggestions::Panel(host);
+        std::mem::swap(&mut self.comp, &mut comp);
+        std::mem::swap(&mut self.draft, text);
+        let reply = self.acts.reply.take();
+        let error = self.error.take();
+        let focus = std::mem::take(&mut self.focus_composer);
+        let room_id = std::mem::replace(&mut self.room_id, Some(book.to_string()));
+        let open = picked.map(|r| std::mem::replace(&mut self.room, r));
+        let top = ui.cursor().top();
+        (self.launching, self.triage_composing) = (true, true);
+        self.composer(ui, p);
+        (self.launching, self.triage_composing) = (false, false);
+        let h = ui.min_rect().bottom() - top;
+        if let Some(open) = open {
+            self.room = open;
+        }
+        self.room_id = room_id;
+        (self.error, self.acts.reply, self.focus_composer) = (error, reply, focus);
+        std::mem::swap(&mut self.draft, text);
+        std::mem::swap(&mut self.comp, &mut comp);
+        self.brief.reply_comp = Some(comp);
+        h
+    }
+
+    /// An upload of the triage reply's composer (its ids from TRIAGE_UPLOADS).
+    pub(crate) fn triage_uploaded(&mut self, id: u64, r: Result<serde_json::Value, String>) {
+        if let Some(c) = self.brief.reply_comp.as_mut() {
+            c.uploaded(id, r);
+        }
+    }
+
+    /// Enter or ↑ in the reply: the room's optimistic send (outbox.rs, web composer/outbox.ts). The message is at the
+    /// end of the thread at once, faded with "enviando…"; the item's other actions wait; it goes as the person by
+    /// `room.command msg` with its client_id.
+    fn triage_reply_send(&mut self, f: &mut Focus, ctx: &egui::Context) {
+        let Some(r) = f.row() else { return };
+        let (key, book, thread) = (r.key().to_string(), r.book().to_string(), r.thread().to_string());
+        let comp = self.brief.reply_comp.get_or_insert_with(crate::composer::Composer::triage);
+        let text = comp.composed(&f.text).trim().to_string();
+        let Some(files) = comp.ready_files() else {
+            comp.error = Some(crate::outbox::error_text("attachments-pending"));
+            return;
+        };
+        if text.is_empty() && files.is_empty() {
+            return;
+        }
+        let item = crate::outbox::Item::new(&thread, &text, files, None);
+        let (cmd, client) = (item.command(), item.client_id.clone());
+        self.outbox.push(&book, item);
+        comp.sent();
+        f.text.clear();
+        (f.sending, f.error) = (true, None);
+        self.brief.reply_wait = Some(brief::ReplyWait { key, book: book.clone(), thread, client, acked: None, landed: None });
+        // scripted runs never post (screenshots): DECO_REPLY_DEMO=failed is the room's no at once; =sent its yes, with
+        // the thread's copy of it (the triage then holds on "respondida"); else it stays "enviando…"
+        if std::env::var("DECO_BRIEF").is_ok_and(|b| b.starts_with("triage-reply")) || self.probe.is_some() {
+            let client = self.brief.reply_wait.as_ref().map(|w| w.client.clone()).unwrap_or_default();
+            match std::env::var("DECO_REPLY_DEMO").as_deref() {
+                Ok("failed") => {
+                    self.outbox.answer(&client, Err("failed".into()), Instant::now());
+                    (f.sending, self.brief.reply_wait) = (false, None);
+                }
+                Ok("sent") => {
+                    let room = self.brief.preview.room(&book, &thread_of(&cmd));
+                    let copy = room.and_then(|r| self.unsent_rows(&r, &thread_of(&cmd)).into_iter().last()).map(|(mut m, _)| {
+                        m.id = crate::triage_thread::ID_SHIFT * 2;
+                        m
+                    });
+                    if let Some(m) = copy {
+                        self.brief.preview.echo(&book, &thread_of(&cmd), m);
+                    }
+                    if let Some(w) = self.brief.reply_wait.as_mut() {
+                        w.acked = Some(Instant::now());
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+        self.brief.reply(&book, cmd, ctx);
+    }
+
+    /// "Tentar de novo" on the reply's failed row: the same `msg` (its client_id), and the wait again.
+    fn triage_reply_retry(&mut self, f: &mut Focus, (book, cmd): (String, serde_json::Value), ctx: &egui::Context) {
+        let Some(r) = f.row().filter(|r| r.book() == book && cmd["thread"].as_str() == Some(r.thread())) else { return };
+        let (key, thread) = (r.key().to_string(), r.thread().to_string());
+        let client = cmd["client_id"].as_str().unwrap_or_default().to_string();
+        (f.sending, f.error) = (true, None);
+        self.brief.reply_wait = Some(brief::ReplyWait { key, book: book.clone(), thread, client, acked: None, landed: None });
+        self.brief.reply(&book, cmd, ctx);
+    }
+
+    /// The reply the server took: once the thread's copy (same client_id) is read, it takes the sending row's place, the
+    /// item gets "respondida", and after REPLY_BEAT the triage goes on (web TriageFocus + triageReply.ts).
+    fn triage_reply_wait(&mut self, f: &mut Focus, now: Instant, ctx: &egui::Context) {
+        let Some(mut w) = self.brief.reply_wait.clone() else { return };
+        if let (Some(acked), None) = (w.acked, w.landed) {
+            let me = self.me_email();
+            if let Some(ms) = self.brief.preview.messages(&w.book, &w.thread) {
+                self.outbox.settle(&w.book, ms, &me);
+            }
+            // no copy in time (a re-read that failed): the server took it, so it counts
+            if self.outbox.has(&w.client) && now.saturating_duration_since(acked) >= brief::REPLY_COPY_WAIT {
+                self.outbox.discard_sent(&w.client);
+            }
+            if !self.outbox.has(&w.client) {
+                w.landed = Some(now);
+                f.reply_landed(&w.key);
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(250));
+            }
+        }
+        match w.landed {
+            Some(t) if now >= t + brief::REPLY_BEAT && std::env::var("DECO_REPLY_DEMO").as_deref() != Ok("sent") => {
+                self.brief.reply_wait = None;
+                f.go_on(&w.key, now);
+            }
+            Some(t) => {
+                ctx.request_repaint_after(t + brief::REPLY_BEAT - now);
+                self.brief.reply_wait = Some(w);
+            }
+            None => self.brief.reply_wait = Some(w),
+        }
+    }
+
     /// Back to the chat (or into the item's thread): the summary shows the receipts and the end in place. Everything
     /// went already; no snackbar (no "Desfazer" at the end: Pamela, m7349).
     pub(crate) fn triage_exit(&mut self, ctx: &egui::Context, f: Focus, open: Option<(String, String)>) {
         let view = f.view.clone();
+        self.brief.reply_scope = None;
+        self.brief.reply_wait = None;
         let x = f.exit();
         if let Some(v) = self.brief.views.get_mut(&view) {
             v.exit_triage(x, crate::live_ui::now_ms());
@@ -1159,6 +1314,35 @@ mod tests {
         // one receipt per item, its last action
         let x = f.exit();
         assert_eq!(x.receipts.iter().map(|r| (r.key.as_str(), r.did)).collect::<Vec<_>>(), [("r/e1", Did::Done), ("r/e5", Did::Done)]);
+    }
+
+    #[test]
+    fn a_reply_on_its_way_holds_the_item_then_respondida_stays_a_beat_before_going_on() {
+        let mut f = focus();
+        let now = Instant::now();
+        // sent: the item's other actions wait (web TriageFocus `replying`)
+        f.sending = true;
+        f.key(FKey::E, 1, 2, 50);
+        assert!(f.did_at(0).is_none() && f.saving.is_empty(), "E waits while the reply goes");
+        // the thread's copy came: "respondida", still on the item
+        f.reply_landed("r/e1");
+        assert_eq!(f.did_at(0), Some(Did::Replied));
+        assert_eq!((f.at, f.sending), (0, true));
+        // after the beat: on to the next open item, the actions back
+        f.go_on("r/e1", now);
+        assert_eq!((f.at, f.sending), (1, false));
+        assert_eq!(f.receipts.iter().filter(|r| r.did == Did::Replied).count(), 1);
+    }
+
+    #[test]
+    fn a_refused_reply_gets_no_stamp_and_the_actions_come_back() {
+        let mut f = focus();
+        f.sending = true;
+        // brief_tick on the room's no: sending off, nothing stamped
+        f.sending = false;
+        assert!(f.did_at(0).is_none());
+        press(&mut f, FKey::E, 1, 2);
+        assert_eq!(f.did_at(0), Some(Did::Done));
     }
 
     #[test]

@@ -816,6 +816,11 @@ impl Composer {
         Composer { next: LAUNCHER_UPLOADS, ..Default::default() }
     }
 
+    /// The triage's reply composer state (triage_focus.rs, R): its upload ids apart from the room's and Nova thread's.
+    pub fn triage() -> Self {
+        Composer { next: TRIAGE_UPLOADS, ..Default::default() }
+    }
+
     /// Clears what a sent first message took (its text is the caller's).
     pub fn sent(&mut self) {
         self.files.clear();
@@ -1423,7 +1428,7 @@ impl App {
             self.typing_tick(false);
             return;
         }
-        let id = composer_id(launching);
+        let id = if self.triage_composing { triage_composer_id() } else { composer_id(launching) };
         let c = crate::ds::colors(&ctx);
         let focused = ctx.memory(|m| m.has_focus(id));
         if !launching {
@@ -2088,7 +2093,9 @@ impl App {
 
     /// Enter or the send button: the open thread's `send_draft`, or Nova thread's create (new_thread.rs).
     fn composer_send(&mut self, launching: bool) {
-        if launching {
+        if self.triage_composing {
+            self.brief.reply_send = true; // the triage's reply (triage_focus.rs `triage_reply_send`)
+        } else if launching {
             self.new_thread.send = true;
         } else {
             self.send_draft();
@@ -2888,6 +2895,13 @@ pub(crate) fn composer_id(launching: bool) -> egui::Id {
 
 /// Upload ids of Nova thread's composer start here: its answers go back to it, not to the room's (panels.rs).
 pub(crate) const LAUNCHER_UPLOADS: u64 = 1 << 40;
+/// The triage reply composer's upload ids (above Nova thread's).
+pub(crate) const TRIAGE_UPLOADS: u64 = 1 << 41;
+
+/// The triage reply's field (the room composer drawn for the triage item's room and thread, triage_focus.rs).
+pub(crate) fn triage_composer_id() -> egui::Id {
+    egui::Id::new("triage_reply_field")
+}
 /// `max-h-64`: past it the field scrolls inside.
 const FIELD_MAX: f32 = 256.0;
 /// The selection of a web page on macOS (no `::selection` of the web's): sky blue at 60 %, the same in both themes.
