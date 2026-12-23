@@ -7,10 +7,10 @@
 //! active agent's mark with its status dot (green listening, amber working: an ack `doing`, gray off) and "+N". The
 //! email shows on the row's hover; the chip's hover opens "Agents de <Nome> · N" (`agents_card`: the lead with "Uso",
 //! pace and context, the others compact; plan usage only on yours). After the chip, the row's hover shows a direct
-//! remove icon (user-minus, "Remover da sala") in a slot every row keeps. Under your row only "+ Conectar agent" (the
+//! remove icon (user-minus, "Remover da sala") in a slot every row keeps. Under your row only "+ Adicionar agent" (the
 //! dialog, agents.rs `open_wizard`): no switch in the list. A click on your row (its hover says "Seus agents ›") opens
 //! "Seus agents" beside it (mock v4): the sidebar foot's own list with each agent's switch for this room
-//! (agents.rs `picker_body`, one code path) and "+ Conectar agent".
+//! (agents.rs `picker_body`, one code path) and "+ Adicionar agent".
 //! Presence, invites and both reads are live only; without a person session it is the member list.
 //! Row actions as the web's (people/PeoplePanel.svelte, api.ts), as the person over HTTP: a name opens your DM with
 //! them (`POST /api/friends`, `open_dm`, also behind a message author's photo and name); on hover, an invite's "copiar" (the invite message to the clipboard) and "reenviar"
@@ -47,7 +47,7 @@ pub fn grid_columns(w: f32) -> usize {
     (((w + 8.0) / 208.0).floor() as usize).max(1)
 }
 
-/// Equipe's Online list with you first (web people/model.ts peopleModel): "+ Conectar agent" goes under your row.
+/// Equipe's Online list with you first (web people/model.ts peopleModel): "+ Adicionar agent" goes under your row.
 pub fn you_first(mut list: Vec<String>, me: &str) -> Vec<String> {
     list.sort_by_key(|e| e != me);
     list
@@ -299,7 +299,7 @@ pub struct TeamRow {
     pub you: bool,
     /// The lead first (`by_activity`): the chip shows it, and "+N" for the rest.
     pub marks: Vec<(AgentRow, MarkState)>,
-    /// "+ Conectar agent" under it: your row, with a session. Nothing else goes under a row (no switch: those stay in
+    /// "+ Adicionar agent" under it: your row, with a session. Nothing else goes under a row (no switch: those stay in
     /// the sidebar foot), and nothing under another person's.
     pub connect: bool,
 }
@@ -787,7 +787,7 @@ impl App {
         self.bots_section(ui, &id, p);
     }
 
-    /// Equipe's people: Online / Offline / Convidados, one row each (`team_row`), "+ Conectar agent" under yours. No
+    /// Equipe's people: Online / Offline / Convidados, one row each (`team_row`), "+ Adicionar agent" under yours. No
     /// switch and no agent list here: the per-room on/off is the sidebar foot's ("Seus agents", agents.rs picker_body).
     fn team_list(&mut self, ui: &mut egui::Ui, room: &crate::api::Room, id: &str, p: &Palette) {
         let live = room.live.as_ref();
@@ -1008,7 +1008,7 @@ impl App {
 
     /// "Seus agents" (mock v4): a popover beside your row (on its left, the pane being at the window's right edge) with
     /// a compact title, "#sala · só muda aqui", then the sidebar foot's own list (agents.rs `picker_body`: each agent
-    /// with its mark, @name, status, client · machine and its switch for this room) and "+ Conectar agent". Esc or a
+    /// with its mark, @name, status, client · machine and its switch for this room) and "+ Adicionar agent". Esc or a
     /// click outside closes it.
     #[allow(clippy::too_many_arguments)]
     fn team_agents(&mut self, ctx: &egui::Context, row: Rect, room: &crate::api::Room, id: &str, v: &Value, me: &str, p: &Palette) {
@@ -1111,7 +1111,7 @@ impl App {
         yours
     }
 
-    /// "+ Conectar agent" under your row (a dashed 20 box at the name's left, the label muted, foreground on hover);
+    /// "+ Adicionar agent" under your row (a dashed 20 box at the name's left, the label muted, foreground on hover);
     /// true on its click.
     fn add_agent_row(&mut self, ui: &mut egui::Ui, w: f32, left: f32, p: &Palette) -> bool {
         let (r, resp) = ui.allocate_exact_size(vec2(w, 34.0), Sense::click());
@@ -1123,7 +1123,7 @@ impl App {
         let bx = Rect::from_min_size(pos2(left, r.center().y - 10.0), Vec2::splat(20.0));
         crate::agents::dashed_round(ui.painter(), bx.shrink(0.75), 6.0, Stroke::new(1.5, theme::mix(p.background, p.muted_fg, 0.6)));
         icons::paint(ui.painter(), bx.shrink(4.5), Icon::Plus, 11.0, c);
-        ui.painter().text(pos2(bx.right() + 10.0, r.center().y), Align2::LEFT_CENTER, tr("Conectar agent"), ds::font(crate::ds::text::SM.size, ds::weight::REGULAR), c);
+        ui.painter().text(pos2(bx.right() + 10.0, r.center().y), Align2::LEFT_CENTER, tr("Adicionar agent"), ds::font(crate::ds::text::SM.size, ds::weight::REGULAR), c);
         self.hits.insert("team_connect".into(), r);
         resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
     }

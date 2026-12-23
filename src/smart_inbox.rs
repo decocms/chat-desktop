@@ -1336,7 +1336,7 @@ impl App {
                 ui.set_width(w);
                 match tab {
                     Tab::Agents => {
-                        // today's list of your agents in a room (as in Equipe): logo, state, switch, remove, Conectar agent
+                        // today's list of your agents in a room (as in Equipe): logo, state, switch, remove, Adicionar agent
                         egui::Frame::new().fill(p.card).stroke(Stroke::new(1.0, p.border)).corner_radius(radius::SURFACE).inner_margin(egui::Margin::same(4)).show(ui, |ui| {
                             ui.set_width(w - 10.0);
                             ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
@@ -1454,7 +1454,7 @@ impl App {
             let body = json!({"machine": o.machine, "kind": o.kind, "name": o.name});
             self.person_write("persona", format!("{room} {body}"), move |pe| pe.api_post(&format!("/api/books/{room}/room-agents"), body));
         }
-        // "Conectar agent" opened the wizard: it takes the window
+        // "Adicionar agent" opened the wizard: it takes the window
         if shown.close || self.picker.wizard.is_some() {
             self.smart.modal = None;
             self.smart.ligar_failed = false;

@@ -565,7 +565,7 @@ impl App {
         self.invite_dialog(ctx, p);
         self.relogin_dialog(ctx, p);
         self.core_failed_dialog(ctx, p);
-        // "Conectar agent" (agents.rs): here, not in the sidebar foot, which is not drawn while the sidebar is closed
+        // "Adicionar agent" (agents.rs): here, not in the sidebar foot, which is not drawn while the sidebar is closed
         self.add_wizard(ctx, p);
         self.smart_agents_modal(ctx, p);
         self.room_overlays(ctx, p);

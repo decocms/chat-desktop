@@ -1,4 +1,4 @@
-//! "Fila e status" at the foot of "Conectar agent" (web features/agents/AgentQueue.svelte, model.ts `agentQueue`):
+//! "Fila e status" at the foot of "Adicionar agent" (web features/agents/AgentQueue.svelte, model.ts `agentQueue`):
 //! closed, and only when the room has something to show. Inside (a DS Collapsible): what you asked here in the last
 //! 48 h that no agent of yours closed (fazendo, na fila, espera você no terminal), 4 at first and "Mostrar mais";
 //! a click opens its message, × takes it out of the queue (`ack.dismiss`, optimistic); then your "Aprovar sempre" rules.
@@ -75,7 +75,7 @@ pub fn queue<'a>(room: &'a Room, me: &str, now: i64) -> Vec<(&'a Message, Phase)
 }
 
 impl App {
-    /// The section, under the three ways of "Conectar agent".
+    /// The section, under the three ways of "Adicionar agent".
     pub(crate) fn agent_queue(&mut self, ui: &mut egui::Ui, width: f32, p: &Palette) {
         let Some(room) = self.room.clone() else { return };
         let me = self.me_email();
