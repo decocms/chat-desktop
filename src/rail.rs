@@ -65,15 +65,21 @@ pub fn shape_of(rooms: &[RoomRef], folders: &[Folder]) -> Shape {
     entries.into_iter().map(|(_, i)| i).collect()
 }
 
+/// A room you opened in this window stays on the rail (web railActivity.ts `RECENT_OPEN_MS`).
+pub const RECENT_OPEN_MS: i64 = 24 * 60 * 60 * 1000;
+
 /// A room the rail shows as it is (web railActivity.ts `isActiveRoom`, decocms/chat#1592: the rail is the rooms where
 /// your agent is on): your agent is on there (/api/me `agent_on`), it is starred (`star`: a click not confirmed yet,
 /// else `favorite_at`), it has news or a red number (`unread`, `waits`, and what a quiet level hid from them, `hidden`:
 /// Pamela, Dec 2026, a muted room does not notify but its news keeps it in sight, as on the web), or it is the room open
-/// (`open`). Any other room is quiet: it waits behind its folder's "+N" or in "Outras salas (N)". Fields an older server
-/// lacks read as no.
-pub fn is_active_room(r: &RoomRef, open: Option<&str>, star: Option<bool>) -> bool {
+/// (`open`), or you opened it in the last 24 h (/api/me `opened_at` newer than `now - RECENT_OPEN_MS`; the server writes
+/// it on each open of the room on any of your devices, and writing there opens it first: Pamela, deco.chat msg m7666,
+/// thread ee29f46e: a room you came to by a link and left stays). Any other room is quiet: it waits behind its folder's
+/// "+N" or in "Outras salas (N)". Fields an older server lacks read as no.
+pub fn is_active_room(r: &RoomRef, open: Option<&str>, star: Option<bool>, now: i64) -> bool {
     r.agent_on
         || star.unwrap_or(r.favorite_at.is_some())
+        || r.opened_at.is_some_and(|at| at > now - RECENT_OPEN_MS)
         || r.unread.is_some()
         || r.waits > 0
         || r.hidden.as_ref().is_some_and(|h| h.any())
@@ -583,8 +589,10 @@ mod tests {
         RoomRef { room_id: id.into(), title: id.into(), ..Default::default() }
     }
 
+    const NOW: i64 = 1_800_000_000_000;
+
     fn active(r: &RoomRef) -> bool {
-        is_active_room(r, Some("open"), None)
+        is_active_room(r, Some("open"), None, NOW)
     }
 
     #[test]
@@ -608,8 +616,8 @@ mod tests {
     fn a_star_keeps_it_and_a_click_wins() {
         let starred = RoomRef { favorite_at: Some(1.0), ..room("r") };
         assert!(active(&starred));
-        assert!(!is_active_room(&starred, None, Some(false)), "unstarred a moment ago");
-        assert!(is_active_room(&room("r"), None, Some(true)), "starred a moment ago");
+        assert!(!is_active_room(&starred, None, Some(false), NOW), "unstarred a moment ago");
+        assert!(is_active_room(&room("r"), None, Some(true), NOW), "starred a moment ago");
     }
 
     #[test]
@@ -647,14 +655,35 @@ mod tests {
     #[test]
     fn the_open_room_is_always_shown() {
         assert!(active(&room("open")));
-        assert!(!is_active_room(&room("open"), None, None));
+        assert!(!is_active_room(&room("open"), None, None, NOW));
     }
 
     #[test]
     fn writing_there_does_not_keep_it() {
-        // decocms/chat#1592 (Gui's mock): no 24 h "you wrote here" window; a field from an older server is ignored
-        let r: RoomRef = serde_json::from_value(json!({"room_id": "r", "title": "R", "posted_at": 1})).unwrap();
+        // decocms/chat#1592: posted_at is gone (an older server's field is ignored); opened_at is what counts
+        let r: RoomRef = serde_json::from_value(json!({"room_id": "r", "title": "R", "posted_at": NOW})).unwrap();
         assert!(!active(&r));
+    }
+
+    #[test]
+    fn opened_in_the_last_24_h_keeps_it() {
+        // Rafael's case (thread ee29f46e, Pamela msg m7666): a room opened by a link and left stays on the rail
+        let at = |ms: i64| RoomRef { opened_at: Some(ms), ..room("r") };
+        assert!(active(&at(NOW - 60_000)), "an hour ago, a minute ago: on the rail");
+        assert!(active(&at(NOW - RECENT_OPEN_MS + 1)));
+        assert!(!active(&at(NOW - RECENT_OPEN_MS)), "24 h ago: quiet");
+        assert!(!active(&at(NOW - 3 * RECENT_OPEN_MS)));
+        // /api/me sends ms since the epoch, or null for a room you never opened
+        let never: RoomRef = serde_json::from_value(json!({"room_id": "r", "title": "R", "opened_at": null})).unwrap();
+        assert!(!active(&never));
+        let linked: RoomRef =
+            serde_json::from_value(json!({"room_id": "r", "title": "R", "opened_at": NOW - 2 * 3_600_000})).unwrap();
+        assert!(active(&linked));
+        // in a folder it is shown, not behind the "+N"
+        let rooms = vec![linked, room("old"), at(NOW - 2 * RECENT_OPEN_MS)];
+        let (shown, quiet) = split_quiet(&rooms, active, false);
+        assert_eq!(shown.len(), 1);
+        assert_eq!(quiet, 2);
     }
 
     #[test]

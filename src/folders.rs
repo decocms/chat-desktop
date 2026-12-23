@@ -261,7 +261,8 @@ impl App {
         // quiet rooms wait behind their folder's "+N" or in "Outras salas (N)" (rail.rs `is_active_room`); the shape keeps them all
         let open_room = self.room_id.clone();
         let stars = self.room_menu.stars.clone();
-        let active = |id: &str| by_id.get(id).is_some_and(|r| rail::is_active_room(r, open_room.as_deref(), stars.get(id).copied()));
+        let now = crate::live_ui::now_ms();
+        let active = |id: &str| by_id.get(id).is_some_and(|r| rail::is_active_room(r, open_room.as_deref(), stars.get(id).copied(), now));
         let (drawn, loose_quiet) = rail::visible_roots(&drawn, active);
         let tints: Vec<Option<&str>> = drawn.iter().map(|i| if let Item::Room(id) = i { by_id.get(id.as_str()).and_then(|r| r.tint.as_deref()) } else { None }).collect();
         let runs = rail::runs(&tints);
