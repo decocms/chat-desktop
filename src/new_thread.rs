@@ -94,6 +94,13 @@ pub fn cycle_room(order: &[String], current: Option<&str>, step: i32) -> Option<
     })
 }
 
+/// The new thread's first message: the whole text and its files, as the room composer sends one (outbox.rs
+/// `Item::command`: the files by their ids, which the room's `msg` takes; their upload answers would be refused, and
+/// the thread would stay with only its title, thread f102795b).
+pub fn first_message(thread: &str, text: &str, files: Vec<Value>) -> Value {
+    crate::outbox::Item::new(thread, text, files, None).command()
+}
+
 /// The launcher's own keys while you type in it (web LauncherKey).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LauncherKey {
@@ -325,7 +332,7 @@ impl App {
         let Some(room) = self.new_thread.room.clone() else { return };
         let id = crate::actions::hex_id(8);
         let title = Some(crate::actions::thread_title(&body)).filter(|t| !t.is_empty()).unwrap_or_else(|| tr("Thread").into());
-        let msg = json!({"t": "msg", "thread": id, "text": body, "files": files, "client_id": crate::actions::client_id(), "sent_via": crate::actions::SENT_VIA});
+        let msg = first_message(&id, &body, files);
         self.new_thread.failed = false;
         match target {
             Target::Room { room, title: room_title } => {
@@ -741,6 +748,21 @@ mod tests {
 
     fn room(id: &str, title: &str, opened: Option<i64>, activity: i64) -> RoomRef {
         RoomRef { room_id: id.into(), title: title.into(), opened_at: opened, last_activity: activity.to_string(), ..Default::default() }
+    }
+
+    // thread f102795b: the first message carries the whole text and its files by id (the room's `msg` takes only ids:
+    // the upload answers refused the message, and the thread kept only its cut title)
+    #[test]
+    fn first_message_has_the_whole_text_and_file_ids() {
+        let text = "Ajustes básicos na UI. Veja que o espaçamento da sidebar tá diferente do resto do app, e os ícones do topo também.";
+        let files = vec![json!({"id": "f1", "name": "a.png", "type": "image/png", "size": 10}), json!({"id": "f2", "name": "b.pdf", "type": "application/pdf", "size": 20})];
+        let m = first_message("abcd1234", text, files);
+        assert_eq!(m["t"], "msg");
+        assert_eq!(m["thread"], "abcd1234");
+        assert_eq!(m["text"], text);
+        assert_eq!(m["files"], json!(["f1", "f2"]));
+        assert!(m["client_id"].as_str().is_some_and(|c| c.len() >= 8));
+        assert!(crate::actions::thread_title(text).ends_with('…'), "the title is cut, the message is not");
     }
 
     // web scripts/new-thread-launcher.test.ts and new-thread.test.ts, the same cases
