@@ -229,11 +229,13 @@ impl App {
             Some(Got::Thread(t)) if !t.room.messages.is_empty() => {
                 let mut area = ui.new_child(egui::UiBuilder::new().max_rect(body).id_salt("rows"));
                 let last_h = self.brief.preview.heights.get(&key).copied().unwrap_or(0.0);
-                let (h, clicked) = egui::ScrollArea::vertical()
-                    .id_salt(("triage_thread_rows", book, thread))
-                    .auto_shrink(false)
-                    .stick_to_bottom(true)
-                    .max_height(body.height())
+                // DECO_BRIEF=triage-top (screenshots): scrolled up to the notice at the top of what came
+                let top = std::env::var("DECO_BRIEF").is_ok_and(|b| b == "triage-top");
+                let mut scroll = egui::ScrollArea::vertical().id_salt(("triage_thread_rows", book, thread)).auto_shrink(false).stick_to_bottom(!top).max_height(body.height());
+                if top {
+                    scroll = scroll.vertical_scroll_offset(0.0);
+                }
+                let (h, clicked) = scroll
                     .show(&mut area, |ui| {
                         let row_w = ui.available_width() - 4.0;
                         ui.set_max_width(row_w);

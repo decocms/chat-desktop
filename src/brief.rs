@@ -32,7 +32,7 @@
 //! i18n.rs' table fails its test once both land.
 //!
 //! The pure parts (`of`, `groups`, `triage_rows`, `View`'s transitions, `headline`, `end_line`, the receipts) are
-//! unit-tested below. `DECO_BRIEF=triage|triage-done|end|remind|done|gap` opens the newest summary in that state (screenshots:
+//! unit-tested below. `DECO_BRIEF=triage|triage-top|triage-done|end|remind|done|gap` opens the newest summary in that state (screenshots:
 //! scripts/screenshots.sh `brief*`).
 
 use crate::App;
@@ -907,7 +907,7 @@ fn preset(v: &mut View, b: &Brief, how: &str, en: bool) {
         }
     };
     match how {
-        "triage" | "end" => {
+        "triage" | "triage-top" | "end" => {
             v.start_triage(b);
             let keys: Vec<String> = v.local.triage.as_ref().map(|t| t.keys.clone()).unwrap_or_default();
             v.act(b, Key::E, 0, en, now);
@@ -1558,7 +1558,8 @@ impl App {
         let head_h = 32.0;
         let body_h = 8.0 + title_g.size().y + line_g.as_ref().map_or(0.0, |g| 4.0 + g.size().y) + if proof.is_some() { 8.0 + 20.0 } else { 0.0 } + 12.0;
         let foot_h = 40.0;
-        let most = (ctx.content_rect().height() * 0.5).clamp(240.0, 480.0);
+        // the card stays whole on screen: the thread takes at most 40 % of the window
+        let most = (ctx.content_rect().height() * 0.4).clamp(200.0, 400.0);
         let thread_h = crate::triage_thread::panel_height(self.brief.preview.shown(row.book(), row.thread()), most);
         let (card, _) = ui.allocate_exact_size(vec2(w, head_h + body_h + thread_h + foot_h), Sense::hover());
         self.hits.insert("brief_card".into(), card);
