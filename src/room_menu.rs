@@ -569,7 +569,7 @@ impl App {
                     drop_room(&mut self.rooms, &mut self.dms, &mut self.groups, &id);
                     let open = self.room_id.as_deref() == Some(id.as_str());
                     if open {
-                        self.go_home(false);
+                        self.home_route(false);
                     }
                     self.forget_room(&id);
                     if kind == "room_delete" {

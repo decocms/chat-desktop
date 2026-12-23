@@ -1311,7 +1311,7 @@ impl App {
                 });
             });
         if inbox {
-            self.go_home(true);
+            self.home_route(true);
         }
     }
 

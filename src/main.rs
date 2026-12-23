@@ -2188,8 +2188,10 @@ impl App {
         }
     }
 
-    /// The home (the rail's cube and grid, a link to `/`; `briefing`: `/?inbox`'s, back to the briefing with nothing
-    /// open): back returns to the room it covered.
+    /// The old home (its Caixa de entrada), drawn only where the Inbox room can't open: offline, no rooms yet, a server
+    /// with none for you, or under "Abrindo o Inbox…" (`briefing`: back to the briefing with nothing open). Every "go
+    /// home" (Início, the Caixa de entrada row, `/`, the pages' Início buttons) is `home_route`, which opens the Inbox
+    /// room (Pamela m7168). Back returns to the room it covered.
     pub(crate) fn go_home(&mut self, briefing: bool) {
         if !self.nav.home {
             self.visit(self.place());
@@ -9261,7 +9263,7 @@ impl App {
                         Some(AccessAct::Retry) => {
                             self.tx.send(Cmd::Room(id.clone())).ok();
                         }
-                        Some(AccessAct::Home) => self.go_home(false),
+                        Some(AccessAct::Home) => self.home_route(false),
                         Some(AccessAct::Browser) => {
                             let _ = open_url(&thread_menu::in_browser(&thread_menu::thread_link(&jobs::origin(), id, "")));
                         }

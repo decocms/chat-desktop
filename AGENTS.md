@@ -439,7 +439,7 @@ In this repo:
   type; not in its search, under a dialog or with the sidebar closed. The hovered row shows its keys (`digits-hover`).
 - `src/links.rs`: deco.chat links read like the web's router (`applicationRoute`): a link to the person's server opens
   in the app, `/b/<id>` with `?t=`/`#e<id>` (thread), `#m<id>` (a jump, `src/jump.rs`), `#f<id>` (the file in the viewer once a loaded message shows it), `#doc[:thread]`,
-  `#app:<conn>[/<tool>]`; `/` and `/?inbox` the home; `/settings`, `/archived` (a link's, not the app's own pages) and other servers in the browser. A bare
+  `#app:<conn>[/<tool>]`; `/` and `/?inbox` the Inbox room (`home_route`); `/settings`, `/archived` (a link's, not the app's own pages) and other servers in the browser. A bare
   hash in a message is the open room's and keeps its thread. `DECO_LINK=<link>` opens at one on launch. A link to this app
   (its chip, or the plain URL on chat.decocms.com or this server) is `src/applinks.rs`'s first, as is `decochat://`.
   `src/history.rs`: back/forward (⌘[ ⌘], the mouse's buttons, a two-finger swipe) over rooms, threads and the home,
@@ -614,6 +614,12 @@ In this repo:
   threads): the 20 latest done threads that are for you, read when the filter is on it and after each Inbox answer, 5 s
   apart at most. What is done is `is_done`. While x has picks, "Resolver selecionados" takes the button's place.
   Screenshots: `DECO_INBOX_FILTER=all|done|menu` (menu: held open).
+- The old home (below) is only a fallback now (Pamela m7168): every way "home" (Configurações → Início, the DM list's
+  Caixa de entrada row, `/` and `/?inbox`, Ir pro Inbox, the refused room's and the Archive's way out, a room archived
+  while open) is `smart_inbox.rs` `home_route`, which opens the Inbox room straight when it is known (no home left in
+  Back's history) and draws "Abrindo o Inbox…" while the server names it. `go_home` draws the old home only offline,
+  with no rooms yet, or on a server with no Inbox for you. Its removal is a later PR. Screenshots `settings-home` and
+  `settings-home-back`. `pins*` still draw over the old home (`DECO_HOME=1`: mode `inbox` has no Inbox room to open).
 - `src/panels.rs`: home (cube or grid on the rail; the web's HomeDesk: Caixa de entrada selected in the sidebar with
   /api/me's wait count, the ask box over the one list (Inbox v2 above; the tabs Pra você / Menções / Tarefas are
   gone), one card per item in the web's

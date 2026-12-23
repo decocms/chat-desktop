@@ -432,8 +432,9 @@ impl App {
     fn settings_act(&mut self, a: Act) {
         match a {
             Act::Home => {
+                // Início: the Inbox room, as the cube (not the old Caixa de entrada; Pamela m7168)
                 self.settings.open = false;
-                self.go_home(false);
+                self.home_route(false);
             }
             Act::Go(sec) => (self.settings.current, self.settings.scroll_to) = (sec, Some(sec)),
             Act::Photo => {

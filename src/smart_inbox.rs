@@ -615,21 +615,27 @@ impl App {
         self.smart_ask();
     }
 
-    /// The home's `/` (the "Caixa de entrada" row, a `/` link): with rooms, the Inbox room (web #1352: no old landing),
-    /// "Abrindo o Inbox…" in the home's place while the server names it; with none (or offline), the home.
+    /// The home's `/` (the "Caixa de entrada" row, Configurações → Início, a `/` link, the pages' "Início" buttons): with
+    /// rooms, the Inbox room (web #1352: no old landing), "Abrindo o Inbox…" in the home's place while the server names
+    /// it; with none (or offline), the home. With the Inbox known it opens straight, no home under it: Back from the
+    /// Inbox went to the old Caixa de entrada (Pamela m7168).
     pub(crate) fn home_route(&mut self, briefing: bool) {
-        self.go_home(briefing);
         if !lands_on_inbox(self.live, self.rooms.len()) {
             self.smart.landing = None;
+            self.go_home(briefing);
             return;
         }
         match self.smart.id.clone() {
             Some(id) => {
                 self.smart.landing = None;
                 self.smart.want = false;
+                self.settings.open = false;
+                self.settings.archive.open = false;
+                self.profile_page = None;
                 self.open_smart(&id);
             }
             None => {
+                self.go_home(briefing);
                 self.smart.landing = Some(Landing::Opening);
                 self.smart.want = true;
             }
@@ -697,6 +703,10 @@ impl App {
             Some(id) if status == 200 => {
                 self.smart.id = Some(id.clone());
                 if want {
+                    // the landing's home was only a stand-in: it is not a place Back returns to (the room under it is)
+                    if landing {
+                        self.nav.home = false;
+                    }
                     self.open_smart(&id);
                 }
             }
@@ -1577,5 +1587,26 @@ mod landing_tests {
         assert!(lands_on_inbox(true, 3));
         assert!(!lands_on_inbox(true, 0), "no room yet: the home");
         assert!(!lands_on_inbox(false, 3), "no person session: the home");
+    }
+
+    /// Every way "home" opens the Inbox room through `home_route`; only its fallbacks here draw the old home
+    /// (`go_home`). Configurações → Início called `go_home` and opened the old Caixa de entrada (Pamela m7168).
+    #[test]
+    fn only_home_route_draws_the_old_home() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut callers = vec![];
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|e| e != "rs") || path.file_name().is_some_and(|n| n == "smart_inbox.rs") {
+                continue;
+            }
+            let src = std::fs::read_to_string(&path).unwrap();
+            for (i, line) in src.lines().enumerate() {
+                if line.contains("go_home(") && !line.contains("fn go_home(") {
+                    callers.push(format!("{}:{}", path.file_name().unwrap().to_string_lossy(), i + 1));
+                }
+            }
+        }
+        assert!(callers.is_empty(), "go_home called outside smart_inbox.rs (use home_route): {callers:?}");
     }
 }
