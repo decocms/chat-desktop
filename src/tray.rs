@@ -644,7 +644,15 @@ impl Own {
             // the bundle an update left aside, once nothing runs from it; a staged version this app already is (or
             // passed) goes too
             let p = p.clone();
-            std::thread::spawn(move || if old { p.clear() } else { p.clear_previous() });
+            // and what a download left in `incoming/` when the app ended during it
+            std::thread::spawn(move || {
+                if old {
+                    p.clear()
+                } else {
+                    p.clear_previous();
+                    let _ = std::fs::remove_dir_all(p.incoming());
+                }
+            });
         }
         demo(&mut menu);
         // the menu redraws as time passes ("Atualizado" → "Procurar…", the CLI's session, a reopen waiting) also while
@@ -876,7 +884,7 @@ impl Own {
     /// asks for an administrator: only on a click).
     fn apply_on_quit(&mut self) {
         let Some(plan) = self.plan.clone() else { return };
-        if self.menu.line != tray_menu::Line::Staged || matches!(plan.target, crate::updater::Target::Msi(_)) {
+        if !self.menu.apply_on_quit() || matches!(plan.target, crate::updater::Target::Msi(_)) {
             return;
         }
         let to = self.menu.staged.clone();
