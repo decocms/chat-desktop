@@ -166,14 +166,15 @@ impl App {
     }
 
     /// The rail's grid button in `r` (only for a company email) and its popover. The caller skips it otherwise.
-    pub(crate) fn company_button(&mut self, ui: &mut egui::Ui, r: Rect, p: &Palette) {
+    /// `side`: where its tooltip opens (right of the icons' column; above the named rail's foot row).
+    pub(crate) fn company_button(&mut self, ui: &mut egui::Ui, r: Rect, side: Side, p: &Palette) {
         let fresh = self.company.rooms.iter().filter(|r| r.new).count();
         let label = match fresh {
             0 => tr("Salas da empresa").to_string(),
             1 => tr("Salas da empresa, 1 nova").to_string(),
             n => trf("Salas da empresa, {n} novas", &[("n", &n.to_string())]),
         };
-        let resp = ui.interact(r, egui::Id::new("rail_company"), Sense::click()).ds_tooltip_side(label, Side::Right, 8.0);
+        let resp = ui.interact(r, egui::Id::new("rail_company"), Sense::click()).ds_tooltip_side(label, side, 8.0);
         let on = resp.hovered() || self.company.open;
         if on {
             ui.painter().rect_filled(r, crate::ds::radius::MD, p.sidebar_accent);

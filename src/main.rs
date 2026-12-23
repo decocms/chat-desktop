@@ -6780,7 +6780,7 @@ impl App {
                     let r = egui::Rect::from_center_size(if named { pos2(slot(key), row_y) } else { pos2(col, y) }, Vec2::splat(32.0));
                     if key == "grid" {
                         if corporate {
-                            self.company_button(ui, r, p);
+                            self.company_button(ui, r, side, p);
                             y -= 36.0;
                         }
                         continue;

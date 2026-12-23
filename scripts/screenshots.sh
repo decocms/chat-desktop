@@ -164,12 +164,12 @@ for theme in $THEMES; do
   for state in ${ONLY//,/ }; do
     case $state in
       room) shot room "$theme" rail DECO_ROOM=room-expiry ;;
-      wide-rail-1440) shot wide-rail-1440 "$theme" rail DECO_ROOM=room-expiry DECO_RAIL_OPEN=all DECO_RAIL_END=1 DECO_SIZE=1440x900 DECO_PROBE=steps DECO_PROBE_STEPS=wait:60,tap:rail_names,wait:60 ;;
-      wide-pins-1440) shot wide-pins-1440 "$theme" inbox DECO_HOME=1 DECO_PINS=open DECO_ACTIVE_CONVOS=1 DECO_SIZE=1440x900 DECO_PROBE=steps DECO_PROBE_STEPS=wait:60,tap:rail_names,wait:60 ;;
+      wide-rail-1440) shot wide-rail-1440 "$theme" rail DECO_ROOM=room-expiry DECO_RAIL_OPEN=all DECO_RAIL_END=1 DECO_SIZE=1440x900 DECO_PROBE=steps DECO_PROBE_STEPS=wait:60,tap:rail_names,wait:30,hover:rail_names,wait:40 ;;
+      wide-pins-1440) shot wide-pins-1440 "$theme" inbox DECO_HOME=1 DECO_PINS=open DECO_ACTIVE_CONVOS=1 DECO_SIZE=1440x900 DECO_PROBE=steps DECO_PROBE_STEPS=wait:60,tap:rail_names,wait:30,hover:rail_names,wait:40 ;;
       icons-pins-1440) shot icons-pins-1440 "$theme" inbox DECO_HOME=1 DECO_PINS=open DECO_ACTIVE_CONVOS=1 DECO_SIZE=1440x900 ;;
       icons-rail-1440) shot icons-rail-1440 "$theme" rail DECO_ROOM=room-expiry DECO_RAIL_OPEN=all DECO_RAIL_END=1 DECO_SIZE=1440x900 ;;
-      wide-rail-1280) shot wide-rail-1280 "$theme" rail DECO_ROOM=room-expiry DECO_RAIL_OPEN=all DECO_RAIL_END=1 DECO_SIZE=1280x860 DECO_PROBE=steps DECO_PROBE_STEPS=wait:60,tap:rail_names,wait:60 ;;
-      wide-pins-1280) shot wide-pins-1280 "$theme" inbox DECO_HOME=1 DECO_PINS=open DECO_ACTIVE_CONVOS=1 DECO_SIZE=1280x860 DECO_PROBE=steps DECO_PROBE_STEPS=wait:60,tap:rail_names,wait:60 ;;
+      wide-rail-1280) shot wide-rail-1280 "$theme" rail DECO_ROOM=room-expiry DECO_RAIL_OPEN=all DECO_RAIL_END=1 DECO_SIZE=1280x860 DECO_PROBE=steps DECO_PROBE_STEPS=wait:60,tap:rail_names,wait:30,hover:rail_names,wait:40 ;;
+      wide-pins-1280) shot wide-pins-1280 "$theme" inbox DECO_HOME=1 DECO_PINS=open DECO_ACTIVE_CONVOS=1 DECO_SIZE=1280x860 DECO_PROBE=steps DECO_PROBE_STEPS=wait:60,tap:rail_names,wait:30,hover:rail_names,wait:40 ;;
       icons-pins-1280) shot icons-pins-1280 "$theme" inbox DECO_HOME=1 DECO_PINS=open DECO_ACTIVE_CONVOS=1 DECO_SIZE=1280x860 ;;
       icons-rail-1280) shot icons-rail-1280 "$theme" rail DECO_ROOM=room-expiry DECO_RAIL_OPEN=all DECO_RAIL_END=1 DECO_SIZE=1280x860 ;;
       snack-conn) shot snack-conn "$theme" rail DECO_ROOM=room-expiry DECO_SNACK_DEMO=conn ;;
