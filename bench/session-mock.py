@@ -74,6 +74,9 @@ mode asks   : the person's token is good: room.get of r-ask-<what> answers a roo
               Each room.command is logged as "command <json>"; r-ask-norule is `site` in a room that refuses approveRule.add,
               and r-ask-nomsg `bash` in one that refuses msg.
               For bench/asks.sh and scripts/screenshots.sh `ask-*`.
+mode review : mode asks where Ana's tasks are in review (t waits, "Pedido de ok"): r-pedido-gh (its `about` names the
+              agent, the summary and a PR), r-pedido-previa (another link), r-pedido-semlink (no `about`: an old row),
+              r-pedido-dois (two tasks), for scripts/screenshots.sh `review-*`.
 mode busca  : the person's token is good: /api/me has four rooms and two DMs with ids a link accepts, room.get answers each
               (aurora000001 with the thread "Preparar a demo de sexta"; atalhos00001 with twelve threads, for ⌘1 to ⌘8) and
               refuses any other room (-32001, not a member); GET /api/search logs the words and finds nothing; POST
@@ -156,6 +159,11 @@ if AGENTS_OFF:
 BOARDS_SAY = mode.removeprefix("boards-") if mode.startswith("boards-") else ""
 if BOARDS_SAY:
     mode = "boards"
+# mode review: mode asks where Ana's tasks wait in review ("Pedido de ok", decocms/chat shared/reviewAsk.ts): t waits
+# whose `about` says which agent asks, what it delivered and its link (a PR, a preview, none: an old row), one room two
+REVIEW = mode == "review"
+if REVIEW:
+    mode = "asks"
 TEAM = mode == "team"
 MISSING = mode == "missing"
 if TEAM or MISSING:
@@ -978,7 +986,7 @@ def asks_room(room):
     now = int(time.time() * 1000)
     ana, bia = "ana@example.test", "bia@example.test"
     what = room.rsplit("-", 1)[-1]
-    thread = "e1" if what == "thread" else "main"
+    thread = "e1" if what in ("thread",) + REVIEW_ROOMS else "main"
     what = {"norule": "site", "nomsg": "bash", "thread": "bash"}.get(what, what)
     own = "\n\nSó vale a resposta da sua conta logada aqui."
     msgs = []
@@ -997,6 +1005,13 @@ def asks_room(room):
     say(bia, "Bom dia! A vitrine nova já pode ir pro ar?", 600)
     say(ana, "Pode. Pedi pro meu Claude publicar o tema.", 540)
     say(ana, "Vou publicar o tema e conferir a página de produto.", 500, kind="agent", agent_name="claude", via="claude-opus-5-5")
+    if what in REVIEW_ROOMS:
+        link = {"gh": " PR: https://github.com/loja-teste/vitrine/pull/1612", "previa": " Prévia: https://vitrine-pr-1612.loja-teste.example"}.get(what, "")
+        say(ana, "A tela explica que o link venceu e oferece mandar um novo." + link, 120, kind="agent", agent_name="claude", via="claude-opus-5-5")
+        tasks = [{"id": f"k{i}", "title": t, "status": "review", "owner": ana} for i, t in enumerate(REVIEW_TASKS[: 2 if what == "dois" else 1])]
+        return {"t": "state", "me": ana, "book": {"title": "Loja de teste", "owner": ana}, "messages": msgs, "members": [ana, bia],
+                "epics": [{"id": "e1", "title": "Vitrine nova", "tasks": tasks, "from_msg": None}],
+                "names": {ana: "Ana Teste", bia: "Bia Teste"}, "online": [ana, bia], "doc": "", "approveRules": []}
     if what == "bash":
         permit("Bash", "Publica o tema na loja de teste", "shopify theme push --store loja-teste --live")
     elif what in ("site", "rules"):
@@ -1027,8 +1042,29 @@ def asks_room(room):
             "names": {ana: "Ana Teste", bia: "Bia Teste"}, "online": [ana, bia], "doc": "", "approveRules": rules if what in ("done", "rules") else []}
 
 
+REVIEW_ROOMS = ("gh", "previa", "semlink", "dois")
+REVIEW_TASKS = ("Tela de link vencido explica o que fazer", "Botão de reenviar o link no e-mail")
+
+
+def review_me():
+    """/api/me for mode review: Ana's tasks in review (t waits), one room per kind of `about`."""
+    now = int(time.time() * 1000)
+    ana = "ana@example.test"
+    books = [{"id": f"r-pedido-{k}", "title": "Loja de teste", "dm": 0, "members": ana, "updated_at": now - 60000} for k in REVIEW_ROOMS]
+    url = {"gh": "https://github.com/loja-teste/vitrine/pull/1612", "previa": "https://vitrine-pr-1612.loja-teste.example"}
+    summary = "A tela explica que o link venceu e oferece mandar um novo."
+
+    def t(room, i):
+        about = None if room == "semlink" else json.dumps({"agent": "claude", "summary": summary, **({"url": url[room]} if room in url else {}), "msg": 4})
+        return {"book_id": f"r-pedido-{room}", "room": "Loja de teste", "ref": f"tk{i}", "thread": "e1", "topic": "Vitrine nova", "author": ana,
+                "text": REVIEW_TASKS[i], "ts": now - (12 - i) * 60000, "about": about}
+    return {"email": ana, "name": "Ana Teste", "books": books, "waits": [t(k, 0) for k in REVIEW_ROOMS] + [t("dois", 1)]}
+
+
 def asks_me():
     """/api/me for mode asks: two questions of Ana's agents, in two rooms (the foot's line), and a message that is not one."""
+    if REVIEW:
+        return review_me()
     now = int(time.time() * 1000)
     ana = "ana@example.test"
     books = [{"id": i, "title": t, "dm": 0, "members": ana, "updated_at": now - 60000} for i, t in (("r-ask-thread", "Loja de teste"), ("r-outra", "Outra sala"))]

@@ -1409,7 +1409,10 @@ impl App {
         }
         // the thread's wait on you (waitbar.rs): opened, its bar takes the composer's place (web ComposerAsk)
         let wait = if launching { crate::waitbar::Show::None } else { self.wait_show() };
-        if let crate::waitbar::Show::Bar(w) = &wait {
+        // (a task of yours in review is a card over the composer instead, which stays: below)
+        if let crate::waitbar::Show::Bar(w) = &wait
+            && !crate::waitbar::is_review(w)
+        {
             egui::Panel::bottom("composer")
                 .frame(Frame::new().fill(p.background).inner_margin(Margin { left: 16, right: 24, top: 4, bottom: 8 }))
                 .show_separator_line(false)
@@ -1518,9 +1521,18 @@ impl App {
                     ui.add_space(8.0);
                 }
                 // folded: the wait's pill over the field (web data-ask-pill), and ✓ Feito's Desfazer
-                if let crate::waitbar::Show::Pill(w) = &wait {
-                    self.wait_pill(ui, w, p);
-                    ui.add_space(4.0);
+                match &wait {
+                    crate::waitbar::Show::Pill(w) => {
+                        self.wait_pill(ui, w, p);
+                        ui.add_space(4.0);
+                    }
+                    // a task of yours in review ("Pedido de ok"): its card over the field
+                    crate::waitbar::Show::Bar(w) => {
+                        ui.add_space(4.0);
+                        self.wait_bar(ui, w, p);
+                        ui.add_space(8.0);
+                    }
+                    crate::waitbar::Show::None => {}
                 }
                 if self.wbar.undo.is_some() && !launching {
                     self.wait_undo_line(ui, p);
