@@ -6780,8 +6780,9 @@ impl App {
                 let mut y = full.bottom() - 28.0;
                 let search = format!("{} ({MOD_KEY}K)", i18n::tr("Buscar")); // RailButton: `${label} (${hint})`
                 let names = format!("{} ({MOD_KEY}{SHIFT_KEY}D)", i18n::tr(if self.rail_ui.wide { "Esconder nomes" } else { "Mostrar nomes" }));
-                // » shows the names, « hides them (chat-ux thread ed209af5: align-left did not read as "open")
-                let names_icon = if named { Icon::ChevronLeftDouble } else { Icon::ChevronRightDouble };
+                // the sidebar's ◧ (layout-left, the top bar's ⌘\ and the panels' own toggle), the same in both states as
+                // theirs; the tooltip says which (Pamela, thread ed209af5 m6880: » / « did not read as the sidebar)
+                let names_icon = Icon::LayoutLeft;
                 let corporate = company::corporate_domain(&self.me).is_some();
                 // With names (option B, thread ed209af5): one row at the rail's foot, left to right grid, search, guide,
                 // new, and the names button at its right end, under a rule; the tooltips above them. Only icons: the
