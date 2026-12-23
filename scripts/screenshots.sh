@@ -6,6 +6,8 @@
 #   Linux without a display: xvfb-run -a -s "-screen 0 1600x1000x24" scripts/screenshots.sh
 # States: room (a room: rail with badges, chat, doc), snack-conn, snack-offline, snack-back (that room with the connection chip: "Reconectando…", "Sem conexão · Tentar de novo", "Conectado"), snack-rate, snack-generic and snack-undo (with the snackbar: "Muitas tentativas…", "Não deu para mover a sala.", "Thread morta · Desfazer"; snackbar.rs), agents (a room where an agent of each kind posts, with a code block; Ana's claude has its own picture), agents-search (its search for "testes": the claude's hit with that picture), cards (agent cards, links, buttons and choices), inbox (the home's
 # Inbox, on Pendentes), inbox-dismissed (the same Inbox after "Dispensar notificações" on the thread e4: not in Pra você), inbox-filter (its filter open), inbox-done (on Concluídas), pins (the star under the cube, its folder open with the starred rooms, the first one's hover list open), pins-closed (the folder closed: only the star), group (a group conversation), dm-sent (Nova mensagem with a request of yours under Enviados: "esperando resposta", Cancelar), notifications (a room's Notificações menu), folder-menu, folder-color, folder-rename, folder-move, folder-move-none, folder-new, folder-drag-combine, folder-drag-into, folder-drag-out, folder-deleted (the rail's folders: the folder's menu, its Cor submenu, its name field, a room's "Mover para pasta", the same with no folder yet, a folder a drop just made, the drag labels, Excluir's notice),
+# wide-rail-<w>, wide-pins-<w>, icons-rail-<w> and icons-pins-<w>, <w> 1440 or 1280, asked by name only (the rail with names, ⌘⇧D, and with
+# only icons: the folders and "Outras salas", then the starred rooms' block; the names' foot as one row, « / », thread ed209af5),
 # rail-more, rail-more-open and rail-others (the rail's active rooms, decocms/chat#1592: the quiet rooms behind an open folder's "+N" and in "Outras salas (N)"; the folder's open with the chevron-up; "Outras salas (N)" open in ⌘K with "Ligar agent"), panel (the menu bar panel),
 # settings (Configurações, your row's page), smart (the new Inbox the cube opens: Pra você, the doc Hoje), smart-dms (its
 # DMs tab), smart-dms-search (that tab with "bia" in the search: only Bia's DM, found by name), home-inbox (the home's Caixa de entrada with rooms: the Inbox room), home-landing and home-landing-failed (the same "Abrindo o Inbox…", and "Não foi possível abrir o Inbox." with Tentar de novo), brief, brief-done, brief-gap (the summary with nothing stuck: "Triar agora" right under the done box), brief-remind, brief-triage, brief-triage-done and brief-end (chat's summary of the day in the
@@ -163,6 +165,14 @@ for theme in $THEMES; do
   for state in ${ONLY//,/ }; do
     case $state in
       room) shot room "$theme" rail DECO_ROOM=room-expiry ;;
+      wide-rail-1440) shot wide-rail-1440 "$theme" rail DECO_ROOM=room-expiry DECO_RAIL_OPEN=all DECO_RAIL_END=1 DECO_SIZE=1440x900 DECO_PROBE=steps DECO_PROBE_STEPS=wait:60,tap:rail_names,wait:30,hover:rail_names,wait:40 ;;
+      wide-pins-1440) shot wide-pins-1440 "$theme" inbox DECO_HOME=1 DECO_PINS=open DECO_ACTIVE_CONVOS=1 DECO_SIZE=1440x900 DECO_PROBE=steps DECO_PROBE_STEPS=wait:60,tap:rail_names,wait:30,hover:rail_names,wait:40 ;;
+      icons-pins-1440) shot icons-pins-1440 "$theme" inbox DECO_HOME=1 DECO_PINS=open DECO_ACTIVE_CONVOS=1 DECO_SIZE=1440x900 ;;
+      icons-rail-1440) shot icons-rail-1440 "$theme" rail DECO_ROOM=room-expiry DECO_RAIL_OPEN=all DECO_RAIL_END=1 DECO_SIZE=1440x900 ;;
+      wide-rail-1280) shot wide-rail-1280 "$theme" rail DECO_ROOM=room-expiry DECO_RAIL_OPEN=all DECO_RAIL_END=1 DECO_SIZE=1280x860 DECO_PROBE=steps DECO_PROBE_STEPS=wait:60,tap:rail_names,wait:30,hover:rail_names,wait:40 ;;
+      wide-pins-1280) shot wide-pins-1280 "$theme" inbox DECO_HOME=1 DECO_PINS=open DECO_ACTIVE_CONVOS=1 DECO_SIZE=1280x860 DECO_PROBE=steps DECO_PROBE_STEPS=wait:60,tap:rail_names,wait:30,hover:rail_names,wait:40 ;;
+      icons-pins-1280) shot icons-pins-1280 "$theme" inbox DECO_HOME=1 DECO_PINS=open DECO_ACTIVE_CONVOS=1 DECO_SIZE=1280x860 ;;
+      icons-rail-1280) shot icons-rail-1280 "$theme" rail DECO_ROOM=room-expiry DECO_RAIL_OPEN=all DECO_RAIL_END=1 DECO_SIZE=1280x860 ;;
       snack-conn) shot snack-conn "$theme" rail DECO_ROOM=room-expiry DECO_SNACK_DEMO=conn ;;
       snack-offline) shot snack-offline "$theme" rail DECO_ROOM=room-expiry DECO_SNACK_DEMO=offline ;;
       snack-back) shot snack-back "$theme" rail DECO_ROOM=room-expiry DECO_SNACK_DEMO=back ;;

@@ -169,6 +169,10 @@ icons! {
     LayoutLeft,
     /// untitled-ui align-left (the web's rail names button): the rail's names, not to be read as the sidebar's ◧.
     AlignLeft,
+    /// untitled-ui chevron-right-double and chevron-left-double: the rail's names button (⌘⇧D), » shows the names, « hides
+    /// them (Pamela, chat-ux thread ed209af5: align-left did not read as "open"; ◧ is the room sidebar's own ⌘\).
+    ChevronRightDouble,
+    ChevronLeftDouble,
     /// untitled-ui list: "Revisar", your answers to several questions of your Claude (askbar.rs).
     List,
     Play,
@@ -332,6 +336,8 @@ impl Icon {
             Icon::LayoutRight => svg!("layout-right"),
             Icon::LayoutLeft => svg!("layout-left"),
             Icon::AlignLeft => svg!("align-left"),
+            Icon::ChevronRightDouble => svg!("chevron-right-double"),
+            Icon::ChevronLeftDouble => svg!("chevron-left-double"),
             Icon::List => svg!("list"),
             Icon::Play => filled!("play"),
             Icon::Pause => Source::Drawn("pause", Drawn::Pause),
