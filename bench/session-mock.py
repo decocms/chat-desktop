@@ -46,8 +46,9 @@ mode team   : mode groups, and the room Produto has six people (four online), GE
               Caio's four, Edu's Claude seen hours ago) and the room's acks say Caio's Claude is doing a line, for
               scripts/screenshots.sh `team*` (Equipe's one row per person with their agents' chip, a chip's "Agents de
               <Nome>" card, the remove icon on a row's hover, and the "Conectar agent" dialog).
-mode missing: mode groups, and GET /api/books/r-produto/agents answers Ana's Claude turned off because its PC has no
-              Claude Code (off_reason missing), and a claude-2 on a computer whose kinds list only Codex.
+mode status : mode groups, and GET /api/books/r-produto/agents answers Ana's agents on two computers, one per status
+              of "Seus agents" (decocms/chat#1616): listening, reconnecting on its own (retries), couldn't reconnect
+              (retries past RELAUNCH_MAX), Claude Code not installed (fail_reason missing, fail_detail win32), asleep.
 mode smart-off: mode smart with none of your agents on (the sidebar foot's "Seu agent" without one).
 mode foryou : the person's token is good: room.get of r-foryou-<n> answers a room with n open threads (n = 0, 1 or 3)
               where colleagues and Caio's Claude wrote and nothing is for Ana, and one done thread of hers, for
@@ -165,8 +166,8 @@ REVIEW = mode == "review"
 if REVIEW:
     mode = "asks"
 TEAM = mode == "team"
-MISSING = mode == "missing"
-if TEAM or MISSING:
+STATUS = mode == "status"
+if TEAM or STATUS:
     mode = "groups"
 NEW = "fake-new-access"
 CHAT_CHANNEL_ID = "ch0123456789abcdef0123"
@@ -745,8 +746,8 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, BUSCA_ME)
         if TEAM and self.path == "/api/books/r-produto/agents":
             return self.send(200, team_agents())
-        if MISSING and self.path == "/api/books/r-produto/agents":
-            return self.send(200, missing_agents())
+        if STATUS and self.path == "/api/books/r-produto/agents":
+            return self.send(200, status_agents())
         if mode == "threads" and self.path.startswith("/api/books/") and self.path.endswith("/agents"):
             return self.send(200, threads_agents())
         if mode == "groups" and self.path.startswith("/api/books/") and self.path.endswith("/org"):
@@ -2061,22 +2062,36 @@ def team_agents():
             "roster": [], "claude_on": True}
 
 
-def missing_agents():
-    """GET /api/books/r-produto/agents in mode missing: Ana's Claude on the PC was turned off by the server because that
-    computer has no Claude Code (off_reason missing, off_detail its platform, CLI 1.10.180), and her claude-2 on the
-    Notebook, off, whose computer lists only Codex (kinds): its row warns before the switch is turned on."""
+def status_agents():
+    """GET /api/books/r-produto/agents in mode status: Ana's agents on her MacBook and her PC (two computers: each line
+    names its computer), one per status of "Seus agents" (decocms/chat#1616, shared/agentStatus.ts): claude listening,
+    claude-2 reconnecting on its own (2 relaunches, the next one in a minute), codex couldn't reconnect (9 relaunches,
+    past RELAUNCH_MAX: "Tentar de novo"), claude-pc not installed on the PC (fail_reason missing, its platform win32:
+    "Instalar"), and claude-mini on a Mac mini that sleeps. Every switch is on: a failure is a line, never a switch off."""
     ana = "ana@example.test"
-    mine = [{"id": "a1", "name": "claude", "kind": "claude", "machine": "m2", "machine_name": "PC da Ana", "managed": True,
-             "online": True, "on": False, "listening": False, "off_reason": "missing", "off_detail": "win32"},
-            {"id": "a2", "name": "claude-2", "kind": "claude", "machine": "m3", "machine_name": "Notebook", "managed": True,
-             "online": True, "on": False, "listening": False}]
-    return {"mine": mine, "agents": [],
+    now = int(time.time() * 1000)
+    base = {"managed": True, "on": True, "listening": False, "server_now": now, "switched_at": now - 3600_000}
+    mine = [{**base, "id": "a1", "name": "claude", "kind": "claude", "machine": "m1", "machine_name": "MacBook da Ana",
+             "online": True, "listening": True},
+            {**base, "id": "a2", "name": "claude-2", "kind": "claude", "machine": "m1", "machine_name": "MacBook da Ana",
+             "online": True, "switched_at": now + 60_000, "retries": 2, "fail_reason": "ended"},
+            {**base, "id": "a3", "name": "codex", "kind": "codex", "machine": "m1", "machine_name": "MacBook da Ana",
+             "online": True, "retries": 9, "fail_reason": "bind"},
+            {**base, "id": "a4", "name": "claude-pc", "kind": "claude", "machine": "m2", "machine_name": "PC da Ana",
+             "online": True, "retries": 1, "fail_reason": "missing", "fail_detail": "win32"},
+            {**base, "id": "a5", "name": "claude-mini", "kind": "claude", "machine": "m3", "machine_name": "Mac mini",
+             "online": False}]
+    return {"mine": mine, "agents": [{"id": "p1", "email": ana, "name": "claude", "who": "claude-opus-5-5", "listening": True,
+                                      "seen_at": now - 60_000, "machine": "m1"}],
             "callable": [{"id": a["id"], "email": ana, "source": "agent", "name": a["name"], "kind": a["kind"],
-                          "machine": a["machine"], "on": False, "listening": False} for a in mine],
-            "machines": [{"id": "m2", "name": "PC da Ana", "kind": "app", "online": True, "on": True, "kinds": {}},
-                         {"id": "m3", "name": "Notebook", "kind": "herdr", "online": True, "on": True,
-                          "kinds": {"codex": "0.50.0"}}],
-            "roster": [], "claude_on": False}
+                          "machine": a["machine"], "on": True, "listening": a["listening"],
+                          **({"process": "p1"} if a["listening"] else {})} for a in mine],
+            "machines": [{"id": "m1", "name": "MacBook da Ana", "kind": "app", "online": True, "on": True,
+                          "kinds": {"claude": "2.1.0", "codex": "0.50.0"}},
+                         {"id": "m2", "name": "PC da Ana", "kind": "app", "online": True, "on": True, "kinds": {}},
+                         {"id": "m3", "name": "Mac mini", "kind": "app", "online": False, "on": True,
+                          "kinds": {"claude": "2.1.0"}}],
+            "roster": [], "claude_on": True}
 
 
 BROADCAST_ME = broadcast_me() if mode == "broadcast" else None

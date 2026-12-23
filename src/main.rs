@@ -7710,9 +7710,9 @@ impl App {
             self.hits.insert("agent_foot".into(), agent);
             let listening: Vec<&people::AgentRow> = rows.iter().filter(|r| r.listening).collect();
             let busy = agents::busy(room, &me, live_ui::now_ms());
-            let (status, dot) = agents::foot(data.as_ref(), &me, busy, p);
+            let agents::Foot { text: status, dot, strong, opening_claude } = agents::foot(data.as_ref(), &me, busy, p);
             // the agents' login refused (tray.rs): no Claude opens until a new login, whatever the room's list wants
-            let out = self.relogin() != crate::tray_menu::Relogin::Fine && status == agents::opening_text(&[Some("claude")]);
+            let out = self.relogin() != crate::tray_menu::Relogin::Fine && opening_claude;
             let status = if out { i18n::tr("desconectado · entre de novo").to_string() } else { status };
             if resp.hovered() {
                 ui.painter().rect_filled(agent, radius::MD, p.sidebar_accent);
@@ -7736,15 +7736,21 @@ impl App {
             let tx = tile.right() + 10.0;
             let title = if listening.len() > 1 { i18n::tr("Seus agents") } else { i18n::tr("Seu agent") };
             ui.painter().text(pos2(tx, agent.center().y - 8.0), egui::Align2::LEFT_CENTER, title, ds::body(ds::weight::REGULAR), p.foreground);
-            // red dot (agents.rs foot): its computer does not have its client ("Claude Code não está instalado")
-            let sub_c = if dot == Some(p.destructive) {
-                p.destructive
-            } else if out || status == i18n::tr("computador offline") {
-                p.warning
+            // one of your agents needs you (agents.rs foot, decocms/chat#1616): strong words next to the red dot; else
+            // muted, the app handles it alone
+            let (sub_c, sub_f) = if strong {
+                (p.foreground, ds::font(ds::text::XS.size, ds::weight::MEDIUM))
+            } else if out {
+                (p.warning, ds::meta())
             } else {
-                p.muted_fg
+                (p.muted_fg, ds::meta())
             };
-            ui.painter().text(pos2(tx, agent.center().y + 9.0), egui::Align2::LEFT_CENTER, &status, ds::meta(), sub_c);
+            let mut job = egui::text::LayoutJob::simple_singleline(status.clone(), sub_f, sub_c);
+            job.wrap = egui::text::TextWrapping::truncate_at_width((agent.right() - 30.0 - tx).max(10.0));
+            let g = ui.fonts_mut(|f| f.layout_job(job));
+            let sub_r = egui::Rect::from_min_size(pos2(tx, agent.center().y + 9.0 - g.size().y / 2.0), g.size());
+            ui.painter().galley(sub_r.min, g, sub_c);
+            self.hits.insert("agent_foot_sub".into(), sub_r);
             if dot.is_none() {
                 // the web's "Conectar" (AgentFoot: Button size xs): opens the picker on its three ways in; the row takes
                 // the click, the button is its look
