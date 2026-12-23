@@ -29,6 +29,9 @@ pub const KEY: &str = "active_convos";
 pub const SLOTS_KEY: &str = "active_convos_slots";
 /// eframe storage: "1" when you closed the star's folder.
 pub const PINS_CLOSED_KEY: &str = "pins_closed";
+/// The open pinned folder's star, under the cube's centre (web: the cube's 51 pt band, gap-2, the folder's py-1.5, half
+/// the star's 36 pt button): 25.5 + 8 + 6 + 18.
+pub const STAR_BELOW_CUBE: f32 = 57.5;
 /// A panel opened again within this time shows what it has: at most one read per FRESH for all the tiles.
 const FRESH: Duration = Duration::from_secs(30);
 
@@ -156,7 +159,6 @@ impl App {
         if !enabled() {
             return 0.0;
         }
-        let step = 46.0;
         // ponytail: tiles past the window's room are not drawn (the room stays in the rail's list); a scroll if people
         // star that many
         let room_for = ((ui.ctx().content_rect().bottom() - cube.y - 220.0) / crate::folders::FOLDER_STEP).floor().max(1.0) as usize;
@@ -166,10 +168,12 @@ impl App {
             self.convos.room = None;
             return 0.0;
         }
-        // the star right under the cube, the tiles under the star
-        let star_c = pos2(cube.x, cube.y + step);
-        let center = |i: usize| pos2(cube.x, star_c.y + crate::folders::FOLDER_STEP * (i + 1) as f32);
+        // the star under the cube, the tiles under the star. Web AppNavigation: the cube's band is 51 tall (its centre
+        // 25.5 over the band's foot), then gap-2 (8), then the pinned folder: open, its py-1.5 (6) over the star's 36 pt
+        // button; closed, no padding. So the star's centre is 25.5 + 8 + 6 + 18 = 57.5 under the cube's (51.5 closed).
         let open = !self.convos.closed;
+        let star_c = pos2(cube.x, cube.y + STAR_BELOW_CUBE - if open { 0.0 } else { 6.0 });
+        let center = |i: usize| pos2(cube.x, star_c.y + crate::folders::FOLDER_STEP * (i + 1) as f32);
         // names on the rail (⌘⇧D): the star and each room as a row of the rail's width, its name beside the tile, as an
         // open folder's rooms (folders.rs `rail_room`); the block is then the row's width (folders.rs, an open folder)
         let named = self.rail_ui.named();

@@ -165,10 +165,11 @@ pub(crate) fn level_note(level: Level) -> String {
 }
 
 /// The "+N" chip (Pamela's design): 36 × 28, in the icon column; in an open folder it takes a slot of its own (the
-/// chip and the 10 pt gap above it).
+/// chip and the web's `mt-1.5`, 6 pt, above it, as the folder's rooms: RailQuiet in AppNavigation).
 const MORE_W: f32 = 36.0;
 const MORE_H: f32 = 28.0;
-const MORE_SLOT: f32 = MORE_H + 10.0;
+const MORE_GAP: f32 = 6.0;
+const MORE_SLOT: f32 = MORE_H + MORE_GAP;
 
 /// The rail's writes in the order they were asked (tickets): `App::rail_write`.
 struct Order {
@@ -352,7 +353,7 @@ impl App {
                         }
                     }
                     if quiet > 0 {
-                        let chip = Rect::from_center_size(pos2(x, head.bottom() + 10.0 + FOLDER_STEP * shown.len() as f32 + MORE_H / 2.0), vec2(MORE_W, MORE_H));
+                        let chip = Rect::from_center_size(pos2(x, head.bottom() + MORE_GAP + FOLDER_STEP * shown.len() as f32 + MORE_H / 2.0), vec2(MORE_W, MORE_H));
                         let name = folder_name(folder.as_ref(), members.first().map(|r| r.title.as_str()));
                         self.rail_more(&mut inner, Some(id), chip, None, quiet, &format!("rail_more_{name}"), p);
                     }
@@ -360,8 +361,8 @@ impl App {
             }
         }
         if !loose_quiet.is_empty() {
-            // web AppNavigation's `looseQuiet`: one "Outras salas (N)" that opens ⌘K with only them, each with "Ligar agent"
-            ui.add_space(10.0);
+            // web AppNavigation's `looseQuiet`: one "Outras salas (N)" that opens ⌘K with only them, each with "Ligar agent".
+            // Its `mt-2.5` is the list's own gap (item_spacing, RAIL_GAP): a space added here left it 20 under the last tile
             let (row, _) = ui.allocate_exact_size(vec2(self.rail_ui.width, MORE_H), Sense::hover());
             let chip = Rect::from_center_size(column(row), vec2(MORE_W, MORE_H));
             // with names, the whole row is the chip's, "Outras salas" beside it (the tooltip's words without the count)
@@ -394,12 +395,11 @@ impl App {
             painter.rect_filled(chip, radius::CONTROL, if hover { p.muted } else { p.sidebar_accent });
             icons::paint(painter, chip, Icon::ChevronUp, 16.0, p.muted_fg);
         } else {
-            // with names the row's band is the hover (rail_name)
-            if hover && named.is_none() {
-                painter.rect_filled(chip, radius::CONTROL, p.sidebar_accent);
-            }
-            crate::agents::dashed_round(painter, chip, radius::CONTROL, Stroke::new(1.0, p.border));
-            let g = painter.layout_no_wrap(format!("+{quiet}"), ds::font(ds::META, ds::weight::MEDIUM), if hover { p.foreground } else { p.muted_fg });
+            // web RailQuiet: `border-dashed border-muted-foreground/50`, no fill, `text-xs font-semibold`; hovered, the border
+            // and "+N" in the sidebar's foreground (with names the row's band is the hover too, rail_name)
+            let ink = if hover { p.foreground } else { p.muted_fg.gamma_multiply(0.5) };
+            crate::agents::dashed_round(painter, chip, radius::CONTROL, Stroke::new(1.0, ink));
+            let g = painter.layout_no_wrap(format!("+{quiet}"), ds::font(ds::META, ds::weight::SEMIBOLD), if hover { p.foreground } else { p.muted_fg });
             painter.galley(chip.center() - g.size() / 2.0, g, p.muted_fg);
         }
         self.hits.insert(hit.into(), chip);
