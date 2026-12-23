@@ -5,7 +5,7 @@
 #   scripts/screenshots.sh [out dir] [state,…]     (default bench/out/screenshots; every state; the build in target/debug, or DECO_APP)
 #   Linux without a display: xvfb-run -a -s "-screen 0 1600x1000x24" scripts/screenshots.sh
 # States: room (a room: rail with badges, chat, doc), snack-conn, snack-offline, snack-back (that room with the connection chip: "Reconectando…", "Sem conexão · Tentar de novo", "Conectado"), snack-rate, snack-generic and snack-undo (with the snackbar: "Muitas tentativas…", "Não deu para mover a sala.", "Thread morta · Desfazer"; snackbar.rs), agents (a room where an agent of each kind posts, with a code block; Ana's claude has its own picture), agents-search (its search for "testes": the claude's hit with that picture), cards (agent cards, links, buttons and choices), inbox (the home's
-# Inbox, on Pendentes), inbox-dismissed (the same Inbox after "Dispensar notificações" on the thread e4: not in Pra você), inbox-filter (its filter open), inbox-done (on Concluídas), pins (the star under the cube, its folder open with the starred rooms, the first one's hover list open), pins-closed (the folder closed: only the star; both, and wide-/icons-pins-<w>, over the Inbox room, not the old home), group (a group conversation), dm-sent (Nova mensagem with a request of yours under Enviados: "esperando resposta", Cancelar), notifications (a room's Notificações menu), folder-menu, folder-color, folder-rename, folder-move, folder-move-none, folder-new, folder-drag-combine, folder-drag-into, folder-drag-out, folder-deleted (the rail's folders: the folder's menu, its Cor submenu, its name field, a room's "Mover para pasta", the same with no folder yet, a folder a drop just made, the drag labels, Excluir's notice),
+# Inbox, on Pendentes), inbox-dismissed (the same Inbox after "Dispensar notificações" on the thread e4: not in Pra você), inbox-filter (its filter open), inbox-done (on Concluídas), pins (the star under the cube, its folder open with the starred rooms, the first one's hover list open), pins-closed (the folder closed: only the star), group (a group conversation), dm-sent (Nova mensagem with a request of yours under Enviados: "esperando resposta", Cancelar), notifications (a room's Notificações menu), folder-menu, folder-color, folder-rename, folder-move, folder-move-none, folder-new, folder-drag-combine, folder-drag-into, folder-drag-out, folder-deleted (the rail's folders: the folder's menu, its Cor submenu, its name field, a room's "Mover para pasta", the same with no folder yet, a folder a drop just made, the drag labels, Excluir's notice),
 # wide-rail-<w>, wide-pins-<w>, icons-rail-<w> and icons-pins-<w>, <w> 1440 or 1280, asked by name only (the rail with names, ⌘⇧D, and with
 # only icons: the folders and "Outras salas", then the starred rooms' block; the names' foot as one row with ◧, thread ed209af5),
 # threads-closed, threads-peek and rail-me, asked by name only (decocms/chat#1632/#1645, thread 1cc52090: the room's sidebar
@@ -173,12 +173,12 @@ for theme in $THEMES; do
     case $state in
       room) shot room "$theme" rail DECO_ROOM=room-expiry ;;
       wide-rail-1440) shot wide-rail-1440 "$theme" rail DECO_ROOM=room-expiry DECO_RAIL_OPEN=all DECO_RAIL_END=1 DECO_SIZE=1440x900 DECO_PROBE=steps DECO_PROBE_STEPS=wait:60,tap:rail_names,wait:30,hover:rail_names,wait:40 ;;
-      wide-pins-1440) shot wide-pins-1440 "$theme" inbox DECO_SMART=1 DECO_PINS=open DECO_ACTIVE_CONVOS=1 DECO_SIZE=1440x900 DECO_PROBE=steps DECO_PROBE_STEPS=wait:60,tap:rail_names,wait:30,hover:rail_names,wait:40 ;;
-      icons-pins-1440) shot icons-pins-1440 "$theme" inbox DECO_SMART=1 DECO_PINS=open DECO_ACTIVE_CONVOS=1 DECO_SIZE=1440x900 ;;
+      wide-pins-1440) shot wide-pins-1440 "$theme" inbox DECO_HOME=1 DECO_PINS=open DECO_ACTIVE_CONVOS=1 DECO_SIZE=1440x900 DECO_PROBE=steps DECO_PROBE_STEPS=wait:60,tap:rail_names,wait:30,hover:rail_names,wait:40 ;;
+      icons-pins-1440) shot icons-pins-1440 "$theme" inbox DECO_HOME=1 DECO_PINS=open DECO_ACTIVE_CONVOS=1 DECO_SIZE=1440x900 ;;
       icons-rail-1440) shot icons-rail-1440 "$theme" rail DECO_ROOM=room-expiry DECO_RAIL_OPEN=all DECO_RAIL_END=1 DECO_SIZE=1440x900 ;;
       wide-rail-1280) shot wide-rail-1280 "$theme" rail DECO_ROOM=room-expiry DECO_RAIL_OPEN=all DECO_RAIL_END=1 DECO_SIZE=1280x860 DECO_PROBE=steps DECO_PROBE_STEPS=wait:60,tap:rail_names,wait:30,hover:rail_names,wait:40 ;;
-      wide-pins-1280) shot wide-pins-1280 "$theme" inbox DECO_SMART=1 DECO_PINS=open DECO_ACTIVE_CONVOS=1 DECO_SIZE=1280x860 DECO_PROBE=steps DECO_PROBE_STEPS=wait:60,tap:rail_names,wait:30,hover:rail_names,wait:40 ;;
-      icons-pins-1280) shot icons-pins-1280 "$theme" inbox DECO_SMART=1 DECO_PINS=open DECO_ACTIVE_CONVOS=1 DECO_SIZE=1280x860 ;;
+      wide-pins-1280) shot wide-pins-1280 "$theme" inbox DECO_HOME=1 DECO_PINS=open DECO_ACTIVE_CONVOS=1 DECO_SIZE=1280x860 DECO_PROBE=steps DECO_PROBE_STEPS=wait:60,tap:rail_names,wait:30,hover:rail_names,wait:40 ;;
+      icons-pins-1280) shot icons-pins-1280 "$theme" inbox DECO_HOME=1 DECO_PINS=open DECO_ACTIVE_CONVOS=1 DECO_SIZE=1280x860 ;;
       threads-closed) shot threads-closed "$theme" rail DECO_ROOM=room-expiry DECO_SIDEBAR=closed ;;
       threads-peek) shot threads-peek "$theme" rail DECO_ROOM=room-expiry DECO_SIDEBAR=closed DECO_PROBE=steps DECO_PROBE_STEPS=wait:60,hover:sidebar_toggle,wait:90 ;;
       rail-me) shot rail-me "$theme" rail DECO_ROOM=room-expiry DECO_PROBE=steps DECO_PROBE_STEPS=wait:60,hover:rail_me,wait:40 ;;
@@ -237,8 +237,8 @@ for theme in $THEMES; do
       inbox-dismissed) shot inbox-dismissed "$theme" inbox-dismissed DECO_HOME=1 ;;
       inbox-filter) shot inbox-filter "$theme" inbox DECO_HOME=1 DECO_INBOX_FILTER=menu ;;
       inbox-done) shot inbox-done "$theme" inbox DECO_HOME=1 DECO_INBOX_FILTER=done ;;
-      pins) shot pins "$theme" inbox DECO_SMART=1 DECO_PINS=open DECO_ACTIVE_CONVOS=hover ;;
-      pins-closed) shot pins-closed "$theme" inbox DECO_SMART=1 DECO_PINS=closed DECO_ACTIVE_CONVOS=1 ;;
+      pins) shot pins "$theme" inbox DECO_HOME=1 DECO_PINS=open DECO_ACTIVE_CONVOS=hover ;;
+      pins-closed) shot pins-closed "$theme" inbox DECO_HOME=1 DECO_PINS=closed DECO_ACTIVE_CONVOS=1 ;;
       group) shot group "$theme" groups DECO_ROOM=g-lancamento ;;
       dm-sent) shot dm-sent "$theme" groups DECO_ROOM=g-lancamento DECO_INVITES_DEMO=1 DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:new_dm,wait:40 ;;
       panel-card) shot panel-card "$theme" rail DECO_ROOM=room-expiry DECO_DOC=0 ;;

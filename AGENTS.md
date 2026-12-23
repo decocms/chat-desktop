@@ -619,7 +619,7 @@ In this repo:
   while open) is `smart_inbox.rs` `home_route`, which opens the Inbox room straight when it is known (no home left in
   Back's history) and draws "Abrindo o Inbox…" while the server names it. `go_home` draws the old home only offline,
   with no rooms yet, or on a server with no Inbox for you. Its removal is a later PR. Screenshots `settings-home` and
-  `settings-home-back`; `pins*` run over the Inbox room (`DECO_SMART=1`), not the old home.
+  `settings-home-back`. `pins*` still draw over the old home (`DECO_HOME=1`: mode `inbox` has no Inbox room to open).
 - `src/panels.rs`: home (cube or grid on the rail; the web's HomeDesk: Caixa de entrada selected in the sidebar with
   /api/me's wait count, the ask box over the one list (Inbox v2 above; the tabs Pra você / Menções / Tarefas are
   gone), one card per item in the web's
