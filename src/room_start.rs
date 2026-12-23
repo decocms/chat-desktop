@@ -227,6 +227,8 @@ impl App {
         let room_name = Some(title.trim().to_string()).filter(|t| !t.is_empty() && t.to_lowercase() != inviter.trim().to_lowercase());
         let has_agent = presence(self.nav.agents.as_ref().filter(|(r, _)| *r == room.room_id).map(|(_, v)| v), &me).0;
         let origin = crate::jobs::origin();
+        // the onboarding's prompt (web SetupInstructions, thread 84a670d1)
+        let prompt = if step == 3 { self.in_app_prompt(Some(&room.room_id)) } else { String::new() };
         let (mut next, mut back) = (false, false);
         let (heading, body) = match step {
             0 => (tr("Bem-vindo ao deco.chat").to_string(), {
@@ -252,7 +254,7 @@ impl App {
             if step == 3 && has_agent != Some(true) {
                 // the web's SetupInstructions (setup.rs), as the dialog shows it
                 ui.add_space(12.0);
-                crate::setup::instructions(ui, &origin, Some(&room.room_id), true, true, &mut self.room_start.copied);
+                crate::setup::instructions(ui, &origin, Some(&room.room_id), &prompt, true, true, &mut self.room_start.copied);
             }
             ui.add_space(16.0);
             ui.horizontal(|ui| {
