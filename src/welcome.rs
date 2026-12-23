@@ -1322,7 +1322,7 @@ impl App {
                 });
             });
         if inbox {
-            self.home_route(true);
+            self.home_route();
         }
     }
 

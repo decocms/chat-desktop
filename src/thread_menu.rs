@@ -185,13 +185,7 @@ impl App {
         if !here {
             self.go(View::Epic(epic.to_string()));
         }
-        if self.elsewhere {
-            // the home's item's conversation: the room opens at the thread later, and the field after it
-            let (room, epic) = (room.to_string(), epic.to_string());
-            self.later.push(Box::new(move |a| a.thread_acts.start_edit(&room, &epic, &title)));
-        } else {
-            self.thread_acts.start_edit(room, epic, &title);
-        }
+        self.thread_acts.start_edit(room, epic, &title);
     }
 
     /// "Matar thread" (web threadActions.ts killThread): no confirmation; the row leaves at once, `epic.kill` goes,

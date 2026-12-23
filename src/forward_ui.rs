@@ -201,11 +201,10 @@ impl App {
         }
     }
 
-    /// The selection's room as it is on screen: the home's item's, or the open one.
+    /// The selection's room as it is on screen.
     fn forward_room(&self) -> Option<&Room> {
         let id = &self.forward.selection.as_ref()?.room;
-        let work = self.work.ctx.room.as_ref().filter(|_| self.nav.home);
-        [work, self.room.as_ref()].into_iter().flatten().find(|r| &r.room_id == id)
+        self.room.as_ref().filter(|r| &r.room_id == id)
     }
 
     /// The picked messages and their package: "Encaminhado de <room> › <thread>", then each one as a quote.

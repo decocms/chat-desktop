@@ -73,7 +73,5 @@ case_ card-always  DECO_ROOM:r-ask-card "$W,tap:perm_always,wait:60" "approveRul
 $(msg 1 4 Aprovar)"
 case_ rule-remove  DECO_ROOM:r-ask-rules "$W,key:Escape,wait:40,tap:people_button,wait:90,tap:rule_remove_0,wait:60" 'ask.dismiss id=4
 approveRule.del host="loja-teste.example" tool="mcp__claude-in-chrome__navigate"'
-case_ inbox        DECO_HOME:1 "$W,tap:home_card_0,$UP,tap:ask_option_0,wait:60" "$(msg 1 4 Aprovar e1)"
-case_ inbox-esc    DECO_HOME:1 "$W,tap:home_card_0,$UP,key:Escape,wait:60" 'ask.dismiss id=4'
 case_ nothing      DECO_ROOM:r-ask-done "$W" ""
 exit $fail

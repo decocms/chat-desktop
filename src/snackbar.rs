@@ -556,11 +556,12 @@ const CHIP_ABOVE: f32 = 8.0;
 
 /// Paints the connection's chip, centred over the composer (the window's foot without one): its rect, and whether its
 /// "Tentar de novo" was clicked. Light pill (card, shadow-edge), muted text and icon; "Reconectando…" pulses its icon
-/// (pulse-brightness 1 → 1.15, 1.8 s, none with reduced motion); it fades in over 150 ms.
-pub fn paint_chip(ctx: &Context, chip: Chip, composer: Option<Rect>) -> (Rect, Option<Rect>, bool) {
+/// (pulse-brightness 1 → 1.15, 1.8 s, none with reduced motion); it fades in over 150 ms. `text`: other words for the
+/// state (the Inbox's "Sem conexão · atualizado às HH:MM", smart_inbox.rs `stale_label`).
+pub fn paint_chip(ctx: &Context, chip: Chip, text: Option<&str>, composer: Option<Rect>) -> (Rect, Option<Rect>, bool) {
     let c = crate::ds::colors(ctx);
     let font = crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::MEDIUM);
-    let label = ctx.fonts_mut(|f| f.layout_no_wrap(chip.text().into(), font.clone(), c.muted_foreground));
+    let label = ctx.fonts_mut(|f| f.layout_no_wrap(text.unwrap_or(chip.text()).into(), font.clone(), c.muted_foreground));
     let retry = (chip == Chip::Offline).then(|| {
         let dot = ctx.fonts_mut(|f| f.layout_no_wrap(" · ".into(), font.clone(), c.muted_foreground));
         let word = ctx.fonts_mut(|f| f.layout_no_wrap(tr("Tentar de novo").into(), font.clone(), c.foreground));
@@ -686,13 +687,27 @@ impl crate::App {
             if let Some(left) = self.snack.chip_left(now) {
                 ctx.request_repaint_after(left.max(Duration::from_millis(16)));
             }
-            if let Some(chip) = self.snack.chip(now) {
-                let (rect, retry, clicked) = paint_chip(ctx, chip, anchor);
+            // the Inbox kept from before (or empty) while the server can't be read: the same chip, with when it was
+            // read last; its Tentar de novo asks for the Inbox again too (Pamela m7440)
+            let notice = self.smart_notice();
+            let chip = match (self.snack.chip(now), &notice) {
+                (Some(Chip::Reconnecting | Chip::Connected), _) | (None, None) => self.snack.chip(now),
+                (_, Some(_)) => Some(Chip::Offline),
+                (Some(Chip::Offline), None) => Some(Chip::Offline),
+            };
+            if let Some(chip) = chip {
+                let text = notice.as_deref().filter(|_| chip == Chip::Offline);
+                let (rect, retry, clicked) = paint_chip(ctx, chip, text, anchor);
                 self.hits.insert("conn_chip".into(), rect);
+                if text.is_some() {
+                    self.hits.insert("smart_notice".into(), rect);
+                }
                 if let Some(b) = retry {
                     self.hits.insert("conn_chip_retry".into(), b);
                 }
-                if clicked {
+                if clicked && text.is_some() {
+                    self.landing_retry();
+                } else if clicked {
                     self.snack.reconnect(now);
                     self.tx.send(crate::Cmd::Reconnect).ok();
                     self.tx.send(crate::Cmd::Me).ok();
