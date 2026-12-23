@@ -914,7 +914,7 @@ In this repo:
   red under the composer but the composer's own line (`comp.error`). Not the room menu's pill. `DECO_SNACK_DEMO=conn|back|
   answer|rate|generic` draws one (screenshots). Tests: the reason → copy mapping and the timing.
 - `src/room_menu.rs`: a room's menu and dialogs as the web's (RoomMenu.svelte, AppNavigationDialogs.svelte,
-  TintPicker): right click on a rail room → Marcar como lido (with news or a wait; `POST /api/books/<id>/read`, the
+  TintPicker): right click on a rail room → Marcar como lida (with news or a wait; `POST /api/books/<id>/read`, the
   dot goes at once), else Marcar como não lida (never a disabled item: the room's main unread for you, `POST
   /api/books/<id>/threads/main/read {read:false}`, its red 1 at once), Editar sala…, Mover para pasta ▸ and Reordenar ▸ (folders.rs), Favoritar sala / Tirar dos favoritos (`POST /favorite`, not a DM), Copiar link da sala (`<origin>/b/<id>`, then the web's
   "Copiado" pill at the window's foot, 2.5 s), Webhooks (the room's, as its header's button; not a DM), the desktop's Notificações ▸ Tudo / Só @menções / Nada (src/mute.rs, Discord's levels: per room and per rail folder, kept on this device since the server has no mute; also in a folder's menu; `DECO_MUTE=<room>=mentions,folder:<id>=nothing,all=on` and `DECO_NAV=menu-notify:<room>` for screenshots), Arquivar and, when someone else
@@ -922,7 +922,7 @@ In this repo:
   on hover, each behind the web's confirm: `POST /archive {archived:true}`, `POST /leave`, `DELETE /api/books/<id>`
   (decocms/chat#1147: 400 a DM/group, 403 not the owner, 404 gone; a server without the route, 404/405, says "Este
   servidor ainda não apaga salas." in the confirm and nothing changes); leaving or deleting the open room goes home, a
-  deleted room also leaves the room cache on disk and the switcher). A DM row: Marcar como lido, Copiar
+  deleted room also leaves the room cache on disk and the switcher). A DM row: Marcar como lida, Copiar
   link da conversa, Arquivar conversa (not "Você"). Editar sala (on another room it opens that room first, as the
   web): the icon (click → file picker, fitted into a 128×128 transparent PNG like roomIconPng, `POST /icon` raw;
   Tirar ícone = `{}`), Cor (Sem cor + six, applied on click: `POST /tint`), Nome da sala (≤ 120) and Salvar over the

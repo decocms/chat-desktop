@@ -1346,7 +1346,6 @@ const TABLE: &[(&str, &str)] = &[
     ("abrir um link", "open a link"),
     ("sala principal", "main room"),
     // the room menu (web RoomMenu.svelte, RoomEditDialog, the archive and leave confirms)
-    ("Marcar como lido", "Mark as read"),
     // the thread menu's and the room menu's read item (thread_menu.rs `read_item`)
     ("Marcar como lida", "Mark as read"),
     ("Marcar como não lida", "Mark as unread"),

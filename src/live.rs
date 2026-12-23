@@ -2833,7 +2833,7 @@ mod tests {
     }
 
     /// decocms/chat#1509, one count: a dismissed or done thread is in no number, not even its room's, so the room's
-    /// "Marcar como lido" is off with only such a thread unread; on with a number or news in the main.
+    /// "Marcar como lida" is off with only such a thread unread; on with a number or news in the main.
     #[test]
     fn a_done_or_dismissed_thread_counts_in_no_number() {
         let counts = thread_counts(&json!({"r1": {"main": 1, "t1": 2, "gone": 3, "done": 4}, "r2": {"gone": 5}}), &[]);

@@ -448,6 +448,18 @@ mod tests {
         Room { room_id: "r1".into(), epics: vec![epic], ..Default::default() }
     }
 
+    /// A DM's thread renames as a room's (web canRenameThread: a member, an epic): its two people are its members, so
+    /// the thread menu's "Renomear thread" and the title's field are there in a DM too; never its main.
+    #[test]
+    fn a_dm_thread_renames_as_a_rooms() {
+        let mut dm = room();
+        dm.room_id = "dm0123456789abcdef0123".into();
+        dm.members = vec!["ana@example.test @ana".into(), "bia@example.test @bia".into()];
+        assert!(can_rename_thread(&dm, "e1", "ana@example.test"));
+        assert!(!can_rename_thread(&dm, "main", "ana@example.test"));
+        assert!(!can_rename_thread(&dm, "e1", "caio@example.test"));
+    }
+
     #[test]
     fn a_refused_rename_says_mutation_status_until_the_next_send() {
         let (mut acts, mut r, now) = (ThreadActs::default(), room(), Instant::now());
