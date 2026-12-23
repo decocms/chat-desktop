@@ -34,6 +34,9 @@ const TABLE: &[(&str, &str)] = &[
     ("{n} menções a você. Ir para a próxima", "{n} mentions of you. Go to the next"),
     ("1 mensagem não lida", "1 unread message"),
     ("{n} mensagens não lidas", "{n} unread messages"),
+    // a thread card's "N novas" (unread.rs news_label; web ThreadCards.svelte, decocms/chat#1615)
+    ("1 nova", "1 new"),
+    ("{n} novas", "{n} new"),
     ("Encaminhar", "Forward"),
     ("Selecionar mensagem", "Select message"),
     ("1 mensagem selecionada", "1 message selected"),

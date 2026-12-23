@@ -9252,14 +9252,7 @@ impl App {
         // the list's new messages (unread.rs, web chat-viewport/controller.ts): the "N mensagens não lidas" line the
         // thread opens at, the ↓ and the @ over the composer. Yours: not your agent's (controller.ts `mine`).
         let me_mark = self.me_email();
-        let marks: Vec<unread::Mark> = msgs
-            .iter()
-            .map(|m| unread::Mark {
-                id: m.id,
-                mine: !m.by_agent && person(&m.from).1 == me_mark,
-                mention: notices::kind(m) == notices::Kind::Regular && rows::mentions_me(m, &room, &me_mark),
-            })
-            .collect();
+        let marks = unread_marks(&room, &msgs, &me_mark);
         // the thread's live copy is here (or none comes: not reading live): the last chance to find the line
         let authoritative = !self.live || room.live.as_ref().is_some_and(|l| l.connected && l.thread == view_epic);
         self.unread.frame(&room.room_id, &view_epic, &marks, authoritative, self.jump.is_some() || reveal.is_some());
@@ -10504,7 +10497,8 @@ impl App {
         let mut mark_done = None;
         for e in room.epics.iter().filter(|e| e.from_message_id == Some(id)) {
             ui.add_space(ds::sp(2.0)); // mt-2
-            let (card, done) = thread_card(ui, room, e, p);
+            let news = self.thread_news(room, e);
+            let (card, done) = thread_card(ui, room, e, news, p);
             if ui.clip_rect().contains_rect(card.rect) {
                 self.hits.entry("thread_card".into()).or_insert(card.rect); // the first whole one on screen
             }
@@ -10531,6 +10525,19 @@ impl App {
             self.act("epic.status", json!({"id": thread, "status": "done", "via": "broadcast"}), None);
         }
         any
+    }
+
+    /// A thread card's "N novas" (web ThreadCards.svelte, decocms/chat#1615): only on a thread you follow
+    /// (`follows_thread`), the number its "N mensagens não lidas" line would show if it opened now (unread.rs
+    /// `unread_in`, from the same messages and read point as the line). 0: no pill.
+    fn thread_news(&self, room: &Room, e: &Epic) -> usize {
+        let me = self.me_email();
+        if !room.live.as_ref().is_some_and(|l| l.unread.contains(&e.id)) || !follows_thread(room, e, &me) {
+            return 0;
+        }
+        let asks = asks::thread(room, &e.id, live_ui::now_ms());
+        let msgs: Vec<&Message> = room.messages.iter().filter(|m| m.epic_id.as_deref() == Some(e.id.as_str()) && !asks.hidden.contains_key(&m.id)).collect();
+        self.unread.unread_in(&room.room_id, &e.id, &unread_marks(room, &msgs, &me), true)
     }
 
     /// A thread's first block (web Chat.svelte `data-chat-origin`): the message it came from in a card,
@@ -11539,19 +11546,56 @@ fn continues(a: &Message, b: &Message) -> bool {
         && inbox_chat::is_notice(&a.from, a.client_id.as_deref()) == inbox_chat::is_notice(&b.from, b.client_id.as_deref())
 }
 
+/// The messages of a thread as unread.rs reads them (web chat-viewport/controller.ts): yours is what you wrote, not
+/// your agent (controller.ts `mine`).
+fn unread_marks(room: &Room, msgs: &[&Message], me: &str) -> Vec<unread::Mark> {
+    msgs.iter()
+        .map(|m| unread::Mark {
+            id: m.id,
+            mine: !m.by_agent && person(&m.from).1 == me,
+            mention: notices::kind(m) == notices::Kind::Regular && rows::mentions_me(m, room, me),
+        })
+        .collect()
+}
+
+/// You follow a thread (its card's "N novas"; web room-sidebar/inbox.ts `followsThread`, decocms/chat#1615): it is
+/// open, you did not dismiss it, and you made it, you wrote there, your agent wrote there or you were @mentioned there
+/// (its first message too). The room sidebar's "Pra você" rule without the waits, from the lines the app has and the
+/// live room's `forYou` (the room open read every message of the thread).
+fn follows_thread(room: &Room, e: &Epic, me: &str) -> bool {
+    if me.is_empty() || e.archived || e.done || e.status == "done" || e.status == "dismissed" || room.dismissed(&e.id) {
+        return false;
+    }
+    if e.owner.as_deref().is_some_and(|o| person(o).1 == me) || room.live.as_ref().and_then(|l| l.for_you.get(&e.id)).is_some_and(|w| !w.is_empty()) {
+        return true;
+    }
+    let origin = e.from_message_id.and_then(|id| room.messages.iter().find(|m| m.id == id)).filter(|m| m.epic_id.as_deref() != Some(e.id.as_str()));
+    room.messages.iter().filter(|m| m.epic_id.as_deref() == Some(e.id.as_str())).chain(origin).filter(|m| !m.deleted).any(|m| {
+        let author = person(&m.from).1;
+        author == me || rows::mentions_me(m, room, me)
+    })
+}
+
 /// The card of a thread under the message it came from (web ThreadCards.svelte: a Button variant="outline", the body's
 /// width, p-3 gap-3 rounded-xl): its owner, its title, what `rows::card_line` says and an arrow. A pending broadcast's
 /// card for its recipient also has "Marcar como feito" (or "Ciente") at its foot (pb-12, the button bottom-3 left-14,
 /// decocms/chat#1449): its response is the second one. The sender has none.
-fn thread_card(ui: &mut egui::Ui, room: &Room, e: &Epic, p: &Palette) -> (egui::Response, Option<egui::Response>) {
+fn thread_card(ui: &mut egui::Ui, room: &Room, e: &Epic, news: usize, p: &Palette) -> (egui::Response, Option<egui::Response>) {
     let w = ui.available_width();
     let text_w = w - 2.0 * 12.0 - 32.0 - 16.0 - 2.0 * 12.0;
-    let line = |text: String, font: FontId, height: f32, color: Color32| {
-        let mut job = egui::text::LayoutJob::simple(text, font, color, text_w);
+    let line = |text: String, font: FontId, height: f32, color: Color32, wrap: f32| {
+        let mut job = egui::text::LayoutJob::simple(text, font, color, wrap);
         job.sections[0].format.line_height = Some(height);
         ui.fonts_mut(|f| f.layout_job(job))
     };
-    let title = line(e.title.clone(), semibold(14.0), 20.0, p.foreground);
+    // "N novas" at the end of the title's line, for a thread you follow (web ThreadCards.svelte, decocms/chat#1615:
+    // the DS Badge `lime` `sm`, its text `brand-lime-text`; the title takes the rest, gap-2)
+    let pill = (news > 0).then(|| {
+        ds::badge::Badge::new(unread::news_label(news)).variant(ds::badge::Variant::Brand).size(ds::badge::Size::Sm).text_color(ds::colors(ui.ctx()).brand_lime_text)
+    });
+    let pill_w = pill.as_ref().map_or(0.0, |b| b.size_in(ui.painter()).x + 8.0);
+    let title = line(e.title.clone(), semibold(14.0), 20.0, p.foreground, (text_w - pill_w).max(40.0));
+    let line = |text: String, font: FontId, height: f32, color: Color32| line(text, font, height, color, text_w);
     // a broadcast's thread (in a DM, this card is the way into it): "Comunicado · prazo … · pendente" on a line of its
     // own, and the sender's face (the thread has no owner), as the web's ThreadCards
     let me = room.live.as_ref().map(|l| l.me.as_str()).unwrap_or("");
@@ -11576,6 +11620,14 @@ fn thread_card(ui: &mut egui::Ui, room: &Room, e: &Epic, p: &Palette) -> (egui::
     let (x, y) = (owner.right() + 12.0, r.center().y - text_h / 2.0);
     let mut below = y + title.size().y;
     ui.painter().galley(pos2(x, y + ds::half_leading(&title)), title, p.foreground);
+    if let Some(b) = pill {
+        // items-start mt-px: its top 1 px under the title's line top (20 px line, 18 px pill: centred on it)
+        let size = b.size_in(ui.painter());
+        let at = egui::Rect::from_min_size(pos2(x + text_w - size.x, y + 1.0), size);
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(at).layout(Layout::left_to_right(Align::Min)));
+        let r = child.add(b);
+        parity::mark(ui, "thread.card.news", r.rect);
+    }
     if let Some(g) = bc_line {
         let h = g.size().y;
         ui.painter().galley(pos2(x, below + ds::half_leading(&g)), g, p.muted_fg);
