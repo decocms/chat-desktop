@@ -273,10 +273,12 @@ class H(BaseHTTPRequestHandler):
         # the runner's POST /folder: a path outside the home is refused as the runner does
         if TEAM and self.path.startswith("/folder?"):
             log(f"POST {self.path} {raw.decode()}")
-            path = (json.loads(raw or b"{}").get("path") or "")
-            if not path.startswith("~/"):
-                return self.send(400, {"error": "outside"})
-            return self.send(200, {"folder": "/Users/ana" + path[1:], "running": True})
+            change = json.loads(raw or b"{}")
+            for field in ("path", "profile"):
+                if change.get(field) and not change[field].startswith("~/"):
+                    return self.send(400, {"error": "outside", "field": field})
+            folder = {"folder": "/Users/ana" + change["path"][1:]} if change.get("path") else {}
+            return self.send(200, {**folder, "running": True})
         if mode == "midia" and self.path.startswith("/api/books/") and self.path.endswith("/bots"):
             # Adicionar bot: the token and the signing secret come once; "deploy" is a person's, so the bot is @deploy-bot
             log(f"POST {self.path} {raw.decode()}")
@@ -596,7 +598,7 @@ class H(BaseHTTPRequestHandler):
         log(f"GET {self.path} {who}")
         # the runner's /where (no session: it is local) (DECO_RUNNER=origin): this computer is m1, the room's folder the empty one it made
         if TEAM and self.path.startswith("/where?"):
-            return self.send(200, {"folder": "/Users/ana/deco-chat/produto", "home": "/Users/ana", "how": "slug", "machine": "m1",
+            return self.send(200, {"folder": "/Users/ana/deco-chat/produto", "home": "/Users/ana", "how": "slug", "machine": "m1", "profile": "",
                                    "suggestions": ["/Users/ana/Projects/site", "/Users/ana/Projects/app-produto", "/Users/ana/work/api"]})
         # X's pictures come without the session (tweets.rs asks them as the web's <img>)
         if mode == "midia" and self.path.startswith("/tweet-pic/"):
