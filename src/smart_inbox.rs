@@ -1039,6 +1039,8 @@ impl App {
         let me = self.me.clone();
         let current = (self.room_id.clone(), self.view.clone());
         let mut open: Option<(String, String, String, usize)> = None;
+        // a task of yours in review: the row opens at the agent's ask (inbox_ask.rs `open_at`)
+        let mut open_msg: Option<i64> = None;
         let mut menu_pick: Option<(MenuPick, String, String, i64)> = None;
         let en = crate::i18n::english();
         let (dms, groups) = (inbox_dms(&self.dms, self.own_dm_ref.as_ref(), &me), self.groups.clone());
@@ -1163,8 +1165,10 @@ impl App {
                         self.hits.insert(format!("smart_row_{i}"), resp.rect);
                         if resp.clicked() {
                             // the one open rule (web #1502 inboxTarget, no `#m`): its read point under the unread
-                            // line, else the end, not the asking message
+                            // line, else the end, not the asking message; a task of yours in review at the agent's
+                            // ask, lit (web inboxTarget's messageId, decocms/chat#1660)
                             open = Some((t.book_id.clone(), t.thread.clone(), c.key(), i));
+                            open_msg = crate::inbox_ask::open_at(ask.as_ref());
                         }
                         // a right click: the thread's menu (web ThreadInbox `openMenu` → ThreadMenu): Copiar link da
                         // thread, Não tenho interesse, Marcar como feita
@@ -1258,6 +1262,10 @@ impl App {
             self.smart.beside = (thread != "main").then(|| room.clone());
             self.smart.hold = Some((key, at));
             self.open_room_at(&room, &thread);
+            // then to the ask once its list is there (jump.rs), as a search hit beside the list (convo_search.rs)
+            if let Some(id) = open_msg {
+                self.jump = Some(crate::jump::Jump::new(id, Some(thread).filter(|t| t != "main")).in_room(Some(room)));
+            }
         }
         if let Some((pick, room, thread, seen)) = menu_pick {
             self.inbox_menu(pick, &room, &thread, seen);
