@@ -318,6 +318,8 @@ impl Probe {
             "home_back" => Some([tap("rail_home"), vec![Step::Hover("smart_tabs")], wait(4), cmd(Key::OpenBracket), wait(4)].concat()),
             // the rail's ⊞ (a company email): the popover with the rooms open to your domain (company.rs)
             "company_open" => Some([tap("rail_company"), wait(30)].concat()),
+            // DECO_EPIC: ⌥⌘B closes the thread's doc, then ← to the room's chat, which opens with its doc (main.rs doc_frame)
+            "doc_on_thread_open" => Some([wait(30), steps(key(Key::B, command_mods() | Modifiers::ALT)), wait(10), tap("thread_back"), wait(30)].concat()),
             "home_forward" => Some([tap("rail_home"), vec![Step::Hover("smart_tabs")], wait(4), cmd(Key::OpenBracket), wait(4), cmd(Key::CloseBracket), wait(4)].concat()),
             // the waits bar (waitbar.rs, bench/waitbar.ts): the pill opens the bar, then Esc; Feito then Desfazer, Feito
             // alone, Feito then out of the thread; a task of yours in review with no ask to go to: nothing over the composer
