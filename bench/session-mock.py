@@ -725,7 +725,7 @@ class H(BaseHTTPRequestHandler):
             if mode == "forward" and fid == FORWARD_FAIL:
                 return self.send(500, {"error": "storage"})
             if mode == "files":
-                raw, ctype = FILE_BYTES.get(fid, b""), next((f["type"] for f in ROOM_FILES if f["id"] == fid), "text/plain")
+                raw, ctype = FILE_BYTES.get(fid, b""), next((f["type"] for f in ROOM_FILES + EMBED_FILES if f["id"] == fid), "text/plain")
             else:
                 raw, ctype = (FORWARD_PNG if mode == "forward" else QUOTE_PNG, "image/png") if fid.startswith("f-print") else (b"%PDF-1.4 plano de teste", "application/pdf") if fid == "f-plano" else (QUOTE_MD.encode(), "text/markdown")
             self.send_response(200)
@@ -1752,8 +1752,33 @@ def files_seed():
             room_file("f-contrato", "contrato.pdf", "application/pdf", b"%PDF-1.4\n%%EOF\n", bia, 60 * 74)]
 
 
+def embed_app(title, body):
+    css = "body{font:14px -apple-system,system-ui,sans-serif;margin:0;padding:16px;background:#f4f7ff;color:#1a2240}" \
+          "@media(prefers-color-scheme:dark){body{background:#1b2133;color:#e6ebff}}b{font-size:28px;display:block}"
+    return f"<!doctype html><style>{css}</style><h3>{title}</h3>{body}".encode()
+
+
+EMBED_FILES = [room_file("f-grafico", "apps/grafico.html", "text/html", embed_app("Vendas da semana", "<b>R$ 48,2 mil</b>+12% sobre a anterior"), "bia@example.test", 5),
+               room_file("f-painel2", "apps/painel.html", "text/html", embed_app("Painel", "<b>3 deploys</b>hoje, nenhum com erro"), "bia@example.test", 8)]
+
+
+def embed_room():
+    """r-embed: app markers alone on a line in messages (thread c8755d21): two room apps live, a connection's app (its
+    "Abrir" button) and the oldest past the newest three ("Carregar app")."""
+    now, ana, bia = int(time.time() * 1000), "ana@example.test", "bia@example.test"
+    msgs = [{"id": 1, "thread": "main", "author": bia, "ts": now - 30 * 60000, "text": "O painel de ontem:\n[[app:room/painel|p]]"},
+            {"id": 2, "thread": "main", "author": ana, "ts": now - 20 * 60000, "text": "As vendas no app da loja:\n[[app:0123456789ab/vendas?mes=12|m]]"},
+            {"id": 3, "thread": "main", "author": bia, "ts": now - 10 * 60000, "text": "Olha o gráfico:\n[[app:room/grafico|p]]\nO que acham?"},
+            {"id": 4, "thread": "main", "author": ana, "ts": now - 5 * 60000, "text": "[[app:room/painel|p]]"}]
+    return {"t": "state", "me": ana, "book": {"title": "Sala de teste", "owner": ana}, "messages": msgs, "epics": [],
+            "members": [ana, bia], "names": {ana: "Ana Teste", bia: "Bia Teste"}, "online": [ana], "doc": "", "full": ["main"],
+            "files": EMBED_FILES, "filesN": len(EMBED_FILES), "pins": []}
+
+
 def files_room(room):
     """room.get for mode files: as the server, only the newest files, and how many there are."""
+    if room == "r-embed":
+        return embed_room()
     now, ana, bia = int(time.time() * 1000), "ana@example.test", "bia@example.test"
     files = [] if room == "r-vazia" else ROOM_FILES
     msgs = [{"id": 1, "thread": "main", "author": bia, "ts": now - 12 * 60000, "text": "Subi a capa nova.", "files": files[:1]},
@@ -1767,7 +1792,7 @@ def files_command(room, cmd):
     """The events a room command answers with (files.get, pin.add, pin.del)."""
     t = cmd.get("t")
     if t == "files.get":
-        return [] if os.environ.get("FILES_LIST") == "never" else [{"t": "files", "files": [] if room == "r-vazia" else ROOM_FILES}]
+        return [] if os.environ.get("FILES_LIST") == "never" else [{"t": "files", "files": [] if room == "r-vazia" else EMBED_FILES if room == "r-embed" else ROOM_FILES}]
     with lock:
         if t == "pin.add":
             FILE_PINS.append({"id": f"p{len(FILE_PINS) + 1}", "kind": cmd.get("kind"), "ref": cmd.get("ref"), "by": "ana@example.test"})

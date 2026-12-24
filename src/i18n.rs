@@ -545,6 +545,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Feito", "Done"),
     ("Sem doc ainda.", "No doc yet."),
     ("Carregando {name}…", "Loading {name}…"),
+    ("Carregar app", "Load app"),
     ("Pequeno", "Small"),
     ("Médio", "Medium"),
     ("Grande", "Large"),
