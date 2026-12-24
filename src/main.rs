@@ -1047,6 +1047,8 @@ struct App {
     new_thread: new_thread::Launcher,
     /// The composer is being drawn as Nova thread's (new_thread.rs `new_thread_composer`).
     launching: bool,
+    /// The room composer is drawn as the triage's reply (triage_focus.rs `triage_composer`): its field id, its send.
+    triage_composing: bool,
     /// A room just opened: its message list goes to the bottom once drawn.
     to_bottom: bool,
     /// A room was just opened: the composer takes the keyboard once it is drawn, so you can type right away.
@@ -1480,6 +1482,7 @@ impl App {
             compose: Default::default(),
             new_thread: Default::default(),
             launching: false,
+            triage_composing: false,
             to_bottom: true,
             focus_composer: cache_on(), // as the web: the caret is in the composer of the room it opens on (not in a scripted run)
             focus_after_close: false,
@@ -2939,6 +2942,11 @@ impl App {
     /// "Tentar de novo" on an unsent message.
     pub(crate) fn outbox_retry(&mut self, client: &str) {
         if let Some((room, cmd)) = self.outbox.retry(client) {
+            // the triage's reply, on its item's thread: again the triage's way (triage_focus.rs `triage_reply_retry`)
+            if self.brief.reply_scope.as_ref().is_some_and(|(b, t)| *b == room && cmd["thread"].as_str() == Some(t.as_str())) {
+                self.brief.reply_retry = Some((room, cmd));
+                return;
+            }
             // a retry moves the row up again (web drafts.ts `retry` → `sent`)
             if let Some(thread) = cmd["thread"].as_str() {
                 self.sent_to(&room, thread);
@@ -5179,7 +5187,6 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.resolve_on_exit();
-        self.brief_on_exit();
         // a version staged and not restarted into ("Depois"): it goes in once this app has ended (updater.rs)
         if let Some(t) = self.tray.as_mut() {
             t.on_quit();

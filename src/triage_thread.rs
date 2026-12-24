@@ -124,6 +124,8 @@ pub struct Previews {
     /// Each thread's rows' height, last frame: the space over a short thread.
     heights: HashMap<(String, String), f32>,
     peeked: bool,
+    /// Threads read again (`reread`): a failed answer keeps what shows.
+    again: std::collections::HashSet<(String, String)>,
     tx: Sender<Answer>,
     rx: Receiver<Answer>,
 }
@@ -131,7 +133,7 @@ pub struct Previews {
 impl Default for Previews {
     fn default() -> Self {
         let (tx, rx) = channel();
-        Previews { threads: HashMap::new(), peeks: HashMap::new(), heights: HashMap::new(), peeked: false, tx, rx }
+        Previews { threads: HashMap::new(), peeks: HashMap::new(), heights: HashMap::new(), peeked: false, again: Default::default(), tx, rx }
     }
 }
 
@@ -150,10 +152,40 @@ impl Previews {
             match a {
                 Answer::Thread { book, thread, title, body } => {
                     let got = body.as_ref().and_then(|b| parse(b, &book, &title, &thread)).map_or(Got::Failed, Got::Thread);
-                    self.threads.insert((book, thread), got);
+                    let key = (book, thread);
+                    // a re-read that failed keeps what shows
+                    if self.again.remove(&key) && matches!(got, Got::Failed) && self.threads.contains_key(&key) {
+                        continue;
+                    }
+                    self.threads.insert(key, got);
                 }
                 Answer::Peeks(body) => self.peeks.extend(body.as_ref().map(peeks).unwrap_or_default()),
             }
+        }
+    }
+
+    /// A thread's messages as read (for the reply's copy: outbox.rs `settle`).
+    pub fn messages(&mut self, book: &str, thread: &str) -> Option<&[Message]> {
+        self.take();
+        match self.threads.get(&(book.to_string(), thread.to_string())) {
+            Some(Got::Thread(t)) => Some(&t.room.messages),
+            _ => None,
+        }
+    }
+
+    /// A thread's room as read (a copy).
+    pub fn room(&mut self, book: &str, thread: &str) -> Option<Room> {
+        self.take();
+        match self.threads.get(&(book.to_string(), thread.to_string())) {
+            Some(Got::Thread(t)) => Some(t.room.clone()),
+            _ => None,
+        }
+    }
+
+    /// Scripted runs (DECO_REPLY_DEMO=sent): the thread's copy of your reply, as a re-read would bring it.
+    pub fn echo(&mut self, book: &str, thread: &str, m: Message) {
+        if let Some(Got::Thread(t)) = self.threads.get_mut(&(book.to_string(), thread.to_string())) {
+            t.room.messages.push(m);
         }
     }
 
@@ -170,6 +202,22 @@ impl Previews {
             return;
         }
         self.threads.insert(key, Got::Loading);
+        self.fetch(book, thread, title, ctx);
+    }
+
+    /// Reads a thread again (after your reply: its copy takes the sending row's place). What shows stays until the
+    /// new answer comes; a failed re-read keeps it.
+    pub fn reread(&mut self, book: &str, thread: &str, ctx: &egui::Context) {
+        self.take();
+        let title = match self.threads.get(&(book.to_string(), thread.to_string())) {
+            Some(Got::Thread(t)) => t.room.title.clone(),
+            _ => String::new(),
+        };
+        self.again.insert((book.to_string(), thread.to_string()));
+        self.fetch(book, thread, &title, ctx);
+    }
+
+    fn fetch(&mut self, book: &str, thread: &str, title: &str, ctx: &egui::Context) {
         let (tx, ctx, origin) = (self.tx.clone(), ctx.clone(), crate::jobs::origin());
         let (book, thread, title) = (book.to_string(), thread.to_string(), title.to_string());
         std::thread::spawn(move || {
@@ -243,7 +291,7 @@ impl App {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         ui.add_space(pad(ui.clip_rect().height(), last_h));
                         let top = ui.cursor().top();
-                        self.triage_thread_rows(ui, &t.room, t.more, row_w, en, p);
+                        self.triage_thread_rows(ui, &t.room, thread, t.more, row_w, en, p);
                         ui.add_space(8.0);
                         let rows = Rect::from_min_max(pos2(ui.max_rect().left(), top), pos2(ui.max_rect().right(), ui.cursor().top()));
                         self.hits.insert("triage_thread_rows".into(), rows.intersect(ui.clip_rect()));
@@ -272,7 +320,7 @@ impl App {
     }
 
     /// The thread's rows as the chat draws them: day lines, folded system lines, notices, messages with their runs.
-    fn triage_thread_rows(&mut self, ui: &mut egui::Ui, room: &Room, more: bool, row_w: f32, en: bool, p: &Palette) {
+    fn triage_thread_rows(&mut self, ui: &mut egui::Ui, room: &Room, thread: &str, more: bool, row_w: f32, en: bool, p: &Palette) {
         use chrono::Local;
         if more {
             // a quiet line at the top of what came: no divider, no button (web data-triage-older)
@@ -311,6 +359,34 @@ impl App {
             } else {
                 let run = prev.is_some_and(|pm| crate::continues(pm, m) && pm.tag.as_deref() != Some("call") && !crate::notices::is_presence(pm) && crate::notices::kind(pm) == crate::notices::Kind::Regular);
                 self.message_row(ui, room, m, crate::lead_of(new_day, run), crate::Foot::None, crate::rows::Lit::No, row_w, true, p);
+            }
+            prev = Some(m);
+        }
+        // your reply from the triage (and any unsent one of this thread): at the end at once, faded with "enviando…"
+        // while it goes, "Não enviada · Tentar de novo · Apagar" if the room refused it (outbox.rs, web withOutbox)
+        let unsent = self.unsent_rows(room, thread);
+        for (m, item) in &unsent {
+            let day = day_of(m);
+            if let (true, Some(d)) = (prev.is_none_or(|pm| day_of(pm) != day), day) {
+                crate::day_divider(ui, &crate::dayline::divider_label(d, today, en), p);
+            }
+            let run = prev.is_some_and(|pm| crate::continues(pm, m) && !crate::notices::is_system(pm));
+            let sending = item.status == crate::outbox::Status::Sending;
+            let fade = crate::ds::motion::tween(ui.ctx(), egui::Id::new(("triage_outgoing", &item.client_id)), if sending { crate::arrive::SENDING_OPACITY } else { 1.0 }, crate::arrive::FADE_SECS, crate::ds::motion::EASE_TW);
+            let top = ui.cursor().top();
+            ui.scope(|ui| {
+                ui.multiply_opacity(fade);
+                self.message_row(ui, room, m, crate::lead_of(false, run), crate::Foot::None, crate::rows::Lit::No, row_w, true, p);
+            });
+            if sending {
+                // "enviando…" right-aligned under the row, in view (web Message.svelte data-outgoing-status)
+                let g = ui.painter().layout_no_wrap(crate::brief::say(en, "enviando…").into(), crate::ds::meta(), p.muted_fg);
+                let (r, _) = ui.allocate_exact_size(vec2(row_w, 18.0), Sense::hover());
+                ui.painter().galley(pos2(r.right() - 12.0 - g.size().x, r.center().y - g.size().y / 2.0), g, p.muted_fg);
+                self.hits.insert("triage_reply_sending".into(), Rect::from_min_max(pos2(r.left(), top), r.max));
+            } else {
+                self.unsent_status(ui, item, row_w, p);
+                self.hits.insert("triage_reply_failed".into(), Rect::from_min_max(pos2(ui.max_rect().left(), top), pos2(ui.max_rect().right(), ui.cursor().top())));
             }
             prev = Some(m);
         }
