@@ -49,6 +49,8 @@ pub enum Side {
     Search,
     /// A screen shared in the app's call (call_ui.rs; the web's call stage with a screen on it).
     Screen,
+    /// The open doc's canvas (canvas.rs), drawn here and edited live.
+    Canvas,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -822,6 +824,20 @@ impl App {
             self.call_screen_pane(ui, full.shrink2(vec2(16.0, 12.0)), p);
             return true;
         }
+        if side == Side::Canvas {
+            let room = self.room_id.clone().unwrap_or_default();
+            let epic = match &self.view {
+                View::Epic(id) => id.clone(),
+                _ => String::new(),
+            };
+            let me = self.me_email();
+            // the name the others see on this person's cursor
+            let name = self.room.as_ref().and_then(|r| r.live.as_ref()).map_or_else(|| me.split('@').next().unwrap_or("").to_string(), |l| l.name(&me));
+            if !room.is_empty() {
+                self.canvas.ui(ui, full, p, &room, &epic, &me, &name, &mut self.hits);
+            }
+            return true;
+        }
         // People: the web's p-2 member list; the others keep the pane's 16 × 12 margins
         // the scroll spans the pane's width, its side margins a content margin: the wheel scrolls it over them too
         let (mx, my) = match side {
@@ -839,7 +855,7 @@ impl App {
                 Side::Files => self.files_pane(ui, p),
                 Side::Apps => self.apps_pane(ui, p),
                 Side::Reminders => self.reminders_pane(ui, p),
-                Side::File(_) | Side::Screen => {}
+                Side::File(_) | Side::Screen | Side::Canvas => {}
                 Side::Browser => self.browser_pane(ui, p),
                 Side::Search => self.convo_search_pane(ui, p),
             }
@@ -1888,6 +1904,19 @@ impl App {
             }
             "rail_names" => out(self.rail_ui.named(), format!("rail: wide {}, {} pt", self.rail_ui.wide, self.rail_ui.width)),
             "agent_hover_card" => out(self.hits.contains_key("agent_card"), format!("hover card drawn: {}", self.hits.contains_key("agent_card"))),
+            "canvas_draw" | "canvas_undo" | "canvas_delete" => {
+                let me = self.me_email();
+                let mine = self.canvas.scene.iter().filter(|e| e.kind == crate::canvas::Kind::Rect && e.by == me).count();
+                let n = self.canvas.scene.len();
+                let seed = crate::canvas::sample().len();
+                let ok = self.nav.side == Some(Side::Canvas)
+                    && match name {
+                        "canvas_draw" => n == seed + 1 && mine == 1 && self.canvas.selected.len() == 1,
+                        "canvas_undo" => n == seed && mine == 0,
+                        _ => n == 0,
+                    };
+                out(ok, format!("side: {:?}, {n} elements ({mine} boxes of yours), selected {:?}, left {:?}", self.nav.side, self.canvas.selected, self.canvas.scene.iter().map(|e| &e.id).collect::<Vec<_>>()))
+            }
             "people_panel" => out(self.nav.side == Some(Side::People) && self.hits.contains_key("member"), format!("side: {:?}", self.nav.side)),
             "notices_open" => out(!self.open_notices.is_empty(), format!("notices open: {}", self.open_notices.len())),
             "system_open" => out(self.hits.contains_key("system_popover"), format!("system row's popover: {:?}", self.hits.get("system_popover"))),

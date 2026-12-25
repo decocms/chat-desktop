@@ -123,6 +123,11 @@ fn wheel(at: Pos2, delta: Vec2) -> Vec<Vec<Event>> {
     f
 }
 
+/// A drag from one blank spot of the canvas to the other (canvas.rs `canvas_blank_a`/`_b`).
+fn canvas_drag() -> Vec<Step> {
+    vec![Step::Glide("canvas_blank_a", 0.5), Step::Press, Step::Glide("canvas_blank_b", 0.5), Step::Release]
+}
+
 /// `DECO_PROBE_STEPS`, as steps (target names live as long as the run: leaked once).
 fn script_steps(spec: &str) -> Vec<Step> {
     let name = |s: &str| -> &'static str { Box::leak(s.to_string().into_boxed_str()) };
@@ -332,6 +337,11 @@ impl Probe {
             "new_room_dialog" => Some([tap("rail_new"), wait(3), text("Sala criada pelo bench"), wait(1), enter(), wait(3)].concat()),
             "new_dm_dialog" => Some([tap("rail_home"), wait(3), tap("new_dm"), wait(3), text("nova@outra.test"), wait(3), tap("dm_person"), wait(3), text("oi"), tap("dm_send"), wait(3)].concat()),
             "people_panel" => Some([tap("people_button"), wait(4)].concat()),
+            // the Canvas tab (canvas.rs) on its sample scene: a box dragged out with the box tool; then ⌘Z takes it back
+            "canvas_draw" => Some([tap("canvas_button"), wait(20), tap("canvas_tool_r"), canvas_drag(), wait(6)].concat()),
+            "canvas_undo" => Some([tap("canvas_button"), wait(20), tap("canvas_tool_r"), canvas_drag(), wait(6), cmd(Key::Z), wait(6)].concat()),
+            // a marquee from the blank corner over the whole scene selects all of it; Delete clears the canvas
+            "canvas_delete" => Some([tap("canvas_button"), wait(20), vec![Step::Glide("canvas_blank_a", 0.5), Step::Press, Step::Glide("canvas_far", 0.5), Step::Release], wait(4), steps(key(Key::Delete, Modifiers::NONE)), wait(6)].concat()),
             "people_copy_invite" => Some([tap("people_button"), wait(3), tap("target_copy"), wait(3)].concat()),
             // the rail's search button hovered: its tooltip (ds/tooltip.rs: right, 8, "Buscar (⌘K)")
             // a click on a message holds nothing once the pointer leaves it: no toolbar, no tint (it read as selected)

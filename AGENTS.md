@@ -253,6 +253,16 @@ In this repo:
   which the web's cardOf refuses and shows as code); anything else stays a code block.
   Fixtures: `bench/cards.json` (raw) and `bench/cards.stored.json` (what the server stores: regenerate with the chat
   checkout's `shared/card.ts` `cardOf` when the catalog changes); unit tests render them headless.
+- `src/canvas.rs`: each doc's canvas (decocms/chat-ux `chat.doc-canvas`, Gui 25/12): the panel's **Canvas** tab,
+  beside Doc and Equipe (`Pane::Canvas`, `panels::Side::Canvas`; a card's Doc row opens Doc, Canvas, Equipe). Drawn
+  natively with egui's painter on all three systems (no webview) and editable: box, circle, text, arrows bound to
+  ids, select (shift, marquee), move, delete (with its arrows), ⌘Z/⌘⇧Z (yrs UndoManager: only your own changes), pan
+  (H, space or middle drag, wheel), zoom (⌘ wheel, pinch, − / + / ⤢), the others' cursors. The scene is
+  `Y.Map("canvas")` in the doc's Yjs doc: its own thread (`canvas::Live`) opens `/yjs/<room>[~<epic>]` (person.rs `yjs`,
+  the bearer token) and speaks y-websocket's sync and awareness messages with `yrs`; the pane repaints only when the
+  scene or a cursor changes (no timer). `DECO_CANVAS_DEMO=1` / `DECO_SIDE=canvas` / probes `canvas_draw`, `canvas_undo`,
+  `canvas_delete` draw the sample scene (assets/canvas-sample.json) with no server; screenshot states `canvas`,
+  `canvas-select`.
 - `src/composer.rs`: the web's composer. `+` menu (native open panel, `src/mac.rs`), drop on the window, ⌘V of an image
   (`mac.rs` watches ⌘V: egui-winit drops it when the clipboard has no text). Files upload at once as the person
   (`POST /api/books/<id>/files`, raw body + `x-filename`) and show as chips; the message carries their ids (`msg.files`).
