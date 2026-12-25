@@ -985,6 +985,13 @@ struct App {
     bench: (u32, Duration),
     /// The doc's inline apps (`[[app:room/<name>]]` with an `apps/<name>.json`), by name, for the open room.
     doc_apps: HashMap<String, DocApp>,
+    /// A message's app markers (`[[app:…]]` lines): the chat's newest that load live (apps::live_embeds), the older
+    /// ones loaded with "Carregar app" (room, message, line), and the webviews laid out this frame (placed in `ui`).
+    live_embeds: HashSet<(i64, usize)>,
+    loaded_embeds: HashSet<(String, i64, usize)>,
+    msg_webs: Vec<(String, u64, egui::Rect, egui::Rect)>,
+    /// The doc's and the messages' webview apps laid out this pass, by name: one webview each, a second is a button.
+    laid_out: HashSet<String>,
     /// (room, app name) → the id of the room's newest `apps/<name>.json|html` when that app was loaded (pane or doc):
     /// a live state with another id (a re-upload) loads it again (`reload_changed_apps`).
     app_files: HashMap<(String, String), Option<String>>,
@@ -1453,6 +1460,10 @@ impl App {
             native: None,
             bench: (0, Duration::ZERO),
             doc_apps: HashMap::new(),
+            live_embeds: HashSet::new(),
+            loaded_embeds: HashSet::new(),
+            msg_webs: vec![],
+            laid_out: HashSet::new(),
             app_files: HashMap::new(),
             side_seen: None,
             open_side_done: 0,
@@ -5175,12 +5186,14 @@ impl eframe::App for App {
             panel::register(ui.ctx(), &self.panel.model);
         }
         ds::elevation::track_keyboard_focus(ui.ctx()); // :focus-visible, read by every DS button this pass
+        self.laid_out.clear();
         md::clear_on_click(ui.ctx()); // a click clears the text selected in messages, as on any desktop app
         #[cfg(windows)]
         win::remember_window(frame); // the taskbar's number goes on this window (notify.rs → win.rs `taskbar_badge`)
         self.frame(ui, frame);
         ds::motion::paint_exits(ui.ctx()); // menus, popovers and dialogs closed this pass leave in their own time
         ds::elevation::paint_focus_fallback(ui.ctx()); // the ring on a hand-drawn control reached with the keyboard
+        self.place_msg_webs(ui.ctx(), frame);
         self.sweep_doc_apps(ui.ctx().cumulative_frame_nr());
         self.time_frames(ui.ctx(), t0.elapsed());
     }
@@ -8612,12 +8625,12 @@ impl App {
                                         ui.add_space(6.0);
                                     }
                                     // ponytail: one webview per name, so a second marker of the same app is a button
-                                    Some(DocApp::Web(a, _)) if !webs.iter().any(|w: &(String, u64, egui::Rect, egui::Rect)| w.0 == name) => {
+                                    Some(DocApp::Web(a, _)) if self.laid_out.insert(name.to_string()) => {
                                         let g = a.generation;
                                         if std::env::var("DECO_DOC_APP").is_ok_and(|n| n == name) {
                                             ui.scroll_to_rect(egui::Rect::from_min_size(ui.cursor().min, egui::vec2(1.0, 1.0)), Some(egui::Align::TOP));
                                         }
-                                        let (size, panel, rect) = self.doc_web(ui, name, line, g, p);
+                                        let (size, panel, rect) = self.doc_web(ui, name, line, g, true, p);
                                         if panel {
                                             open = Some(name.to_string());
                                         }
@@ -8727,9 +8740,10 @@ impl App {
     /// A doc's HTML app as the web's DocumentApp: edge to edge, a rule above and below, a muted 40 pt bar (its name, the
     /// height select, open in the Apps panel), the app's question when it asks, then its frame (240 / 420 / 680 pt).
     /// Returns (a new size, open in the pane, the frame's rect); the webview goes there after the doc (place_doc_web).
-    fn doc_web(&mut self, ui: &mut egui::Ui, name: &str, line: &str, g: u64, p: &Palette) -> (Option<char>, bool, egui::Rect) {
-        ui.add_space(12.0); // my-3
-        let x = ui.clip_rect().x_range(); // -mx-4: the doc's whole width
+    /// In a message (`in_doc` false): the message's width, no height select (who posted it changes it by editing).
+    fn doc_web(&mut self, ui: &mut egui::Ui, name: &str, line: &str, g: u64, in_doc: bool, p: &Palette) -> (Option<char>, bool, egui::Rect) {
+        ui.add_space(if in_doc { 12.0 } else { 6.0 }); // my-3
+        let x = if in_doc { ui.clip_rect().x_range() } else { ui.max_rect().x_range() }; // -mx-4: the doc's whole width
         let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
         let head = egui::Rect::from_x_y_ranges(x, bar.y_range());
         let painter = ui.painter().clone();
@@ -8747,6 +8761,9 @@ impl App {
         let label = sizes.iter().find(|s| s.0 == cur).map_or("", |s| i18n::tr(s.1));
         let select = egui::Rect::from_min_max(pos2(open.min.x - 92.0, open.min.y), pos2(open.min.x - 8.0, open.max.y));
         ui.scope_builder(egui::UiBuilder::new().max_rect(select).layout(Layout::right_to_left(Align::Center)), |ui| {
+            if !in_doc {
+                return;
+            }
             egui::ComboBox::from_id_salt(("doc_app_size", name)).selected_text(RichText::new(label).size(12.0)).width(76.0).show_ui(ui, |ui| {
                 for (s, l) in sizes {
                     ui.selectable_value(&mut pick, s, i18n::tr(l));
@@ -8759,7 +8776,7 @@ impl App {
         let (frame, _) = ui.allocate_exact_size(vec2(ui.available_width(), apps::doc_height(line)), Sense::hover());
         let rect = egui::Rect::from_x_y_ranges(x, frame.y_range());
         painter.hline(x, rect.max.y, Stroke::new(1.0, p.border));
-        ui.add_space(12.0);
+        ui.add_space(if in_doc { 12.0 } else { 6.0 });
         ((pick != cur).then_some(pick), panel, rect)
     }
 
@@ -8794,6 +8811,103 @@ impl App {
                 eprintln!("doc app {name}: {e}");
                 self.doc_apps.insert(name.into(), DocApp::Missing);
             }
+        }
+    }
+
+    /// A message's text around its app markers: an agent's as Markdown, a person's as they wrote it.
+    fn message_text(&mut self, ui: &mut egui::Ui, text: &str, agent: bool, p: &Palette) {
+        let text = text.trim_matches('\n');
+        if text.trim().is_empty() {
+        } else if agent {
+            md::chat(ui, text, p);
+        } else {
+            md::person(ui, text, p);
+        }
+    }
+
+    /// A message's `[[app:…]]` line (line `i` of message `id`), drawn as the doc draws it: a room app's native view
+    /// or webview at the marker's height (P/M/G); a connection's app, a room app with no webview (Linux, a failure)
+    /// or a second one of the same name: "▶ Abrir". Past the chat's newest LIVE_EMBEDS: "Carregar app" first.
+    fn message_app(&mut self, ui: &mut egui::Ui, id: i64, i: usize, line: &str, p: &Palette) {
+        let (Some((conn, name)), Some(room)) = (apps::marker(line), self.room_id.clone()) else { return };
+        let tool = apps::split_ref(name).0;
+        let abrir = |ui: &mut egui::Ui| {
+            ui.add_space(4.0);
+            let b = ui.add(ds::button::Button::new(format!("▶ Abrir {tool}")).variant(ds::button::Variant::Outline).size(ds::button::Size::Sm));
+            ui.add_space(4.0);
+            b.clicked()
+        };
+        // ponytail: no connection webview inline (the doc has none either): it opens in the Apps pane
+        if !conn.eq_ignore_ascii_case("room") {
+            self.hits.insert("message_app_open".into(), ui.cursor());
+            if abrir(ui) {
+                self.open_app_in(Some(conn.to_string()), name);
+            }
+            return;
+        }
+        let key = (room.clone(), id, i);
+        if !self.live_embeds.contains(&(id, i)) && !self.loaded_embeds.contains(&key) {
+            let mut load = false;
+            Frame::new().fill(p.muted).corner_radius(radius::XL).inner_margin(Margin::same(12)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(tool).font(semibold(14.0)).color(p.foreground));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let b = ui.add(ds::button::Button::new(i18n::tr("Carregar app")).variant(ds::button::Variant::Outline).size(ds::button::Size::Sm));
+                        self.hits.insert("message_app_load".into(), b.rect);
+                        load = b.clicked();
+                    });
+                });
+            });
+            if load {
+                self.loaded_embeds.insert(key);
+            }
+            return;
+        }
+        match self.doc_apps.get_mut(name) {
+            Some(DocApp::App(a)) => {
+                ui.add_space(6.0);
+                let calls = a.ui(ui, p);
+                for c in calls {
+                    self.tx.send(Cmd::Tool(c, Some(name.to_string()))).ok();
+                }
+                ui.add_space(6.0);
+            }
+            // ponytail: one webview per name (as the doc), so a second one on screen is a button
+            Some(DocApp::Web(a, _)) if self.laid_out.insert(name.to_string()) => {
+                let g = a.generation;
+                let (_, panel, rect) = self.doc_web(ui, name, line, g, false, p);
+                if panel {
+                    self.open_app(name);
+                }
+                self.hits.insert("message_app".into(), rect);
+                self.msg_webs.push((name.to_string(), g, rect, ui.clip_rect()));
+            }
+            Some(DocApp::Missing | DocApp::Web(..)) => {
+                if abrir(ui) {
+                    self.open_app(name);
+                }
+            }
+            loading => {
+                if loading.is_none() {
+                    self.stamp_app(name);
+                    self.doc_apps.insert(name.to_string(), DocApp::Loading);
+                    self.tx.send(Cmd::Spec { room, name: name.to_string(), key: Some(name.to_string()) }).ok();
+                }
+                Frame::new().fill(p.muted).corner_radius(radius::XL).inner_margin(Margin::same(16)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.set_min_height(120.0);
+                    ui.label(RichText::new(i18n::trf("Carregando {name}…", &[("name", tool)])).size(12.0).color(p.muted_fg));
+                });
+            }
+        }
+    }
+
+    /// The webviews of the apps messages laid out this frame, over their rects (as the doc's, place_doc_web).
+    fn place_msg_webs(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        for (name, g, rect, clip) in std::mem::take(&mut self.msg_webs) {
+            self.app_bridge(ctx, g, rect);
+            self.place_doc_web(ctx, frame, &name, rect, clip);
         }
     }
 
@@ -9188,6 +9302,8 @@ impl App {
                         // card counts, what a jump lands on, where footers go
                         let day_of = |m: &Message| dayline::day_in(&m.at, &Local);
                         let rows = notices::fold(&msgs, |a, b| day_of(a) == day_of(b), notices::standalone(&room), |m| asks.line(m));
+                        let marked: Vec<(i64, String)> = msgs.iter().filter(|m| !m.deleted && m.text.contains("[[app:")).map(|m| (m.id, display_text(&m.text))).collect();
+                        self.live_embeds = apps::live_embeds(marked.iter().map(|(id, t)| (*id, t.as_str())));
                         // your unsent messages at the end of the thread (outbox.rs, web withOutbox), until the room's copy
                         let unsent = self.unsent_rows(&room, &view_epic);
                         // which rows mention you or wait on you, until you answer (rows.rs)
@@ -10091,7 +10207,8 @@ impl App {
                         // a broadcast's tracking card in your smart Inbox (broadcast_track.rs): drawn in place of its card
                         let track = m.card.as_ref().filter(|_| summary.is_none() && is_vibe && smart_inbox::is_id(&room.room_id) && !m.deleted).and_then(broadcast_track::of);
                         // a long body folds (fold.rs, web MessageFold): its text, card, choices, poll and files
-                        let fold_on = !self.editing(m.id) && !m.deleted && summary.is_none() && (!text.is_empty() || !m.files.is_empty() || m.card.is_some() || m.choices.is_some() || m.poll.is_some());
+                        // (an app's marker doesn't: its P/M/G height is what was asked)
+                        let fold_on = !self.editing(m.id) && !m.deleted && summary.is_none() && !text.lines().any(|l| apps::marker(l).is_some()) && (!text.is_empty() || !m.files.is_empty() || m.card.is_some() || m.choices.is_some() || m.poll.is_some());
                         let reveal = self.flash.is_some_and(|f| f.id == m.id) || self.jump.as_ref().is_some_and(|j| j.id == m.id);
                         let mut under = Under::Text;
                         fold::fold(ui, egui::Id::new(("message_fold", m.id)), fold_on, reveal, p, |ui| {
@@ -10102,6 +10219,19 @@ impl App {
                                 self.edit_box(ui, m, body_w, p);
                             } else if m.deleted {
                                 ui.label(RichText::new("Mensagem apagada").font(ds::italic(14.0)).color(p.muted_fg));
+                            } else if text.lines().any(|l| apps::marker(l).is_some()) {
+                                // `[[app:…]]` lines: the app right there (as in the doc), the rest as the text it is
+                                let mut chunk = String::new();
+                                for (i, line) in text.lines().enumerate() {
+                                    if apps::marker(line).is_none() {
+                                        chunk.push_str(line);
+                                        chunk.push('\n');
+                                        continue;
+                                    }
+                                    self.message_text(ui, &std::mem::take(&mut chunk), agent || is_vibe, p);
+                                    self.message_app(ui, m.id, i, line, p);
+                                }
+                                self.message_text(ui, &chunk, agent || is_vibe, p);
                             } else if agent || is_vibe {
                                 md::chat(ui, &text, p);
                             } else if !text.is_empty() {
