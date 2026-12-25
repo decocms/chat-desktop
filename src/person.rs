@@ -836,6 +836,15 @@ impl Person {
         self.store.call(&self.origin, |token| connect(&self.origin, path, token))
     }
 
+    /// A doc's co-editing socket, `/yjs/<room>[~<epic>]` (y-websocket; canvas.rs), the token in the Authorization header.
+    pub fn yjs(&mut self, name: &str) -> Result<Socket> {
+        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '~' || c == '-' || c == '_') {
+            bail!("/yjs/{name}: nome inválido");
+        }
+        let path = format!("/yjs/{name}");
+        self.store.call(&self.origin, |token| connect(&self.origin, &path, token))
+    }
+
     /// GET a JSON route of the app's API (`/api/me`) as the person.
     pub fn get(&mut self, path: &str) -> Result<Value> {
         self.store.call(&self.origin, |token| Ok(checked(http()?.get(format!("{}{path}", self.origin)).bearer_auth(token).send()?)?.json()?))

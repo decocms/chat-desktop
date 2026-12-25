@@ -1,6 +1,7 @@
 // Windows release builds open no console window (the Tauri tray did the same); debug builds keep it for the logs.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod access;
+mod canvas;
 mod welcome_prompt;
 mod agent_queue;
 mod runner;
@@ -1149,6 +1150,8 @@ struct App {
     nav: panels::Nav,
     /// The doc bar's editing, versions and expand (doc_edit.rs); the Decisões and Lembretes panes (board.rs).
     doc: doc_edit::DocEdit,
+    /// The Canvas pane: the open doc's canvas (canvas.rs).
+    canvas: canvas::View,
     board: board::Board,
     /// Ctrl+Tab's room switcher (switcher.rs).
     switcher: switcher::Switcher,
@@ -1531,6 +1534,7 @@ impl App {
             typing_at: Default::default(),
             nav: panels::Nav::new(&cc.egui_ctx),
             doc: Default::default(),
+            canvas: Default::default(),
             board: Default::default(),
             switcher: switcher::Switcher {
                 mru: kept().and_then(|s| eframe::get_value(s, switcher::MRU_KEY)).unwrap_or_default(),
@@ -1599,7 +1603,7 @@ impl App {
         if std::env::var("DECO_SIDE").as_deref() == Ok("people") {
             app.nav.side = Some(panels::Side::People); // the web's remembered pane (vb.restingPane), for the bench
             app.resting_people = true;
-            app.pane_tabs.insert(PaneSet::Room, vec![Pane::Doc, Pane::People]); // as after a card's Doc row, then the Equipe chip
+            app.pane_tabs.insert(PaneSet::Room, opened_from_card(Pane::Doc, PaneSet::Room)); // as after a card's Doc row
         }
         // DECO_EXPAND=1: the doc expanded with the column's ⤢ (screenshots)
         if std::env::var("DECO_EXPAND").as_deref() == Ok("1") {
@@ -1611,6 +1615,10 @@ impl App {
         }
         if std::env::var("DECO_SIDE").as_deref() == Ok("apps") {
             app.nav.side = Some(panels::Side::Apps); // the Apps pane, for screenshots
+        }
+        if std::env::var("DECO_SIDE").as_deref() == Ok("canvas") {
+            app.nav.side = Some(panels::Side::Canvas); // the doc's Canvas, for screenshots and the CPU check
+            app.pane_tabs.insert(PaneSet::Room, opened_from_card(Pane::Doc, PaneSet::Room));
         }
         if std::env::var("DECO_SIDE").as_deref() == Ok("files") {
             app.nav.side = Some(panels::Side::Files);
@@ -3124,6 +3132,8 @@ fn tab_width(ui: &egui::Ui, label: &str, count: Option<String>) -> f32 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Pane {
     Doc,
+    /// The doc's canvas (canvas.rs; chat-ux chat.doc-canvas): a tab beside Doc and Equipe.
+    Canvas,
     People,
     Files,
     Apps,
@@ -3152,7 +3162,7 @@ impl Pane {
     /// and dark; the tile is this at 15 %.
     fn tint(self) -> Color32 {
         match self {
-            Pane::Doc => crate::ds::tokens::LIGHT.project_purple,
+            Pane::Doc | Pane::Canvas => crate::ds::tokens::LIGHT.project_purple,
             Pane::Files => crate::ds::tokens::LIGHT.project_blue,
             Pane::Apps => crate::ds::tokens::LIGHT.project_green,
             Pane::Reminders => crate::ds::tokens::LIGHT.project_amber,
@@ -3161,12 +3171,13 @@ impl Pane {
     }
 
     /// Every pane, in the card's order: the web's (sidePanelItems: Doc, Arquivos, Apps, Lembretes, Equipe).
-    const ALL: [Pane; 5] = [Pane::Doc, Pane::Files, Pane::Apps, Pane::Reminders, Pane::People];
+    const ALL: [Pane; 6] = [Pane::Doc, Pane::Canvas, Pane::Files, Pane::Apps, Pane::Reminders, Pane::People];
 
     /// The side pane it opens; None = the Doc.
     fn side(self) -> Option<panels::Side> {
         match self {
             Pane::Doc => None,
+            Pane::Canvas => Some(panels::Side::Canvas),
             Pane::People => Some(panels::Side::People),
             Pane::Files => Some(panels::Side::Files),
             Pane::Apps => Some(panels::Side::Apps),
@@ -3179,6 +3190,7 @@ impl Pane {
         match side {
             None => Some(Pane::Doc),
             Some(panels::Side::People) => Some(Pane::People),
+            Some(panels::Side::Canvas) => Some(Pane::Canvas),
             Some(panels::Side::Files) => Some(Pane::Files),
             Some(panels::Side::Apps) => Some(Pane::Apps),
             Some(panels::Side::Reminders) => Some(Pane::Reminders),
@@ -3189,6 +3201,7 @@ impl Pane {
     fn icon(self) -> Icon {
         match self {
             Pane::Doc => Icon::Doc,
+            Pane::Canvas => Icon::Grid,
             Pane::People => Icon::Users,
             Pane::Files => Icon::Paperclip,
             Pane::Apps => Icon::Poll,
@@ -3199,6 +3212,7 @@ impl Pane {
     fn label(self) -> &'static str {
         match self {
             Pane::Doc => "Doc",
+            Pane::Canvas => "Canvas",
             Pane::People => i18n::tr("Equipe"),
             Pane::Files => i18n::tr("Arquivos"),
             Pane::Apps => "Apps",
@@ -3210,6 +3224,7 @@ impl Pane {
     fn kind(self) -> &'static str {
         match self {
             Pane::Doc => i18n::tr("Documento da sala"),
+            Pane::Canvas => i18n::tr("Desenho do doc"),
             Pane::People => i18n::tr("Pessoas e agents da sala"),
             Pane::Files => i18n::tr("Arquivos da sala"),
             Pane::Apps => i18n::tr("Apps da sala"),
@@ -3221,6 +3236,7 @@ impl Pane {
     fn hit(self) -> &'static str {
         match self {
             Pane::Doc => "doc_button",
+            Pane::Canvas => "canvas_button",
             Pane::People => "people_button",
             Pane::Files => "files_button",
             Pane::Apps => "apps_button",
@@ -3236,7 +3252,7 @@ impl Pane {
             .filter(|p| match place {
                 PaneSet::Room => true,
                 PaneSet::Inbox => *p != Pane::People,
-                PaneSet::Conversation => !matches!(p, Pane::Doc | Pane::People),
+                PaneSet::Conversation => !matches!(p, Pane::Doc | Pane::Canvas | Pane::People),
             })
             .collect()
     }
@@ -3278,9 +3294,18 @@ fn pane_chips(chips: &[Pane], open: Option<Pane>, place: PaneSet) -> Vec<Pane> {
     out
 }
 
-/// A card row opens its pane and adds Equipe as the second chip (unless it is Equipe, or a DM has none).
+/// A card row opens its pane and adds Equipe as the last chip (unless it is Equipe, or a DM has none); the Doc brings
+/// its Canvas beside it (Gui, Dec 2026: Doc, Canvas, Equipe on top).
 fn opened_from_card(pane: Pane, place: PaneSet) -> Vec<Pane> {
-    if Pane::available(place).contains(&Pane::People) && pane != Pane::People { vec![pane, Pane::People] } else { vec![pane] }
+    let can = Pane::available(place);
+    let mut out = vec![pane];
+    if pane == Pane::Doc && can.contains(&Pane::Canvas) {
+        out.push(Pane::Canvas);
+    }
+    if can.contains(&Pane::People) && pane != Pane::People {
+        out.push(Pane::People);
+    }
+    out
 }
 
 /// What the top bar's + offers: every pane of the conversation that is not a chip yet.
@@ -3907,6 +3932,21 @@ mod chip_landing_tests {
         chips.pick("a", "all", &mut filter);
         chips.land("b", false, &mut filter);
         assert_eq!(filter, "all");
+    }
+}
+
+#[cfg(test)]
+mod canvas_tab_tests {
+    use super::{Pane, PaneSet, opened_from_card, panel_more};
+
+    /// chat.doc-canvas (Gui, 25/12): Canvas is a top tab beside Doc and Equipe, not a split; a DM or a group has none.
+    #[test]
+    fn the_doc_opens_with_canvas_beside_it() {
+        assert_eq!(opened_from_card(Pane::Doc, PaneSet::Room), vec![Pane::Doc, Pane::Canvas, Pane::People]);
+        assert_eq!(opened_from_card(Pane::Doc, PaneSet::Inbox), vec![Pane::Doc, Pane::Canvas]);
+        assert_eq!(opened_from_card(Pane::Files, PaneSet::Room), vec![Pane::Files, Pane::People]);
+        assert!(!Pane::available(PaneSet::Conversation).contains(&Pane::Canvas));
+        assert!(panel_more(&[Pane::Doc, Pane::People], PaneSet::Room).contains(&Pane::Canvas), "the + offers it when closed");
     }
 }
 
@@ -7713,7 +7753,7 @@ impl App {
                 }
             }
             Pane::Apps => self.nav.apps_for = None, // the web's loadFiles on each opening: the list read anew
-            Pane::Files | Pane::Reminders => {}
+            Pane::Files | Pane::Reminders | Pane::Canvas => {}
         }
         self.nav.side = pane.side();
         self.show_doc = true;

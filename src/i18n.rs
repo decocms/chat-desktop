@@ -465,6 +465,17 @@ const TABLE: &[(&str, &str)] = &[
     ("Pessoas", "People"),
     // the right pane: people and their agents (web Equipe, decocms/chat#1089)
     ("Equipe", "Team"),
+    // the doc's Canvas pane (canvas.rs)
+    ("Desenho do doc", "The doc's drawing"),
+    ("Mover", "Move"),
+    ("Selecionar", "Select"),
+    ("Caixa", "Box"),
+    ("Círculo", "Circle"),
+    ("Seta", "Arrow"),
+    ("Texto", "Text"),
+    ("Conectando…", "Connecting…"),
+    ("Sem conexão · as mudanças vão quando voltar", "Offline · changes go out when it's back"),
+    ("Desenhe aqui: caixa, círculo, seta ou texto", "Draw here: box, circle, arrow or text"),
     // Equipe "B" v3 (people.rs, web TeamAgentsCard / AgentUsage): a person's agents card; then "Adicionar agent"'s three
     // ways (agents.rs)
     ("Agents de {person}", "{person}'s agents"),
