@@ -1790,6 +1790,16 @@ DECO_BENCH_WEB=<decocms/chat checkout with node_modules> bun bench/parity.ts [--
   a 2 pt padding added to the icon button fails them all (size +4, 25–68 %), and its icon 2 pt off centre fails 5 of 6
   (send in dark: 1.1 %, under the line).
 
+## CPU while an agent works
+```bash
+DECO_BENCH_WEB=<decocms/chat checkout with node_modules> DECO_BIN=<a release build> bun bench/cpu.ts [--secs 30]
+```
+- One room whose thread has a task in doing (the doc's turning ✻, the chat's "… está fazendo isso"); the app opens on it
+  with a temp HOME and is left alone; prints its mean CPU %. Loops that last as long as a state (spinners, an agent's ✻)
+  repaint through `ds::motion::loop_frame` (30 fps), never `request_repaint()` each frame: every frame lays out the whole
+  window, so one mark at the screen's rate kept the main thread busy all day (1.11.201 on a real account: 75–90 %).
+  Measured 13 % → 6.4 % on this room on a 60 Hz screen (3 runs each).
+
 ## Memory bench (desktop vs Tauri-equivalent vs Chrome)
 ```bash
 DECO_BENCH_WEB=<decocms/chat checkout with node_modules> bun bench/mem.ts [--runs 3] [--label x] [--only desktop,webview,chrome]

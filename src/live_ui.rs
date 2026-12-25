@@ -570,7 +570,7 @@ pub fn footer(ui: &mut egui::Ui, rect: Rect, key: i64, f: &Footer, live: &Extra,
             x -= 16.0;
             let glyph = theme::agent_mark(a.kind.as_deref().unwrap_or(&a.who));
             if spin_mark(painter, pos2(x + 6.0, y), 12.0, glyph, color, t) {
-                ui.ctx().request_repaint();
+                crate::ds::motion::loop_frame(ui.ctx());
             }
             r.min.x = x;
         }
