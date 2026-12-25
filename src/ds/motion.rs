@@ -13,6 +13,13 @@ use egui::{Context, Id, LayerId, Order, Pos2};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+/// The frame of an animation that loops for as long as its state lasts (a spinner, an agent's turning ✻): 30 fps, not
+/// the screen's 60–120. Each frame lays out and paints the whole window, so one such mark asking for every frame kept
+/// the main thread busy for as long as an agent worked (75–90 % CPU on a 120 Hz screen). Input still repaints at once.
+pub fn loop_frame(ctx: &Context) {
+    ctx.request_repaint_after(Duration::from_millis(33));
+}
+
 /// CSS `ease` = cubic-bezier(.25, .1, .25, 1): tw-animate-css's default (menus, popovers, the dialog's overlay).
 pub const EASE: [f32; 4] = [0.25, 0.1, 0.25, 1.0];
 /// `--vb-ease-out-cubic` = cubic-bezier(.215, .61, .355, 1): the button's color transition.

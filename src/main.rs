@@ -6710,7 +6710,7 @@ impl App {
                     ui.add_space(0.0);
                 });
                 if moving {
-                    ui.ctx().request_repaint_after(Duration::from_millis(33)); // ponytail: 30 fps while something turns
+                    ds::motion::loop_frame(ui.ctx());
                 }
             });
     }
@@ -10730,7 +10730,7 @@ fn tasks_block(ui: &mut egui::Ui, e: &Epic, acts: &mut actions::Acts, owners: &[
                 Some(kind) => {
                     let (glyph, _, _) = theme::agent_glyph(kind, p);
                     if live_ui::spin_mark(ui.painter(), check.center(), 16.0, glyph, theme::agent_name(kind, p), ui.input(|i| i.time)) {
-                        ui.ctx().request_repaint();
+                        ds::motion::loop_frame(ui.ctx());
                     }
                     hits.entry("task_doing_mark".into()).or_insert(check);
                 }
@@ -11150,7 +11150,7 @@ fn working_banner(ui: &mut egui::Ui, w: &[live_ui::Worker], doing: Option<(&api:
     painter.galley(text_at, g, fg);
     let t = ui.input(|i| i.time);
     if live_ui::spin_mark(&painter, pos2(rect.right() - 16.0 - 7.0, rect.center().y), 14.0, glyph, fg, t) {
-        ui.ctx().request_repaint();
+        ds::motion::loop_frame(ui.ctx());
     }
     hits.insert("chat_working".into(), rect);
     go

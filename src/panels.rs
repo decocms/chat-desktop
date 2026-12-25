@@ -733,7 +733,7 @@ impl App {
                 return;
             }
             Landing::Opening => {
-                ui.ctx().request_repaint();
+                crate::ds::motion::loop_frame(ui.ctx());
                 let turn = crate::ds::spinner::angle(ui.input(|i| i.time), crate::ds::motion::reduce_motion());
                 crate::ds::spinner::paint(&painter, pane.center(), 20.0, p.muted_fg, turn);
                 let r = ui.interact(egui::Rect::from_center_size(pane.center(), Vec2::splat(20.0)), egui::Id::new("smart_landing"), Sense::hover());
@@ -1304,7 +1304,7 @@ impl App {
                     _ => {
                         let turn = crate::ds::spinner::angle(ui.input(|i| i.time), false);
                         crate::ds::spinner::paint(ui.painter(), r.center(), 20.0, crate::ds::tokens::LIGHT.call_foreground, turn);
-                        ui.ctx().request_repaint();
+                        crate::ds::motion::loop_frame(ui.ctx());
                     }
                 }
             } else {

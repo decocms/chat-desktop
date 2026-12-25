@@ -413,7 +413,7 @@ impl App {
             self.pins_read(true, false);
         }
         if turning && !still {
-            ctx.request_repaint_after(std::time::Duration::from_millis(33));
+            ds::motion::loop_frame(ctx);
         }
         let rect = area.response.rect;
         self.hits.insert("convos_panel".into(), rect);

@@ -328,7 +328,7 @@ impl App {
                                 let reduced = crate::ds::motion::reduce_motion();
                                 let turn = crate::ds::spinner::angle(ui.input(|i| i.time), reduced);
                                 crate::ds::spinner::paint(ui.painter(), c, 12.0, p.foreground, turn);
-                                ui.ctx().request_repaint();
+                                crate::ds::motion::loop_frame(ui.ctx());
                             }
                             Step::Wait => {
                                 ui.painter().circle_stroke(c, 6.25, egui::Stroke::new(1.5, p.input));
