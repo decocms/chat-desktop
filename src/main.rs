@@ -916,6 +916,9 @@ struct App {
     asks: askbar::Asks,
     /// The chat's rows popping in (arrive.rs: a live append, your send).
     arrivals: arrive::Arrivals,
+    /// Each chat row's height the last time it was drawn, at its width, for the thread on screen (room:thread): a row
+    /// far off screen takes its space without being laid out (a long thread laid out all its rows every frame).
+    row_heights: (String, HashMap<String, (f32, f32)>),
     /// The conversations unread for you in all rooms (room_menu.rs `recount`, web `badge(facts, "all")`): the Dock
     /// and the window's title.
     waiting: u32,
@@ -1413,6 +1416,7 @@ impl App {
             unreachable: false,
             expired: false,
             arrivals: Default::default(),
+            row_heights: Default::default(),
             outbox: cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value::<outbox::Outbox>(s, OUTBOX_KEY)).unwrap_or_default().loaded(),
             asks: Default::default(),
             waiting: 0,
@@ -9253,6 +9257,12 @@ impl App {
                         let now = Instant::now();
                         let live_now = room.live.as_ref().is_some_and(|l| l.connected);
                         self.arrivals.see(&format!("{}:{view_epic}", room.room_id), &seen, live_now, !ds::motion::reduce_motion(), now);
+                        let scope = format!("{}:{view_epic}", room.room_id);
+                        if self.row_heights.0 != scope {
+                            self.row_heights = (scope, HashMap::new());
+                        }
+                        // rows more than a screen away from the visible part are only their space
+                        let near = ui.clip_rect().expand2(vec2(0.0, view_h)).y_range();
                         let mut prev: Option<&Message> = None;
                         let mut skip_to = 0;
                         for (i, row) in rows.iter().enumerate() {
@@ -9311,6 +9321,16 @@ impl App {
                             // yours, back from the room: its fade from "sending" ends here (the same tween as the unsent row's)
                             let fade = if key.starts_with("c:") { ds::motion::tween(ui.ctx(), egui::Id::new(("outgoing", key)), 1.0, arrive::FADE_SECS, ds::motion::EASE_TW) } else { 1.0 };
                             let (t, full) = (self.arrivals.progress(key, now), self.arrivals.height(key));
+                            let busy = t.is_some() || target.is_some_and(|t| (i..i + span.len()).contains(&t)) || landing.is_some_and(&holds) || self.flash.is_some_and(|f| holds(f.id)) || span.iter().any(|r| self.editing(r.m().id));
+                            if let Some(&(w, h)) = self.row_heights.1.get(key).filter(|_| !busy)
+                                && w == row_w
+                                && !near.intersects(egui::Rangef::new(top, top + h))
+                            {
+                                ui.add_space(h);
+                                skip_to = i + span.len();
+                                prev = Some(span[span.len() - 1].m());
+                                continue;
+                            }
                             let ((), h) = arrive::row(ui, t, full, |ui| {
                                 ui.scope(|ui| {
                                     ui.multiply_opacity(fade);
@@ -9361,6 +9381,7 @@ impl App {
                                 .inner
                             });
                             self.arrivals.set_height(key, h);
+                            self.row_heights.1.insert(key.clone(), (row_w, h));
                             // a mention of you on screen is seen: the @ stops counting it (controller.ts passMentions)
                             let clip = ui.clip_rect();
                             if !mention_ids.is_empty() && top >= clip.top() && top < clip.bottom() - unread::SEEN_SLACK {
