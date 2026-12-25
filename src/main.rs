@@ -779,7 +779,6 @@ const FOOT_AGENT_H: f32 = 56.0;
 /// The doc pane's dragged width (web `vb.docW`): every room and the next launch open at it.
 const DOC_W_KEY: &str = "doc_w";
 /// "1" while the side pane is closed (web `vb.docClosed`): a room opens it as you left it.
-const DOC_CLOSED_KEY: &str = "doc_closed";
 /// "doc" or "people": the pane a room opens on (web `vb.restingPane`). Only these two are remembered; Arquivos, Apps,
 /// Lembretes and a file are things you open for a moment.
 const RESTING_PANE_KEY: &str = "resting_pane";
@@ -1035,6 +1034,8 @@ struct App {
     last_convo: Option<String>,
     /// A thread that open_room reopened by itself, until its room answers: gone or done there, the room shows main.
     resumed: Option<(String, String)>,
+    /// The room and thread on screen when `doc_frame` last looked: another one opens with its doc.
+    doc_place: Option<(String, String)>,
     /// The deploy cards at a thread's end dismissed on this device, oldest first (live_ui.rs `prod_dismiss_key`).
     prod_dismissed: Vec<String>,
     /// chat's summaries of the day in the smart Inbox: their triage, receipts and actions held for "Desfazer" (brief.rs).
@@ -1340,7 +1341,6 @@ impl App {
         // the side pane as you left it: its width, open or closed, Doc or Pessoas (this computer's, like the theme)
         let stored = |k: &str| cc.storage.filter(|_| cache_on()).and_then(|s| s.get_string(k));
         let saved_doc_w = stored(DOC_W_KEY).and_then(|v| stored_doc_w(&v));
-        let doc_closed = stored(DOC_CLOSED_KEY).is_some_and(|v| v == "1");
         let resting_people = stored(RESTING_PANE_KEY).is_some_and(|v| v == "people");
         set_theme(&cc.egui_ctx, &theme);
         let room_id = std::env::var("DECO_ROOM").ok().or(cache.room_id);
@@ -1438,7 +1438,7 @@ impl App {
             draft: String::new(),
             inbox_query: String::new(),
             csearch: Default::default(),
-            show_doc: std::env::var("DECO_DOC").as_deref() != Ok("0") && !doc_closed,
+            show_doc: std::env::var("DECO_DOC").as_deref() != Ok("0"),
             error: None,
             snack: snackbar::Snackbar::default(),
             snack_anchor: None,
@@ -1477,6 +1477,7 @@ impl App {
             room_views: kept().and_then(|s| eframe::get_value(s, ROOM_VIEWS_KEY)).unwrap_or_default(),
             last_convo: kept().and_then(|s| eframe::get_value(s, resume::CONVO_KEY)).unwrap_or_default(),
             resumed: None,
+            doc_place: None,
             brief: Default::default(),
             tracks: Default::default(),
             compose: Default::default(),
@@ -1590,9 +1591,6 @@ impl App {
         if let Ok(name) = std::env::var("DECO_NATIVE_APP") {
             app.open_native(&name);
         }
-        if app.resting_people {
-            app.nav.side = Some(panels::Side::People); // the pane you left open (web vb.restingPane)
-        }
         if std::env::var("DECO_SIDE").as_deref() == Ok("browser") {
             app.nav.side = Some(panels::Side::Browser); // the agent browser's pane, for screenshots
         }
@@ -1646,6 +1644,9 @@ impl App {
         if let Some(links::Route::Room(t)) = std::env::var("DECO_LINK").ok().and_then(|l| links::route(&l, &jobs::origin(), None)) {
             app.follow(t);
         }
+        // the launch's place keeps the launch's pane (DECO_DOC=0, DECO_SIDE, DECO_NATIVE_APP for the bench): doc_frame
+        // opens the doc from the next one on
+        app.doc_place = app.room_id.clone().filter(|_| !app.nav.home).map(|r| (r, view_key(&app.view)));
         app
     }
 
@@ -1718,6 +1719,23 @@ impl App {
             self.view = View::Main;
         }
         self.read_open();
+    }
+
+    /// Once a frame: a room or thread that comes on screen shows its doc beside the chat, however it was opened (the
+    /// sidebar, the rail, ⌘K, a link, an Inbox row, a notification, ← →) (Gui, 2026-12-23: "o doc deveria ser sempre a
+    /// view default de um channel ou thread"). Closing it holds for that thread only. A call's stage, the agent browser
+    /// and a search keep their pane; a DM or a group has no doc (`dm_doc`), so there this changes nothing on screen.
+    pub(crate) fn doc_frame(&mut self) {
+        let here = self.room_id.clone().filter(|_| !self.nav.home).map(|r| (r, view_key(&self.view)));
+        if here.is_none() || here == self.doc_place {
+            return;
+        }
+        self.doc_place = here;
+        if !matches!(self.nav.side, Some(panels::Side::Search | panels::Side::Browser | panels::Side::Screen)) {
+            self.open_pane(Pane::Doc);
+        }
+        self.show_doc = true;
+        self.launcher = false;
     }
 
     /// The thread a room opened by itself comes back to (resume.rs): never in a DM, a group, the Inbox or @chat.
@@ -11462,12 +11480,12 @@ fn thread_card(ui: &mut egui::Ui, room: &Room, e: &Epic, news: usize, p: &Palett
     (resp, done)
 }
 
-/// The side pane as you left it, for the next launch: its dragged width, open or closed, Doc or Pessoas.
+/// The side pane as you left it, for the next launch: its dragged width, Doc or Pessoas (open or closed is not kept:
+/// a room or thread always opens on its doc, `doc_frame`).
 fn save_pane(app: &App, storage: &mut dyn eframe::Storage) {
     if app.doc_dragged && app.doc_w >= DOC_MIN {
         storage.set_string(DOC_W_KEY, format!("{}", app.doc_w.round()));
     }
-    storage.set_string(DOC_CLOSED_KEY, if app.show_doc { "0" } else { "1" }.into());
     storage.set_string(RESTING_PANE_KEY, if app.resting_people { "people" } else { "doc" }.into());
 }
 

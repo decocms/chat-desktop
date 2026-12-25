@@ -789,6 +789,7 @@ impl App {
     pub(crate) fn inbox_frame(&mut self, _ctx: &egui::Context) {
         self.smart_frame();
         self.resume_frame();
+        self.doc_frame();
         if self.nav.home != self.home_told {
             self.home_told = self.nav.home;
             self.tx.send(Cmd::Home(self.nav.home || self.smart_reads())).ok();
@@ -1869,6 +1870,12 @@ impl App {
                 let (ok, d) = self.company.probe();
                 out(ok && self.hits.contains_key("company_rooms"), d)
             }
+            // launched in a thread (DECO_EPIC), the doc closed there, then ← to the room's chat: it opens with its doc
+            // (main.rs doc_frame)
+            "doc_on_thread_open" => out(
+                self.view == View::Main && self.show_doc && self.nav.side.is_none() && self.hits.contains_key("doc"),
+                format!("room's chat open: {}, doc shown: {}, drawn: {}", self.view == View::Main, self.show_doc, self.hits.contains_key("doc")),
+            ),
             "home_forward" => out(self.in_smart(), format!("Inbox room open: {}, room {:?}", self.in_smart(), self.room_id)),
             "new_room_dialog" => out(self.nav.swallowed.as_deref().is_some_and(|s| s.starts_with("room ")), format!("write: {:?}", self.nav.swallowed)),
             "new_dm_dialog" => out(self.nav.swallowed.as_deref().is_some_and(|s| s.starts_with("dm ")), format!("write: {:?}", self.nav.swallowed)),
