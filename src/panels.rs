@@ -61,6 +61,17 @@ pub enum Dialog {
     Pin { url: String, title: String },
 }
 
+/// What leaving a room drops from the files it showed: pictures, pages, failures. A fetch on its way stays (it lands
+/// under its id and is dropped at the next switch); text stays.
+pub(crate) fn forget_heavy(files: &mut HashMap<String, FileData>) {
+    files.retain(|_, d| matches!(d, FileData::Loading | FileData::Text(_)));
+}
+
+/// The pictures' texture bytes held now, MB (the probe `room_switch_frees_images`).
+pub(crate) fn image_mb(files: &HashMap<String, FileData>) -> f32 {
+    files.values().map(|d| if let FileData::Image(t) = d { (t.size()[0] * t.size()[1] * 4) as f32 / 1048576.0 } else { 0.0 }).sum()
+}
+
 pub enum FileData {
     Loading,
     Image(TextureHandle),
@@ -1173,8 +1184,10 @@ impl App {
         for s in self.nav.sounds.values_mut() {
             s.stop();
         }
-        // a fetch that failed is asked again in the next room, not kept under the file id
-        self.nav.files.retain(|_, d| !matches!(d, FileData::Failed));
+        // a fetch that failed is asked again in the next room, not kept under the file id; and the pictures (a
+        // texture of up to 1600 px each, on the GPU) and pages go with their room: kept, every image ever seen
+        // stayed for the session (hundreds of MB after a day of rooms). Text is small and stays.
+        forget_heavy(&mut self.nav.files);
         // what is known by file id alone (the copies on disk stay, under their room)
         self.nav.sounds.clear();
         self.nav.sound_seen.clear();
@@ -2034,4 +2047,27 @@ fn content_bytes(content: &Value, text_ok: bool) -> Option<Vec<u8>> {
     let text = parts.iter().filter_map(|c| c["text"].as_str()).collect::<Vec<_>>().join("\n");
     let t = serde_json::from_str::<Value>(&text).ok().and_then(|v| v["text"].as_str().map(String::from)).unwrap_or(text);
     (!t.is_empty()).then(|| t.into_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn leaving_a_room_frees_its_pictures_and_pages() {
+        let ctx = egui::Context::default();
+        let tex = ctx.load_texture("t", egui::ColorImage::new([1600, 1000], vec![egui::Color32::WHITE; 1600 * 1000]), Default::default());
+        let mut files: HashMap<String, FileData> = HashMap::new();
+        files.insert("img".into(), FileData::Image(tex));
+        files.insert("thumb/img".into(), FileData::Loading);
+        files.insert("pdf".into(), FileData::Raw(std::sync::Arc::new(vec![0; 10])));
+        files.insert("txt".into(), FileData::Text("oi".into()));
+        files.insert("bad".into(), FileData::Failed);
+        assert!((image_mb(&files) - 6.1).abs() < 0.1);
+        forget_heavy(&mut files);
+        let mut kept: Vec<_> = files.keys().cloned().collect();
+        kept.sort();
+        assert_eq!(kept, ["thumb/img", "txt"]);
+        assert_eq!(image_mb(&files), 0.0);
+    }
 }

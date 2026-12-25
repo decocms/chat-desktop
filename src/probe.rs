@@ -368,6 +368,12 @@ impl Probe {
                 let tab = |m| steps(key(Key::Tab, m));
                 Some([vec![Step::Mods(ctrl)], tab(ctrl), wait(2), tab(ctrl), wait(2), tab(ctrl | Modifiers::SHIFT), wait(3), vec![Step::Mods(Modifiers::NONE)], wait(4)].concat())
             }
+            // the pictures of the room left behind are freed (panels.rs forget_heavy): once its images are on
+            // screen, the room switcher's next room
+            "room_switch_frees_images" => hits.contains_key("message_image").then(|| {
+                let ctrl = Modifiers::CTRL;
+                [wait(60), vec![Step::Mods(ctrl)], steps(key(Key::Tab, ctrl)), wait(2), vec![Step::Mods(Modifiers::NONE)], wait(300)].concat()
+            }),
             "files_panel" => Some([tap("files_button"), wait(3), tap("file_tile"), wait(3)].concat()),
             // MCP Apps bridge (bridge.rs): once the room app shows the room (it pressed its post button), allow the
             // question; a pinned app's row in the sidebar opens it
