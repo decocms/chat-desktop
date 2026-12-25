@@ -1800,6 +1800,15 @@ DECO_BENCH_WEB=<decocms/chat checkout with node_modules> DECO_BIN=<a release bui
   window, so one mark at the screen's rate kept the main thread busy all day (1.11.201 on a real account: 75–90 %).
   Measured 13 % → 6.4 % on this room on a 60 Hz screen (3 runs each).
 
+## Pictures freed with their room
+```bash
+DECO_BENCH_WEB=<decocms/chat checkout with node_modules> DECO_BIN=<a release build> bun bench/images.ts
+```
+- Room A with 6 PNGs 2880×1800, room B with a line; `DECO_PROBE=room_switch_frees_images` opens A, waits for its
+  images, Ctrl+Tab to B and checks that no image texture is left (`panels::forget_heavy`, run by `forget_room_files`:
+  a message's or a tile's picture is a texture of up to 1600 px, and leaving a room drops them with its pages). Before:
+  36.6 MB of textures stayed and the footprint did not come down; after: 0 MB, footprint −35 to −40 MB on B.
+
 ## Memory bench (desktop vs Tauri-equivalent vs Chrome)
 ```bash
 DECO_BENCH_WEB=<decocms/chat checkout with node_modules> bun bench/mem.ts [--runs 3] [--label x] [--only desktop,webview,chrome]

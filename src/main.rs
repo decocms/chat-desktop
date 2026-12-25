@@ -6170,6 +6170,10 @@ impl App {
         {
             p.seen.push(r.width().round());
         }
+        // room_switch_frees_images: the most image texture held while the script ran (before the switch)
+        if p.name == "room_switch_frees_images" {
+            p.before = p.before.max(panels::image_mb(&self.nav.files));
+        }
         // last_tab_keys: the card's first row had the focus at some point (after Enter on the last tab's ×)
         if p.name == "last_tab_keys" && self.hits.contains_key("side_card_focused") {
             p.seen.push(1.0);
@@ -6256,6 +6260,10 @@ impl App {
                     a.state().as_object().is_some_and(|s| init.iter().any(|(k, v)| s.get(k) != Some(v)))
                 });
                 (changed, format!("a card's state changed after the click: {changed}"))
+            }
+            "room_switch_frees_images" => {
+                let (now, left) = (panels::image_mb(&self.nav.files), self.room_id != std::env::var("DECO_ROOM").ok());
+                (left && p.before > 0.0 && now == 0.0, format!("left the room: {left}; image textures {:.1} MB before, {:.1} MB after", p.before, now.abs()))
             }
             "room_switcher" => {
                 let ok = p.want.is_some() && self.room_id == p.want && !self.switcher.active();
