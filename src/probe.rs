@@ -391,6 +391,12 @@ impl Probe {
             // the doc side (doc_edit.rs, board.rs): these write to the bench's local room, as the web's checks do
             "doc_edit_saves" => Some([tap("doc_edit"), wait(5), tap("doc_editor"), text(" Editado pelo desktop"), wait(40), tap("doc_edit"), wait(10)].concat()),
             "doc_versions" => Some([tap("doc_versions"), wait(5), tap("doc_version_1"), wait(10)].concat()),
+            // a click on the doc's text selects, it does not edit (deco.chat msg 8757); a drag over it, then the floating
+            // "Citar na resposta": the passage is a quote chip in the composer
+            "doc_click_selects" => Some([tap("doc_text"), wait(10)].concat()),
+            "doc_quote" => Some(
+                [vec![Step::Glide("doc_text", 0.08), Step::Press, Step::Glide("doc_text", 0.4), Step::Release], wait(3), tap("doc_quote"), wait(5)].concat(),
+            ),
             "decisions_panel" => Some([tap("doc_more"), wait(2), tap("doc_decisions"), wait(4), tap("decision_del"), wait(3), tap("decision_confirm"), wait(5)].concat()),
             "reminders_panel" => Some(
                 [tap("reminders_button"), wait(4), tap("rem_new"), wait(3), tap("rem_name"), text("lembrete-do-desktop"), wait(1), tap("rem_text"), text("Todo dia às 9h: resumo da sala."), wait(2), tap("rem_save"), wait(5)].concat(),
