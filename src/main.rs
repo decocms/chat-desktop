@@ -6569,8 +6569,8 @@ impl App {
                     let tile = egui::Rect::from_center_size(home_c, Vec2::splat(36.0));
                     self.hits.insert("cube_count".into(), live_ui::count_badge(ui.painter(), tile.max + vec2(2.0, 2.0), self.cube, p));
                 }
-                // the ✻'s turn: one a second (animate-spin)
-                let star = if still { 0.0 } else { (ui.input(|i| i.time) % 1.0) as f32 };
+                // the ✻'s turn, in steps (ds::motion::loop_frame)
+                let star = if still { 0.0 } else { ds::motion::star_turn(ui.input(|i| i.time)) };
                 self.hits.insert("rail_home".into(), home);
                 let tip = match (working, self.waiting) {
                     (true, _) => format!("{} · {}", cube_name, i18n::tr("um agente está trabalhando")),

@@ -13,16 +13,35 @@ use egui::{Context, Id, LayerId, Order, Pos2};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// The frame of an animation that loops for as long as its state lasts (a spinner, an agent's turning ✻): 30 fps, not
-/// the screen's 60–120. Each frame lays out and paints the whole window, so one such mark asking for every frame kept
-/// the main thread busy for as long as an agent worked (75–90 % CPU on a 120 Hz screen). Input still repaints at once.
-/// Only while the window has the focus: in the background (another app in front, minimized, hidden) the marks stay where
-/// they are and nothing repaints for them (an agent working kept a background window at 30 fps, ~47 % CPU, 1.11.206);
-/// the focus coming back repaints and they turn again. Scripted runs drive their own frames (probe.rs sets the focus).
+/// The frame of an animation that loops for as long as its state lasts (a spinner, an agent's turning ✻, the loading
+/// pulse): one step every `STEP` (~7 fps), each drawn with `stepped(t)`, and the next frame asked for exactly when the
+/// step changes. Each frame lays out and paints the whole window, so a mark that asked for every frame kept the main
+/// thread busy for as long as an agent worked (75–90 % CPU on a 120 Hz screen; 30 fps still cost up to 83 % on Gui's M3
+/// Max, 1.11.206). Input still repaints at once (those frames draw the same step). Only while the window has the focus:
+/// in the background the marks stay where they are and nothing repaints for them (~47 % CPU before, 1.11.206); the
+/// focus coming back repaints and they turn again. Scripted runs drive their own frames (probe.rs sets the focus).
 pub fn loop_frame(ctx: &Context) {
     if ctx.input(|i| i.focused) {
-        ctx.request_repaint_after(Duration::from_millis(33));
+        // egui wakes a frame's predicted time before the delay asked: added back, the frame lands on the step (else
+        // it lands just before it, draws the old step again and asks for a second frame at once)
+        let (t, dt) = ctx.input(|i| (i.time, i.predicted_dt as f64));
+        ctx.request_repaint_after(Duration::from_secs_f64((stepped(t) + STEP - t).max(0.0) + dt));
     }
+}
+
+/// Seconds between two frames of a looping mark.
+pub const STEP: f64 = 0.15;
+
+/// `t` held at the start of its step: what a looping mark draws. A frame woken a few ms before the step (the OS timer
+/// is not exact) draws the next one already, so one step is one frame.
+pub fn stepped(t: f64) -> f64 {
+    ((t + 0.005) / STEP).floor() * STEP
+}
+
+/// The turn of an agent's ✻ at `t`, 0..1: 1/24 of a turn a step. Its 8 spokes look the same every 1/8 turn, so a
+/// bigger step (a whole turn a second is 0.15 a step) would look still or turning back.
+pub fn star_turn(t: f64) -> f32 {
+    ((stepped(t) / STEP).round() as u64 % 24) as f32 / 24.0
 }
 
 /// CSS `ease` = cubic-bezier(.25, .1, .25, 1): tw-animate-css's default (menus, popovers, the dialog's overlay).
@@ -278,7 +297,7 @@ mod loop_tests {
         let got = Arc::new(Mutex::new(None));
         let g = got.clone();
         ctx.set_request_repaint_callback(move |r| *g.lock().unwrap() = Some(r.delay));
-        let input = || egui::RawInput { focused, ..Default::default() };
+        let input = || egui::RawInput { focused, time: Some(0.0), ..Default::default() };
         // egui's own first frames ask for more (layout, fonts): settled before the mark
         for _ in 0..5 {
             *got.lock().unwrap() = None;
@@ -289,11 +308,22 @@ mod loop_tests {
         got.lock().unwrap().take()
     }
 
-    /// A spinner or an agent's ✻ keeps frames coming at 30 fps in front, and none in the background (idle CPU ~0).
+    /// A looping mark asks for its next step's frame (~150 ms, not 30 fps) in front, and none in the background.
     #[test]
-    fn loops_only_with_the_focus() {
-        assert!(asked(true).is_some_and(|d| d <= Duration::from_millis(33)), "focused: ~30 fps");
+    fn loops_in_steps_only_with_the_focus() {
+        let d = asked(true).expect("focused: a frame for the next step");
+        assert!(d >= Duration::from_millis(140) && d <= Duration::from_millis(151), "at a step's start: the next one, not 30 fps: {d:?}");
         assert_eq!(asked(false), None, "background: no frames for a looping mark");
+    }
+
+    #[test]
+    fn steps_hold_and_turn() {
+        use super::{STEP, star_turn, stepped};
+        assert_eq!(stepped(0.10), 0.0);
+        assert_eq!(stepped(STEP - 0.002), STEP, "woken just before the step: draws it");
+        assert_eq!(star_turn(0.0), 0.0);
+        assert_eq!(star_turn(STEP), 1.0 / 24.0, "a 24th of a turn a step");
+        assert_eq!(star_turn(24.0 * STEP), 0.0, "and round again");
     }
 }
 

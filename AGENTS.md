@@ -235,7 +235,7 @@ In this repo:
   lacks (double tick, quote, pause) are. `DECO_DS_GALLERY=icons` shows them all.
 - `src/cube.rs`: the rail's home cube, the web's own shader (`assets/cube.frag`, verbatim from cubeShader.ts) in a glow
   paint callback at the window's pixel density; still at rest, one turn every 6 s while an agent works in any of your
-  rooms (it finishes the turn when that stops). While the cube or a ✻ turns the app repaints at 30 fps; scripted runs
+  rooms (it finishes the turn when that stops). While the cube or a ✻ turns the app repaints in steps of 150 ms (`ds::motion::loop_frame`); scripted runs
   stay still (the bench's web runs with reduced motion).
 - `src/avatar.rs`: people as the web's PersonAvatar: the photo (`/api/avatar/<email>?v=<version>`, versions from the room
   state's `avatars` and /api/me) once fetched, else the generated face; room icons the same way. One fetch thread,
@@ -1801,9 +1801,11 @@ DECO_BENCH_WEB=<decocms/chat checkout with node_modules> DECO_BIN=<a release bui
 ```
 - One room whose thread has a task in doing (the doc's turning ✻, the chat's "… está fazendo isso"); the app opens on it
   with a temp HOME and is left alone; prints its mean CPU %. Loops that last as long as a state (spinners, an agent's ✻)
-  repaint through `ds::motion::loop_frame` (30 fps), never `request_repaint()` each frame: every frame lays out the whole
-  window, so one mark at the screen's rate kept the main thread busy all day (1.11.201 on a real account: 75–90 %).
-  Measured 13 % → 6.4 % on this room on a 60 Hz screen (3 runs each).
+  repaint through `ds::motion::loop_frame` (one step every 150 ms, drawn at `motion::stepped(t)`, the ✻ at
+  `motion::star_turn`), never `request_repaint()` each frame: every frame lays out the whole window, so one mark at the
+  screen's rate kept the main thread busy all day (1.11.201 on a real account: 75–90 %). Measured 13 % → 6.4 % on this
+  room on a 60 Hz screen at 30 fps; bench/session-mock.py `heavy`, focused: 25–34 % (53 frames/s) at "30 fps" → 3.5–4.9 %
+  (6 frames/s) in steps.
 
 ## Pictures freed with their room
 ```bash
