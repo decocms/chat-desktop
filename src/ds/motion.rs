@@ -16,8 +16,13 @@ use std::time::{Duration, Instant};
 /// The frame of an animation that loops for as long as its state lasts (a spinner, an agent's turning ✻): 30 fps, not
 /// the screen's 60–120. Each frame lays out and paints the whole window, so one such mark asking for every frame kept
 /// the main thread busy for as long as an agent worked (75–90 % CPU on a 120 Hz screen). Input still repaints at once.
+/// Only while the window has the focus: in the background (another app in front, minimized, hidden) the marks stay where
+/// they are and nothing repaints for them (an agent working kept a background window at 30 fps, ~47 % CPU, 1.11.206);
+/// the focus coming back repaints and they turn again. Scripted runs drive their own frames (probe.rs sets the focus).
 pub fn loop_frame(ctx: &Context) {
-    ctx.request_repaint_after(Duration::from_millis(33));
+    if ctx.input(|i| i.focused) {
+        ctx.request_repaint_after(Duration::from_millis(33));
+    }
 }
 
 /// CSS `ease` = cubic-bezier(.25, .1, .25, 1): tw-animate-css's default (menus, popovers, the dialog's overlay).
@@ -260,6 +265,36 @@ pub fn paint_exits(ctx: &Context) {
 /// Forgets `key`'s picture: it closes without an exit (e.g. replaced by another surface in place).
 pub fn forget(ctx: &Context, key: Id) {
     ctx.data_mut(|d| d.get_temp_mut_or_default::<Vec<Afterimage>>(store_id()).retain(|a| a.key != key));
+}
+
+#[cfg(test)]
+mod loop_tests {
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    /// The repaint a frame that draws a looping mark asks for: Some(delay) or None.
+    fn asked(focused: bool) -> Option<Duration> {
+        let ctx = egui::Context::default();
+        let got = Arc::new(Mutex::new(None));
+        let g = got.clone();
+        ctx.set_request_repaint_callback(move |r| *g.lock().unwrap() = Some(r.delay));
+        let input = || egui::RawInput { focused, ..Default::default() };
+        // egui's own first frames ask for more (layout, fonts): settled before the mark
+        for _ in 0..5 {
+            *got.lock().unwrap() = None;
+            ctx.run_ui(input(), |_| {}).textures_delta.clear();
+        }
+        assert_eq!(got.lock().unwrap().take(), None, "settled: nothing asks for a frame");
+        ctx.run_ui(input(), |ui| super::loop_frame(ui.ctx())).textures_delta.clear();
+        got.lock().unwrap().take()
+    }
+
+    /// A spinner or an agent's ✻ keeps frames coming at 30 fps in front, and none in the background (idle CPU ~0).
+    #[test]
+    fn loops_only_with_the_focus() {
+        assert!(asked(true).is_some_and(|d| d <= Duration::from_millis(33)), "focused: ~30 fps");
+        assert_eq!(asked(false), None, "background: no frames for a looping mark");
+    }
 }
 
 #[cfg(test)]
