@@ -15,7 +15,7 @@ fn pulse(t: f64, still: bool) -> f32 {
 pub fn ink(ctx: &egui::Context, _p: &Palette) -> Color32 {
     let still = crate::ds::motion::reduce_motion();
     if !still {
-        ctx.request_repaint_after(std::time::Duration::from_millis(33));
+        crate::ds::motion::loop_frame(ctx);
     }
     crate::ds::colors(ctx).secondary_hover.gamma_multiply(pulse(ctx.input(|i| i.time), still))
 }
