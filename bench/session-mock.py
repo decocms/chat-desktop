@@ -61,6 +61,9 @@ mode foryou : the person's token is good: room.get of r-foryou-<n> answers a roo
 mode big    : the person's token is good: room.get answers a code review room the PR feed filled (the decentralized code
               review room, Dec 2026): BIG_THREADS threads (default 1400; 44% in review, 34% todo, 22% done), each with a short
               doc and the hook's line in main, the open ones with three lines each (as a room open sends them), for bench/big-room.sh (DECO_FRAMES).
+mode heavy  : the person's token is good: a large account as Gui's (bench/cpu.ts --heavy): /api/me lists HEAVY_ROOMS rooms
+              (default 40, a third with an agent at work), and room.get of any room answers 30 threads, the open one
+              (h-open) with 200 markdown messages and a task in doing by Claude, 250 lines in main.
 mode threads: like groups (the same /api/me), and room.get of r-produto answers a room with threads: two of Ana's, one
               of Bia's and one whose `can_kill` lets Ana and Caio delete it, the first open with two lines; room.command
               answers ok (THREADS_REFUSE=kill|rename refuses those, as a room without the right would; dismiss answers
@@ -565,6 +568,8 @@ class H(BaseHTTPRequestHandler):
                 result = notices_room() if room == "r-avisos" else news_room() if room == "r-novas" else rows_room()
             elif method == "room.get" and mode == "broadcast":
                 result = broadcast_room((call.get("params") or {}).get("room", ""))
+            elif method == "room.get" and mode == "heavy":
+                result = heavy_room()
             elif method == "room.get" and mode == "big":
                 result = big_room()
             elif method == "room.get" and mode == "foryou":
@@ -858,6 +863,8 @@ class H(BaseHTTPRequestHandler):
                      "last_agent_id": 0, "read_id": 9, "owner": "ana@example.test"}], "waits": [
                     {"book_id": "r-linhas", "room": "Sala de teste", "ref": "m14", "thread": "main", "author": "bia@example.test",
                      "author_name": "Bia Teste", "text": "Posso fechar com o fornecedor hoje?", "ts": now}]})
+            if mode == "heavy":
+                return self.send(200, heavy_me())
             return self.send(200, RAIL_ME if mode == "rail" else {"email": "ana@example.test", "name": "Ana Teste", "books": [], "waits": []})
         self.send(404, {"error": "not found"})
 
@@ -1202,6 +1209,43 @@ def big_room():
     msgs.sort(key=lambda m: m["id"])
     return {"t": "state", "me": ana, "book": {"title": "decentralized code review", "owner": ana}, "messages": msgs,
             "epics": epics, "members": [ana, bia], "names": NAMES, "online": [ana], "doc": "# Code review"}
+
+
+def heavy_me():
+    """mode heavy: HEAVY_ROOMS rooms with news, a third with an agent at work (busy_until ahead)."""
+    now, n = int(time.time() * 1000), int(os.environ.get("HEAVY_ROOMS", "40"))
+    books = [{"id": f"r-heavy-{i}", "title": f"Sala {i} do time", "position": i + 1, "created_at": 1, "updated_at": now - i * 60000,
+              "last_human_id": 250, "last_agent_id": 251, "read_id": 240 if i % 2 else 250, "owner": "ana@example.test",
+              "busy_until": now + 3600000 if i % 3 == 0 else 0, "last_by": "bia@example.test", "last_by_name": "Bia Souza",
+              "last_text": "Subi a revisão, dá uma olhada quando puder."} for i in range(n)]
+    return {"email": "ana@example.test", "name": "Ana Teste", "books": books, "waits": []}
+
+
+def heavy_room():
+    """mode heavy: a busy room: 30 threads (h-open has 200 markdown messages and Claude's task in doing), 250 lines in main."""
+    now = int(time.time() * 1000)
+    ana, bia, caio = "ana@example.test", "bia@example.test", "caio@example.test"
+    epics, msgs, mid = [], [], 0
+    for i in range(30):
+        tid = "h-open" if i == 0 else f"h{i:03d}"
+        tasks = [{"id": f"{tid}-k{k}", "title": f"Passo {k + 1} da entrega", "status": "doing" if (i == 0 and k == 1) else "todo",
+                  "done": False, "owner": ana, **({"doing": {"at": now / 1000 - 300, "kind": "claude", "by": ana}} if i == 0 and k == 1 else {})}
+                 for k in range(4)]
+        epics.append({"id": tid, "title": f"Entrega {i}: medir e corrigir o app", "status": "doing" if i < 10 else "todo", "owner": ana,
+                      "created": now - (30 - i) * 3600000, "tasks": tasks,
+                      "doc": "# Entrega\n\n**Objetivo:** medir e corrigir.\n\n" + RICH_TEXT})
+    for k in range(200):
+        mid += 1
+        who = (ana, bia, caio)[k % 3]
+        text = RICH_TEXT if k % 4 == 0 else f"Linha {k}: **revisei** o `src/main.rs`, a [doc](https://example.test/{k}) e mais um parágrafo com texto suficiente para quebrar em duas ou três linhas na coluna do chat, como nas conversas reais."
+        msgs.append({"id": mid, "thread": "h-open", "author": who, "ts": now - (200 - k) * 60000, "text": text,
+                     **({"kind": "agent", "agent_name": "claude"} if who == caio else {})})
+    for k in range(250):
+        mid += 1
+        msgs.append({"id": mid, "thread": "main", "author": (bia, ana)[k % 2], "ts": now - (250 - k) * 30000,
+                     "text": f"Mensagem {k} no main, com **negrito**, `código` e um link https://example.test/m/{k}."})
+    return {"t": "state", "me": ana, "book": {"title": "Sala pesada", "owner": ana}, "messages": msgs, "epics": epics,
+            "members": [ana, bia, caio], "names": NAMES, "online": [ana, bia], "doc": "# Sala\n\n" + RICH_TEXT}
 
 
 def foryou_room(room):
