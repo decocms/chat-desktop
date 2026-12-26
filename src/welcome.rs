@@ -7,7 +7,7 @@
 //!    ou app do Claude") or ChatGPT (neutral, "Codex ou app do ChatGPT"), and "Conectar depois", a secondary
 //!    button of its own width below that card and below the waiting card (decocms/chat#1656).
 //! 2. The waiting card: your agent's tile with a presence dot and one status line, "Esperando…" → "Conectando…" →
-//!    "Online ✓", that moves on its own: the app connects this computer's agent itself (the bundled deco-chat and hc,
+//!    "Online ✓", that moves on its own: the app connects this computer's agent itself (the bundled deco-chat,
 //!    onboarding.rs `agent_tick`), with no prompt to copy. Not installed, not logged in or this computer not connected
 //!    yet: said in the card, with what to do. "Não apareceu?" after 60 s.
 //! 3. Your rooms ("Você já está em…") and the company's to join, each only when there are some; "Como funciona", three

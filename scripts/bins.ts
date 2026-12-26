@@ -1,9 +1,11 @@
-// The two programs that the deco.chat app ships beside its executable, into target/bins/ with the target triple in the
+// The programs that the deco.chat app ships beside its executable, into target/bins/ with the target triple in the
 // name (ported from decocms/chat's scripts/tray-bins.ts, Dec 2026: the app's release moved here):
 // - the deco-chat CLI: decocms/chat's npm package @decocms/chat (one file, cli.mjs: the same build that chat publishes),
 //   checked against the npm registry's integrity hash, then compiled with `bun build --compile` for the target. tray.rs
 //   runs it as the menu bar core (`watch --menu`); on macOS it is also the person's CLI (~/.local/bin/deco-chat links it);
-// - herdr-core (`hc`) from its release, checked against the SHA-256 below, with its licenses (and conpty/ on Windows).
+//   The compiled CLI has Bun in it, so on macOS and Linux it hosts the agents' terminals itself (Bun's PTY) and needs no
+//   other program; an `hc` on PATH is the person's option (`DECO_CHAT_TERMINALS=hc`);
+// - on Windows only, herdr-core (`hc`) from its release, checked against the SHA-256 below, with its licenses and conpty/.
 // .github/workflows/release.yml passes them to scripts/bundle.sh (macOS) or scripts/package.sh (Windows, Linux).
 //   bun scripts/bins.ts [<target triple>] [<CLI version>]
 // Defaults: this computer's triple (rustc -vV); the CLI version in DECO_CLI_VERSION, else npm's `latest`. The version
@@ -13,31 +15,23 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 /** herdr-core (https://herdr.dev, github.com/herdrdev/herdr-core, Apache-2.0): the `hc` terminals that the room
- *  Claudes run in. The app uses an installed hc first. To update: change the version, then copy the digests from
+ *  Claudes run in on Windows. The app uses an installed hc first. To update: change the version, then copy the digests from
  *  https://releases.herdr.dev/core/<version>/manifest.json. */
 const HC_VERSION = "0.1.22";
 const TARGETS = {
-  "aarch64-apple-darwin": {
-    bun: "bun-darwin-arm64",
-    hc: "herdr-core-macos-aarch64.tar.gz",
-    sha256: "90798daadefa8d126b90ef0bcdbe9c7dda9c6cfbf011a247065ab5da348f350e",
-  },
-  "x86_64-apple-darwin": {
-    bun: "bun-darwin-x64",
-    hc: "herdr-core-macos-x86_64.tar.gz",
-    sha256: "35144041969e870ddb4edcd2fd08fd26dfe5cee7d18e6b48adb276f90a48aa19",
-  },
-  "x86_64-unknown-linux-gnu": {
-    bun: "bun-linux-x64",
-    hc: "herdr-core-linux-x86_64.tar.gz",
-    sha256: "3054ec3992ce80c5715d721caa9dcefa6056721d15dc113f4750afce763ba5df",
-  },
+  "aarch64-apple-darwin": { bun: "bun-darwin-arm64", hc: null },
+  "x86_64-apple-darwin": { bun: "bun-darwin-x64", hc: null },
+  "x86_64-unknown-linux-gnu": { bun: "bun-linux-x64", hc: null },
   "x86_64-pc-windows-msvc": {
     bun: "bun-windows-x64",
-    hc: "herdr-core-windows-x86_64.zip",
-    sha256: "37cae9d6c522e205efcdb55a42d354285f41b8cbb4c6e60fb505b73b151966c9",
+    // Still here: an update that takes hc away while agents run in it leaves them running, and nothing on Windows can
+    // tell which processes they are. A release whose CLI closes them first (native by default there) comes before.
+    hc: {
+      file: "herdr-core-windows-x86_64.zip",
+      sha256: "37cae9d6c522e205efcdb55a42d354285f41b8cbb4c6e60fb505b73b151966c9",
+    },
   },
-} as const;
+} as const satisfies Record<string, { bun: string; hc: { file: string; sha256: string } | null }>;
 type Target = keyof typeof TARGETS;
 
 /** The CLI's npm package (decocms/chat's cli/package.json). */
@@ -126,6 +120,11 @@ export function checkIntegrity(bytes: Uint8Array, integrity: string, what: strin
   if (got !== want) throw new Error(`${what}: sha512 ${got}, expected ${want}`);
 }
 
+/** Without hc beside it, the CLI must host the terminals itself by default (decocms/chat's cli/terminalHost.ts): with an
+ *  older one the core stops at its start on each computer with no hc, and no agent runs. Its help names the option that
+ *  came with that default. */
+export const hostsTerminals = (mjs: string) => mjs.includes("[--terminals hc]");
+
 async function main() {
   const triple = process.argv[2] || hostTriple();
   if (!Object.hasOwn(TARGETS, triple)) throw new Error(`unknown target ${triple}. Known: ${Object.keys(TARGETS).join(", ")}`);
@@ -152,39 +151,41 @@ async function main() {
   // The same check as decocms/chat's publish-cli.yml: the built CLI says the version it was published as.
   if (!new TextDecoder().decode(mjs).includes(`VERSION = "${version}"`))
     throw new Error(`${CLI_PACKAGE}@${version}: cli.mjs does not say VERSION = "${version}"`);
+  if (!pin.hc && !hostsTerminals(new TextDecoder().decode(mjs)))
+    throw new Error(`${CLI_PACKAGE}@${version} needs hc for the agents' terminals, and the app has none for ${triple}: ship a newer CLI`);
   run(["bun", "build", cli, "--compile", `--target=${pin.bun}`, "--outfile", join(out, `deco-chat-${triple}${exe}`)]);
   writeFileSync(join(out, "cli-version"), `${version}\n`);
 
-  // 2. herdr-core, from its release, checked before it is used. The archive has the `herdr-core` program (it answers as
-  // `hc` by any name), LICENSE and THIRD-PARTY-NOTICES (a folder on Windows); the notices go to
-  // target/bins/herdr-core-licenses/. On Windows, herdr-core.exe needs its conpty/ folder beside it (package.sh's
-  // APP_CONPTY puts it there).
-  const bytes = new Uint8Array(await (await get(`https://releases.herdr.dev/core/${HC_VERSION}/${pin.hc}`)).arrayBuffer());
-  const digest = new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
-  if (digest !== pin.sha256) throw new Error(`${pin.hc}: SHA-256 ${digest}, expected ${pin.sha256}`);
-  const archive = join(work, pin.hc);
-  await Bun.write(archive, bytes);
-  const unpacked = join(work, "hc");
-  unpack(archive, unpacked);
-  const program = find(`herdr-core${exe}`, unpacked) ?? find(`hc${exe}`, unpacked);
-  if (!program || !statSync(program).isFile()) throw new Error(`${pin.hc} has no herdr-core${exe}`);
-  const hc = join(out, `hc-${triple}${exe}`);
-  cpSync(program, hc);
-  chmodSync(hc, 0o755);
-  const licenses = join(out, "herdr-core-licenses");
-  mkdirSync(licenses);
-  for (const need of ["LICENSE", "THIRD-PARTY-NOTICES"]) {
-    const f = find(need, unpacked);
-    if (!f) throw new Error(`${pin.hc} has no ${need}`);
-    cpSync(f, join(licenses, need), { recursive: true });
-  }
-  if (exe) {
+  // 2. On Windows, herdr-core, from its release, checked before it is used. The archive has the `herdr-core` program (it
+  // answers as `hc` by any name), LICENSE and THIRD-PARTY-NOTICES (a folder); the notices go to
+  // target/bins/herdr-core-licenses/. herdr-core.exe needs its conpty/ folder beside it (package.sh's APP_CONPTY puts it
+  // there).
+  if (pin.hc) {
+    const bytes = new Uint8Array(await (await get(`https://releases.herdr.dev/core/${HC_VERSION}/${pin.hc.file}`)).arrayBuffer());
+    const digest = new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
+    if (digest !== pin.hc.sha256) throw new Error(`${pin.hc.file}: SHA-256 ${digest}, expected ${pin.hc.sha256}`);
+    const archive = join(work, pin.hc.file);
+    await Bun.write(archive, bytes);
+    const unpacked = join(work, "hc");
+    unpack(archive, unpacked);
+    const program = find(`herdr-core${exe}`, unpacked) ?? find(`hc${exe}`, unpacked);
+    if (!program || !statSync(program).isFile()) throw new Error(`${pin.hc.file} has no herdr-core${exe}`);
+    const hc = join(out, `hc-${triple}${exe}`);
+    cpSync(program, hc);
+    chmodSync(hc, 0o755);
+    const licenses = join(out, "herdr-core-licenses");
+    mkdirSync(licenses);
+    for (const need of ["LICENSE", "THIRD-PARTY-NOTICES"]) {
+      const f = find(need, unpacked);
+      if (!f) throw new Error(`${pin.hc.file} has no ${need}`);
+      cpSync(f, join(licenses, need), { recursive: true });
+    }
     const conpty = find("conpty", unpacked);
-    if (!conpty) throw new Error(`${pin.hc} has no conpty`);
+    if (!conpty) throw new Error(`${pin.hc.file} has no conpty`);
     cpSync(conpty, join(out, "conpty"), { recursive: true });
   }
   rmSync(work, { recursive: true, force: true });
-  console.info(`bins: deco-chat ${version} (${CLI_PACKAGE}) and hc ${HC_VERSION} for ${triple} in ${out}`);
+  console.info(`bins: deco-chat ${version} (${CLI_PACKAGE}) ${pin.hc ? `and hc ${HC_VERSION} ` : ""}for ${triple} in ${out}`);
 }
 
 if (import.meta.main) await main();

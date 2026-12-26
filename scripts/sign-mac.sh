@@ -6,7 +6,6 @@
 # - deco-chat (the CLI, `bun build --compile`, JavaScriptCore): allow-jit. Without it the hardened runtime refuses
 #   MAP_JIT and JSC falls back to its interpreter: it runs ~9x slower (measured Dec 2026, arm64 and x86_64 under
 #   Rosetta); allow-jit alone gives the full speed, as in zapzero's Bun sidecar;
-# - hc: none;
 # - the bundle (signs the app's executable, seals Info.plist and Resources): device.audio-input, since native calls
 #   (--features calls) open the microphone in-process and the hardened runtime refuses it without this entitlement. No --deep when
 # signing (Apple: sign each piece with its own options); --deep only to verify.

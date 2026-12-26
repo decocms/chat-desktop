@@ -563,7 +563,7 @@ impl App {
         self.snackbar(ctx, p);
     }
 
-    /// The core (the bundled CLI's `watch` and its herdr-core `hc`) ended right after it started (tray.rs `core_end`):
+    /// The core (the bundled CLI's `watch`) ended right after it started (tray.rs `core_end`):
     /// the app used to quit without a word. Now the window stays with why, "Tentar de novo" (the core starts again) and
     /// "Sair" (paper cut 16). `DECO_CORE_FAIL_DEMO=<why>` draws it.
     pub(crate) fn core_failed_dialog(&mut self, ctx: &egui::Context, p: &Palette) {

@@ -11,7 +11,8 @@
 //!    thread and the window's frame), and a helper (this same executable, `--apply-update`, in a session of its own)
 //!    waits for the app and its core to end, swaps the bundles in one step (macOS `renamex_np` RENAME_SWAP: there is no
 //!    moment without an app) and opens the new one with `--updated` (it fades in on its first frame, on the same room).
-//!    herdr-core (`hc`, the Claudes' terminals) is never stopped. The old bundle stays in the folder as `previous.app`
+//!    herdr-core (`hc`) is never stopped: a version before this one shipped it, and the new CLI closes the agents in it
+//!    before it opens them again. The old bundle stays in the folder as `previous.app`
 //!    until nothing runs from it.
 //! - Linux (an AppImage): the same download beside the AppImage; applying is a rename over it, then the new one runs.
 //! - Windows: the .msi is staged; "Reiniciar agora" runs it (`msiexec /passive`) once the app ended, then opens the app.
@@ -424,8 +425,7 @@ pub fn ps() -> String {
 }
 
 /// The processes (from `ps`) that run a program of `app` (its Contents/MacOS), but not `me` and, unless `with_hc`,
-/// not herdr-core (`hc`: the Claudes' terminals run in it; the helper never stops it, it restarts it after the swap:
-/// `restart_hc`).
+/// not herdr-core (`hc`, which an older version of the app shipped and may still run: the CLI closes the agents in it).
 pub fn leftovers(ps: &str, app: &Path, me: u32, with_hc: bool) -> Vec<u32> {
     let dir = format!("{}/Contents/MacOS/", app.display());
     let hc = format!("{dir}hc");
@@ -438,62 +438,6 @@ pub fn leftovers(ps: &str, app: &Path, me: u32, with_hc: bool) -> Vec<u32> {
             (pid != me && cmd.starts_with(&dir) && (with_hc || !is_hc)).then_some(pid)
         })
         .collect()
-}
-
-/// Whether `ps` shows herdr-core running from `app`'s own `hc` (the core or its holders). Only then does the swap leave
-/// a core whose build is gone: hc tells builds apart by the file (dev, inode, mtime, size), so after the swap the old
-/// core starts `hc hold` from the same path, now the new binary, and refuses it ("holder build … is not current"); the
-/// runner then gets "no holder" for every new terminal. An hc from elsewhere (on PATH, `DECO_CHAT_HC`: the CLI's
-/// `findHc` takes those first) is not the app's to restart.
-#[cfg_attr(not(unix), allow(dead_code))] // the helper's (unix); Windows checks in its script (`msi_script`)
-pub fn runs_app_hc(ps: &str, app: &Path) -> bool {
-    let hc = format!("{}/Contents/MacOS/hc", app.display());
-    ps.lines().any(|l| {
-        let cmd = l.trim().split_once(char::is_whitespace).map_or("", |(_, c)| c.trim_start());
-        cmd == hc || cmd.starts_with(&format!("{hc} "))
-    })
-}
-
-/// How long `hc server restart` may take (it returns once the old core has exited; herdr-core waits up to 30 s).
-#[cfg(unix)]
-const HC_RESTART_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
-
-/// After the swap: `<app>/Contents/MacOS/hc server restart` (the new hc), so the core runs the new build and takes the
-/// new holders; the Claudes' terminals keep running (herdr-core: "programs keep running"). Only when `runs_app_hc`;
-/// never blocks the update: a failure or `HC_RESTART_LIMIT` is noted and the reopen goes on. What it did, for the log.
-#[cfg(unix)]
-fn restart_hc(app: &Path, ps: &str) -> String {
-    if !runs_app_hc(ps, app) {
-        return "hc: none runs from the app, nothing to restart".into();
-    }
-    let hc = app.join("Contents/MacOS/hc");
-    if !executable(&hc) {
-        return format!("hc: {} is not there, not restarted", hc.display());
-    }
-    let child = std::process::Command::new(&hc)
-        .args(["server", "restart"])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn();
-    let mut child = match child {
-        Ok(c) => c,
-        Err(e) => return format!("hc: server restart failed to start: {e}"),
-    };
-    let mut status = None;
-    wait_until(HC_RESTART_LIMIT, || {
-        status = child.try_wait().ok().flatten();
-        status.is_some()
-    });
-    match status {
-        Some(s) if s.success() => "hc: server restarted on the new build".into(),
-        Some(s) => format!("hc: server restart ended with {s}"),
-        None => {
-            let _ = child.kill();
-            let _ = child.wait();
-            format!("hc: server restart took over {} s: left as it is", HC_RESTART_LIMIT.as_secs())
-        }
-    }
 }
 
 /// Puts `staged` where `app` is and the old app at `previous`, in one step where the volume can (macOS APFS:
@@ -611,9 +555,9 @@ pub fn apply(plan: &Plan, reopen: Reopen, log: &Path) -> std::io::Result<()> {
 #[cfg_attr(not(unix), allow(dead_code))]
 const WAIT_THEN_RUN: &str = r#"p=$1; shift; i=0; while kill -0 "$p" 2>/dev/null && [ $i -lt 150 ]; do sleep 0.2; i=$((i+1)); done; exec "$@""#;
 
-/// Windows: wait for the app, install the .msi without questions (its own progress window), restart the app's `hc`
-/// when it still runs (as `restart_hc` on macOS: the installed hc.exe is another file now; at most 20 s), open the
-/// app again.
+/// Windows: wait for the app, install the .msi without questions (its own progress window), restart the app's `hc` when
+/// it still runs (herdr-core tells builds apart by the file, and the installed hc.exe is another file now: the old core
+/// refuses the new holders, and each new terminal fails; at most 20 s), open the app again.
 pub fn msi_script(pid: u32, msi: &Path, exe: &Path) -> String {
     let q = |p: &Path| p.display().to_string().replace('\'', "''");
     // beside the exe (by hand: a Windows path read on any system, for the test)
@@ -711,8 +655,8 @@ pub fn run_helper(args: &[String]) -> i32 {
         signal(pid, libc::SIGTERM);
         wait_until(std::time::Duration::from_secs(5), || !alive(pid));
     }
-    // 2. its core and the runner (deco-chat watch …) go too, so the new app's is the only one; hc stays (the Claudes'
-    // terminals), and is restarted on the new build after the swap (step 3)
+    // 2. its core and the runner (deco-chat watch …) go too, so the new app's is the only one; hc stays (an
+    // older version's: the new CLI closes the agents in it)
     if !wait_until(std::time::Duration::from_secs(10), || leftovers(&ps(), &app, me, false).is_empty()) {
         for p in leftovers(&ps(), &app, me, false) {
             signal(p, libc::SIGTERM);
@@ -736,7 +680,6 @@ pub fn run_helper(args: &[String]) -> i32 {
     if ok {
         let _ = std::fs::remove_file(staged.parent().unwrap_or(Path::new("/")).join(STAGED_JSON));
         note(&format!("apply: {} is the new version", app.display()));
-        note(&format!("apply: {}", restart_hc(&app, &ps())));
     } else {
         note("apply: the staged app is not whole: the app stays as it was");
     }

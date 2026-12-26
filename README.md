@@ -33,7 +33,7 @@ cargo run              # run the app from the checkout
 scripts/bundle.sh      # macOS: build target/deco.chat.app (no CLI inside, so no menu bar icon)
 scripts/dev-install.sh # macOS: put this checkout's binary into your installed deco.chat.app
 ```
-Windows/Linux packages (.msi, AppImage, .deb): `scripts/package.sh`, which takes the version, target, CLI and hc as
+Windows/Linux packages (.msi, AppImage, .deb): `scripts/package.sh`, which takes the version, target and CLI (and hc on Windows) as
 `APP_*` variables (see AGENTS.md, "Windows and Linux").
 
 ## CI, or a local signoff
