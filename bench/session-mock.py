@@ -30,6 +30,8 @@ mode pills  : the person's token is good: room.get answers a room where Ana's Cl
 mode agents : the person's token is good: room.get answers a room where one agent of each kind posts (Claude, Codex, Gemini,
               Cursor, Copilot, OpenCode), one of them with a code block, for scripts/screenshots.sh `agents`.
 mode app-share / app-share-public: a room with a chat-authored app attachment and a private/public share state.
+mode doc-apps: the person's token is good: room r-docapps's doc embeds two room apps (apps/alto.html at its top,
+              apps/baixo.html below the fold), for bench/doc-apps.sh (an embed first laid out off screen still opens).
 mode chat-channel: one official receive-only channel with an attached room app and a normal DM in the sidebar.
 mode smart  : the person's token is good: the new Inbox (src/smart_inbox.rs). POST /api/smart-inbox logs and answers the
               Inbox room's id (SMART_ID; SMART_SLOW=1 after 30 s, SMART_FAIL=1 a 500, SMART_DOWN=1 drops the connection);
@@ -561,6 +563,8 @@ class H(BaseHTTPRequestHandler):
                 result = asks_room((call.get("params") or {}).get("room", ""))
             elif method == "room.get" and mode in ("app-share", "app-share-public"):
                 result = share_room()
+            elif method == "room.get" and mode == "doc-apps":
+                result = docapps_room()
             elif method == "room.get" and mode == "quote":
                 result = quote_room()
             elif method == "room.get" and mode == "linhas":
@@ -604,7 +608,9 @@ class H(BaseHTTPRequestHandler):
                     log("command " + json.dumps(cmd, ensure_ascii=False, sort_keys=True))
                     if (call["params"].get("room"), cmd.get("t")) in (("r-ask-norule", "approveRule.add"), ("r-ask-nomsg", "msg")):
                         return self.send(200, {"jsonrpc": "2.0", "id": call.get("id"), "error": {"code": -32000, "message": "refused"}})
-                if mode == "chat-channel" and (call.get("params") or {}).get("room") == CHAT_CHANNEL_ID and cmd.get("t") == "files.get":
+                if mode == "doc-apps" and cmd.get("t") == "files.get":
+                    result = {"events": [{"t": "files", "files": DOCAPPS_FILES}]}
+                elif mode == "chat-channel" and (call.get("params") or {}).get("room") == CHAT_CHANNEL_ID and cmd.get("t") == "files.get":
                     result = {"events": [{"t": "files", "files": [CHANNEL_FILE]}]}
                 else:
                     result = {"events": []}
@@ -686,6 +692,18 @@ class H(BaseHTTPRequestHandler):
             token = "a" * 43
             link = {"url": f"http://{self.headers['host']}/s/{token}", "token": token}
             return self.send(200, {"link": link if mode == "app-share-public" else None})
+        if mode == "doc-apps" and self.path.startswith("/api/books/r-docapps/files/"):
+            html = DOCAPPS_HTML.get(self.path.rsplit("/", 1)[1])
+            if html is None:
+                return self.send(404, {"error": "not found"})
+            raw = html.encode()
+            self.send_response(200)
+            self.send_header("content-type", "text/html; charset=utf-8")
+            self.send_header("content-length", str(len(raw)))
+            self.send_header("connection", "close")
+            self.end_headers()
+            self.wfile.write(raw)
+            return
         if mode == "chat-channel" and self.path == f"/api/books/{CHAT_CHANNEL_ID}/files/{CHANNEL_FILE['id']}":
             self.send_response(200)
             self.send_header("content-type", "text/html")
@@ -875,6 +893,24 @@ class H(BaseHTTPRequestHandler):
                 return self.send(200, heavy_me())
             return self.send(200, RAIL_ME if mode == "rail" else {"email": "ana@example.test", "name": "Ana Teste", "books": [], "waits": []})
         self.send(404, {"error": "not found"})
+
+
+DOCAPPS_HTML = {
+    f"f-{n}": f"<!doctype html><meta name=color-scheme content='light dark'><style>body{{margin:0;font:600 28px system-ui;"
+              f"display:grid;place-items:center;height:100vh;background:{bg};color:#fff}}</style><body>{n}: carregou"
+    for n, bg in (("alto", "#257de0"), ("baixo", "#00a888"))
+}
+DOCAPPS_FILES = [{"id": f"f-{n}", "name": f"apps/{n}.html", "type": "text/html", "author": "ai", "size": len(DOCAPPS_HTML[f"f-{n}"])}
+                 for n in ("baixo", "alto")]
+
+
+def docapps_room():
+    ana = "ana@example.test"
+    filler = "\n\n".join(f"Parágrafo {i} do doc, para empurrar o segundo app para baixo da dobra." for i in range(1, 31))
+    return {"t": "state", "me": ana, "book": {"title": "Benchmarks", "owner": ana}, "members": [ana],
+            "names": {ana: "Ana Teste"}, "online": [ana], "files": DOCAPPS_FILES, "epics": [],
+            "messages": [{"id": 1, "thread": "main", "author": ana, "ts": int(time.time() * 1000), "text": "Os dois apps estão no doc."}],
+            "doc": f"# Benchmarks\n\n[[app:room/alto]]\n\n{filler}\n\n[[app:room/baixo]]\n\nFim."}
 
 
 def share_room():
