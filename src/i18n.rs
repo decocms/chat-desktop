@@ -1202,8 +1202,6 @@ const TABLE: &[(&str, &str)] = &[
     ("Copiar link da thread", "Copy thread link"),
     ("Marcar como feita", "Mark as done"),
     // the status pill's tooltip: ⌘⇧E (thread_menu.rs)
-    ("Marcar como feita ({keys})", "Mark as done ({keys})"),
-    ("Reabrir thread ({keys})", "Reopen thread ({keys})"),
     ("Webhooks", "Webhooks"),
     ("Webhooks abrem no navegador", "Webhooks open in the browser"),
     // "Deletar thread" and "Renomear thread" (thread_actions.rs, web application/copy.ts)

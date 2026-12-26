@@ -4898,7 +4898,8 @@ fn inbox_row(ui: &mut egui::Ui, e: &InboxLine, selected: bool, digit: Option<usi
         let b = row_check_rect(ui.painter(), row, &count);
         let br = ui
             .interact(b, egui::Id::new(("epic_row_action", &e.id)), Sense::click())
-            .ds_tooltip_side(i18n::tr(action.label()), Side::Bottom, 0.0)
+            // the open thread's: its keys too in gray (⌘⇧E acts on the open thread only; Gui, msg 8844)
+            .ds_tip(Tip::new(i18n::tr(action.label())).side(Side::Bottom, 0.0).keys(if selected { thread_menu::done_key_list().to_vec() } else { vec![] }))
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         if pointed {
             let tick = egui::Rect::from_center_size(pos2(b.right() - 10.0, b.center().y), Vec2::splat(20.0));
@@ -5057,9 +5058,8 @@ fn status_pill(ui: &mut egui::Ui, e: &Epic, compact: bool, hits: &mut Hits, p: &
     let current = if e.status == "dismissed" { "done" } else { e.status.as_str() };
     let label = i18n::tr(STATES.iter().find(|s| s.0 == current).map_or("A fazer", |s| s.1));
     let (icon, fg, bg) = status_look(current, p);
-    // the tooltip names ⌘⇧E (thread_menu.rs), as the web's EpicActions
-    let hint = if current == "done" { "Reabrir thread ({keys})" } else { "Marcar como feita ({keys})" };
-    let tip = i18n::tr(hint).replace("{keys}", thread_menu::done_keys());
+    // the tooltip names ⌘⇧E (thread_menu.rs) in gray keys after its words, as the web's EpicActions
+    let tip = i18n::tr(if current == "done" { "Reabrir thread" } else { "Marcar como feita" });
     // its slot's width whatever the label (status_pill_w), the icon, label and chevron centred in it
     let (r, resp) = ui.allocate_exact_size(vec2(status_pill_w(compact), 24.0), Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -5079,7 +5079,8 @@ fn status_pill(ui: &mut egui::Ui, e: &Epic, compact: bool, hits: &mut Hits, p: &
         pt.galley(ds::text_pos(gx, r.center().y, &g), g, fg);
         icons::paint(pt, Rect::from_center_size(pos2(chev + 7.0, r.center().y), Vec2::splat(14.0)), Icon::ChevronDown, 14.0, fg.gamma_multiply(0.7));
     }
-    let r = if compact { resp.ds_tooltip(format!("{label} · {tip}")) } else { resp.ds_tooltip(tip) };
+    let tip = if compact { format!("{label} · {tip}") } else { tip.to_string() };
+    let r = resp.ds_tip(Tip::new(tip).keys(thread_menu::done_key_list()));
     let _ = p;
     hits.insert("status_pill".into(), r.rect);
     let mut act = None;
@@ -7128,6 +7129,9 @@ impl App {
                 }
                 inbox_passes(r, &room, filter) || (held == Some(r.id.as_str()) && filter != "pins")
             })
+            // marked done here: out of the list while it stays done, Todas too (Gui, thread 000df478); the search
+            // still finds it
+            .filter(|r| (searching && !query.is_empty()) || !(r.done && self.smart.gone.contains(&key(&r.id))))
             .collect();
         let in_list: std::collections::HashSet<String> = rows.iter().map(|r| key(&r.id)).collect();
         hold_place(&mut self.thread_hold, open_key, &self.thread_drawn, |k| in_list.contains(k));

@@ -379,6 +379,16 @@ pub fn hold_dm<T>(rows: &mut Vec<T>, key: impl Fn(&T) -> String, current: Option
     hold_open(rows, key, anchor.as_ref());
 }
 
+/// The row to open once `key` left the list drawn as `rows` (`thread_menu::thread_after_done`: the next thread under
+/// it, else above, so ⌘⇧E again marks that one done: DMs are skipped, they have no done; `here`: still in the list) and
+/// its place there once `key` is out: the one under it takes the place of the one that left (as the room's list,
+/// main.rs `hold_place`).
+pub fn next_in_place<'a>(rows: &[&'a str], key: &str, here: impl Fn(&str) -> bool) -> Option<Option<(&'a str, usize)>> {
+    let thread = |k: &str| here(k) && !k.starts_with("dm:") && !k.ends_with("/main");
+    let next = crate::thread_menu::thread_after_done(rows, key, thread)?;
+    Some(next.map(|n| (n, rows.iter().take_while(|r| **r != n).filter(|r| **r != key && here(r)).count())))
+}
+
 /// The modal's tabs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
@@ -1177,10 +1187,13 @@ impl App {
                         let selected = it.selected;
                         crate::ds::menu::ContextMenu::new(&resp).kind(crate::ds::menu::Kind::Dropdown).width(crate::thread_menu::WIDTH).keys(selected).show(|m| {
                             use crate::ds::menu::Item as MItem;
+                            // the open row's done: ⌘⇧E does it (Gui, msg 8844)
+                            let done = MItem::new(tr("Marcar como feita")).icon(Icon::CircleCheck);
+                            let done = if selected { done.shortcut(crate::thread_menu::done_keys()) } else { done };
                             let picks = [
                                 (MenuPick::Link, MItem::new(tr("Copiar link da thread")).icon(Icon::Link), "inbox_menu_link"),
                                 (MenuPick::Dismiss, MItem::new(tr("Não tenho interesse")).icon(Icon::BellOff), "inbox_menu_dismiss"),
-                                (MenuPick::Done, MItem::new(tr("Marcar como feita")).icon(Icon::CircleCheck), "inbox_menu_status"),
+                                (MenuPick::Done, done, "inbox_menu_status"),
                             ];
                             for (pick, item, hit) in picks {
                                 let r = m.item(item);
@@ -1312,6 +1325,31 @@ impl App {
         }
     }
 
+    /// The row `key` ("room/thread") open beside the list was marked done and left it: the row under it opens in its
+    /// place, else the one above, else the Inbox's chat (Gui, thread 000df478: done moves on, as in a room's list).
+    pub(crate) fn smart_after_done(&mut self, key: &str) {
+        let mut drawn: Vec<(&String, usize)> = self.smart.drawn.iter().map(|(k, i)| (k, *i)).collect();
+        drawn.sort_by_key(|d| d.1);
+        let rows: Vec<&str> = drawn.iter().map(|d| d.0.as_str()).collect();
+        let here = |k: &str| !self.smart.gone.contains(k) && !self.smart.dismissals.hides(k);
+        match next_in_place(&rows, key, here) {
+            Some(Some((next, place))) => {
+                let (room, thread) = match next.strip_prefix("dm:") {
+                    Some(room) => (room.to_string(), "main".to_string()),
+                    None => next.split_once('/').map(|(r, t)| (r.to_string(), t.to_string())).unwrap_or_default(),
+                };
+                self.smart.beside = (thread != "main").then(|| room.clone());
+                self.smart.hold = Some((next.to_string(), place));
+                self.open_room_at(&room, &thread);
+            }
+            Some(None) | None => {
+                if let Some(id) = self.smart.id.clone() {
+                    self.open_smart(&id);
+                }
+            }
+        }
+    }
+
     /// "Marcar como feita" answered: done, the row leaves the list and the thread open beside it closes with it (the
     /// Inbox again, web `navigate("/?inbox")`); else the web's words to try again.
     pub(crate) fn inbox_done_answered(&mut self, r: Result<Value, String>) {
@@ -1323,9 +1361,7 @@ impl App {
                 self.recount();
                 let open_here = self.room_id.as_deref() == Some(room) && self.view == View::Epic(thread.to_string());
                 if open_here && self.smart.beside.as_deref() == Some(room) {
-                    if let Some(id) = self.smart.id.clone() {
-                        self.open_smart(&id);
-                    }
+                    self.smart_after_done(&format!("{room}/{thread}"));
                 }
                 self.say(tr("Thread marcada como feita"));
             }
@@ -1597,6 +1633,47 @@ mod hold_tests {
         let mut rows = vec!["5", "6"];
         hold_order(&mut rows, |r| r.to_string(), &HashMap::new());
         assert_eq!(rows, ["5", "6"]);
+    }
+
+    /// Gui, thread 000df478 and msg 8844: a thread open beside the list archived (⌘⇧E, Marcar como feita) leaves the
+    /// list and the next thread under it opens in its place (a DM between is skipped: it has no done); the last one:
+    /// the thread above; no thread left: none.
+    #[test]
+    fn archive_removes_the_open_row_and_opens_the_next_in_its_place() {
+        let drawn = ["r/a", "r/b", "dm:x", "r/d", "r/main"];
+        let gone = |g: &'static [&'static str]| move |k: &str| !g.contains(&k);
+        let next = next_in_place(&drawn, "r/b", gone(&["r/b"]));
+        assert_eq!(next, Some(Some(("r/d", 2))));
+        // the list drawn next frame: b out, d held where it is drawn under x
+        let mut rows: Vec<&str> = drawn.into_iter().filter(|k| *k != "r/b").collect();
+        hold_open(&mut rows, |r| r.to_string(), Some(&("r/d".to_string(), 2)));
+        assert_eq!(rows, ["r/a", "dm:x", "r/d", "r/main"]);
+        // a row already archived is skipped; the last thread archived: the one above
+        assert_eq!(next_in_place(&drawn, "r/a", gone(&["r/a", "r/b"])), Some(Some(("r/d", 1))));
+        assert_eq!(next_in_place(&drawn, "r/d", gone(&["r/d"])), Some(Some(("r/b", 1))));
+        assert_eq!(next_in_place(&["r/a", "dm:x"], "r/a", gone(&["r/a"])), Some(None));
+        assert_eq!(next_in_place(&drawn, "r/z", gone(&[])), None);
+    }
+
+    /// Gui, msg 8844: ⌘⇧E three times in a row beside the Inbox, one done after another, each the open thread: the
+    /// list as each frame draws it (the done ones out), the next thread opens each time and the DM stays.
+    #[test]
+    fn cmd_shift_e_three_times_in_a_row() {
+        let drawn = ["dm:voce", "r1/e1", "dm:duda", "r2/e2", "r3/e3", "r2/e4"];
+        let mut gone: Vec<&str> = vec![];
+        let mut open = "r1/e1";
+        let mut opened = vec![];
+        for _ in 0..3 {
+            gone.push(open);
+            let rows: Vec<&str> = drawn.iter().copied().filter(|k| !gone.contains(k) || *k == open).collect();
+            let (next, place) = next_in_place(&rows, open, |k| !gone.contains(&k)).unwrap().unwrap();
+            let mut shown: Vec<&str> = rows.iter().copied().filter(|k| !gone.contains(k)).collect();
+            hold_open(&mut shown, |r| r.to_string(), Some(&(next.to_string(), place)));
+            assert_eq!(shown.iter().position(|k| *k == next), Some(place));
+            opened.push(next);
+            open = next;
+        }
+        assert_eq!(opened, ["r2/e2", "r3/e3", "r2/e4"]);
     }
 }
 

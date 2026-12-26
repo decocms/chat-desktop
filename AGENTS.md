@@ -280,8 +280,13 @@ In this repo:
   2026): the web opens it with ⌥⌘N because a page cannot take ⌘N; the app takes ⌘N, and on a Mac ⌥⌘N works too (not
   Ctrl+Alt+N off a Mac: AltGr+N types a letter on some layouts).
 - `src/thread_menu.rs`: also ⌘⇧E (Ctrl+Shift+E off a Mac), the web's RoomHeader key: the open thread is done, or open again
-  (the same `row_status` as the menu, its notice). Nothing in the main thread; the composer keeps it for its code block.
-  The status pill's tooltip and the menu's status item show the keys.
+  (the same `row_status` as the menu, its notice). Nothing in the main thread; from the composer too (Gui, thread
+  000df478: it no longer makes a code block there). Done here, the thread leaves the list on screen while it stays done
+  (`smart.gone`: the room's, Todas too, or the Inbox's beside it) and the next row opens in its place (`next_after_done`,
+  `smart_after_done`; beside the Inbox the next *thread*: a DM between is skipped, it has no done, so ⌘⇧E again goes
+  on: Gui, msg 8844); `bench/thread-stays.sh` (the room) and `bench/inbox-done.sh` (Pra você, ⌘⇧E three times) show it.
+  The keys in gray `kbd`s after the words (`done_key_list`, `ds::tooltip::Tip::keys`) on the status pill's tooltip and
+  the open row's ✓; at the right of the thread menu's status item and of the open Inbox row's Marcar como feita.
 - The thread menu's order (web ThreadMenu): Copiar link da thread, Renomear thread (`can_rename_thread`; the open
   thread's title becomes its field, another thread opens first), one read item never disabled (Pamela, deco.chat
   04b8d09e: "Marcar como lida" while the row is bold, `inbox::thread_bold`, else "Marcar como não lida"; `POST
@@ -347,7 +352,7 @@ In this repo:
   uploads the files as any attachment. Nothing is sent before Enter. A file that fails keeps the picker open and is
   named. `POST /api/books/<id>/forwarded` gets counts only, and its failure is ignored. A scripted run never touches the
   clipboard. Checks: `bench/forward.sh`; prints: screenshots.sh `forward-*` (session-mock.py `forward`).
-- `src/mdkeys.rs`: the web's markdownShortcuts.ts: ⌘B/⌘I/⌘U/⌘E/⌘⇧X/⌘⇧E/⌘⇧9/⌘⇧K in the composer, a URL pasted over a
+- `src/mdkeys.rs`: the web's markdownShortcuts.ts: ⌘B/⌘I/⌘U/⌘E/⌘⇧X/⌘⇧9/⌘⇧K in the composer (the code block only from the bar: ⌘⇧E is the thread's done), a URL pasted over a
   selection makes a link, a formatting bar (DS popover + icon buttons, each tip shows its keys) over the selection
   while text is selected (the selection is mapped through the field's chip view; the web has only a hints strip). The
   field styles the marks as you type (`md::field_marks`: markers muted, the text bold/italic/…; not on the web). A person's message renders the marks (`md::person`: inlineMarks.ts + project.ts `human`: bold, italic,
@@ -487,7 +492,7 @@ In this repo:
   is out while it is pending, a failure brings it back with "Não deu pra dispensar as notificações. Tente de novo.", and a
   dismissal confirmed at the server's `dismiss_revision` lets the row back when a later read has it with a higher
   `follow_revision`: `Dismissals`, web inbox.ts `dismiss`/`confirmFollowing`) and
-  Marcar como feita (`POST /api/books/:id/threads/:epic/done`; the row leaves, the thread open beside it closes), web
+  Marcar como feita (`POST /api/books/:id/threads/:epic/done`; the row leaves, the row under it opens beside the list), web
   InboxNav `markDone`; room rows: its icon); DMs is in Pra você's pattern: one
   list of DmNav's rows by time, "Você" among them by its time (always there: the tab is its shortcut; at the bottom before you ever wrote there, as
   the web DmNav `flat`), no "Conversas"
