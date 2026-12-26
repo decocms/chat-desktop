@@ -1130,6 +1130,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Manter o meu", "Keep mine"),
     ("Alterações enviadas; confirmação pendente.", "Changes sent; confirmation is pending."),
     ("Edição em texto simples, pela conexão da sala.", "Plain-text editing, over the room connection."),
+    ("Citar na resposta", "Quote in reply"),
     ("Diagrama", "Diagram"),
     // decisions and reminders (web/features/decisions, reminders)
     ("Decisões", "Decisions"),
