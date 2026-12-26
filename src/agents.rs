@@ -811,7 +811,7 @@ impl App {
                 if row.status.spins() && !row.taken {
                     let reduced = crate::ds::motion::reduce_motion();
                     crate::ds::spinner::paint(ui.painter(), pos2(lx + 5.0, cy + 10.0), 10.0, p.muted_fg, crate::ds::spinner::angle(ui.input(|i| i.time), reduced));
-                    ui.ctx().request_repaint();
+                    crate::ds::motion::loop_frame(ui.ctx());
                     lx += 14.0;
                 }
                 let mut job = egui::text::LayoutJob::simple_singleline(row.line.clone(), crate::ds::font(crate::ds::text::XS.size, weight), line_c);
@@ -1099,9 +1099,9 @@ impl App {
         let mut way: Option<&'static str> = None;
         let busy = self.nav.busy;
         let copied = self.picker.copied.filter(|(_, t)| t.elapsed() < Duration::from_millis(1500)).map(|(k, _)| k);
-        let origin = crate::jobs::origin();
-        let setup = setup_command(&origin);
-        let copy_label = |k: &str| if copied == Some(k) { format!("✓ {}", tr("Copiado")) } else { tr("Copiar").to_string() };
+        // the onboarding's prompt (web PromptLine, Pamela, thread 84a670d1): the AI installs and connects everything
+        let prompt = self.in_app_prompt(Some(room.as_str()));
+        let prompt_label = if copied == Some("prompt") { format!("✓ {}", tr("Copiado")) } else { tr("Copiar prompt").to_string() };
         // AgentAddWizard: the DS Dialog (glass, scrim, ✕)
         let modal = crate::ds::dialog::Dialog::new("add_agent").width(width + 2.0 * crate::ds::dialog::PAD).show(ctx, |ui| {
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
@@ -1128,12 +1128,13 @@ impl App {
             match w.step {
                 Step::Pick => {
                     heading(ui, tr("Adicionar agent"), tr("Ele ouve esta sala e responde quando alguém chama."));
-                    // 1. No seu computador: its computers (a click picks the agent → the name), the setup command, the .msi
+                    // 1. No seu computador: its computers (a click picks the agent → the name), the onboarding's prompt line
+                    // (in place of the setup command and of "Numa sessão aberta": the same prompt twice), the .msi
                     way_card(ui, p, |ui| {
                         let iw = width - 28.0;
                         ui.set_width(iw);
                         ui.spacing_mut().item_spacing = vec2(0.0, 8.0);
-                        way_head(ui, iw, Icon::Laptop, tr("No seu computador"), tr("Pelo app deco.chat ou por um comando no terminal."), None, p);
+                        way_head(ui, iw, Icon::Laptop, tr("No seu computador"), tr("Pelo app deco.chat ou colando o prompt na sua IA."), None, p);
                         for c in &cards {
                             if let Some(k) = computer_row(ui, c, iw, w.open.as_deref() == Some(c.id.as_str()), p) {
                                 match k {
@@ -1142,12 +1143,12 @@ impl App {
                                 }
                             }
                         }
-                        if command_box(ui, iw, &setup, &copy_label("setup"), "add_agent_setup", p) {
-                            way = Some("computer");
+                        if command_box(ui, iw, &prompt, &prompt_label, "add_agent_prompt", p) {
+                            way = Some("prompt");
                         }
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 8.0;
-                            ui.label(egui::RichText::new(tr("Outro computador? Rode o comando nele.")).size(crate::ds::text::XS.size).color(p.muted_fg));
+                            ui.label(egui::RichText::new(tr("Outro computador? Cole o prompt na IA dele.")).size(crate::ds::text::XS.size).color(p.muted_fg));
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 let l = ui.add(egui::Label::new(egui::RichText::new(tr("Windows: baixar .msi")).size(crate::ds::text::XS.size).color(p.muted_fg).underline()).sense(Sense::click()));
                                 self.hits.insert("add_agent_msi".into(), l.rect);
@@ -1158,12 +1159,8 @@ impl App {
                         });
                     });
                     ui.add_space(10.0);
-                    // 2. Na nuvem · 3. Numa sessão aberta: one line and a button each
-                    let prompt = if copied == Some("prompt") { format!("✓ {}", tr("Copiado")) } else { tr("Copiar prompt").to_string() };
-                    for (key, icon, title, line, button) in [
-                        ("sandbox", Icon::Cloud, tr("Na nuvem"), tr("Uma máquina por sala, ~US$0,13/h."), tr("Configurar").to_string()),
-                        ("once", Icon::Copy, tr("Numa sessão aberta"), tr("Cole num Claude Code já aberto."), prompt),
-                    ] {
+                    // 2. Na nuvem: one line and a button
+                    for (key, icon, title, line, button) in [("sandbox", Icon::Cloud, tr("Na nuvem"), tr("Uma máquina por sala, ~US$0,13/h."), tr("Configurar").to_string())] {
                         way_card(ui, p, |ui| {
                             let iw = width - 28.0;
                             ui.set_width(iw);
@@ -1352,15 +1349,17 @@ impl App {
         }
     }
 
-    /// One of the dialog's ways: copy the setup command, download the Windows installer, open the cloud settings in the
-    /// browser, copy the connect prompt.
+    /// The onboarding's prompt from inside the app (web prompt.ts `inAppPrompt`, Pamela, thread 84a670d1): for the AI
+    /// picked in the welcome, else Claude, in your language, listening in `room` (`--room`, never `--take`).
+    pub(crate) fn in_app_prompt(&self, room: Option<&str>) -> String {
+        crate::welcome_prompt::in_app_prompt(self.onb.agent.pick, crate::i18n::english(), &crate::jobs::origin(), &self.me_email(), room)
+    }
+
+    /// One of the dialog's ways: copy the onboarding's prompt, download the Windows installer, open the cloud settings
+    /// in the browser.
     fn connect_way(&mut self, ctx: &egui::Context, key: &str, room: &str) {
         let origin = crate::jobs::origin();
         match key {
-            "computer" => {
-                ctx.copy_text(setup_command(&origin));
-                self.picker.copied = Some(("setup", Instant::now()));
-            }
             "msi" => {
                 let _ = crate::open_url(MSI);
             }
@@ -1368,7 +1367,7 @@ impl App {
                 let _ = crate::open_url(&format!("{origin}/settings?room={room}#cloud"));
             }
             _ => {
-                ctx.copy_text(connect_prompt(&origin, room));
+                ctx.copy_text(self.in_app_prompt(Some(room)));
                 self.picker.copied = Some(("prompt", Instant::now()));
             }
         }
@@ -1652,18 +1651,8 @@ fn name_field(ui: &mut egui::Ui, w: &mut Wizard, width: f32, picture: Option<Pic
     (enter, pic)
 }
 
-/// The setup command "No seu computador" copies (setup.sh installs the app and its CLI on a Mac or Linux).
-fn setup_command(origin: &str) -> String {
-    format!("curl -fsSL {origin}/setup.sh | sh")
-}
-
 /// "Windows: baixar .msi": the newest release's installer (release.yml names it so).
 const MSI: &str = "https://github.com/decocms/chat-desktop/releases/latest/download/deco.chat-windows-x86_64.msi";
-
-/// The web's connectPrompt: what "Numa sessão aberta" copies.
-pub(crate) fn connect_prompt(origin: &str, room: &str) -> String {
-    format!("Read {origin}/llms.txt and set up deco.chat for this project. Room: {origin}/b/{room}")
-}
 
 #[derive(Default, Debug, PartialEq, Clone, Copy)]
 pub enum Step {
@@ -1870,17 +1859,20 @@ fn way_head(ui: &mut egui::Ui, w: f32, icon: Icon, title: &str, line: &str, butt
     // its button: Button secondary sm (web AgentAddWizard)
     let make = |b: &str| Button::new(b).variant(Variant::Secondary).size(Size::Sm).id(egui::Id::new(("way", title)));
     let bw = button.map_or(0.0, |b| make(b).measure(ui).x);
-    let (r, _) = ui.allocate_exact_size(vec2(w, 36.0), Sense::hover());
+    // the title on one line, cut with … (a label); the line under it says what the way is: it wraps, and the head
+    // grows with it (never cut)
+    let text_w = (w - if button.is_some() { bw + 10.0 } else { 0.0 } - 32.0 - 12.0).max(20.0);
+    let tg = crate::welcome::one_line(ui.painter(), title, crate::md::semibold(crate::ds::text::SM.size), p.foreground, text_w);
+    let lg = ui.painter().layout(line.into(), crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.muted_fg, text_w);
+    let block = tg.size().y + 2.0 + lg.size().y;
+    let (r, _) = ui.allocate_exact_size(vec2(w, (block + 4.0).max(36.0)), Sense::hover());
     let tile = Rect::from_min_size(pos2(r.left(), r.center().y - 16.0), Vec2::splat(32.0));
     ui.painter().rect_filled(tile, radius::MD, p.muted);
     icons::paint(ui.painter(), tile, icon, 16.0, p.foreground);
-    let right = r.right() - if button.is_some() { bw + 10.0 } else { 0.0 };
-    for (t, font, c, y) in [(title, crate::md::semibold(crate::ds::text::SM.size), p.foreground, r.center().y - 9.0), (line, crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::REGULAR), p.muted_fg, r.center().y + 9.0)] {
-        let mut job = egui::text::LayoutJob::simple_singleline(t.into(), font, c);
-        job.wrap = egui::text::TextWrapping::truncate_at_width((right - tile.right() - 12.0).max(20.0));
-        let g = ui.fonts_mut(|f| f.layout_job(job));
-        ui.painter().galley(pos2(tile.right() + 12.0, y - g.size().y / 2.0), g, c);
-    }
+    let top = r.center().y - block / 2.0;
+    let line_top = top + tg.size().y + 2.0;
+    ui.painter().galley(pos2(tile.right() + 12.0, top), tg, p.foreground);
+    ui.painter().galley(pos2(tile.right() + 12.0, line_top), lg, p.muted_fg);
     let label = button?;
     let b = Rect::from_center_size(pos2(r.right() - bw / 2.0, r.center().y), vec2(bw, Size::Sm.height()));
     Some(ui.put(b, make(label)))
@@ -1895,7 +1887,8 @@ fn command_box(ui: &mut egui::Ui, w: f32, cmd: &str, label: &str, hit: &str, p: 
     let bs = button.measure(ui);
     let b = Rect::from_center_size(pos2(r.right() - 6.0 - bs.x / 2.0, r.center().y), bs);
     let resp = ui.put(b, button);
-    let mut job = egui::text::LayoutJob::simple_singleline(cmd.into(), FontId::monospace(12.0), p.foreground);
+    // on one line, as the web's `truncate` shows it (the prompt has line breaks)
+    let mut job = egui::text::LayoutJob::simple_singleline(cmd.split_whitespace().collect::<Vec<_>>().join(" "), FontId::monospace(12.0), p.foreground);
     job.wrap = egui::text::TextWrapping::truncate_at_width((b.left() - r.left() - 20.0).max(20.0));
     let gc = ui.fonts_mut(|f| f.layout_job(job));
     ui.painter().galley(pos2(r.left() + 12.0, r.center().y - gc.size().y / 2.0), gc, p.foreground);

@@ -816,6 +816,11 @@ impl Composer {
         Composer { next: LAUNCHER_UPLOADS, ..Default::default() }
     }
 
+    /// The triage's reply composer state (triage_focus.rs, R): its upload ids apart from the room's and Nova thread's.
+    pub fn triage() -> Self {
+        Composer { next: TRIAGE_UPLOADS, ..Default::default() }
+    }
+
     /// Clears what a sent first message took (its text is the caller's).
     pub fn sent(&mut self) {
         self.files.clear();
@@ -1409,10 +1414,7 @@ impl App {
         }
         // the thread's wait on you (waitbar.rs): opened, its bar takes the composer's place (web ComposerAsk)
         let wait = if launching { crate::waitbar::Show::None } else { self.wait_show() };
-        // (a task of yours in review is a card over the composer instead, which stays: below)
-        if let crate::waitbar::Show::Bar(w) = &wait
-            && !crate::waitbar::is_review(w)
-        {
+        if let crate::waitbar::Show::Bar(w) = &wait {
             egui::Panel::bottom("composer")
                 .frame(Frame::new().fill(p.background).inner_margin(Margin { left: 16, right: 24, top: 4, bottom: 8 }))
                 .show_separator_line(false)
@@ -1423,7 +1425,7 @@ impl App {
             self.typing_tick(false);
             return;
         }
-        let id = composer_id(launching);
+        let id = if self.triage_composing { triage_composer_id() } else { composer_id(launching) };
         let c = crate::ds::colors(&ctx);
         let focused = ctx.memory(|m| m.has_focus(id));
         if !launching {
@@ -1520,19 +1522,21 @@ impl App {
                     ui.painter().text(r.center(), Align2::CENTER_CENTER, tr("Anexar arquivo"), crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), p.foreground);
                     ui.add_space(8.0);
                 }
-                // folded: the wait's pill over the field (web data-ask-pill), and ✓ Feito's Desfazer
-                match &wait {
-                    crate::waitbar::Show::Pill(w) => {
-                        self.wait_pill(ui, w, p);
-                        ui.add_space(4.0);
-                    }
-                    // a task of yours in review ("Pedido de ok"): its card over the field
-                    crate::waitbar::Show::Bar(w) => {
-                        ui.add_space(4.0);
-                        self.wait_bar(ui, w, p);
-                        ui.add_space(8.0);
-                    }
-                    crate::waitbar::Show::None => {}
+                // folded: the wait's pill over the field (web data-ask-pill), and beside it the review chip that goes
+                // to the agent's ask (web data-review-chip, "Pedido de ok"); then ✓ Feito's Desfazer
+                let chip = !launching && self.has_review_chip();
+                if matches!(wait, crate::waitbar::Show::Pill(_)) || chip {
+                    ui.add_space(4.0); // pt-2, the composer's own pt-1 above it
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(8.0, 4.0);
+                        if let crate::waitbar::Show::Pill(w) = &wait {
+                            self.wait_pill(ui, w, p);
+                        }
+                        if chip {
+                            self.review_chip_ui(ui, p);
+                        }
+                    });
+                    ui.add_space(4.0);
                 }
                 if self.wbar.undo.is_some() && !launching {
                     self.wait_undo_line(ui, p);
@@ -2088,7 +2092,9 @@ impl App {
 
     /// Enter or the send button: the open thread's `send_draft`, or Nova thread's create (new_thread.rs).
     fn composer_send(&mut self, launching: bool) {
-        if launching {
+        if self.triage_composing {
+            self.brief.reply_send = true; // the triage's reply (triage_focus.rs `triage_reply_send`)
+        } else if launching {
             self.new_thread.send = true;
         } else {
             self.send_draft();
@@ -2888,6 +2894,13 @@ pub(crate) fn composer_id(launching: bool) -> egui::Id {
 
 /// Upload ids of Nova thread's composer start here: its answers go back to it, not to the room's (panels.rs).
 pub(crate) const LAUNCHER_UPLOADS: u64 = 1 << 40;
+/// The triage reply composer's upload ids (above Nova thread's).
+pub(crate) const TRIAGE_UPLOADS: u64 = 1 << 41;
+
+/// The triage reply's field (the room composer drawn for the triage item's room and thread, triage_focus.rs).
+pub(crate) fn triage_composer_id() -> egui::Id {
+    egui::Id::new("triage_reply_field")
+}
 /// `max-h-64`: past it the field scrolls inside.
 const FIELD_MAX: f32 = 256.0;
 /// The selection of a web page on macOS (no `::selection` of the web's): sky blue at 60 %, the same in both themes.

@@ -219,7 +219,7 @@ pub fn message_link(origin: &str, room: &str, thread: Option<&str>, id: i64) -> 
 /// A random id of `n` hex digits (a thread id is 8, a send's client_id 16).
 /// Items of `widths` in rows of `max` with `gap` between them, as CSS flex-wrap: each row takes what fits, an item
 /// wider than `max` gets a row of its own.
-fn wrap_rows(widths: &[f32], max: f32, gap: f32) -> Vec<std::ops::Range<usize>> {
+pub(crate) fn wrap_rows(widths: &[f32], max: f32, gap: f32) -> Vec<std::ops::Range<usize>> {
     let (mut rows, mut start, mut x) = (vec![], 0, 0.0);
     for (k, w) in widths.iter().enumerate() {
         if k > start && x + gap + w > max {

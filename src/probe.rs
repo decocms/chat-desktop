@@ -152,6 +152,11 @@ fn script_steps(spec: &str) -> Vec<Step> {
                     Step::Frame(vec![Event::Ime(egui::ImeEvent::Commit(v.into()))]),
                 ],
                 "wait" => wait(v.parse().unwrap_or(3)),
+                // `scroll:<hit>@<dy>`: the wheel over a target, dy points (positive scrolls up, to older content)
+                "scroll" => {
+                    let (target, dy) = v.split_once('@').map(|(t, d)| (t, d.parse().unwrap_or(600.0))).unwrap_or((v, 600.0));
+                    [vec![Step::Hover(name(target))], steps(wheel(Pos2::ZERO, vec2(0.0, dy)).split_off(1))].concat()
+                }
                 _ => vec![],
             }
         })
@@ -316,11 +321,9 @@ impl Probe {
             // DECO_SMART=1 opens the Inbox room: its doc "Hoje" beside the chat (main.rs dm_peer: the Inbox is no DM)
             "smart_doc" => Some(wait(90)),
             "home_forward" => Some([tap("rail_home"), vec![Step::Hover("smart_tabs")], wait(4), cmd(Key::OpenBracket), wait(4), cmd(Key::CloseBracket), wait(4)].concat()),
-            // the waits bar (waitbar.rs, bench/waitbar.ts): the pill opens the bar, then one of its actions; a t wait's
-            // Aprovar, Pedir ajuste (a line, Enviar), Depois, Esc; a b wait's Feito then Desfazer, Feito alone, Feito then out of the thread
-            "write_waitbar_approve" => Some([tap("wait_pill"), wait(3), tap("wait_action_0"), wait(3)].concat()),
-            "write_waitbar_return" => Some([tap("wait_pill"), wait(3), tap("wait_action_1"), wait(3), text("o botão fica embaixo do texto"), wait(3), tap("wait_adjust_send"), wait(3)].concat()),
-            "waitbar_other" => Some([tap("wait_pill"), wait(3), tap("wait_action_2"), wait(3)].concat()),
+            // the waits bar (waitbar.rs, bench/waitbar.ts): the pill opens the bar, then Esc; Feito then Desfazer, Feito
+            // alone, Feito then out of the thread; a task of yours in review with no ask to go to: nothing over the composer
+            "waitbar_review_none" => Some(wait(30)),
             "waitbar_esc" => Some([tap("wait_pill"), wait(3), steps(key(Key::Escape, Modifiers::NONE)), wait(3)].concat()),
             "write_waitbar_undo" => Some([tap("wait_pill"), wait(3), tap("wait_action_1"), wait(3), tap("wait_undo"), wait(3)].concat()),
             "write_waitbar_feito" => Some([tap("wait_pill"), wait(3), tap("wait_action_1"), wait(3)].concat()),
@@ -367,6 +370,12 @@ impl Probe {
                 let tab = |m| steps(key(Key::Tab, m));
                 Some([vec![Step::Mods(ctrl)], tab(ctrl), wait(2), tab(ctrl), wait(2), tab(ctrl | Modifiers::SHIFT), wait(3), vec![Step::Mods(Modifiers::NONE)], wait(4)].concat())
             }
+            // the pictures of the room left behind are freed (panels.rs forget_heavy): once its images are on
+            // screen, the room switcher's next room
+            "room_switch_frees_images" => hits.contains_key("message_image").then(|| {
+                let ctrl = Modifiers::CTRL;
+                [wait(60), vec![Step::Mods(ctrl)], steps(key(Key::Tab, ctrl)), wait(2), vec![Step::Mods(Modifiers::NONE)], wait(300)].concat()
+            }),
             "files_panel" => Some([tap("files_button"), wait(3), tap("file_tile"), wait(3)].concat()),
             // MCP Apps bridge (bridge.rs): once the room app shows the room (it pressed its post button), allow the
             // question; a pinned app's row in the sidebar opens it

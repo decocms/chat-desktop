@@ -66,7 +66,7 @@ impl Widget for Spinner {
         let size = self.size.unwrap_or_else(|| ui.style().spacing.interact_size.y);
         let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
         if ui.is_rect_visible(rect) {
-            ui.ctx().request_repaint();
+            super::motion::loop_frame(ui.ctx());
             let reduced = super::motion::reduce_motion();
             let color = self.color.unwrap_or_else(|| super::colors(ui.ctx()).muted_foreground);
             paint(ui.painter(), rect.center(), size, color, angle(ui.input(|i| i.time), reduced));

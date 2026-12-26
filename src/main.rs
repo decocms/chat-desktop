@@ -916,6 +916,9 @@ struct App {
     asks: askbar::Asks,
     /// The chat's rows popping in (arrive.rs: a live append, your send).
     arrivals: arrive::Arrivals,
+    /// Each chat row's height the last time it was drawn, at its width, for the thread on screen (room:thread): a row
+    /// far off screen takes its space without being laid out (a long thread laid out all its rows every frame).
+    row_heights: (String, HashMap<String, (f32, f32)>),
     /// The conversations unread for you in all rooms (room_menu.rs `recount`, web `badge(facts, "all")`): the Dock
     /// and the window's title.
     waiting: u32,
@@ -1047,6 +1050,8 @@ struct App {
     new_thread: new_thread::Launcher,
     /// The composer is being drawn as Nova thread's (new_thread.rs `new_thread_composer`).
     launching: bool,
+    /// The room composer is drawn as the triage's reply (triage_focus.rs `triage_composer`): its field id, its send.
+    triage_composing: bool,
     /// A room just opened: its message list goes to the bottom once drawn.
     to_bottom: bool,
     /// A room was just opened: the composer takes the keyboard once it is drawn, so you can type right away.
@@ -1411,6 +1416,7 @@ impl App {
             unreachable: false,
             expired: false,
             arrivals: Default::default(),
+            row_heights: Default::default(),
             outbox: cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value::<outbox::Outbox>(s, OUTBOX_KEY)).unwrap_or_default().loaded(),
             asks: Default::default(),
             waiting: 0,
@@ -1480,6 +1486,7 @@ impl App {
             compose: Default::default(),
             new_thread: Default::default(),
             launching: false,
+            triage_composing: false,
             to_bottom: true,
             focus_composer: cache_on(), // as the web: the caret is in the composer of the room it opens on (not in a scripted run)
             focus_after_close: false,
@@ -2939,6 +2946,11 @@ impl App {
     /// "Tentar de novo" on an unsent message.
     pub(crate) fn outbox_retry(&mut self, client: &str) {
         if let Some((room, cmd)) = self.outbox.retry(client) {
+            // the triage's reply, on its item's thread: again the triage's way (triage_focus.rs `triage_reply_retry`)
+            if self.brief.reply_scope.as_ref().is_some_and(|(b, t)| *b == room && cmd["thread"].as_str() == Some(t.as_str())) {
+                self.brief.reply_retry = Some((room, cmd));
+                return;
+            }
             // a retry moves the row up again (web drafts.ts `retry` → `sent`)
             if let Some(thread) = cmd["thread"].as_str() {
                 self.sent_to(&room, thread);
@@ -5179,7 +5191,6 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.resolve_on_exit();
-        self.brief_on_exit();
         // a version staged and not restarted into ("Depois"): it goes in once this app has ended (updater.rs)
         if let Some(t) = self.tray.as_mut() {
             t.on_quit();
@@ -6163,6 +6174,10 @@ impl App {
         {
             p.seen.push(r.width().round());
         }
+        // room_switch_frees_images: the most image texture held while the script ran (before the switch)
+        if p.name == "room_switch_frees_images" {
+            p.before = p.before.max(panels::image_mb(&self.nav.files));
+        }
         // last_tab_keys: the card's first row had the focus at some point (after Enter on the last tab's ×)
         if p.name == "last_tab_keys" && self.hits.contains_key("side_card_focused") {
             p.seen.push(1.0);
@@ -6249,6 +6264,10 @@ impl App {
                     a.state().as_object().is_some_and(|s| init.iter().any(|(k, v)| s.get(k) != Some(v)))
                 });
                 (changed, format!("a card's state changed after the click: {changed}"))
+            }
+            "room_switch_frees_images" => {
+                let (now, left) = (panels::image_mb(&self.nav.files), self.room_id != std::env::var("DECO_ROOM").ok());
+                (left && p.before > 0.0 && now == 0.0, format!("left the room: {left}; image textures {:.1} MB before, {:.1} MB after", p.before, now.abs()))
             }
             "room_switcher" => {
                 let ok = p.want.is_some() && self.room_id == p.want && !self.switcher.active();
@@ -6703,7 +6722,7 @@ impl App {
                     ui.add_space(0.0);
                 });
                 if moving {
-                    ui.ctx().request_repaint_after(Duration::from_millis(33)); // ponytail: 30 fps while something turns
+                    ds::motion::loop_frame(ui.ctx());
                 }
             });
     }
@@ -9240,6 +9259,12 @@ impl App {
                         let now = Instant::now();
                         let live_now = room.live.as_ref().is_some_and(|l| l.connected);
                         self.arrivals.see(&format!("{}:{view_epic}", room.room_id), &seen, live_now, !ds::motion::reduce_motion(), now);
+                        let scope = format!("{}:{view_epic}", room.room_id);
+                        if self.row_heights.0 != scope {
+                            self.row_heights = (scope, HashMap::new());
+                        }
+                        // rows more than a screen away from the visible part are only their space
+                        let near = ui.clip_rect().expand2(vec2(0.0, view_h)).y_range();
                         let mut prev: Option<&Message> = None;
                         let mut skip_to = 0;
                         for (i, row) in rows.iter().enumerate() {
@@ -9298,6 +9323,16 @@ impl App {
                             // yours, back from the room: its fade from "sending" ends here (the same tween as the unsent row's)
                             let fade = if key.starts_with("c:") { ds::motion::tween(ui.ctx(), egui::Id::new(("outgoing", key)), 1.0, arrive::FADE_SECS, ds::motion::EASE_TW) } else { 1.0 };
                             let (t, full) = (self.arrivals.progress(key, now), self.arrivals.height(key));
+                            let busy = t.is_some() || target.is_some_and(|t| (i..i + span.len()).contains(&t)) || landing.is_some_and(&holds) || self.flash.is_some_and(|f| holds(f.id)) || span.iter().any(|r| self.editing(r.m().id));
+                            if let Some(&(w, h)) = self.row_heights.1.get(key).filter(|_| !busy)
+                                && w == row_w
+                                && !near.intersects(egui::Rangef::new(top, top + h))
+                            {
+                                ui.add_space(h);
+                                skip_to = i + span.len();
+                                prev = Some(span[span.len() - 1].m());
+                                continue;
+                            }
                             let ((), h) = arrive::row(ui, t, full, |ui| {
                                 ui.scope(|ui| {
                                     ui.multiply_opacity(fade);
@@ -9348,6 +9383,7 @@ impl App {
                                 .inner
                             });
                             self.arrivals.set_height(key, h);
+                            self.row_heights.1.insert(key.clone(), (row_w, h));
                             // a mention of you on screen is seen: the @ stops counting it (controller.ts passMentions)
                             let clip = ui.clip_rect();
                             if !mention_ids.is_empty() && top >= clip.top() && top < clip.bottom() - unread::SEEN_SLACK {
@@ -10725,7 +10761,7 @@ fn tasks_block(ui: &mut egui::Ui, e: &Epic, acts: &mut actions::Acts, owners: &[
                 Some(kind) => {
                     let (glyph, _, _) = theme::agent_glyph(kind, p);
                     if live_ui::spin_mark(ui.painter(), check.center(), 16.0, glyph, theme::agent_name(kind, p), ui.input(|i| i.time)) {
-                        ui.ctx().request_repaint();
+                        ds::motion::loop_frame(ui.ctx());
                     }
                     hits.entry("task_doing_mark".into()).or_insert(check);
                 }
@@ -11145,7 +11181,7 @@ fn working_banner(ui: &mut egui::Ui, w: &[live_ui::Worker], doing: Option<(&api:
     painter.galley(text_at, g, fg);
     let t = ui.input(|i| i.time);
     if live_ui::spin_mark(&painter, pos2(rect.right() - 16.0 - 7.0, rect.center().y), 14.0, glyph, fg, t) {
-        ui.ctx().request_repaint();
+        ds::motion::loop_frame(ui.ctx());
     }
     hits.insert("chat_working".into(), rect);
     go

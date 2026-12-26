@@ -139,7 +139,7 @@ impl App {
             let at = pos2(x + 7.0, cy) - g.size() / 2.0;
             painter.add(egui::epaint::TextShape::new(at, g, c.agent_claude_text).with_angle_and_anchor(turn, egui::Align2::CENTER_CENTER));
             if !still {
-                ui.ctx().request_repaint();
+                ds::motion::loop_frame(ui.ctx());
             }
             x += 22.0;
         }
