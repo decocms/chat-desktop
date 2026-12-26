@@ -1882,6 +1882,13 @@ impl App {
                 let (ok, d) = self.company.probe();
                 out(ok && self.hits.contains_key("company_rooms"), d)
             }
+            // the Inbox room shows its doc "Hoje" beside the chat (smart_inbox.rs open_smart), never as a DM without one
+            // with the Inbox's panes (web sidePanelItems `solo`: Doc, Arquivos, Apps, Lembretes, no Equipe) and "Uso da
+            // semana" on top of the doc (web RoomScene `data-smart-today`)
+            "smart_doc" => {
+                let (set, doc, usage) = (self.pane_set(), self.hits.contains_key("doc"), self.hits.contains_key("smart_usage_card"));
+                out(self.in_smart() && set == crate::PaneSet::Inbox && doc && usage, format!("Inbox room open: {}, panes {set:?}, its doc drawn: {doc}, Uso da semana: {usage}", self.in_smart()))
+            }
             "home_forward" => out(self.in_smart(), format!("Inbox room open: {}, room {:?}", self.in_smart(), self.room_id)),
             "new_room_dialog" => out(self.nav.swallowed.as_deref().is_some_and(|s| s.starts_with("room ")), format!("write: {:?}", self.nav.swallowed)),
             "new_dm_dialog" => out(self.nav.swallowed.as_deref().is_some_and(|s| s.starts_with("dm ")), format!("write: {:?}", self.nav.swallowed)),

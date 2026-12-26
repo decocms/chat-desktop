@@ -7599,9 +7599,11 @@ impl App {
         }
     }
 
-    /// The open room is a DM: the other person's email (yours in your own DM).
+    /// The open room is a DM: the other person's email (yours in your own DM). Never the Inbox or a chat channel
+    /// (`is_owner_only`, as `is_dm`): `/api/me`'s books list the Inbox among your DMs once it has a line, and as a DM
+    /// it lost its Doc ("Hoje"), its card's Doc row and its "chat" title.
     fn dm_peer(&self) -> Option<String> {
-        let id = self.room_id.as_deref().filter(|id| !id.is_empty() && !chat_channel::is_id(id))?;
+        let id = self.room_id.as_deref().filter(|id| !id.is_empty() && !inbox_chat::is_owner_only(id))?;
         if id == self.own_dm {
             return Some(self.me.clone());
         }
