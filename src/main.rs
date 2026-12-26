@@ -1212,6 +1212,13 @@ impl DocApp {
     }
 }
 
+/// A doc app's HTML for its first webview, only once it shows: off screen (below the fold, under a popup) the HTML
+/// stays for the frame it scrolls in. Taking it first lost it, and that embed stayed blank for good.
+fn take_when_shown(show: Option<egui::Rect>, html: &mut Option<String>) -> Option<(egui::Rect, String)> {
+    let vis = show?;
+    Some((vis, html.take()?))
+}
+
 /// The pane's app or a doc's inline one, by its opening (generation).
 fn web_app<'a>(pane: &'a mut Option<OpenApp>, docs: &'a mut HashMap<String, DocApp>, g: u64) -> Option<&'a mut OpenApp> {
     pane.as_mut().filter(|a| a.generation == g).or_else(|| {
@@ -6441,7 +6448,9 @@ impl App {
             }
             // now: the Undo toast lasts 5 s, a notice 2.4 s, a highlight 1.8; a scripted state is the one its last
             // step left
-            if p.name.ends_with("_jump") || p.name.ends_with("_keeps_reply") || p.name == "write_thread_start" || p.name.ends_with("steps") {
+            // a doc app on screen: maybe_screenshot waits for its webview's own snapshot (egui's picture has a hole there)
+            let web = self.doc_apps.values().any(|d| matches!(d, DocApp::Web(a, _) if a.view.is_some() && a.visible.is_positive()));
+            if p.name.ends_with("_jump") || p.name.ends_with("_keeps_reply") || p.name == "write_thread_start" || (p.name.ends_with("steps") && !web) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
             }
             return; // DECO_PROBE + DECO_SCREENSHOT: a picture of the state after the script instead of the verdict
@@ -8778,7 +8787,7 @@ impl App {
             }
             return;
         }
-        let (Some(vis), Some(html)) = (show, a.html.take()) else { return };
+        let Some((vis, html)) = take_when_shown(show, &mut a.html) else { return };
         let built = apps::Clip::new(frame).ok_or_else(|| "no window".to_string()).and_then(|c| {
             c.place_frame(vis, zoom);
             let ipc = a.ipc.take().expect("one view per opening");
@@ -10593,7 +10602,8 @@ impl App {
             }
         } else if !webs.is_empty() || loading {
             // egui's screenshot has no webview pixels: WebKit's own snapshot of each goes in (no Screen Recording)
-            let mut ready = !webs.is_empty();
+            // DECO_PROBE: the webviews the script ends on, not the ones up before it ran
+            let mut ready = !webs.is_empty() && self.probe.as_ref().is_none_or(|p| !p.running());
             for a in &mut webs {
                 ready &= a.snap.as_ref().is_some_and(|s| s.lock().is_ok_and(|s| s.is_some()));
                 if let Some(view) = a.view.as_ref().filter(|_| a.snap.is_none() && a.since.elapsed() > Duration::from_secs(3)) {
@@ -11772,5 +11782,21 @@ mod inbox_lines_tests {
         let got: Vec<(&str, &str, Option<&str>)> = lines.iter().map(|l| (l.id.as_str(), l.face.as_str(), l.last.as_ref().map(|(_, t)| t.as_str()))).collect();
         assert_eq!(got, [("a", "bia@x.test", Some("três")), ("b", "caio@x.test", Some("dois")), ("c", "", None)]);
         assert!(matches!(lines[0].last, Some((LastWho::You, _))));
+    }
+}
+
+#[cfg(test)]
+mod doc_app_tests {
+    use super::take_when_shown;
+
+    /// An embed laid out off screen first (below the fold) keeps its HTML, and builds when it scrolls in.
+    #[test]
+    fn offscreen_doc_app_keeps_its_html() {
+        let mut html = Some("<h1>Saúde e custos</h1>".to_string());
+        assert!(take_when_shown(None, &mut html).is_none());
+        assert!(html.is_some(), "off screen must not drop the HTML");
+        let vis = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(10.0, 10.0));
+        assert_eq!(take_when_shown(Some(vis), &mut html), Some((vis, "<h1>Saúde e custos</h1>".to_string())));
+        assert!(html.is_none());
     }
 }
