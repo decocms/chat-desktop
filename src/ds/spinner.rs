@@ -18,9 +18,9 @@ pub fn period(reduced: bool) -> f64 {
     if reduced { 1.5 } else { 1.0 }
 }
 
-/// The arc's turn at `t` seconds, radians.
+/// The arc's turn at `t` seconds, radians, in the looping marks' steps (motion::loop_frame).
 pub fn angle(t: f64, reduced: bool) -> f32 {
-    let p = period(reduced);
+    let (p, t) = (period(reduced), super::motion::stepped(t));
     ((t % p) / p) as f32 * 2.0 * PI
 }
 
@@ -82,8 +82,9 @@ mod tests {
     #[test]
     fn one_turn_a_second_slower_with_reduced_motion() {
         assert!(angle(0.0, false).abs() < 1e-6);
-        assert!((angle(0.5, false) - PI).abs() < 1e-4);
-        assert!(angle(1.0, false).abs() < 1e-4, "a full turn is back at the start");
+        assert!((angle(0.6, false) - 1.2 * PI).abs() < 1e-4);
+        assert_eq!(angle(0.46, false), angle(0.59, false), "held within a step");
+        assert!(angle(3.0, false).abs() < 1e-4, "whole turns are back at the start");
         assert!((angle(0.75, true) - PI).abs() < 1e-4, "1.5 s a turn: half of it at 0.75 s");
         assert!(angle(0.5, true) > 0.0, "reduced motion still turns");
     }

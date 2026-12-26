@@ -17,7 +17,7 @@ pub fn ink(ctx: &egui::Context, _p: &Palette) -> Color32 {
     if !still {
         crate::ds::motion::loop_frame(ctx);
     }
-    crate::ds::colors(ctx).secondary_hover.gamma_multiply(pulse(ctx.input(|i| i.time), still))
+    crate::ds::colors(ctx).secondary_hover.gamma_multiply(pulse(crate::ds::motion::stepped(ctx.input(|i| i.time)), still))
 }
 
 /// A bar: the web Skeleton's `rounded-md` (8 px; a thinner bar is a pill).

@@ -407,7 +407,7 @@ pub fn spin_mark(painter: &egui::Painter, c: egui::Pos2, size: f32, glyph: &str,
         return false;
     }
     let still = crate::ds::motion::reduce_motion();
-    let a0 = (if still { 0.0 } else { t.fract() } as f32) * std::f32::consts::TAU;
+    let a0 = if still { 0.0 } else { crate::ds::motion::star_turn(t) } * std::f32::consts::TAU;
     for k in 0..4 {
         let d = Vec2::angled(a0 + k as f32 * std::f32::consts::FRAC_PI_4) * (size * 0.36);
         painter.line_segment([c - d, c + d], egui::Stroke::new(size / 8.0, color));
