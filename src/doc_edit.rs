@@ -102,6 +102,16 @@ impl DocEdit {
             .then(|| self.take_send(now))
     }
 
+    /// Esc pressed while editing: the editor closes, and what is typed and not sent yet is returned to send now.
+    pub fn esc_leaves(&mut self, esc: bool, now: Instant) -> Option<String> {
+        if !(esc && self.editing) {
+            return None;
+        }
+        let t = self.flush(now);
+        self.editing = false;
+        t
+    }
+
     pub fn pending(&self) -> bool {
         self.sent.is_some() || self.typed.is_some()
     }
@@ -595,6 +605,14 @@ impl App {
                     }
                 }
             }
+            // Esc leaves the editor as "Pronto" does: what is typed goes now (egui drops the focus on Esc, which alone
+            // left the doc in edit mode with no keyboard way out; Gui, deco.chat msg 8879)
+            if let Some(t) = self.doc.esc_leaves(ui.input(|i| i.key_pressed(egui::Key::Escape)), Instant::now()) {
+                self.send_doc(t, &epic);
+            }
+            if !self.doc.editing {
+                return false;
+            }
             let foot = 33.0;
             let h = (ui.available_height() - foot).max(80.0);
             let area = egui::ScrollArea::vertical().id_salt("doc_editor_scroll").max_height(h).auto_shrink(false);
@@ -735,7 +753,12 @@ impl App {
                     ),
                 )
             }
-            "doc_click_selects" => out(!self.doc.editing && self.hits.contains_key("doc_text"), format!("editing: {}", self.doc.editing)),
+            "doc_esc_leaves" => {
+                let doc = self.room.as_ref().map(|r| r.doc.clone()).unwrap_or_default();
+                let kept = self.doc.pending() || doc.contains("Saiu com Esc");
+                out(!self.doc.editing && kept, format!("editing: {}, edit kept: {kept}", self.doc.editing))
+            }
+                        "doc_click_selects" => out(!self.doc.editing && self.hits.contains_key("doc_text"), format!("editing: {}", self.doc.editing)),
             "doc_quote" => {
                 let q = self.comp.quotes.last().map(|q| q.text.clone()).unwrap_or_default();
                 out(!self.doc.editing && q.starts_with("> ") && q.len() > 4, format!("editing: {}, quote: {q:?}", self.doc.editing))
@@ -760,6 +783,17 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn esc_leaves_the_editor_and_keeps_the_edit() {
+        let now = Instant::now();
+        let mut d = DocEdit { editing: true, text: "# A\nnovo".into(), base: "# A".into(), ..Default::default() };
+        assert_eq!(d.esc_leaves(false, now), None);
+        assert!(d.editing);
+        assert_eq!(d.esc_leaves(true, now).as_deref(), Some("# A\nnovo"));
+        assert!(!d.editing);
+        assert_eq!(d.esc_leaves(true, now), None);
+    }
 
     #[test]
     fn a_passage_quotes_as_markdown() {

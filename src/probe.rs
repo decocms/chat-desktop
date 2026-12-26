@@ -394,6 +394,8 @@ impl Probe {
             // a click on the doc's text selects, it does not edit (deco.chat msg 8757); a drag over it, then the floating
             // "Citar na resposta": the passage is a quote chip in the composer
             "doc_click_selects" => Some([tap("doc_text"), wait(10)].concat()),
+            // ✎ then Esc: the editor closes, and what was typed goes as "Pronto" sends it (deco.chat msg 8879)
+            "doc_esc_leaves" => Some([tap("doc_edit"), wait(5), tap("doc_editor"), text(" Saiu com Esc"), wait(2), steps(key(Key::Escape, Modifiers::NONE)), wait(20)].concat()),
             "doc_quote" => Some(
                 [vec![Step::Glide("doc_text", 0.08), Step::Press, Step::Glide("doc_text", 0.4), Step::Release], wait(3), tap("doc_quote"), wait(5)].concat(),
             ),
