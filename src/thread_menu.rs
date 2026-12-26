@@ -51,6 +51,12 @@ pub fn done_keys() -> &'static str {
     if cfg!(target_os = "macos") { "⌘⇧E" } else { "Ctrl+Shift+E" }
 }
 
+/// The same keys one by one, for a tooltip's gray `kbd`s after its label (`ds::tooltip::Tip::keys`; Gui, msg 8844:
+/// the done's hover says its shortcut, so it is learnt the first time).
+pub fn done_key_list() -> [&'static str; 3] {
+    if cfg!(target_os = "macos") { ["⌘", "⇧", "E"] } else { ["Ctrl", "Shift", "E"] }
+}
+
 /// ⌘⇧E (Ctrl+Shift+E elsewhere), as the web's RoomHeader: taken only in an open thread (the main thread has none),
 /// the composer's focus or not (Gui, thread 000df478: it used to be the composer's code block there; the block is the
 /// format bar's button now).

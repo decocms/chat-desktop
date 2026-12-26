@@ -585,6 +585,14 @@ class H(BaseHTTPRequestHandler):
                           "epics": [], "members": ["ana@example.test", "bia@example.test"],
                           "names": {"ana@example.test": "Ana Teste", "bia@example.test": "Bia Teste"},
                           "online": ["ana@example.test"], "doc": "# Sala de teste\n\nDe volta, ao vivo."}
+                # mode smart: the room's Pra você threads (SMART_THREADS) are its threads, each with its line, so one
+                # opened beside the Inbox is a thread (⌘⇧E, bench/inbox-done.sh)
+                if mode == "smart":
+                    mine = [t for t in SMART_THREADS if t["book_id"] == (call.get("params") or {}).get("room")]
+                    result["epics"] = [{"id": t["thread"], "title": t["title"], "owner": t["creator"], "status": "doing",
+                                        "created": t["ts"], "last": t["ts"], "from_msg": 1, "tasks": []} for t in mine]
+                    result["messages"] += [{"id": 10 + i, "thread": t["thread"], "author": t["last"]["author"], "ts": t["ts"],
+                                            "text": t["last"]["text"]} for i, t in enumerate(mine)]
                 # a room archived for everyone (shared/roomArchive.ts): the banner and the read-only composer
                 if (call.get("params") or {}).get("room") == "room-archived":
                     result["book"]["archived"] = {"at": now - 2 * 86400000, "by": "bia@example.test"}
@@ -2170,7 +2178,10 @@ def smart_threads():
                 "ts": now - ago * 60000, "done": False, "status": "doing", "tasks": {"done": 0, "total": 0}}
     return [t("r-produto", "Produto", "e1", "Onboarding novo", "bia@example.test", "bia@example.test", "@ana sobe hoje?", 12),
             t("r-design", "Design", "e2", "Ícones do menu", "caio@example.test", "caio@example.test", "Subi os ícones novos no Figma", 50),
-            t("r-vendas", "Vendas", "e3", "Proposta Acme", me, "duda@example.test", "Proposta enviada pra Acme", 300)]
+            t("r-vendas", "Vendas", "e3", "Proposta Acme", me, "duda@example.test", "Proposta enviada pra Acme", 300)] + (
+        # SMART_MORE=1: a fourth, so three dones in a row leave one (bench/inbox-done.sh)
+        [t("r-design", "Design", "e4", "Paleta do site", "caio@example.test", "caio@example.test", "Paleta nova no ar", 600)]
+        if os.environ.get("SMART_MORE") else [])
 
 
 def smart_agents():

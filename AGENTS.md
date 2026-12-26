@@ -283,8 +283,10 @@ In this repo:
   (the same `row_status` as the menu, its notice). Nothing in the main thread; from the composer too (Gui, thread
   000df478: it no longer makes a code block there). Done here, the thread leaves the list on screen while it stays done
   (`smart.gone`: the room's, Todas too, or the Inbox's beside it) and the next row opens in its place (`next_after_done`,
-  `smart_after_done`); `bench/thread-stays.sh` shows both.
-  The status pill's tooltip and the menu's status item show the keys.
+  `smart_after_done`; beside the Inbox the next *thread*: a DM between is skipped, it has no done, so ⌘⇧E again goes
+  on: Gui, msg 8844); `bench/thread-stays.sh` (the room) and `bench/inbox-done.sh` (Pra você, ⌘⇧E three times) show it.
+  The keys in gray `kbd`s after the words (`done_key_list`, `ds::tooltip::Tip::keys`) on the status pill's tooltip and
+  the open row's ✓; at the right of the thread menu's status item and of the open Inbox row's Marcar como feita.
 - The thread menu's order (web ThreadMenu): Copiar link da thread, Renomear thread (`can_rename_thread`; the open
   thread's title becomes its field, another thread opens first), one read item never disabled (Pamela, deco.chat
   04b8d09e: "Marcar como lida" while the row is bold, `inbox::thread_bold`, else "Marcar como não lida"; `POST
