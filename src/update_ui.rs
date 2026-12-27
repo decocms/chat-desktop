@@ -4,7 +4,10 @@
 //! capybara that walked on the bar is gone, Thales: "não ficou legal"). States: tray_menu.rs `View`.
 //! "Nova versão" and "Pronto" list what is new under their lines (Gui, Dec 2026: "1-3 bullet points, short, describing new
 //! features", a reason to update): the release's notes and those of every version skipped (updater.rs `notes_between`),
-//! each on up to two lines (a longer one ends in "…"); without notes the card is as before.
+//! each on one line (a longer one ends in "…"). The pointer on the card, or the keyboard's focus, grows it upward and
+//! shows every bullet whole (Gui: "no hover o cardzinho aumenta de tamanho e aí mostra tudo"): the foot is anchored at
+//! the sidebar's bottom, so its top rises over the end of the list above, whose rows stay put. Without notes the card
+//! is as before.
 
 use crate::ds::tooltip::DsTooltip;
 use crate::ds::{self, radius};
@@ -20,12 +23,14 @@ pub fn shows(v: &View) -> bool {
 }
 
 /// The card's height in a card `width` wide (the foot reserves it and 2 pt more); 0 when nothing shows. 48, and its
-/// bullets' lines and 6 pt under them.
+/// bullets' lines and 6 pt under them: one line each at rest, all of them while `open`, eased between (150 ms).
 pub fn card_height(ctx: &egui::Context, v: &View, width: f32) -> f32 {
     match v {
         _ if !shows(v) => 0.0,
         View::Offer { notes, .. } | View::Ready { notes, .. } if !notes.is_empty() => {
-            48.0 + note_galleys(ctx, notes, width, Color32::PLACEHOLDER).iter().map(|g| g.size().y + NOTE_GAP).sum::<f32>() + 4.0
+            let h = |full| 48.0 + note_galleys(ctx, notes, width, Color32::PLACEHOLDER, full).iter().map(|g| g.size().y + NOTE_GAP).sum::<f32>() + 4.0;
+            let t = ds::motion::tween(ctx, open_key().with("t"), if open(ctx) { 1.0 } else { 0.0 }, ds::motion::COLOR_SECS, ds::motion::EASE_OUT_CUBIC);
+            if t > 0.0 { egui::lerp(h(false)..=h(true), t) } else { h(false) }
         }
         _ => 48.0,
     }
@@ -34,24 +39,51 @@ pub fn card_height(ctx: &egui::Context, v: &View, width: f32) -> f32 {
 /// Between two bullets.
 const NOTE_GAP: f32 = 2.0;
 
-/// The bullets' text laid out for a card `width` wide: in the text's column after the dot, up to two lines each.
-fn note_galleys(ctx: &egui::Context, notes: &[String], width: f32, fg: Color32) -> Vec<std::sync::Arc<egui::Galley>> {
+/// Whether the card shows its bullets whole: a card had the pointer or the keyboard's focus on it last frame. One state
+/// for every foot (the home's foot can draw over a room's), so each frame ORs what its cards saw.
+fn open_key() -> egui::Id {
+    egui::Id::new("update_card_open")
+}
+
+fn open(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<(u64, bool)>(open_key())).is_some_and(|(_, o)| o)
+}
+
+/// A card saw the pointer or the focus on it (`on`) this frame; a repaint when that changes what the card shows.
+fn set_open(ctx: &egui::Context, on: bool) {
+    let frame = ctx.cumulative_frame_nr();
+    let (was, now) = ctx.data_mut(|d| {
+        let (f, o) = d.get_temp::<(u64, bool)>(open_key()).unwrap_or((0, false));
+        let now = if f == frame { o || on } else { on };
+        d.insert_temp(open_key(), (frame, now));
+        (o, now)
+    });
+    if was != now {
+        ctx.request_repaint();
+    }
+}
+
+/// The bullets' text laid out for a card `width` wide: in the text's column after the dot, one line each ending in
+/// "…" (egui's overflow character), or whole when `full`.
+fn note_galleys(ctx: &egui::Context, notes: &[String], width: f32, fg: Color32, full: bool) -> Vec<std::sync::Arc<egui::Galley>> {
     let w = (width - 44.0 - 10.0 - 12.0).max(40.0);
     notes
         .iter()
         .map(|n| {
             let mut job = egui::text::LayoutJob::simple(n.clone(), ds::meta(), fg, w);
-            job.wrap.max_rows = 2;
+            job.wrap.max_rows = if full { usize::MAX } else { 1 };
             job.wrap.break_anywhere = false;
             ctx.fonts_mut(|f| f.layout_job(job))
         })
         .collect()
 }
 
-/// The bullets under the card's two lines, in the text's column (`tx`), a dot on each one's first line.
+/// The bullets under the card's two lines, in the text's column (`tx`), a dot on each one's first line: whole while the
+/// card is open, cut to the card while it grows.
 fn notes(ctx: &egui::Context, painter: &Painter, rect: Rect, tx: f32, notes: &[String], fg: Color32) {
+    let painter = painter.with_clip_rect(rect.intersect(painter.clip_rect()));
     let mut y = rect.top() + 46.0;
-    for g in note_galleys(ctx, notes, rect.width(), fg) {
+    for g in note_galleys(ctx, notes, rect.width(), fg, open(ctx)) {
         let row = g.rows.first().map_or(16.0, |r| r.height());
         painter.circle_filled(pos2(tx + 2.5, y + row / 2.0), 1.75, fg);
         let h = g.size().y;
@@ -97,6 +129,7 @@ pub fn card(ui: &mut egui::Ui, rect: Rect, v: &View, salt: &str, p: &Palette) ->
         View::Ready { later: true, .. } => None,
         View::Offer { id: item, notes: lines } => {
             let resp = ui.interact(rect, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            set_open(ui.ctx(), !lines.is_empty() && (ui.rect_contains_pointer(rect) || resp.has_focus()));
             painter.rect_filled(rect, radius::MD, if resp.hovered() { dim(p.brand) } else { p.brand });
             tile(&painter, rect, Icon::Refresh, brand_fg, p.brand);
             painter.text(pos2(tx, cy - 8.0), Align2::LEFT_CENTER, tr("Nova versão"), ds::body(ds::weight::SEMIBOLD), brand_fg);
@@ -124,6 +157,7 @@ pub fn card(ui: &mut egui::Ui, rect: Rect, v: &View, salt: &str, p: &Palette) ->
             let later = egui::Rect::from_min_max(pos2(rect.right() - 64.0, rect.top()), pos2(rect.right(), rect.top() + 48.0));
             let resp = ui.interact(rect, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             let lresp = ui.interact(later, id.with("later"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            set_open(ui.ctx(), !lines.is_empty() && (ui.rect_contains_pointer(rect) || resp.has_focus() || lresp.has_focus()));
             painter.rect_filled(rect, radius::MD, if resp.hovered() && !lresp.hovered() { dim(p.brand) } else { p.brand });
             tile(&painter, rect, Icon::Check, brand_fg, p.brand);
             painter.text(pos2(tx, cy - 8.0), Align2::LEFT_CENTER, tr("Pronto · Reiniciar agora"), ds::body(ds::weight::SEMIBOLD), brand_fg);

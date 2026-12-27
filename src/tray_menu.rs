@@ -486,7 +486,7 @@ mod tests {
         assert_eq!(m.click_download().as_deref(), Some("1.0.1"));
         m.ready("1.0.1");
         m.click_later();
-        assert_eq!(m.view(), Some(View::Ready { version: "1.0.1".into(), later: true }));
+        assert_eq!(m.view(), Some(View::Ready { version: "1.0.1".into(), later: true, notes: vec![] }));
         m
     }
 
@@ -498,15 +498,15 @@ mod tests {
         let seen = m.quiet_start().expect("the quiet check runs after \"Depois\"");
         // the same version again: still put off
         m.quiet(seen, Some("1.0.1".into()), now);
-        assert_eq!(m.view(), Some(View::Ready { version: "1.0.1".into(), later: true }));
+        assert_eq!(m.view(), Some(View::Ready { version: "1.0.1".into(), later: true, notes: vec![] }));
         // a newer one: offered
         let seen = m.quiet_start().expect("the quiet check runs after \"Depois\"");
         m.quiet(seen, Some("1.0.2".into()), now);
-        assert_eq!(m.view(), Some(View::Offer { id: "update".into() }));
+        assert_eq!(m.view(), Some(View::Offer { id: "update".into(), notes: vec![] }));
         assert_eq!(m.click_download().as_deref(), Some("1.0.2"));
         // once it is staged its card shows ("Depois" was for 1.0.1)
         m.ready("1.0.2");
-        assert_eq!(m.view(), Some(View::Ready { version: "1.0.2".into(), later: false }));
+        assert_eq!(m.view(), Some(View::Ready { version: "1.0.2".into(), later: false, notes: vec![] }));
     }
 
     #[test]
@@ -514,7 +514,7 @@ mod tests {
         let mut m = put_off();
         let seen = m.quiet_start().unwrap();
         m.quiet(seen, None, Instant::now());
-        assert_eq!(m.view(), Some(View::Ready { version: "1.0.1".into(), later: true }));
+        assert_eq!(m.view(), Some(View::Ready { version: "1.0.1".into(), later: true, notes: vec![] }));
     }
 
     #[test]
@@ -552,7 +552,7 @@ mod tests {
     fn a_newer_download_that_fails_leaves_the_staged_version_appliable() {
         let mut m = newer_downloading();
         m.download_failed();
-        assert_eq!(m.view(), Some(View::Ready { version: "1.0.1".into(), later: false }));
+        assert_eq!(m.view(), Some(View::Ready { version: "1.0.1".into(), later: false, notes: vec![] }));
         assert!(m.apply_on_quit());
         assert_eq!(m.click_restart().as_deref(), Some("1.0.1"));
     }

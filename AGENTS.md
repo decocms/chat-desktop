@@ -81,14 +81,14 @@ standalone "deco.chat Desktop.app" (`v0.x` releases, `release.sh`, its self-upda
 - **What is new (every version bump needs it).** Gui, Dec 2026: "every update should have like 1-3 bullet points,
   short, describing new features", a reason to update. A version bump adds `release-notes/<version>.json`:
   `{"pt": ["..."], "en": ["..."]}`, 1 to 3 lines for people (not a changelog: "Resumo do dia no Inbox, com triagem"),
-  each at most 56 characters (two lines of the card), English the same lines (optional; the card falls back to pt).
+  each at most 56 characters (one line of the card, cut with "…"; the pointer or the focus on the card grows it upward and shows them whole), English the same lines (optional; the card falls back to pt).
   Write them from the PRs since the last release (`git log v<last>..main`). `scripts/plan.ts` checks the file: a
   pull request that bumps the version, and the release, fail without it (a dry run by hand only warns); a CLI patch
   (automatic) has none. The release's notes open with them ("## Novidades", "## What's new"), and its `release.json`
   carries `notes`, the notes of the newest 20 versions up to it, newest first. decocms/chat's `/api/tray/latest`
   passes them on; the app's update card ("Nova versão" and "Pronto · Reiniciar agora", src/update_ui.rs) shows those of
   every version above the installed one, newest first, at most 3 (updater.rs `notes_between`). No notes (an older
-  server, offline): the card as before. Prints: screenshots.sh `update-ready`, `update-ready-en`, `update-offer`.
+  server, offline): the card as before. Prints: screenshots.sh `update-ready`, `update-ready-en`, `update-offer`, `update-ready-hover`, `update-offer-hover`.
 
 The first release from here (1.11.0) waits for decocms/chat's side (the PR that makes `/api/tray/latest` read this
 repo and `setup.sh` download from its links, and the CLI 1.10.60 it publishes): merge and deploy that first, then
