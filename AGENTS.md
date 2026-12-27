@@ -109,8 +109,11 @@ team ship; a senior review is kept for the parts that are expensive to get wrong
 Two tiers:
 
 - **Surfaces**: decocms/chat-desktop, chat-ios, chat-android and chat-ux. A green PR may be merged by its author.
-  Green = every CI check passes and the automated reviewer (cubic, where it is installed) has run, with each of its
-  comments fixed or answered. Everyone on the team is invited to open PRs here and ship them to production. No human
+  Green = every CI check passes, and each finding of the PR's review in the deco.chat room decentralized code review
+  (https://chat.decocms.com/b/27bb021889d1: a thread per PR, where a Reviewer agent reviews it with the deco-pr-review
+  skill) is fixed or answered. Most reviews there come after the merge, so do not wait for one: fix forward when it
+  comes. cubic is no longer used (Gui, Dec 27 2026).
+  Everyone on the team is invited to open PRs here and ship them to production. No human
   approval is needed; ask for one when you want a second opinion.
 - **Core**: decocms/chat, the whole repo: the web app, the Workers and the server, the CLI and the plugins, the data
   model (D1 and Durable Object schemas, migrations, stored formats), the protocols and APIs that the clients depend on
@@ -154,9 +157,9 @@ In this repo:
 
 - Tier: surface. Merge your own PR when it is green.
 - Green: `CI` (`cargo build --all-targets` with warnings as errors on macOS, Windows and Linux; the Windows and Linux
-  packages and the Linux window under Xvfb run on main only) and cubic. Before the PR, also run the parity bench states
-  and checks of the area (`bun bench/bench.ts --only …`) and look at a `DECO_SCREENSHOT` of a visible change; put both
-  in the PR. A parity PR (desktop ≈ web) also runs the pixel parity check (`bun bench/parity.ts`, "Pixel parity
+  packages and the Linux window under Xvfb run on main only). Review: the PR's thread in the room above. Before the PR,
+  also run the parity bench states and checks of the area (`bun bench/bench.ts --only …`) and look at a
+  `DECO_SCREENSHOT` of a visible change; put both in the PR. A parity PR (desktop ≈ web) also runs the pixel parity check (`bun bench/parity.ts`, "Pixel parity
   check" below) with a check for each region it touches, and puts its report table in the PR.
 - Shipping: this repo releases itself (`.github/workflows/release.yml`): a merge that raises `Cargo.toml`'s version
   publishes deco.chat `v<version>` here, and installed apps offer it within minutes. A merge without a bump ships with
@@ -177,8 +180,7 @@ In this repo:
   Actions run (do not sign off locally). `ci-ok` is the check that branch protection will require. Trust: anyone with
   write access can post a status; the description says who signed off.
 - Gaps: the parity bench, the probes and the memory bench are not in CI (they need a decocms/chat checkout). `main` has
-  no branch protection, so nothing stops a red merge. cubic does not review a push that rewrites the branch: after a
-  rebase or force push, start a manual review from cubic's link on the PR.
+  no branch protection, so nothing stops a red merge.
 
 ## How it works
 - `src/api.rs`: calls the same `/mcp` tool endpoint as the `deco-chat` CLI (`inbox`, `read_room`, `post`),
