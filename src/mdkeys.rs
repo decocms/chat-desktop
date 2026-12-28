@@ -345,7 +345,8 @@ pub fn toolbar() -> [Vec<(Shortcut, &'static str, Vec<&'static str>)>; 2] {
         vec![
             (Shortcut::Quote, "Citação", vec![m, s, "9"]),
             (Shortcut::Mark("`"), "Código", vec![m, "E"]),
-            (Shortcut::CodeBlock, "Bloco de código", vec![m, s, "E"]),
+            // no keys: ⌘⇧E marks the open thread done, even from here (thread_menu.rs take_done_key)
+            (Shortcut::CodeBlock, "Bloco de código", vec![]),
             (Shortcut::Link, "Link", vec![m, s, "K"]),
         ],
     ]
@@ -361,7 +362,6 @@ pub fn shortcut_for(key: Key, physical: Option<Key>, m: Modifiers) -> Option<Sho
     if m.shift {
         return match key {
             Key::X => Some(Shortcut::Mark("~~")),
-            Key::E => Some(Shortcut::CodeBlock),
             Key::K => Some(Shortcut::Link),
             _ if physical == Some(Key::Num9) || key == Key::Num9 => Some(Shortcut::Quote),
             _ => None,
@@ -383,4 +383,17 @@ pub fn edited(text: &str, e: &MarkEdit) -> String {
     out.push_str(&e.insert);
     out.extend(&t[e.to.min(t.len())..]);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// ⌘⇧E is the thread's done key, even in the composer (Gui, thread 000df478); ⌘E stays inline code.
+    #[test]
+    fn cmd_shift_e_is_not_the_composers() {
+        let cmd = if cfg!(target_os = "macos") { Modifiers::MAC_CMD | Modifiers::COMMAND } else { Modifiers::CTRL | Modifiers::COMMAND };
+        assert_eq!(shortcut_for(Key::E, None, cmd | Modifiers::SHIFT), None);
+        assert_eq!(shortcut_for(Key::E, None, cmd), Some(Shortcut::Mark("`")));
+    }
 }

@@ -17,13 +17,6 @@ const WEEK_PT: [&str; 7] = ["segunda", "terça", "quarta", "quinta", "sexta", "s
 const WEEK_EN: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 const MONTH_PT: [&str; 12] = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
 const MONTH_EN: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-const MONTH_PT_LONG: [&str; 12] = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"];
-const MONTH_EN_LONG: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-
-/// A month's whole name (0 = January), as the briefing's date line says it.
-pub fn month_long(m0: usize, en: bool) -> &'static str {
-    if en { MONTH_EN_LONG[m0 % 12] } else { MONTH_PT_LONG[m0 % 12] }
-}
 
 fn weekday(d: NaiveDate, en: bool) -> &'static str {
     let i = d.weekday().num_days_from_monday() as usize;

@@ -217,6 +217,10 @@ pub struct RoomRef {
     /// `dm` is 0). Listed with the DMs in "Conversas", never with the rooms (groups.rs). Read leniently: 1 or true.
     #[serde(default, deserialize_with = "flag")]
     pub group: bool,
+    /// Live (/api/me `private`, decocms/chat#1735): a "Sala privada" (`1` on its row, absent elsewhere). Its apps never get
+    /// a public link (app_share.rs: no "Privado / Público"). Read leniently: 1 or true.
+    #[serde(default, deserialize_with = "flag")]
+    pub private: bool,
     /// Live (/api/me `agent_on`, decocms/chat room_agents.on_): one of your agents has a live seat switched on here
     /// (`1`; absent or 0 from an older server = no). The rail keeps such a room in sight (rail.rs `is_active_room`).
     #[serde(default, deserialize_with = "flag")]
@@ -407,6 +411,9 @@ pub struct Message {
     /// without `refs` (its mention links say it).
     #[serde(default)]
     pub mentions: Option<Vec<String>>,
+    /// Live only: the ids (`a_…`) of the agents it mentions, as the server read them (`refs.agents`).
+    #[serde(default)]
+    pub mention_agents: Vec<String>,
 }
 
 /// A bot's line (web shared/avatar.ts botAvatarUrl): where its picture is under `/api/books/<room>/`

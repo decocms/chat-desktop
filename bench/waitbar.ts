@@ -3,10 +3,11 @@
 //   DECO_BENCH_WEB=<decocms/chat checkout with node_modules> DECO_BIN=<a copy of this branch's debug build> \
 //     DECO_BENCH_PORT=8897 bun bench/waitbar.ts [--only a,b] [--keep]
 //
-// A local chat Worker (as bench/parity.ts) gets a room with two threads: ana's task in review (a t<task> wait for her)
-// and ana's request her agent is blocked on (MCP `ack` status blocked: a b<msg> wait). Each check runs the app with
-// DECO_PROBE=<check> on one of them (probe.rs clicks, waitbar.rs wait_verdict judges what the bar did) and then reads
-// the server: the task's status (room.get) and ana's waits (/api/me). The wait is put back before each check.
+// A local chat Worker (as bench/parity.ts) gets a room with two threads: ana's task in review that she put there
+// herself (a t<task> wait with no agent ask: no pill, no bar, no chip, decocms/chat#1660) and ana's request her agent
+// is blocked on (MCP `ack` status blocked: a b<msg> wait). Each check runs the app with DECO_PROBE=<check> on one of
+// them (probe.rs clicks, waitbar.rs wait_verdict judges what the bar did) and then reads the server: the task's status
+// (room.get) and ana's waits (/api/me). The wait is put back before each check.
 // Test data only: DEV_EMAIL ana@example.test on loopback, no real token.
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
@@ -88,10 +89,8 @@ const both = (a: () => Promise<[boolean, string]>, b: () => Promise<[boolean, st
   return [x[0] && y[0], `${x[1]}; ${y[1]}`];
 };
 const CHECKS: Check[] = [
-  { name: "write_waitbar_approve", thread: T_THREAD, setup: review, server: both(status("done"), wait(T, false)) },
-  { name: "write_waitbar_return", thread: T_THREAD, setup: review, server: both(status("doing"), wait(T, false)) },
-  { name: "waitbar_other", thread: T_THREAD, setup: review, server: both(status("review"), wait(T, true)) },
-  { name: "waitbar_esc", thread: T_THREAD, setup: review, server: both(status("review"), wait(T, true)) },
+  { name: "waitbar_review_none", thread: T_THREAD, setup: review, server: both(status("review"), wait(T, true)) },
+  { name: "waitbar_esc", thread: B_THREAD, setup: blocked, server: wait(B, true) },
   { name: "write_waitbar_undo", thread: B_THREAD, setup: blocked, server: wait(B, true) },
   { name: "write_waitbar_feito", thread: B_THREAD, setup: blocked, server: wait(B, false) },
   { name: "write_waitbar_leave", thread: B_THREAD, setup: blocked, server: wait(B, false) },

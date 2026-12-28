@@ -73,6 +73,7 @@ const COLORS: [string, string, string][] = [
   ["brand_foreground", "brand-foreground", ""],
   ["brand_purple", "brand-purple-light", ""],
   ["brand_purple_text", "brand-purple-text", "purple as text"],
+  ["brand_lime_text", "brand-lime-text", "lime as text (a thread card's \"N novas\")"],
   ["brand_yellow", "brand-yellow-light", ""],
   ["brand_green_dark", "brand-green-dark", "ink on the lime"],
   ["brand_soft", "brand-soft", "the lime as a dot on white"],

@@ -140,6 +140,11 @@ pub fn line_label(n: usize) -> String {
     if n == 1 { tr("1 mensagem não lida").into() } else { trf("{n} mensagens não lidas", &[("n", &n.to_string())]) }
 }
 
+/// A thread card's pill: "1 nova", "N novas" (web ThreadCards.svelte).
+pub fn news_label(n: usize) -> String {
+    if n == 1 { tr("1 nova").into() } else { trf("{n} novas", &[("n", &n.to_string())]) }
+}
+
 /// The list's new-message state, per conversation view (the open room's, the home item's: main.rs RoomCtx).
 #[derive(Default)]
 pub struct State {
@@ -227,6 +232,21 @@ impl State {
         {
             self.divider = first_unread(marks, Some(since));
         }
+    }
+
+    /// A thread card's "N novas" (web controller.ts `unreadIn`, decocms/chat#1615): the number the "N mensagens não
+    /// lidas" line of `thread` would show if it opened now: its messages (`marks`) after the read point that line uses
+    /// (the room's as it opened, raised by what you saw of the thread in this run), not yours. 0 when the room does not
+    /// say the thread has news for you (`listed`: the live room's `unread`), the read point is not known, or the thread
+    /// is the one on screen.
+    pub fn unread_in(&self, room: &str, thread: &str, marks: &[Mark], listed: bool) -> usize {
+        let key = (room.to_string(), thread.to_string());
+        if !listed || self.key.as_ref() == Some(&key) {
+            return 0;
+        }
+        let Some(read) = self.room_read.as_ref().filter(|(r, _)| r == room).and_then(|(_, read)| *read) else { return 0 };
+        let point = read_point(Some(read), self.seen.get(&key).copied()).unwrap_or(read);
+        marks.iter().filter(|m| m.id > point && !m.mine).count()
     }
 
     /// What the thread on screen has read: its newest line, or up to where the window went to the background (what
@@ -362,6 +382,33 @@ mod tests {
         assert_eq!(s.divider, Some(16));
         assert_eq!(s.read(), Some((format!("{room}/main"), 20)));
         assert_eq!(room_read_point(Some(10), &reads, room), Some(20));
+    }
+
+    #[test]
+    fn a_thread_cards_news_is_its_lines_count_and_goes_once_read() {
+        // decocms/chat#1615: "N novas" on the card is the "N mensagens não lidas" the thread opens at
+        let room = "aaaaaaaaaaaa";
+        let thread = [m(8, false), m(11, false), m(12, true), m(13, false), m(14, false)];
+        let mut s = State::default();
+        s.open_room(room, Some(10));
+        s.frame(room, "main", &[m(9, false)], true, false);
+        assert_eq!(s.unread_in(room, "tA1", &thread, true), 3, "11, 13, 14: not 8 (read) nor 12 (yours)");
+        assert_eq!(s.unread_in(room, "tA1", &thread, false), 0, "the room does not list it as unread");
+        assert_eq!(s.unread_in("bbbbbbbbbbbb", "tA1", &thread, true), 0, "another room's read point is not known");
+        // the card opens the thread: its line says the same number
+        s.frame(room, "tA1", &thread, true, false);
+        assert_eq!(line(&thread, s.divider).map(|l| l.count), Some(3));
+        assert_eq!(s.unread_in(room, "tA1", &thread, true), 0, "the thread on screen has no card");
+        // back in main: read, no pill (even before the room stops listing it)
+        s.frame(room, "main", &[m(9, false)], true, false);
+        assert_eq!(s.unread_in(room, "tA1", &thread, true), 0);
+        // a new line there after you read it: 1 nova
+        let more = [m(8, false), m(11, false), m(12, true), m(13, false), m(14, false), m(15, false)];
+        assert_eq!(s.unread_in(room, "tA1", &more, true), 1);
+        // a room whose read point is not known shows none
+        let mut fresh = State::default();
+        fresh.open_room(room, None);
+        assert_eq!(fresh.unread_in(room, "tA1", &thread, true), 0);
     }
 
     #[test]

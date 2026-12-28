@@ -24,6 +24,9 @@
 # and the .dmg, with a team API key (APPLE_API_KEY_P8 = the .p8's text, APPLE_API_KEY, APPLE_API_ISSUER) or an Apple ID
 # (APPLE_ID, APPLE_PASSWORD = app-specific password, APPLE_TEAM_ID). Without the certificate's secrets (forks, or before
 # they exist): the ad hoc signature as before (Apple Silicon does not run unsigned code). Windows is not signed.
+# What is new: a release by version needs release-notes/<version>.json (1-3 short lines, pt and en; scripts/plan.ts
+# checks it, and a pull request that bumps the version fails without it). The release's notes open with them, and its
+# release.json carries the notes of the newest versions (`notes`), which /api/tray/latest passes to the app's update card.
 # Installed apps update through the core's update line, which runs decocms/chat's setup.sh (docs: AGENTS.md "Release").
 name: Release
 on:
@@ -79,6 +82,7 @@ jobs:
       build: ${{ steps.plan.outputs.build }}
       publish: ${{ steps.plan.outputs.publish }}
       bump: ${{ steps.plan.outputs.bump }}
+      notes: ${{ steps.plan.outputs.notes }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -334,6 +338,7 @@ jobs:
           VERSION: ${{ needs.plan.outputs.version }}
           CLI: ${{ needs.plan.outputs.cli }}
           BUMP: ${{ needs.plan.outputs.bump }}
+          NOTES: ${{ needs.plan.outputs.notes }}
           SHA: ${{ steps.bump.outputs.sha || github.sha }}
           MAC_SIGNED: ${{ secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_CERTIFICATE_PASSWORD != '' && ((secrets.APPLE_API_KEY_P8 != '' && secrets.APPLE_API_KEY != '' && secrets.APPLE_API_ISSUER != '') || (secrets.APPLE_ID != '' && secrets.APPLE_PASSWORD != '' && secrets.APPLE_TEAM_ID != '')) }}
         run: |
@@ -344,7 +349,9 @@ jobs:
           done
           # release.json: the CLI inside, for the next automatic check (scripts/plan.ts) and decocms/chat's update hint
           # (/api/tray/latest's `cli`: the app's CLI is told to update only when a newer app carries a newer CLI).
-          jq -n --arg version "$VERSION" --arg cli "$CLI" --arg commit "$SHA" '{version: $version, cli: $cli, commit: $commit}' > out/release.json
+          # `notes`: what is new in the newest versions up to this one (scripts/plan.ts), for the app's update card.
+          jq -n --arg version "$VERSION" --arg cli "$CLI" --arg commit "$SHA" --argjson notes "${NOTES:-[]}" \
+            '{version: $version, cli: $cli, commit: $commit, notes: $notes}' > out/release.json
           (cd out && sha256sum -- * > SHA256SUMS.txt)
           # the build job signs and notarizes with the same secrets (Developer ID); without them, ad hoc
           if [ "$MAC_SIGNED" = true ]; then
@@ -354,6 +361,11 @@ jobs:
             SIGNED_PT="No macOS, o app tem uma assinatura ad hoc."
             SIGNED_EN="On macOS, the app has an ad-hoc signature."
           fi
+          # What is new in this version first (its release-notes/<version>.json; none in a CLI patch).
+          jq -r --arg version "$VERSION" '.[] | select(.version == $version)
+            | "## Novidades\n\n" + (.pt | map("- " + .) | join("\n")) + "\n"
+            + (if (.en | length) > 0 then "\n## What'"'"'s new\n\n" + (.en | map("- " + .) | join("\n")) + "\n" else "" end)' \
+            <<< "${NOTES:-[]}" > notes.md
           printf '%s\n' \
             "O app do deco.chat: suas salas numa janela, e na barra de menu ele mantém seus agents rodando. Instale com: curl -fsSL https://chat.decocms.com/setup.sh | sh" \
             "No Windows, baixe o .msi (ainda sem assinatura). $SIGNED_PT" \
@@ -362,7 +374,7 @@ jobs:
             "On Windows, download the .msi (not signed yet). $SIGNED_EN" \
             "" \
             "deco-chat CLI $CLI (npm @decocms/chat) · decocms/chat-desktop@$SHA" \
-            > notes.md
+            >> notes.md
           if [ "$BUMP" = true ]; then
             printf '%s\n' "" "Automático: o deco-chat CLI $CLI saiu no npm. / Automatic: deco-chat CLI $CLI is out on npm." >> notes.md
           fi

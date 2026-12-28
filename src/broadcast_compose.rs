@@ -576,7 +576,7 @@ fn add_months(d: NaiveDate, n: i32) -> NaiveDate {
 }
 
 /// The due day's calendar (web Calendar, single): a month, ‹ ›, days before today disabled. The picked day, if any.
-fn calendar(ui: &mut egui::Ui, month: &mut NaiveDate, first: NaiveDate, selected: Option<NaiveDate>, en: bool, p: &Palette) -> Option<NaiveDate> {
+pub(crate) fn calendar(ui: &mut egui::Ui, month: &mut NaiveDate, first: NaiveDate, selected: Option<NaiveDate>, en: bool, p: &Palette) -> Option<NaiveDate> {
     let mut picked = None;
     Frame::new().fill(p.card).stroke(Stroke::new(1.0, p.border)).corner_radius(CornerRadius::same(radius::CONTROL as u8)).inner_margin(Margin::same(8)).show(ui, |ui| {
         ui.spacing_mut().item_spacing = vec2(2.0, 2.0);

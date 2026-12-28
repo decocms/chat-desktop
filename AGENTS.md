@@ -78,6 +78,17 @@ standalone "deco.chat Desktop.app" (`v0.x` releases, `release.sh`, its self-upda
   update line (the sidebar foot's "Nova versão", the menu's "Instalar atualização") reads it and runs decocms/chat's
   `setup.sh`, which downloads from those links; new installs: `curl -fsSL https://chat.decocms.com/setup.sh | sh`
   or chat.decocms.com/download. Those live in decocms/chat (core): changing them is a PR there.
+- **What is new (every version bump needs it).** Gui, Dec 2026: "every update should have like 1-3 bullet points,
+  short, describing new features", a reason to update. A version bump adds `release-notes/<version>.json`:
+  `{"pt": ["..."], "en": ["..."]}`, 1 to 3 lines for people (not a changelog: "Resumo do dia no Inbox, com triagem"),
+  each at most 56 characters (one line of the card, cut with "…"; the pointer or the focus on the card grows it upward and shows them whole), English the same lines (optional; the card falls back to pt).
+  Write them from the PRs since the last release (`git log v<last>..main`). `scripts/plan.ts` checks the file: a
+  pull request that bumps the version, and the release, fail without it (a dry run by hand only warns); a CLI patch
+  (automatic) has none. The release's notes open with them ("## Novidades", "## What's new"), and its `release.json`
+  carries `notes`, the notes of the newest 20 versions up to it, newest first. decocms/chat's `/api/tray/latest`
+  passes them on; the app's update card ("Nova versão" and "Pronto · Reiniciar agora", src/update_ui.rs) shows those of
+  every version above the installed one, newest first, at most 3 (updater.rs `notes_between`). No notes (an older
+  server, offline): the card as before. Prints: screenshots.sh `update-ready`, `update-ready-en`, `update-offer`, `update-ready-hover`, `update-offer-hover`.
 
 The first release from here (1.11.0) waits for decocms/chat's side (the PR that makes `/api/tray/latest` read this
 repo and `setup.sh` download from its links, and the CLI 1.10.60 it publishes): merge and deploy that first, then
@@ -98,8 +109,11 @@ team ship; a senior review is kept for the parts that are expensive to get wrong
 Two tiers:
 
 - **Surfaces**: decocms/chat-desktop, chat-ios, chat-android and chat-ux. A green PR may be merged by its author.
-  Green = every CI check passes and the automated reviewer (cubic, where it is installed) has run, with each of its
-  comments fixed or answered. Everyone on the team is invited to open PRs here and ship them to production. No human
+  Green = every CI check passes, and each finding of the PR's review in the deco.chat room decentralized code review
+  (https://chat.decocms.com/b/27bb021889d1: a thread per PR, where a Reviewer agent reviews it with the deco-pr-review
+  skill) is fixed or answered. Most reviews there come after the merge, so do not wait for one: fix forward when it
+  comes. cubic is no longer used (Gui, Dec 27 2026).
+  Everyone on the team is invited to open PRs here and ship them to production. No human
   approval is needed; ask for one when you want a second opinion.
 - **Core**: decocms/chat, the whole repo: the web app, the Workers and the server, the CLI and the plugins, the data
   model (D1 and Durable Object schemas, migrations, stored formats), the protocols and APIs that the clients depend on
@@ -143,9 +157,9 @@ In this repo:
 
 - Tier: surface. Merge your own PR when it is green.
 - Green: `CI` (`cargo build --all-targets` with warnings as errors on macOS, Windows and Linux; the Windows and Linux
-  packages and the Linux window under Xvfb run on main only) and cubic. Before the PR, also run the parity bench states
-  and checks of the area (`bun bench/bench.ts --only …`) and look at a `DECO_SCREENSHOT` of a visible change; put both
-  in the PR. A parity PR (desktop ≈ web) also runs the pixel parity check (`bun bench/parity.ts`, "Pixel parity
+  packages and the Linux window under Xvfb run on main only). Review: the PR's thread in the room above. Before the PR,
+  also run the parity bench states and checks of the area (`bun bench/bench.ts --only …`) and look at a
+  `DECO_SCREENSHOT` of a visible change; put both in the PR. A parity PR (desktop ≈ web) also runs the pixel parity check (`bun bench/parity.ts`, "Pixel parity
   check" below) with a check for each region it touches, and puts its report table in the PR.
 - Shipping: this repo releases itself (`.github/workflows/release.yml`): a merge that raises `Cargo.toml`'s version
   publishes deco.chat `v<version>` here, and installed apps offer it within minutes. A merge without a bump ships with
@@ -166,8 +180,7 @@ In this repo:
   Actions run (do not sign off locally). `ci-ok` is the check that branch protection will require. Trust: anyone with
   write access can post a status; the description says who signed off.
 - Gaps: the parity bench, the probes and the memory bench are not in CI (they need a decocms/chat checkout). `main` has
-  no branch protection, so nothing stops a red merge. cubic does not review a push that rewrites the branch: after a
-  rebase or force push, start a manual review from cubic's link on the PR.
+  no branch protection, so nothing stops a red merge.
 
 ## How it works
 - `src/api.rs`: calls the same `/mcp` tool endpoint as the `deco-chat` CLI (`inbox`, `read_room`, `post`),
@@ -198,7 +211,7 @@ In this repo:
   call fails at once with `Expired` (no browser pops up from a write); `Person::login` installs the new session and
   bumps `logins`. The UI (login.rs `session_bar`): over the composer "Sua sessão expirou · Entre de novo pra enviar e
   receber mensagens" with "Entrar de novo" (the same browser login, on a thread of its own), Enter keeps the draft,
-  a message on its way comes back to the composer, the foot says "Sessão expirada" (grey dot), the room stays on its
+  a message on its way comes back to the composer, your face at the rail's foot says "Sessão expirada" (grey dot, its tooltip), the room stays on its
   cache; no raw error banner (a failed login says "Não deu pra entrar. Tente de novo.", the why on hover).
 - `src/live.rs`: with a person session the app is live, like the web's data flow (web/features/ws-me-dataflow): one
   socket, `/realtime` (content-free `room` notices with message ids, the shown rooms' `live` events, and `me` → refetch
@@ -216,7 +229,12 @@ In this repo:
   `DECO_LIVE=0`) reads poll `/mcp` as before. No code opens the deprecated `/ws/<room>` (`?peek=1`, `?call=1`) or
   `/ws-me` (decocms/chat#794): a test scans src/ and examples/ for them, and person.rs `socket` refuses any path but
   `/realtime`. Protocol: `docs/realtime.md`. `src/live_ui.rs` draws what only live gives (ack lines and readers' faces under messages,
-  who is working, your online dot) and the rail's badges as the web's RailRoom (from /api/me: the news pill on the rail's
+  who is working, your online dot; "Pedir de novo", web model.ts resumeStatuses, Pamela thread 3a2c316c: under a request
+  of yours that an agent took and went quiet on, no message of it since, a "– claude de Caio parou · 25 min" line with
+  an outline xs button that replies "@<full form> retoma isto?" (`resumed`; your replies that mention it are tries,
+  their acks count for the request, a fresh try reads "está fazendo isso" for 5 min, two tries say "sem resposta"), or
+  "Ligar <agent>" for an agent of yours that is off here (agents.rs `own_row`, the "Seus agents" switch); others still
+  see its face. Print: screenshots.sh `resume`, session-mock.py midia r-pedir) and the rail's badges as the web's RailRoom (from /api/me: the news pill on the rail's
   edge, the turning ✻ while an agent works, the green call speaker, the red number of what waits on you there; the
   cube carries every wait). Under the cube, the DMs with something new (web RailDm, home/model.ts unreadDms: live.rs
   `unread_dms`, not "Você", not the open one, newest first): the person's round face, the new messages (the id gap since
@@ -230,7 +248,7 @@ In this repo:
   lacks (double tick, quote, pause) are. `DECO_DS_GALLERY=icons` shows them all.
 - `src/cube.rs`: the rail's home cube, the web's own shader (`assets/cube.frag`, verbatim from cubeShader.ts) in a glow
   paint callback at the window's pixel density; still at rest, one turn every 6 s while an agent works in any of your
-  rooms (it finishes the turn when that stops). While the cube or a ✻ turns the app repaints at 30 fps; scripted runs
+  rooms (it finishes the turn when that stops). While the cube or a ✻ turns the app repaints in steps of 150 ms (`ds::motion::loop_frame`); scripted runs
   stay still (the bench's web runs with reduced motion).
 - `src/avatar.rs`: people as the web's PersonAvatar: the photo (`/api/avatar/<email>?v=<version>`, versions from the room
   state's `avatars` and /api/me) once fetched, else the generated face; room icons the same way. One fetch thread,
@@ -245,7 +263,9 @@ In this repo:
   go there, http opens the browser. `$file` loads with key `m:<id>` (as the person, like room apps).
   A doc's ```card fence draws the same way (`native_app::doc_card`, the web's DocumentCard → cardOf; state per thread +
   block index): the `{root, elements}` spec, or one component given flat (`{"type":"table","title","columns","rows"}`,
-  which the web's cardOf refuses and shows as code); anything else stays a code block.
+  which the web's cardOf refuses and shows as code); anything else stays a code block. Its LinkButtons go there as a
+  message card's do (main.rs `card_ui` routes every card's link; `#app:room/<name>` opens that app beside the doc;
+  `bench/session-mock.py doc-apps` has one: `DECO_PROBE_STEPS=wait:120,tap:card_link,wait:400`).
   Fixtures: `bench/cards.json` (raw) and `bench/cards.stored.json` (what the server stores: regenerate with the chat
   checkout's `shared/card.ts` `cardOf` when the catalog changes); unit tests render them headless.
 - `src/composer.rs`: the web's composer. `+` menu (native open panel, `src/mac.rs`), drop on the window, ⌘V of an image
@@ -275,8 +295,18 @@ In this repo:
   2026): the web opens it with ⌥⌘N because a page cannot take ⌘N; the app takes ⌘N, and on a Mac ⌥⌘N works too (not
   Ctrl+Alt+N off a Mac: AltGr+N types a letter on some layouts).
 - `src/thread_menu.rs`: also ⌘⇧E (Ctrl+Shift+E off a Mac), the web's RoomHeader key: the open thread is done, or open again
-  (the same `row_status` as the menu, its notice). Nothing in the main thread; the composer keeps it for its code block.
-  The status pill's tooltip and the menu's status item show the keys.
+  (the same `row_status` as the menu, its notice). Nothing in the main thread; from the composer too (Gui, thread
+  000df478: it no longer makes a code block there). Done here, the thread leaves the list on screen while it stays done
+  (`smart.gone`: the room's, Todas too, or the Inbox's beside it) and the next row opens in its place (`next_after_done`,
+  `smart_after_done`; beside the Inbox the next *thread*: a DM between is skipped, it has no done, so ⌘⇧E again goes
+  on: Gui, msg 8844); `bench/thread-stays.sh` (the room) and `bench/inbox-done.sh` (Pra você, ⌘⇧E three times) show it.
+  The keys in gray `kbd`s after the words (`done_key_list`, `ds::tooltip::Tip::keys`) on the status pill's tooltip and
+  the open row's ✓; at the right of the thread menu's status item and of the open Inbox row's Marcar como feita.
+- The thread menu's order (web ThreadMenu): Copiar link da thread, Renomear thread (`can_rename_thread`; the open
+  thread's title becomes its field, another thread opens first), one read item never disabled (Pamela, deco.chat
+  04b8d09e: "Marcar como lida" while the row is bold, `inbox::thread_bold`, else "Marcar como não lida"; `POST
+  /api/books/<id>/threads/<thread>/read {read}`, decocms/chat; drawn at once, a refusal reads /api/me again; the open
+  thread marked unread gives way to the room's main), Não tenho interesse, the status item, Webhooks, then Deletar thread.
 - "Não tenho interesse" (the web's words for dismissing a thread's notifications; `src/thread_actions.rs`, web ThreadMenu, decocms/chat#1363): in the thread menu after Copiar
   link, for an open thread you have not dismissed. `thread.dismiss {id, seen_id}`, `seen_id` the last message the menu
   showed when it opened; the thread leaves Pra você and stops counting until someone takes part again (`room.get`
@@ -288,7 +318,7 @@ In this repo:
   face; the thread's origin box has "Para você" and "Marcar como feito" (or "Ciente"): `epic.status` done with `via:
   "broadcast"`, live only (the server refuses the agent's /mcp write). Done, the chat ends with "✓ <recipient> fez
   isso" / "está ciente". The `c<task>` wait (text `mode|due`) is a person's ask in the Inbox, its line "Comunicado de
-  <name> · prazo <day>", its verb "Marcar como feito" (`briefing::DoneKind::C`, before an @mention of the same
+  <name> · prazo <day>", its verb "Marcar como feito" (before an @mention of the same
   thread), and ✓ resolves it (the server marks the thread done). It is never a banner (its DM line already alerted).
   Screens: `scripts/screenshots.sh broadcast-*` (mock mode `broadcast`).
 - `src/broadcast_compose.rs`: the sender's "Novo comunicado" (web BroadcastComposer.svelte, composer.ts, model.ts):
@@ -299,14 +329,14 @@ In this repo:
   then `POST /api/broadcasts` with the draft's client_id, and opens the tracker thread (`GET /api/broadcasts/<id>`).
   The draft lives in memory per account until sent. Screens: `broadcast-new`, `broadcast-new-write`,
   `broadcast-new-undo` (mock mode `smart`, `DECO_BROADCAST=pick|write|undo`).
-- `src/thread_actions.rs`: "Matar thread" and "Renomear thread" (web threadActions.ts, session.ts, shared/threadKill.ts;
-  contract decocms/chat-ux `room-sidebar.kill-thread`, `room-shell.rename-thread`). Matar: the thread menu's last
+- `src/thread_actions.rs`: "Deletar thread" and "Renomear thread" (web threadActions.ts, session.ts, shared/threadKill.ts;
+  contract decocms/chat-ux `room-sidebar.kill-thread`, `room-shell.rename-thread`). Deletar: the thread menu's last
   item, after a separator, red, only for who may (`can_kill_thread`: your email in the epic's `can_kill`, or without it
   its owner); no confirmation, the row leaves at once (a room copy that still has it is drawn without it), `epic.kill
   {id, via}` (`menu` from the row, `header` from the title's right click), the open thread goes back to main, and the
-  room's notice says "Thread morta" with "Desfazer" for 5 s (`epic.restore`; "Thread de volta" or "Não deu pra
+  room's notice says "Thread deletada" with "Desfazer" for 5 s (`epic.restore`; "Thread de volta" or "Não deu pra
   desfazer…"; the thread comes back with the room's copy). A refusal puts the row back in its place and says "Não deu
-  pra matar a thread…". Renomear: a click on the open thread's title (any member, not main/call; `can_rename_thread`)
+  pra deletar a thread…". Renomear: a click on the open thread's title (any member, not main/call; `can_rename_thread`)
   makes it a frameless field, all selected, ≤ 200 characters; on hover the title is on `accent` with a pencil after
   it (its place always kept). Enter or a click away saves the trimmed title when it is new (`renamed_title`), drawn at
   once; Esc cancels; a refusal puts the old title back with "Não deu pra renomear a thread…". These answers come back
@@ -337,7 +367,7 @@ In this repo:
   uploads the files as any attachment. Nothing is sent before Enter. A file that fails keeps the picker open and is
   named. `POST /api/books/<id>/forwarded` gets counts only, and its failure is ignored. A scripted run never touches the
   clipboard. Checks: `bench/forward.sh`; prints: screenshots.sh `forward-*` (session-mock.py `forward`).
-- `src/mdkeys.rs`: the web's markdownShortcuts.ts: ⌘B/⌘I/⌘U/⌘E/⌘⇧X/⌘⇧E/⌘⇧9/⌘⇧K in the composer, a URL pasted over a
+- `src/mdkeys.rs`: the web's markdownShortcuts.ts: ⌘B/⌘I/⌘U/⌘E/⌘⇧X/⌘⇧9/⌘⇧K in the composer (the code block only from the bar: ⌘⇧E is the thread's done), a URL pasted over a
   selection makes a link, a formatting bar (DS popover + icon buttons, each tip shows its keys) over the selection
   while text is selected (the selection is mapped through the field's chip view; the web has only a hints strip). The
   field styles the marks as you type (`md::field_marks`: markers muted, the text bold/italic/…; not on the web). A person's message renders the marks (`md::person`: inlineMarks.ts + project.ts `human`: bold, italic,
@@ -385,8 +415,9 @@ In this repo:
   unless U+FE0F follows, as in a browser. Layout stays the font's: the glyphs underneath are the full Noto Emoji
   (`assets/NotoEmoji.ttf`, OFL, after Inter and Menlo), also the fallback for an emoji Twemoji lacks.
 - `src/jump.rs`: going to a message as the web's chat viewport (chat-viewport/controller.ts): a `#m<id>` link, a link
-  to this app (`<origin>/b/<room>?t=…#m<id>`, appLinks.ts), a reply's quote, "ver na sala principal" and the @ over the
-  composer put the message in the middle and highlight it 1.8 s (`bg-accent`); not loaded, its thread's older pages are read for it (15 at
+  to this app (`<origin>/b/<room>?t=…#m<id>`, appLinks.ts), a reply's quote, "ver na sala principal", the @ over the
+  composer, the review chip over it and a Pra você row of a task of yours in review (both "Pedido de ok", decocms/chat#1660: the `t` wait's `about.msg`; the chip goes to each ask
+  in turn, the oldest first, src/waitbar.rs `review_jumps`; the row, src/inbox_ask.rs `open_at`) put the message in the middle and highlight it 1.8 s (`bg-accent`); not loaded, its thread's older pages are read for it (15 at
   most, "Buscando a mensagem…", then "Não achei essa mensagem nesta sala."). The "Carregando…" line over a thread with
   older messages loads the page before (once you scrolled up, within 150 px, or a click) and the list keeps your place
   (`Anchor`). "Criar thread" on a main-room message offers "Thread criada · Desfazer" for 5 s (`epic.del`, then back to
@@ -404,6 +435,14 @@ In this repo:
   above the end first; a list that grows meanwhile is aimed at its new end; with reduced motion it jumps. Within 80 px
   of the newest counts as there (the list follows new lines; controller.ts `atBottom`). What came while the window was
   in the background (unfocused, minimized) gets the line when you come back, where the list is (web `visibility`).
+  A thread card under its message (main.rs `thread_card`) shows "N novas" ("1 nova"; en "N new") at the end of its title
+  line, only on a thread you follow (main.rs `follows_thread`, web inbox.ts `followsThread`: open, not dismissed, and you
+  made it, wrote there, your agent wrote there or you were @mentioned there, its first message too) that the live room
+  lists as unread; N is `State::unread_in`, the number its line would show if it opened now (decocms/chat#1615,
+  chat-ux `room-sidebar.thread-card-news`). The DS Badge (`Brand` = the web's `lime`, `sm`) with its text in the token
+  `brand_lime_text` (`--vb-brand-lime-text`: `#4a6b00` light, `#d0ec1a` dark). The same limit as the line: an open of the
+  room reads it, so a thread you did not open shows no pill at the room's next open. Prints: screenshots.sh
+  `thread-card-news*` (session-mock.py `linhas`, room `r-novas`).
 - `src/palette.rs`: ⌘K and the rail's 🔍, the web's SearchPalette: Salas and Mensagens diretas from /api/me at once (the
   query inside a title or folder, lower case, accents off, punctuation as spaces, every word in any order or the query
   without separators, so "deco chat", "decochat" and "desktop deco" find "deco.chat desktop"; 12 at most, the same name
@@ -421,7 +460,7 @@ In this repo:
   type; not in its search, under a dialog or with the sidebar closed. The hovered row shows its keys (`digits-hover`).
 - `src/links.rs`: deco.chat links read like the web's router (`applicationRoute`): a link to the person's server opens
   in the app, `/b/<id>` with `?t=`/`#e<id>` (thread), `#m<id>` (a jump, `src/jump.rs`), `#f<id>` (the file in the viewer once a loaded message shows it), `#doc[:thread]`,
-  `#app:<conn>[/<tool>]`; `/` and `/?inbox` the home; `/settings`, `/archived` (a link's, not the app's own pages) and other servers in the browser. A bare
+  `#app:<conn>[/<tool>]`; `/` and `/?inbox` the Inbox room (`home_route`); `/settings`, `/archived` (a link's, not the app's own pages) and other servers in the browser. A bare
   hash in a message is the open room's and keeps its thread. `DECO_LINK=<link>` opens at one on launch. A link to this app
   (its chip, or the plain URL on chat.decocms.com or this server) is `src/applinks.rs`'s first, as is `decochat://`.
   `src/history.rs`: back/forward (⌘[ ⌘], the mouse's buttons, a two-finger swipe) over rooms, threads and the home,
@@ -435,73 +474,14 @@ In this repo:
   (rooms.rs): every visited room on disk for 7 days (the web replica's expiry, 300 at most), `logout` deletes that account's and leaves `signed_out`, so the app (open or next launch) drops its rail, order
   and rooms and doesn't write them back;
   each file keeps the server's state with its resume point (`Room::state`), so a room opened from it resumes too.
-- `src/inbox.rs`: the web's Inbox (application/homeInboxLists.ts + roomInboxModel.ts, shared/threadWait.ts), no egui:
-  `GET /api/inbox` read leniently (`#[serde(default)]`, unknown fields ignored, a row that doesn't read is dropped) with
-  the /api/me it came after (`Who`: names, DMs, your handles), made into the web's three lists (its old tabs, still
-  compared with the web by the bench), then into the one list the home shows (Pamela's Inbox v2, `list_rows`, see
-  "Inbox v2" below). Pra você: asks (m), your
-  Claude (a/b), answers to your home asks (r), tasks in review (t), held @mentions and your threads ready to close or
-  that @vibe called you about, newest first, one row per thread (web homeInboxThreadRows: a thread's asks, mentions and
-  answers are one row, "· N mensagens"; its task in review and the thread itself fold under it, "· N itens"; your
-  Claude's questions stay one row each). Menções: the held mentions and the asks that @ your first name or email
-  handle (folded). Tarefas: every open thread of yours, then your open tasks. `Inbox` holds the answer, the tab, the
-  open item and ✓'s Undo window: ✓ hides the card (every wait and held mention it stands for, `Card::clears`, each ask
-  with its thread so the server sweeps the thread's older ones) at once, `UNDO` (5 s) later `POST /api/waits/resolve` (several:
-  `resolve-many`) as the person (panels.rs `resolve_send`, Job::Resolve); Desfazer in the window sends nothing; a
-  refusal puts it back; an accepted one prunes the answer as the server does (`prune`, web pruneResolved); closing the
-  home or quitting sends what the window held. `Inbox::done` is HomeDesk's `done`: the cursor moves past, the rows fold
-  away (`LEAVE` 200 ms, `fold`) and then leave with Undo (`tick`); a task's ✓ (its face) and an open thread's are
-  Concluir, a room command (`command`/`Act`: `task.status done`, `epic.done`), as are the open item's Aprovar
-  (`task.status done`), Reprovar (`doing`) and your Claude's choice buttons (`msg` reply_to the question): panels.rs
-  `send_command` sends it as the person (`room.command` over /api/rpc, Job::Command), `acted` hides the item and says "Tarefa
-  aprovada"… (`NOTICE` 2.4 s, not over the Undo toast). On a live session the right side is the item's thread
-  (workspace.rs, web TaskWorkspace; its header has no ✕, web #1459: Esc and ⌘[ close the item): `Cmd::Work` keeps a peek of its own (live.rs `Worker::work`: `room.here` with `peek`, `room.get` on
-  the item's thread; live events and `messages.getMany` as the warm rooms; no read, no presence), `Ev::Work` brings its Room
-  into `Work::ctx`, a `RoomCtx` (main.rs: room id, Room, thread, cards, scroll, toolbar, `acts`, the post on its way).
-  The pane swaps it in (`swap_room_ctx`, `elsewhere` set) and draws the room's own `composer` + `messages`: the same
-  rows, reactions, hover/pinned toolbar, quote, edit, delete, cards, polls, attachments, @ / # / emoji, the whole
-  thread, opened by the one open rule (`RoomCtx::at`: the room's read point under the unread line, else the end; never
-  at the asked message, decocms/chat#1502). Every write goes to the ctx's room: `Cmd::Post` /
-  `Cmd::RoomCmd` carry it and live.rs `In::Send(room, cmd)` sends on the open room's or the work view's connection;
-  `Ev::Done(room, m)` / `Ev::Failed(room, e)` land on that room's ctx (`in_room`). Under `elsewhere`, navigation
-  (`go`, `open_room`, `open_room_at`: a thread card, ↩, a DM) is queued in `later` and runs after the swap back, and a
-  link goes to `link_in` for the item's room. While the home is open the room's own chat is not drawn (one composer).
-  Over the composer the item's actions (`item_actions`); your Claude's open question takes the composer's place there
-  too (askbar.rs, below; the list's ↑↓ / Enter / Esc are the request's meanwhile, j/k still walk the list).
-  `Inbox::keep`: the item shown last stays open when it leaves the list (web `kept`), `gone` with no actions. The keys (panels.rs `inbox_home`): j/k ↓/↑ move a cursor apart
-  from the open item (the hover fill), Enter/o open it, r opens it with its composer focused, e resolves the x-picked asks (else the cursor's), x picks an
-  ask (the bar at its left; "{n} selecionados · Resolver selecionados"), ? the hints bar, Esc hides it, then closes
-  the item. `inbox_count` is the web's inboxCount (one per thread): the cube, the
-  Dock badge and the Caixa de entrada row. Tests port the web's room-inbox
-  cases and check every card against `bench/inbox.json` (what the chat checkout's own homeInboxLists gives on
-  synthetic cases, with each row's count, folded items and what ✓ clears, the Inbox number and "Resolver todos":
-  `DECO_BENCH_WEB=<chat> bun bench/inbox-ref.ts` regenerates it when the web's model changes).
-- Inbox v2 (Pamela's design, Gimenes ok, Dec 2026; web application/threadInbox.ts `inboxListRows` + briefing.ts +
-  HomeBriefing.svelte): no tabs. The home's column is one list (inbox.rs `list_rows`) in three parts with a line
-  between them: "Você" pinned on top (your own DM's main conversation, else a row "notas, rascunhos e lembretes" that
-  opens the DM); then the requests, the rows whose waits ask something of you, with the verb before the preview
-  (`text-special`, medium) and a small `special` dot at the end (never a number; none when the row has its red
-  number): the verb and the request are `briefing::request_of` (the row's first wait in b › a › m › t › e, the oldest
-  inside it; b/a/m "Responder", t "Aprovar", an e ready to close "Fechar"; a `u` wait is the red number, never a
-  request), ordered by rank (b/a 0, t 1, e 2, m 3), the oldest first; then the rest, the latest first. The list's base
-  is Pra você's rows plus your other open threads (Tarefas' threads). Nothing opens by itself: with nothing chosen the
-  right side is the briefing (panels.rs `briefing`, `src/briefing.rs`): the date line (weekday + date, the sun before
-  12 h, `sunset` 12–18 h, the moon otherwise), a title from the phrase bank, at most two sentences and at most three
-  buttons ("<verb> <thread or conversation>", the first filled), "+N marcados na lista" with the dot past three, then
-  the keys (J K anda na lista · ↵ abre · Esc volta pra cá). A button or a thread's name in a sentence lights its row
-  (`Inbox::light`, `bg-highlight`) while the pointer or the focus is on it, and opens it. No request: the cube on a
-  brand tile, a zero title, "Nada te esperando. O que anda sem você fica em Todas." and "Se chegar algo, aparece
-  aqui.". Esc and ⌘[ close the open item: back to the briefing (main.rs `back`: a ⌘[ with an item open does only
-  that). `src/briefing.rs` ports briefing.ts rule by rule (same pt/en strings, `i18n::trf_in`), its tests are the
-  web's scripts/briefing.test.ts: the first rule that matches wins, two variants take turns by the device's calendar
-  day (`local_day`), a title ≤ 32 characters and a sentence ≤ 90 (code points) with the short variant as fallback.
-  Degraded as the web where /api/me and /api/inbox lack data (no extra call): no "Voltou!" rule, no gender, no
-  "Sem gracinha". The numbers stay as they were: every one red, counting unread conversations / what waits (the Dock
-  badge does not count requests: an open decision). Divergences from the web: the list stays in the home's column
-  beside the DM sidebar (the web moved it into the sidebar), its rows are /api/inbox's cards (the web reads
-  /api/inbox/threads, which this app does not fetch), the zero tile is the brand colour mixed into the background
-  (no `brand-lime-tint` token here) and the morning sun takes the warning colour. Probes (`DECO_INBOX_DEMO=1`):
-  `home_inbox_briefing` (a button lights its row), `home_inbox_back` (⌘[), `home_inbox_esc` (Esc).
+- `src/inbox.rs`: what the Inbox reads, no egui: `GET /api/inbox/threads` as the person (`parse_threads`; the older
+  `/api/inbox` by `parse`, the parity bench) read leniently (`#[serde(default)]`, unknown fields ignored, a row that
+  doesn't read is dropped) with the /api/me it came after (`Who`: names, DMs, groups). `followed_threads` is the one
+  list of open threads for you (not done, not dismissed, each once) that Pra você and Todas draw from (smart_inbox.rs);
+  `is_done`, `thread_bold`, `fold`, `preview`, `since`, `mention_spans`, `choices_in` and `thread_wait` are read across
+  the app. `Inbox` holds the last answer (live.rs `Worker::home`, `Cmd::Home` while the Inbox's lists show). The old
+  home's model (its three tabs, the one list, ✓ and its Undo window, the filter, the briefing, the item's workspace)
+  is gone with the old home (Pamela m7440).
 - The new Inbox (`src/smart_inbox.rs`; Pamela, Dec 2026; the web's smart Inbox, decocms/chat#1238/#1254/#1267/#1270,
   with no client flag: the server decides). Out of your DMs, the rail's cube first reopens the DM or group you had open
   last, at its thread (`src/resume.rs`, eframe `last_convo`; Viktor, 2026-12-21, decocms/chat#1573); in a DM, a group, the
@@ -511,8 +491,7 @@ In this repo:
   web #1514/#1522 (this app's #328) on the computer only. The rail's cube sends `POST /api/smart-inbox` as the person (saved session
   only) on every click, as the web's open does: it answers your Inbox room's id (`si` + 20 hex) and asks your agents for
   the day's review there (server side, at most once a day). With the id known (kept in the account's `cache`) the room
-  opens at once and the POST still goes; a 403/404 forgets it and the cube is the old home again (also with no person
-  session, or no id and no answer). In that room: the sidebar's pills are Pra você, DMs, Não lidas N, Esperando você N and Abertas
+  opens at once and the POST still goes, whatever it answers (see "No Inbox to open" below). In that room: the sidebar's pills are Pra você, DMs, Não lidas N, Esperando você N and Abertas
   (`smart_nav`, also in a DM or group once the Inbox is known; version B, list_pills.rs). Each is main.rs `filter_chip`,
   the web's FilterChip at its desktop size: 26 high (`PILL_H`), 11 px, 8 either side, the chosen one inverted, 4 apart;
   the row scrolls sideways when they do not fit (trackpad or wheel), each edge with more pills past it fading into the
@@ -522,12 +501,13 @@ In this repo:
   corner, "Sala · Nome: texto", time, the red number of its waits; a thread that waits on you says why in the
   preview's place, "Sala · Ana pede algo a você", with “the request” and "Próxima ação: …" in its tooltip and a click
   that opens the thread by the one open rule (its read point under the unread line, else the end; not the asking
-  message, decocms/chat#1502): `src/inbox_ask.rs`, the web's threadInbox.ts waitAsk/inboxAsk and askView, no
+  message, decocms/chat#1502; a task of yours in review is the exception: it opens at the agent's ask, the `t` wait's
+  `about.msg`, lit, and its dismissal's seen point is not that ask, decocms/chat#1660): `src/inbox_ask.rs`, the web's threadInbox.ts waitAsk/inboxAsk and askView, no
   priority pill; a right click (or Shift+F10 on the focused row, else the open one, under it: ds/menu.rs `ContextMenu::keys`, web roomMenuTrigger.ts) opens the thread's menu, Copiar link da thread, Não tenho interesse (`thread.dismiss`; the row
   is out while it is pending, a failure brings it back with "Não deu pra dispensar as notificações. Tente de novo.", and a
   dismissal confirmed at the server's `dismiss_revision` lets the row back when a later read has it with a higher
   `follow_revision`: `Dismissals`, web inbox.ts `dismiss`/`confirmFollowing`) and
-  Marcar como feita (`POST /api/books/:id/threads/:epic/done`; the row leaves, the thread open beside it closes), web
+  Marcar como feita (`POST /api/books/:id/threads/:epic/done`; the row leaves, the row under it opens beside the list), web
   InboxNav `markDone`; room rows: its icon); DMs is in Pra você's pattern: one
   list of DmNav's rows by time, "Você" among them by its time (always there: the tab is its shortcut; at the bottom before you ever wrote there, as
   the web DmNav `flat`), no "Conversas"
@@ -536,7 +516,7 @@ In this repo:
   client, the bar with the warning mark of what the pace would have used by now, the pace as muted text, red only when
   the week runs out first) over the doc; no "Precisa de você" and no agent hint there (decocms/chat#1355: chat's
   summary in the chat has what needs you, and needs no agent). The foot's "Seu agent" box opens "Seus agents" (a DS Dialog): Agents (agents.rs
-  `picker_body` with `team`: logos, switches, remove, Conectar agent; then "Ligar como @nome" for an agent installed on
+  `picker_body` with `team`: logos, switches, remove, Adicionar agent; then "Ligar como @nome" for an agent installed on
   an open computer that never joined, `POST /room-agents`) and Uso e ritmo (a card per plan: % of the week, the bar,
   Esperado hoje, Renova, the pace line, the 5-hour window). Pure parts unit-tested (the web's groups.ts, usagePace.ts,
   usage.ts, agents.ts). `DECO_SMART=1|dms|agents|usage` opens it on launch; screenshots `smart*` (session-mock.py
@@ -547,27 +527,63 @@ In this repo:
   unsent draft takes its last line ("Rascunho: …", `LastWho::Draft`, composer.rs `unsent`). Switching tabs slides the
   list in from the tab's side, 12 pt, 200 ms, fading (none with reduced motion). Not here yet: the phone's foot bar
   (no phone), the review's action buttons (the web has none either).
-- chat's summary of the day in the smart Inbox (`src/brief.rs`; decocms/chat#1355, the web's SmartBrief). The server
-  posts it there as `ai` (drawn as @vibe) once a day, edited in place; its card's state `inbox_brief` holds the summary,
-  which `brief::of` reads and `brief_ui` draws in place of the card and the text: the greeting with the counts of what is
-  left, "Precisa de você" (5 rows, "+N mais"; verb · há N, red past a day for decidir; a click opens the thread beside
-  the Inbox's list), "Parecem concluídas" one row per thread (decocms/chat#1379: room icon, title, "why · room"; a click
-  opens it; ✓ "Concluir" and × "Não fechar" on hover or on the row J/K focused, E/M/Enter on it; the row handled becomes
-  "Concluída · Desfazer" / "Mantida aberta · Desfazer" in place for 5 s, `Pending.inline`; "Concluir todas (N)"; a
-  quiet key hint line under the box), each stuck thread with "Lembrar {nome}"
-  (shows the line, sends only on "Enviar": the room command `msg` as the person) and "Triar agora" (T). The triage: one
-  row at a time ("3 de 5", a bar): what needs you, then what looks done, then what is stuck; E concluir, S adiar até
-  amanhã 9:00, R responder (opens the thread), J próxima, Esc sai; on a row that looks done E concluir, M manter
-  aberta, Enter abrir (no S, no R); each row that leaves is a one-line receipt; the end is one muted line ("Fim da
-  triagem · …" / "Tudo em dia").
+- chat's summary of the day in the smart Inbox (`src/brief.rs`; decocms/chat#1355, v5 in #1673/#1674, mock v5 approved
+  by Pamela in m7690, deco.chat thread 2ab5c1c0). The server posts it there as `ai` (drawn as @vibe) once a day, edited in
+  place; its card's state `inbox_brief` holds the summary, which `brief::of` reads and `brief_ui` draws in place of the
+  card and the text: the greeting with the counts of what is left, then "Triar agora" (T) on top in its own box ("N
+  itens · uns X min · opcional"), "Feito aqui: …" once a row was handled here, and every box at once, each short with its
+  own "+N mais" (`NEEDS_ROWS` 3, `DONE_ROWS` 2, `STUCK_ROWS` 2): "Precisa de você · N", "Parecem concluídas · N" (with
+  "Concluir todas") and "Paradas · N" (with "Lembrar": shows the line, sends only on "Enviar", the room command `msg` as
+  the person). Each row is the room's icon, the title (cut with "…", whole in its tooltip) and "verbo · há X" under it
+  (red past a day for decidir); a row that came back after a dismissal adds "↶ voltou: <motivo>" (`Need.back`: mention,
+  agent, review, task, reminder, broadcast). A click opens the thread beside the Inbox's list. On hover, or on the row
+  J/K focused: Concluir (E), Adiar até amanhã 9h (S) and Dispensar até precisar de você (D) on what needs you, ✓ (E) and
+  Não fechar (M) on what looks done, each with its key in the tooltip. Every action goes to the server at once (no
+  Desfazer; `View::act`): the row leaves now, a refusal brings it back with "Não deu para concluir./adiar./dispensar./
+  manter aberta.". Dispensar is the room command `thread.dismiss {id, private: true, via: row|triage|sweep, client_id}`
+  (yours only, no line in the room; the server brings it back when someone needs you there); a room's main has no
+  dismissal, so its waits are cleared (`resolve-many` with the row's refs). "Dispensar N paradas…" at the foot of
+  "Precisa de você", only when the summary has `sweep` rows, opens a list in place: each row checked, with why ("você
+  leu e seguiu em frente", "a conversa seguiu sem você", "quem pediu já resolveu"); Cancelar, or "Dispensar N" (one
+  receipt; rows past the card's 12 leave the count too). The triage is a focus mode (`src/triage_focus.rs`;
+  decocms/chat#1618, #1643, #1648, chat-ux inbox.triage-focus): an `egui::Area` over the room's card (sidebar and chat;
+  the rail stays), drawn right after the rail so its keys come first. Top: "Triagem" · ‹ one dot per item, of one colour
+  (handled and current filled, the current one wider) "k de n" › · "esc Sair". Left: room · what to do (and "voltou: …"
+  while open) and the stamp of what you did there ("concluída", "adiada", "mantida aberta", "respondida", "dispensada até
+  precisar de você"), the title (a click opens the thread), "Resumo da thread" (the thread doc's **Agora:** paragraph,
+  else the row's line) and "Arquivos" (its pull requests repo#n and files, 2 columns); under it E Concluir, S Adiar
+  (menu: Amanhã 9h 1, Segunda 9h 2, Escolher… 3 = broadcast_compose's calendar, at 9:00), R Responder, D Dispensar, M
+  Manter aberta (always there; off, with "M só vale para o que parece concluída", unless the row looks done) and the quiet
+  line "Dá para voltar a um item com K ou ← e escolher outra ação." (the error in its place); too narrow, the keys wrap
+  and the foot grows. Right (460 px): the row's thread (`src/triage_thread.rs`: "THREAD" and "Abrir a thread", the newest
+  messages drawn with the chat's own rows, `message_row` in its `origin` mode, read-only: a click opens the thread;
+  opened at the newest, scrolling up to "Mensagens anteriores estão na thread"), then R Responder: the room's own composer (composer.rs `composer` drawn by triage_focus.rs
+  `triage_composer` for the item's room and thread, as Nova thread binds it; decocms/chat#1677, Pamela m7815/m7825):
+  its @ list (the room's members, named from the thread as read), # rooms, emoji and files (`TRIAGE_UPLOADS`); 2-3
+  answers by kind while you reply; Enter sends and goes on, Shift+Enter breaks the line, Esc cancels. The send is the
+  room's optimistic one (outbox.rs, by `room.command msg` as the person): the reply is at the end of the thread at
+  once, faded with "enviando…", and the item's other actions wait; on the server's yes the thread is read again and its
+  copy (same client_id) takes the row's place, the item gets "respondida" and after `REPLY_BEAT` (900 ms) the triage
+  goes on; a refusal stays as "Não enviada · Tentar de novo · Apagar", with no stamp. Keys: E S R D M, J/K and ← → (bounded; K goes back without undoing), ↵ opens the
+  thread (leaving), Esc closes the reply or the menu first, then leaves; after the last open item it leaves by itself
+  (450 ms). E, S, D and M go to the server at once; the stamp shows once it took them ("Não deu para salvar." if not).
+  Another action on a handled item first takes back what the routes let go of (a done thread opens again with
+  `epic.status doing`, a snooze ends now); after D only E is left. Leaving: the summary shows its end in place, no
+  snackbar: "Tudo em dia" (Dex, `assets/inbox/dex-relax.webp` from decocms/chat, "X de Y triados em M min", the counts,
+  "O que vem agora." and "Voltar ao resumo"), one line once seen (`Local.end_seen`: after leaving the Inbox or "Voltar ao
+  resumo"); stopped midway, "X de Y · faltam N", the rows left one per line, "Feito: …" and "Continuar (N)" (T; `Local.last`
+  keeps the first start for "X de Y"). Routes: `POST /api/smart-inbox/triage/thread {book_id, thread}` (the item on
+  screen and the next one, once per triage; the messages as the room sends them, read by live.rs `preview_room`, ids
+  moved by `ID_SHIFT` so egui's per-message state never meets the Inbox's own rows) and `POST /api/smart-inbox/triage`
+  (≤ 20 items: `summary`, `prs`, `files`). The phone's sheet, long press and swipe are the web's only.
   The keys belong to the newest summary on screen and never fire while a text field has focus ("Triar agora" takes the
-  focus off the composer). Concluir / Adiar wait 5 s with "Desfazer" (a newer action, leaving the Inbox or quitting
-  sends the waiting one at once; a failure puts the rows back with "Não deu para atualizar as threads."). Routes, the web's: `POST
-  /api/books/<id>/threads/<epic>/done` (404 = done already) + `/api/waits/resolve-many`, `POST /api/smart-inbox/snooze`,
-  `POST /api/smart-inbox/keep {book_id, thread}` (Não fechar / M: not offered as done again until a newer line).
+  focus off the composer). Routes, the web's: `POST /api/books/<id>/threads/<epic>/done` (404 = done already) +
+  `/api/waits/resolve-many`, `POST /api/smart-inbox/snooze`, `POST /api/smart-inbox/keep {book_id, thread}` (Não
+  fechar / M: not offered as done again until a newer line), `room.command thread.dismiss` (private).
   Local state is per message and per run (the web's is per tab). Its words are in brief.rs `COPY` (not i18n.rs: the
-  count phrases are also keys of #232's foot line). `DECO_BRIEF=triage|triage-done|end|remind|done` opens it in that
-  state; screenshots `brief*` (session-mock.py `smart`, whose room ends with the summary).
+  count phrases are also keys of #232's foot line). `DECO_BRIEF=triage|triage-top|triage-done|triage-back|triage-dismiss|
+  triage-snooze|triage-reply|end|end-all|end-line|sweep|focus|remind|gap` opens it in that state; screenshots `brief*`
+  (session-mock.py `smart`, whose room ends with the summary).
 - The Inbox is one conversation, "chat" (`src/inbox_chat.rs`; Pamela, Dec 2026; decocms/chat#1379, mock chat-inbox-v3).
   chat's notices are written in the Inbox itself (decocms/chat#1460, one Inbox; the legacy channels `ch` + 20 hex stay
   read-only and out of /api/me), as `ai` lines with `client_id` `chat-notice-<key or id>`. Here: the top bar is chat's
@@ -585,40 +601,34 @@ In this repo:
   agents are read, the plain composer. Its words are in its own `COPY`. Screenshots `chat`, `chat-dms`
   (session-mock.py `smart` has the Inbox's row and a notice). Not here: the author is still @vibe until #228 lands
   ("chat" with the mark), and the rail still shows the channel as a room until #230 lists it with the DMs.
-- The list's filter (Bia, Dec 2026; the web has none: its Inbox v2 dropped the tabs, and Gimenes took "Concluídas" out
-  of its list in chat#1167, so here done threads show only when picked): one button beside the title with the current
-  option and a chevron (panels.rs `filter_menu`, the DS dropdown, the current one checked). inbox.rs `Filter`: Pendentes
-  (a red number or a request, exactly what the row draws: `waits_on_you`), Todas (the whole list), Concluídas
-  (`Inbox::done_threads`). Every start is on Pendentes: the choice is never stored. "Você" stays pinned in each. The
-  open row is held in Pendentes once read (`hold`, until another opens or Esc; ✓ takes it at once); another filter never
-  closes the open item (`known`). j/k walk the rows on screen (`shown`) and go on from where a row left (`cursor_at`).
-  The briefing always reads every row. Concluídas is `GET /api/inbox/threads` without `limit` (the pages have only open
-  threads): the 20 latest done threads that are for you, read when the filter is on it and after each Inbox answer, 5 s
-  apart at most. What is done is `is_done`. While x has picks, "Resolver selecionados" takes the button's place.
-  Screenshots: `DECO_INBOX_FILTER=all|done|menu` (menu: held open).
-- `src/panels.rs`: home (cube or grid on the rail; the web's HomeDesk: Caixa de entrada selected in the sidebar with
-  /api/me's wait count, the ask box over the one list (Inbox v2 above; the tabs Pra você / Menções / Tarefas are
-  gone), one card per item in the web's
-  look (face, who, where, "· N mensagens", the red "new since your last visit" dot (eframe storage `home_visit`), when;
-  the text in one line with @mentions; ✓ on hover; one red badge per row, `Card::badge`: its messages or items when
-  more than one, else 1 when the conversation is unread for you, its tooltip saying both ("2 itens · Não lida pra
-  você"); Bia, Dec 2026: the web still draws two, data-inbox-count by the time and StateBadge on the preview line —
-  a deliberate difference until decocms/chat follows), ⋯ Mais ações with "Resolver todos os pedidos (n)", the item open on the right with
-  "Abrir na sala" (open_room + its thread) and ✓ Ciente, the Undo toast; a click opens a card on the right, a double
-  click or Enter goes to its room; j/k move, e resolves. Without a person session: the rooms with news and "Entrar
-  para ver sua Inbox"), Nova sala (`/api/books/start`) and Nova mensagem (`/api/friends`)
+- No Inbox to open (Pamela m7440, m7443; the old home and its Caixa de entrada are gone): every way "home" (the cube,
+  Configurações → Início, the DM list's Caixa de entrada row, `/` and `/?inbox`, Ir pro Inbox, the refused room's and
+  the Archive's way out, a room archived while open) is `smart_inbox.rs` `home_route`. An Inbox id kept from before
+  (the account's `cache`) always opens, offline or whatever the server answers, 403/404 included (no home left in
+  Back's history). With none kept, `go_home` draws the Inbox's frame (panels.rs `home`: its sidebar, `smart_nav`, and
+  beside it `landing_view`) while `POST /api/smart-inbox` answers: "Abrindo o Inbox…", then the room. What the answer
+  leaves is `smart_inbox::after` (tested): no answer and nothing kept, the empty Inbox (`Landing::Offline`); an HTTP
+  error and nothing kept, the web's ErrorState "Não deu para abrir o Inbox." with Tentar de novo (`Landing::Failed`);
+  something kept, it stays open (`Smart::stale`). Offline or stale, the connection chip (snackbar.rs `paint_chip`,
+  the same pill) says "Sem conexão · atualizado às HH:MM" (`stale_label`: when /api/me last answered, `copy_at`;
+  EN "Offline · updated at HH:MM") and its Tentar de novo reconnects and asks for the Inbox again (`landing_retry`);
+  the connection coming back asks again by itself. Screenshots `inbox-opening`, `inbox-failed`, `inbox-offline`,
+  `inbox-offline-cache` (mock mode `smart` with `SMART_SLOW` / `SMART_FAIL` / `SMART_DOWN`, `DECO_SMART_ID` a kept id),
+  `settings-home`, `settings-home-back`; `pins*` draw over the Inbox (mode `inbox` answers the Inbox room too).
+- `src/panels.rs`: the Inbox's frame with no room in it (`home`, above), Nova sala (`/api/books/start`) and Nova
+  mensagem (`/api/friends`)
   dialogs, the right pane's Equipe / Arquivos and the file viewer (`get_file`), images under messages.
   `src/jobs.rs`: their background work (one thread per user action). Writes go as the person (`person::with`).
 - `src/people.rs`: the right pane's Equipe ("Team"; the web's People pane renamed, decocms/chat#1089) as the web's
   member list (PeoplePanel `members`, 330 pt max), in Pamela's v3 (Dec 2026, one row per person). You are first in
-  Online ("você" after your name); under your row only "+ Conectar agent" (a dashed box; opens the dialog,
+  Online ("você" after your name); under your row only "+ Adicionar agent" (a dashed box; opens the dialog,
   agents.rs `open_wizard`). No switch in the list. Your row is a button (mock v4): its hover shows a small muted "Seus
   agents ›" left of the marks, and a click opens "Seus agents" in a popover beside the row (`team_agents`, 300 wide,
   hits `team_you` / `team_agents`): the compact title, "#sala · só muda aqui", then the sidebar foot's own list
   (agents.rs `picker_body`, one code path: mark, @name, status, client · machine and the switch for this room; with
   `team` each row also carries its usage as #227 made it: the context bar and, on hover, `agent_card` with Contexto /
   Sessão de 5h / Semana) and
-  "+ Conectar agent"; Esc or a click outside closes it. The foot keeps its switches too. Then: a
+  "+ Adicionar agent"; Esc or a click outside closes it. The foot keeps its switches too. Then: a
   card with "Convidar pessoas" (→ the web's InviteDialog, `src/invite_dialog.rs`: emails as chips, typed, pasted as a list or picked from the people you share rooms with (`contacts`), "Ou mande o link da sala" + Copiar link, "Aberta pra @domain" with its explanation, Convites pendentes with copiar / reenviar / Cancelar convite (confirmed in the row), "N pessoas selecionadas", Cancelar / Enviar convites; one `POST /api/books/<id>/members` per email; all sent: it closes and the web's pill says "Convite enviado para {name}" / "{n} convites enviados"; the failed stay as chips with why in a red box. A line under the card is red only for a refusal: `people::notice_tone`) and "Aberta pra @<domain>" (a switch;
   `GET`/`POST /api/books/<id>/org {open}` as the person over HTTP, as the web does: not a socket command; the row shows
   when the GET gives a `domain`, never in a DM), then Online — N / Offline — N (dimmed) / Convidados — N (state
@@ -756,10 +766,9 @@ In this repo:
   keeps the window with why and "Tentar de novo" (tray.rs `core_end`); later it still quits the app, as before.
 - `src/agents.rs`: the sidebar foot's agent picker, as the web's AgentFoot/AgentPersonas: ⌃⌄ on "Seu agent" opens a
   popover above the row (288 wide, rounded 16, shadow). "Seus agents nesta sala": each agent (persona) and hand-opened
-  session with its logo + status dot, @name and its status (ouvindo · N%, desligado, `row_status`), "Claude Code ·
-  <computer>", and a switch → `POST /api/books/<id>/delivery
-  {on, persona|agent|machine}` as the person (optimistic, then `/agents` read again). "Adicionar agent" (and "Conectar
-  outro", the foot's "Conectar" with no agent and no computer, and Equipe's "+ Conectar agent") opens "Conectar agent"
+  session with its logo + status dot, @name, one status line under it (below), and a switch → `POST /api/books/<id>/delivery
+  {on, persona|agent|machine}` as the person (optimistic, then `/agents` read again). "Adicionar agent" (and "Adicionar
+  outro", the foot's "Conectar" with no agent and no computer, and Equipe's "+ Adicionar agent") opens its dialog
   as an egui Modal (`add_wizard`, drawn from `overlays` so it opens with the sidebar closed too, probe
   `team_connect_sidebar_closed`; 464 wide, ×; Pamela's v3): three ways, each one short line and its action
   (`connect_way`). No seu computador: a 40 pt row per computer (`cards`, the web's wizardCards: no sandboxes, usable
@@ -775,14 +784,23 @@ In this repo:
   is the one way in. Computers are never listed in the
   popover (AgentFoot since chat #587; they are the wizard's step 1 cards): only your agents and the room's sandboxes, with
   their switches; no agent and no sandbox = the foot's "Conectar", which opens the wizard. The foot's line is AgentFoot's (ouvindo · N%, trabalhando only while one of your messages is `doing`,
-  Abrindo o {client}… (Abrindo seu agent… when the kinds are mixed or unknown, web `openingClient`), computador offline, desligado nesta sala), plus "Claude Code não está instalado" (red dot) when an
-  agent of yours is on and its computer's `kinds` lack its kind, or all are off and one went off with `off_reason`
-  `missing` (decocms/chat CLI 1.10.180): never "Abrindo…" for an agent its computer cannot open. A row whose switch
-  went off with a reason (`off_reason`, `off_detail`) shows the web's message in red on its second line ("desligou"
-  after the @name) and the fix in a muted box under it (`stage_text`, ported from decocms/chat
-  shared/agentStageText.ts; `missing` adds the install command for `off_detail`'s platform). A row whose computer's
-  `kinds` lack its kind warns the same way before its switch is turned on. Mock: `session-mock.py missing`, print
-  `agents-missing`. `DECO_AGENTS_OPEN=1` holds it open.
+  Abrindo o {client}… (Abrindo seu agent… when the kinds are mixed or unknown, web `openingClient`), computador offline, desligado nesta sala)
+  read through AgentFoot's `rowSub` (decocms/chat#1616): one agent says its own status line, more their counts with
+  what needs you first ("1 precisa de você · 1 ouvindo · 1 reconectando", `status_summary`; "desligados nesta sala"
+  only when you turned them all off); one that needs you makes the dot red and the line strong (foreground, medium).
+  The status line (Pamela, deco.chat thread 7320b629; `agent_stage` / `agent_status` / `status_text`, ported from
+  decocms/chat shared/agentStage.ts, agentStatus.ts, agentStageText.ts; tests in agents.rs from scripts/agent-status.test.ts):
+  the switch is only the person's intent (a drop never turns it off), the line says ouvindo / trabalhando (then
+  "· Claude Code", "· sessão" when opened by hand), abrindo o {agent}… and reconectando sozinho… (amber, a spinner),
+  esperando a sessão do {agent}…, computador dormindo · volta sozinho (grey), and, red with a strong line and at most one
+  outline xs button under it: não conseguiu reconectar (`retries` > RELAUNCH_MAX 8: "Tentar de novo" = off then on, one
+  write), deco.chat desatualizado ("Atualizar" copies `npm i -g @decocms/chat@latest`), {agent} não instalado
+  (`fail_reason` missing with `retries`: "Instalar" copies the installer for `fail_detail`'s platform; the tooltip
+  "Copia o comando: …"), sessão fechada · reabra no terminal (no switch, its pencil and trash stay). `retries`,
+  `fail_reason`, `fail_detail` are optional (`mine` rows of a runner's agent that is on and failed; older servers send
+  none). The computer is named only when your agents here are on more than one (`names_machines`). No help block under
+  a row, no "desligou", no `deco-chat watch` text. Mock: `session-mock.py status`, print `agents-status`.
+  `DECO_AGENTS_OPEN=1` holds it open.
 - `src/convos.rs`: the rooms you starred, pinned on the rail (Gui, 2026-12-15, in place of "Conversas ativas", its 3
   recent rooms). A star right under the home cube (Gui, 2026-12-16) opens and closes their folder; it stays as you
   left it (eframe storage `pins_closed`, open when never set, `DECO_PINS=closed|open` for a run; opening it reads the
@@ -866,7 +884,10 @@ In this repo:
   of your agents has a live seat switched on, decocms/chat room_agents.on_), starred (a click not confirmed yet wins),
   news or a red number (also in a muted room: its level stops the alerts, not the news, Pamela Dec 2026 as the web; the
   tile then shows the edge pill and the bold name, its red number stays hidden; mute.rs `Hidden::news`), or the room
-  open. No "you wrote here in the last 24 h" (Gui's mock). A server without `agent_on`: it reads as no. Inside an open
+  open, or you opened it in the last 24 h (/api/me `opened_at` newer than `now - rail::RECENT_OPEN_MS`; the server writes
+  it on each open of the room on any of your devices, and writing there opens it first: Pamela, deco.chat m7666, thread
+  ee29f46e, a room you came to by a link and left stays; folders.rs reads the clock each frame). No separate "you wrote
+  here" (`posted_at` is gone). A server without `agent_on`: it reads as no. Inside an open
   folder its active rooms keep their order and a chip "+N" (36 × 28, dashed, the count; tooltip "N salas sem
   atividade") ends it; a click shows every room in its place and the chip becomes a muted chevron-up ("Recolher salas
   sem atividade") that folds them again (`rail::split_quiet`, per run, in memory: `RailUi::more`). The quiet loose rooms
@@ -876,7 +897,7 @@ In this repo:
   on, the room joins the rail. A closed folder's tile still draws its first four rooms and sums the signals of all of
   them. Only the drawing hides: the shape (drags, Reordenar, `POST /api/rail`) keeps every room. Hits `rail_more`,
   `rail_more_<folder>`, `palette_agent_switch_<i>`; prints: screenshots.sh `rail-more`, `rail-more-open`, `rail-others`
-  (session-mock.py `rail`: Lab and Eventos loose, Globex in Clientes).
+  (session-mock.py `rail`: Lab and Eventos loose, Eventos opened 2 h ago and Lab 3 days ago, Globex in Clientes).
 - The rail with names (Slack's sidebar, Hugo Dec 2026; the web has it too): the rail's foot button (align-left, not the sidebar's layout-left; under +,
   hit `rail_names`) or ⌘⇧D / Ctrl+Shift+D widens it to 232 pt (`folders::WIDE_W`) with each room's, folder's and new
   DM's name beside its tile (`live_ui::rail_name`: news from people semibold, the open one on the inbox rows' highlight,
@@ -904,14 +925,15 @@ In this repo:
   red under the composer but the composer's own line (`comp.error`). Not the room menu's pill. `DECO_SNACK_DEMO=conn|back|
   answer|rate|generic` draws one (screenshots). Tests: the reason → copy mapping and the timing.
 - `src/room_menu.rs`: a room's menu and dialogs as the web's (RoomMenu.svelte, AppNavigationDialogs.svelte,
-  TintPicker): right click on a rail room → Marcar como lido (only with news or a wait; `POST /api/books/<id>/read`, the
-  dot goes at once), Editar sala…, Mover para pasta ▸ and Reordenar ▸ (folders.rs), Favoritar sala / Tirar dos favoritos (`POST /favorite`, not a DM), Copiar link da sala (`<origin>/b/<id>`, then the web's
+  TintPicker): right click on a rail room → Marcar como lida (with news or a wait; `POST /api/books/<id>/read`, the
+  dot goes at once), else Marcar como não lida (never a disabled item: the room's main unread for you, `POST
+  /api/books/<id>/threads/main/read {read:false}`, its red 1 at once), Editar sala…, Mover para pasta ▸ and Reordenar ▸ (folders.rs), Favoritar sala / Tirar dos favoritos (`POST /favorite`, not a DM), Copiar link da sala (`<origin>/b/<id>`, then the web's
   "Copiado" pill at the window's foot, 2.5 s), Webhooks (the room's, as its header's button; not a DM), the desktop's Notificações ▸ Tudo / Só @menções / Nada (src/mute.rs, Discord's levels: per room and per rail folder, kept on this device since the server has no mute; also in a folder's menu; `DECO_MUTE=<room>=mentions,folder:<id>=nothing,all=on` and `DECO_NAV=menu-notify:<room>` for screenshots), Arquivar and, when someone else
   made the room (/api/me `owner`), Sair da sala, and when you made it (not a DM or a group), Apagar sala (all red, solid
   on hover, each behind the web's confirm: `POST /archive {archived:true}`, `POST /leave`, `DELETE /api/books/<id>`
   (decocms/chat#1147: 400 a DM/group, 403 not the owner, 404 gone; a server without the route, 404/405, says "Este
   servidor ainda não apaga salas." in the confirm and nothing changes); leaving or deleting the open room goes home, a
-  deleted room also leaves the room cache on disk and the switcher). A DM row: Marcar como lido, Copiar
+  deleted room also leaves the room cache on disk and the switcher). A DM row: Marcar como lida, Copiar
   link da conversa, Arquivar conversa (not "Você"). Editar sala (on another room it opens that room first, as the
   web): the icon (click → file picker, fitted into a 128×128 transparent PNG like roomIconPng, `POST /icon` raw;
   Tirar ícone = `{}`), Cor (Sem cor + six, applied on click: `POST /tint`), Nome da sala (≤ 120) and Salvar over the
@@ -937,6 +959,21 @@ In this repo:
   `show_collapsible`, the DS float time, none with reduced motion) and the chat and doc take its width. Kept in eframe
   storage (`sidebar_closed`, this computer's choice like the theme); the home keeps its own sidebar. `DECO_SIDEBAR=closed`
   starts closed (screenshots); probes `sidebar_shortcut`, `sidebar_toggle_button`, `shot_sidebar_tip`.
+- The sidebar's peek (`src/threads_peek.rs`, main.rs `sidebar_peek`; web decocms/chat#1632 + #1645, Pamela's mock "J evoluída",
+  deco.chat thread 1cc52090): closed, the pointer resting 150 ms on ◧, on the room's name in the top bar (hits
+  `room_home` / `room_heading`) or on the chat's left 8 pt shows the same sidebar (`sidebar_body`) over the chat, under
+  the top bar (an `Order::Middle` area, border, shadow-lg; it pushes nothing; hit `sidebar_peek`). Leaving it closes it
+  after 300 ms of grace (an open popover or menu of its own keeps it); Esc or picking a thread closes it; a click on ◧ or
+  ⌘\ pins the sidebar open. Nothing on ◧ says what is new while it is closed (Pamela, m6849). Prints: screenshots.sh
+  `threads-closed`, `threads-peek`.
+- You at the rail's foot (main.rs `rail_me`, `rail::me_rect` / `me_dot`; web AccountRow `rail`, decocms/chat#1632):
+  your face under the rail's buttons, its online dot on the face's corner (`live_ui::you_online`: the open room has you
+  online; grey offline or with the session expired), "Nome · Online" as its tooltip; with names (⌘⇧D) a row (face, name,
+  Online, ›) right over the buttons' row, the rule over it. A click opens Configurações (its foot still shows your row
+  and the app's version). The sidebar's foot no longer has you: a room's, a DM's and the Inbox's have your agent's row
+  (`FOOT_AGENT_H`), the chat channel's and the home's only the update card and invites, and no card when empty
+  (`panels::cards_foot`). "Seus agents nesta sala" stays its own popover over "Seu agent" (agents.rs), each status
+  dot drawn from its tile's corner. Hits `rail_me`, `rail_me_dot`; print `rail-me`.
 - Sidebar inbox (main.rs `sidebar`, `inbox_lines`, `inbox_row`; web room-sidebar/InboxList + InboxRow + inbox.ts): a
   bar of 30 pt chips "Pra você" / "Todas" (always the two, in this order, no count, each with its tooltip: `INBOX_CHIPS`;
   the selected one inverted; Pamela, 2026-12-16, web decocms/chat#1322; no "Done" since Gimenes, 2026-12-18, web
@@ -1296,9 +1333,7 @@ In this repo:
   timestamps and metadata (a time, "Online"/status lines, an email or count beside a name, a shortcut hint):
   `ds::meta()` (`ds::META` = `text::XS`, 12); quotes; Markdown headings; jumbo emoji; count badges and status chips
   (`ds::badge`, 11); glyphs drawn inside an icon or tile (the agent's mark, ✻); the DS tooltip (`text::XS`, as the
-  web's); the sidebar's filter chips "Pra você" / "Todas" (13, Rafael's call); the Inbox briefing's title
-  (32/40 medium) and summary (17/28), the web's HomeBriefing `text-[2rem]` / `text-[17px]` (Pamela's v2: the
-  briefing is read as a headline), and its key hints' kbd (11); a card's Stat number (22/28, the web's CardStat: the
+  web's); the sidebar's filter chips "Pra você" / "Todas" (13, Rafael's call); a card's Stat number (22/28, the web's CardStat: the
   tile exists to show that number). A new exception goes into this list with its reason.
   The chat's rows follow the web's rules (`web/features/chat/model.ts`, `Message.svelte`): `src/rows.rs` (pure) says which
   row is lit (purple: it mentions you; orange: an `m<id>` wait of /api/me; neither once you reacted to it or wrote later in
@@ -1494,7 +1529,7 @@ In this repo:
   card, ↩ or a place link inside it opens that room (the home closes) instead of moving the pane; the ask box still
   opens Nova sala. The demo (no server) shows the item card (`inbox_detail`).
 - Agent picker: no rename/remove of an agent on hover (the web's ✎ and 🗑), no "deco-chat herdr" fix line for an offline
-  computer, and a machine with two agents is one row (the web adds a line per agent). Conectar agent: no step
+  computer, and a machine with two agents is one row (the web adds a line per agent). Adicionar agent: no step
   animation, "Adicionando…" instead of the spinner, the web's "did not listen in a minute" watch on the new agent's row
   is not there, and the web's foot is an accordion now (the desktop keeps its popover).
 - Dates ("Hoje", weekdays) stay Portuguese.
@@ -1574,7 +1609,7 @@ DECO_DOC_APP=<name> DECO_ROOM=<id> DECO_EPIC=<epic> DECO_SCREENSHOT=/tmp/x.png c
 DECO_SIDE=people DECO_ROOM=<id> cargo run              # opens on the People pane
 DECO_CHAT_HOME=<test hub home> DECO_SIDE=browser DECO_SKELETON=1 DECO_ROOM=<room> <isolated env> DECO_SCREENSHOT=/tmp/x.png cargo run  # the agent browser's pane from a test hub
 DECO_AGENTS_OPEN=1 DECO_SCREENSHOT=/tmp/x.png cargo run  # the foot's agent picker held open
-DECO_ADD_AGENT=2 <bench env> DECO_SCREENSHOT=/tmp/x.png cargo run  # "Conectar agent" held open on its ways (1) or the name (2)
+DECO_ADD_AGENT=2 <bench env> DECO_SCREENSHOT=/tmp/x.png cargo run  # "Adicionar agent" held open on its ways (1) or the name (2)
 DECO_SWITCHER=1 DECO_SCREENSHOT=/tmp/x.png cargo run           # the Ctrl+Tab panel held open (DECO_PROBE=room_switcher checks keys)
 bench/onboarding.sh [light|dark] [case regex]           # the first run's chat and first-run states, the doctor's (fake core FAKE_DOCTOR=missing|loggedout|plugin|ok), the landing and who sees it (bench/session-mock.py firstrun, temp HOME,
 #   fake claude/codex on a temp PATH): login, the first run's chat in each state and its DM, the first-run agents card,
@@ -1582,14 +1617,12 @@ bench/onboarding.sh [light|dark] [case regex]           # the first run's chat a
 DECO_ONBOARDING=chat[:claude|codex[@<s>],skip,room=<t>,end,settle=<0..1>,live] <live env> DECO_SKELETON=1 DECO_SCREENSHOT=… cargo run  # the chat
 DECO_RELOGIN_DEMO=first|needed|opening|failed <live env> cargo run   # the agents' card and dialog (first: never connected here)
 DECO_CORE_FAIL_DEMO=<why> <scripted env> cargo run       # the dialog of a core that failed to start (or FAKE_CORE_FAIL=1 with the fake core)
-DECO_HOME=1 <live env> cargo run                                # opens on the home (its Inbox read live)
-HOME=$(mktemp -d) VIBEBOOK_HOME=$(mktemp -d) DECO_ORIGIN=http://127.0.0.1:9 DECO_INBOX_DEMO=1 cargo run  # the home with sample Inbox data, no account
-#   + DECO_PROBE=home_inbox_resolve (✓, Desfazer, ✓, sent once after 5 s) | home_inbox_toast | home_inbox_open, + DECO_SCREENSHOT=…
-#   DECO_HOME_VISIT=<minutes ago> (the "new" dots), DECO_HOME_MENU=1 (⋯ held open)
+DECO_HOME=1 <live env> cargo run                                # opens in the Inbox's frame with no room in it (what sits under Configurações)
+DECO_SMART=1 [DECO_SMART_ID=<si…>] <live env> cargo run         # opens the Inbox (with an id kept from before: it opens even offline)
 # DECO_PROBE=steps DECO_PROBE_STEPS=wait:60,tap:<hit>,hover:<hit>,rclick:<hit>,key:<J|K|E|Escape…>,cmd:<K|1…> (with ⌘, Ctrl elsewhere),text:<s>,ime:<s>,wait:<n>
-#   + DECO_SCREENSHOT=…: the state as the last step leaves it (taken then: a 2.4 s notice is still up), to compare with the web's (targets are `hits` names, e.g. home_tab_tasks, home_card_0,
+#   + DECO_SCREENSHOT=…: the state as the last step leaves it (taken then: a 2.4 s notice is still up), to compare with the web's (targets are `hits` names, e.g. smart_new_dm, conn_chip_retry,
 #   rail_room_<title>); DECO_PROBE=write_steps does the same and its writes go out (local DECO_ORIGIN only)
-HOME=$(mktemp -d) VIBEBOOK_HOME=$(mktemp -d) DECO_ORIGIN=http://127.0.0.1:9 DECO_INBOX_DEMO=1 DECO_PROBE=traffic_lights cargo run  # macOS: resize, zoom,
+HOME=$(mktemp -d) VIBEBOOK_HOME=$(mktemp -d) DECO_ORIGIN=http://127.0.0.1:9 DECO_HOME=1 DECO_PROBE=traffic_lights cargo run  # macOS: resize, zoom,
 #   unzoom, move; the traffic lights must stay at x 8 / 29 / 50 between frames (no account, no room)
 DECO_PROBE=messages_scroll_left|messages_scroll_right <scripted env> cargo run  # the wheel over the chat's side gutters scrolls it (its ScrollArea spans the panel)
 DECO_SKELETON=1 DECO_SCREENSHOT=/tmp/x.png cargo run  # the loading skeleton (room never taken)
@@ -1616,7 +1649,7 @@ HOME=$(mktemp -d) VIBEBOOK_HOME=$(mktemp -d) DECO_ORIGIN=http://127.0.0.1:9 DECO
   DECO_ROOM=x DECO_SKELETON=1 DECO_TRAY_PANEL=demo DECO_THEME=light DECO_SCREENSHOT=/tmp/p.png cargo run   # the panel with sample data, no server
 DECO_TRAY_CLICK=close,right,panel:check,wait,right,left,panel:open,close,right,panel:quit <fake-core env> cargo run  # right click = the panel
 DECO_TRAY_MENU=0 <fake-core env> cargo run              # the CLI's menu (the escape hatch); by default the one built in Rust
-VIBEBOOK_HOME=<dir with session.json + needs-login.json> <fake-core env> DECO_HOME=1 DECO_INBOX_DEMO=1 DECO_PROBE=steps \
+VIBEBOOK_HOME=<dir with session.json + needs-login.json> <fake-core env> DECO_HOME=1 DECO_PROBE=steps \
   DECO_PROBE_STEPS=wait:60,tap:relogin_card,wait:120 [FAKE_LOGIN_FAIL=1] DECO_SCREENSHOT=/tmp/r.png cargo run  # the agents' login refused → Reconectar
 DECO_CHAT_TRAY_CLI=<wrapper running bench/fake-core.sh> <scripted env> cargo run  # a fake as the bundled CLI: probed, run as watch --app/--menu
 bench/tray-menu.sh                                     # the Rust menu end to end: loopback origin, fake setup.sh, fake core, panel PNGs
@@ -1730,8 +1763,8 @@ DECO_BENCH_WEB=<…> bun bench/bench.ts --web-only   # the web's side alone: whi
   (`DECISION_API`, port + 2000) that says "no" to the three deception questions and fails anything else.
 - The Inbox (the cube's room): states `home-light`/`home-dark` (web `/?inbox`, desktop `DECO_SMART=1`; region `inbox` =
   the list) and the checks `home_view`, `home_back`, `home_forward`. The web dropped the three counted tabs and the ✓
-  with Desfazer, so `home_inbox_counts` and `write_inbox_resolve` left the bench (the old home's own probes,
-  `home_inbox_*` with `DECO_INBOX_DEMO=1`, stay), and so did `write_task_add` (no field to add a task on the web).
+  with Desfazer, so `home_inbox_counts` and `write_inbox_resolve` left the bench (the old home's own `home_inbox_*`
+  probes went with it, Pamela m7440), and so did `write_task_add` (no field to add a task on the web).
 - `bench/GAPS.md`: the prioritized gap list, one subagent task per item.
 - `bench/ref.ts`: the reference Worker (export, start, stop) and the seeding helpers; `bench/mem.ts` uses them too.
 
@@ -1758,13 +1791,16 @@ DECO_BENCH_WEB=<decocms/chat checkout with node_modules> bun bench/parity.ts [--
   counts, scrollbars). `known: "<why>"`: a gap written down, reported ⚠️ and not failing; drop it when the check passes
   (the report says so).
 - `room: "waits"`: the check runs in the seed's second room, at a thread with ana's task in review (a `t` wait for
-  her): the waits bar over the composer (`waits.*`, src/waitbar.rs). `deskEnv: { DECO_WAITBAR: "open" }` opens its
+  her): the waits bar over the composer (`waits.*`, src/waitbar.rs). Since decocms/chat#1660 a `t` wait has no pill
+  or bar on either side ("Pedido de ok" is a chip that goes to the agent's ask), so these checks need the seed moved to
+  a `b` wait (as bench/waitbar.ts makes) before they run again. `deskEnv: { DECO_WAITBAR: "open" }` opens its
   pill into the bar, as the web's `webState` clicks it. A mention's `m` wait needs the server's LLM pass, which the
   local Worker does not run, so the seed uses a task.
 - The waits bar's interactions (not pixels): `DECO_BIN=<copy of the debug build> DECO_BENCH_PORT=<yours> bun
   bench/waitbar.ts [--only <check>]`. A room with ana's task in review (`t`) and ana's request her agent is blocked on
-  (MCP `ack` status blocked: `b`); each check runs the app with `DECO_PROBE` (probe.rs clicks the pill, then Aprovar,
-  Devolver, Outra coisa…, Esc, Feito then Desfazer, Feito alone, Feito then out of the thread), `wait_verdict`
+  (MCP `ack` status blocked: `b`); each check runs the app with `DECO_PROBE` (probe.rs: on the `t` thread nothing over
+  the composer, no pill and no chip, since that review has no agent ask; on the `b` thread the pill, then Esc, Feito
+  then Desfazer, Feito alone, Feito then out of the thread), `wait_verdict`
   (waitbar.rs) judges what the bar did and when, and the bench reads the server after (the task's status, ana's waits
   in /api/me). The wait is put back before each check; the Worker stops at the end unless `--keep`.
 - To add a check: mark the rect where the desktop draws it (`parity::mark`, beside the web's selector in a comment),
@@ -1773,6 +1809,27 @@ DECO_BENCH_WEB=<decocms/chat checkout with node_modules> bun bench/parity.ts [--
 - Calibrated (decocms/chat main 227bb92b): the composer's +, emoji and send buttons and the author's name pass at 0–3.8 %;
   a 2 pt padding added to the icon button fails them all (size +4, 25–68 %), and its icon 2 pt off centre fails 5 of 6
   (send in dark: 1.1 %, under the line).
+
+## CPU while an agent works
+```bash
+DECO_BENCH_WEB=<decocms/chat checkout with node_modules> DECO_BIN=<a release build> bun bench/cpu.ts [--secs 30]
+```
+- One room whose thread has a task in doing (the doc's turning ✻, the chat's "… está fazendo isso"); the app opens on it
+  with a temp HOME and is left alone; prints its mean CPU %. Loops that last as long as a state (spinners, an agent's ✻)
+  repaint through `ds::motion::loop_frame` (one step every 150 ms, drawn at `motion::stepped(t)`, the ✻ at
+  `motion::star_turn`), never `request_repaint()` each frame: every frame lays out the whole window, so one mark at the
+  screen's rate kept the main thread busy all day (1.11.201 on a real account: 75–90 %). Measured 13 % → 6.4 % on this
+  room on a 60 Hz screen at 30 fps; bench/session-mock.py `heavy`, focused: 25–34 % (53 frames/s) at "30 fps" → 3.5–4.9 %
+  (6 frames/s) in steps.
+
+## Pictures freed with their room
+```bash
+DECO_BENCH_WEB=<decocms/chat checkout with node_modules> DECO_BIN=<a release build> bun bench/images.ts
+```
+- Room A with 6 PNGs 2880×1800, room B with a line; `DECO_PROBE=room_switch_frees_images` opens A, waits for its
+  images, Ctrl+Tab to B and checks that no image texture is left (`panels::forget_heavy`, run by `forget_room_files`:
+  a message's or a tile's picture is a texture of up to 1600 px, and leaving a room drops them with its pages). Before:
+  36.6 MB of textures stayed and the footprint did not come down; after: 0 MB, footprint −35 to −40 MB on B.
 
 ## Memory bench (desktop vs Tauri-equivalent vs Chrome)
 ```bash

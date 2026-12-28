@@ -219,7 +219,7 @@ pub fn message_link(origin: &str, room: &str, thread: Option<&str>, id: i64) -> 
 /// A random id of `n` hex digits (a thread id is 8, a send's client_id 16).
 /// Items of `widths` in rows of `max` with `gap` between them, as CSS flex-wrap: each row takes what fits, an item
 /// wider than `max` gets a row of its own.
-fn wrap_rows(widths: &[f32], max: f32, gap: f32) -> Vec<std::ops::Range<usize>> {
+pub(crate) fn wrap_rows(widths: &[f32], max: f32, gap: f32) -> Vec<std::ops::Range<usize>> {
     let (mut rows, mut start, mut x) = (vec![], 0, 0.0);
     for (k, w) in widths.iter().enumerate() {
         if k > start && x + gap + w > max {
@@ -521,6 +521,17 @@ impl App {
     fn answer(&mut self, m: &Message, text: &str) {
         let thread = m.epic_id.clone().unwrap_or_else(|| "main".into());
         self.act("msg", json!({"thread": thread, "text": text, "files": [], "reply_to": m.id, "client_id": client_id(), "sent_via": SENT_VIA}), None);
+    }
+
+    /// "Pedir de novo" under your request `msg` that an agent stopped on (web Message.svelte `askAgain`): a reply in its
+    /// thread that mentions the agent. A reply to your own agent wakes it (chat#969); the footer reads it as a try
+    /// (live_ui `resumed`), and the button waits while it goes (`answers`).
+    pub(crate) fn ask_again(&mut self, msg: i64, tag: &str) {
+        let Some(m) = self.room.as_ref().and_then(|r| r.messages.iter().find(|m| m.id == msg)).cloned() else { return };
+        if self.answers.values().any(|(_, c)| c["reply_to"].as_i64() == Some(msg)) {
+            return;
+        }
+        self.answer(&m, &trf("@{agent} retoma isto?", &[("agent", tag)]));
     }
 
     /// The web's canAnswer: an agent's message of yours with no answer yet, in a room you are in.

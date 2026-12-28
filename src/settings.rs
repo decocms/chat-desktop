@@ -432,8 +432,9 @@ impl App {
     fn settings_act(&mut self, a: Act) {
         match a {
             Act::Home => {
+                // Início: the Inbox room, as the cube (not the old Caixa de entrada; Pamela m7168)
                 self.settings.open = false;
-                self.go_home(false);
+                self.home_route();
             }
             Act::Go(sec) => (self.settings.current, self.settings.scroll_to) = (sec, Some(sec)),
             Act::Photo => {
@@ -570,7 +571,7 @@ impl App {
         }
         // you at the foot, as in every sidebar, marked: this page is yours (web AccountRow `current`)
         let name = if self.my_name.is_empty() { &self.me } else { &self.my_name };
-        let foot = crate::panels::home_foot_rect(side.left() + 8.0, side.right() - 8.0, side.bottom(), None, 0.0);
+        let foot = crate::panels::home_foot_rect(ui.ctx(), side.left() + 8.0, side.right() - 8.0, side.bottom(), None, 0.0);
         crate::panels::account_foot(ui, foot, "settings_foot", (&self.me, name), None, true, p);
         self.hits.insert("settings_account_row".into(), foot);
         // the page

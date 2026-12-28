@@ -13,8 +13,8 @@ pub const STUDIO_SHA256: &str = "eb3311919cdb7d1d1ff2dfb8d422e3d449526450239c572
 /// sha256 of each input this file was generated from (path from the repo root).
 pub const SOURCES: [(&str, &str); 4] = [
     ("assets/ds/studio-tokens.json", "2d783ceafd75bd532deaabac16d91e25bc10d9da71473ec7eda09a10d9a0d926"),
-    ("assets/ds/tailwind.css", "e6017b8d80a39ab7dacc137ab2efa90b680d4287174f0be3e944efd36401db11"),
-    ("scripts/gen-tokens.ts", "4cb0635a7f74becdbf406d267a4b09878d371a54b9adb10ace87d24c719a4f60"),
+    ("assets/ds/tailwind.css", "e305e285faf9a417d0166c74017fd4aba990f783fd05cfc152555379755f9bf3"),
+    ("scripts/gen-tokens.ts", "e76494a1edc7b7bbd8ef17078b1aad62ec72b346d09064e1eb2c53451f2b32cc"),
     ("scripts/ds-css.ts", "da4e12684ca8fc31c1b9d5f684982f9706d2fd9e9d89475c5362f1cd3842cd98"),
 ];
 
@@ -111,6 +111,8 @@ pub struct Colors {
     pub brand_purple: Color32,
     /// `--vb-brand-purple-text`: purple as text.
     pub brand_purple_text: Color32,
+    /// `--vb-brand-lime-text`: lime as text (a thread card's "N novas").
+    pub brand_lime_text: Color32,
     /// `--vb-brand-yellow-light`.
     pub brand_yellow: Color32,
     /// `--vb-brand-green-dark`: ink on the lime.
@@ -290,6 +292,7 @@ pub const LIGHT: Colors = Colors {
     brand_foreground: Color32::from_rgb(0x07, 0x40, 0x1a), // #07401a
     brand_purple: Color32::from_rgb(0xa5, 0x95, 0xff), // #a595ff
     brand_purple_text: Color32::from_rgb(0x6a, 0x58, 0xd6), // #6a58d6
+    brand_lime_text: Color32::from_rgb(0x4a, 0x6b, 0x00), // #4a6b00
     brand_yellow: Color32::from_rgb(0xff, 0xc1, 0x16), // #ffc116
     brand_green_dark: Color32::from_rgb(0x07, 0x40, 0x1a), // #07401a
     brand_soft: Color32::from_rgb(0x8c, 0xaa, 0x25), // #8caa25
@@ -404,6 +407,7 @@ pub const DARK: Colors = Colors {
     brand_foreground: Color32::from_rgb(0x07, 0x40, 0x1a), // #07401a
     brand_purple: Color32::from_rgb(0xa5, 0x95, 0xff), // #a595ff
     brand_purple_text: Color32::from_rgb(0xa5, 0x95, 0xff), // #a595ff
+    brand_lime_text: Color32::from_rgb(0xd0, 0xec, 0x1a), // #d0ec1a
     brand_yellow: Color32::from_rgb(0xff, 0xc1, 0x16), // #ffc116
     brand_green_dark: Color32::from_rgb(0x07, 0x40, 0x1a), // #07401a
     brand_soft: Color32::from_rgb(0x8c, 0xaa, 0x25), // #8caa25
@@ -472,7 +476,7 @@ pub const DARK: Colors = Colors {
 };
 
 /// Each token's web name, in declaration order (the gallery's swatches).
-pub const COLOR_NAMES: [&str; 110] = [
+pub const COLOR_NAMES: [&str; 111] = [
     "background",
     "foreground",
     "card",
@@ -518,6 +522,7 @@ pub const COLOR_NAMES: [&str; 110] = [
     "brand-foreground",
     "brand-purple-light",
     "brand-purple-text",
+    "brand-lime-text",
     "brand-yellow-light",
     "brand-green-dark",
     "brand-soft",
@@ -587,7 +592,7 @@ pub const COLOR_NAMES: [&str; 110] = [
 
 impl Colors {
     /// (web name, color) for every token, in `COLOR_NAMES` order.
-    pub fn all(&self) -> [(&'static str, Color32); 110] {
+    pub fn all(&self) -> [(&'static str, Color32); 111] {
         [
             ("background", self.background),
             ("foreground", self.foreground),
@@ -634,6 +639,7 @@ impl Colors {
             ("brand-foreground", self.brand_foreground),
             ("brand-purple-light", self.brand_purple),
             ("brand-purple-text", self.brand_purple_text),
+            ("brand-lime-text", self.brand_lime_text),
             ("brand-yellow-light", self.brand_yellow),
             ("brand-green-dark", self.brand_green_dark),
             ("brand-soft", self.brand_soft),
@@ -816,4 +822,4 @@ pub mod weight {
 
 /// Tailwind's spacing unit in px (`p-1` = 1 × this).
 pub const SPACING: f32 = 4.0;
-// body-sha256: 6d2a0d4a03434ae82921f3492181cc28bf098daf7554e435348d96494d058448
+// body-sha256: bc8f8e66bbaa993a701b1a71994543a622f532e1dc0543c2e28724d4f691ed5b

@@ -1,14 +1,17 @@
 //! The thread's waits on you over a room's composer (web Composer.svelte + ComposerAsk.svelte, waits/doneAction.ts,
-//! chat #921). The highest wait of the open thread (b › m › t, then the oldest) starts folded as a pill over the
+//! chat #921). The highest wait of the open thread (b › m, then the oldest) starts folded as a pill over the
 //! composer: its icon, its title and "Responder". The pill opens the bar in the composer's place: the title, the
 //! wait's text and its numbered actions (1–9, ↑/↓ and Enter, Esc writes):
 //!   m  a message for you:   Responder (your reply resolves it) · Feito (resolves it, with Desfazer)
 //!   b  your agent stuck:    Responder · Feito
-//!   t  your task in review: Aprovar (task done) · Devolver (task back to doing) · Outra coisa…
 //! Responder hands over to the composer (a reply to the message that waits); the pill comes back over it. ✓ Feito
 //! leaves at once and waits 5 s for Desfazer before `POST /api/waits/resolve` (sent at once when you leave the
-//! thread or quit). Aprovar / Devolver are the room's `task.status`. Every wait in /api/me is the reader's own, so
-//! Feito only ever shows to the person the wait is for. Not on the home (its workspace has its own item actions).
+//! thread or quit). Every wait in /api/me is the reader's own, so Feito only ever shows to the person the wait is
+//! for. Not on the home (its workspace has its own item actions).
+//! A task of yours in review (t) has no bar and no actions ("Pedido de ok", decocms/chat#1660, Pamela, deco.chat
+//! thread 3bf05c29): a chip over the composer goes to the agent's message that asks for the ok (the wait's
+//! `about.msg`), scrolled to the middle and lit as a `#m` link (jump.rs); with several, each click goes to the next
+//! one, the oldest first (`review_jumps`, `review_chip`). You answer the agent there, in the conversation.
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -18,7 +21,7 @@ use serde_json::{Value, json};
 
 use crate::api::Wait;
 use crate::ds::radius;
-use crate::i18n::tr;
+use crate::i18n::{tr, tr_in, trf_in};
 use crate::icons::{self, Icon};
 use crate::md::semibold;
 use crate::theme::Palette;
@@ -27,8 +30,97 @@ use crate::{App, View};
 /// ✓ Feito's window for Desfazer (web UNDO_MS).
 pub const UNDO: Duration = Duration::from_secs(5);
 
-/// The kinds the bar handles in a room, highest first (web firstDone(waits, ["b", "m", "t"])).
-const ROOM_KINDS: [char; 3] = ['b', 'm', 't'];
+/// The kinds the bar handles in a room, highest first (web firstDone(waits, ["b", "m"])).
+const ROOM_KINDS: [char; 2] = ['b', 'm'];
+
+/// What a t wait's `about` says that the chip reads (decocms/chat shared/reviewAsk.ts `ReviewAsk`), every part
+/// optional: the agent that asks for the ok (its @name, no `@`) and the id of its message that asks. The `about` also
+/// carries a summary and a link, which no surface here shows.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Review {
+    pub agent: Option<String>,
+    pub msg: Option<i64>,
+}
+
+/// A t wait's ask (web `reviewAsk`): an older row has no `about`, and a value that is not this JSON says nothing.
+pub fn review(about: Option<&str>) -> Review {
+    let Some(v) = about.and_then(|a| serde_json::from_str::<Value>(a).ok()).filter(Value::is_object) else { return Review::default() };
+    Review { agent: v["agent"].as_str().filter(|s| !s.is_empty()).map(String::from), msg: v["msg"].as_i64().filter(|id| *id > 0) }
+}
+
+/// The agent's name as the chip says it (web `reviewAgentName`): "claude" → "Claude".
+pub fn agent_name(agent: &str) -> String {
+    let mut c = agent.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+}
+
+/// The thread's tasks of yours in review that have a message to go to (web doneAction.ts `reviewJumps`): each t wait
+/// whose `about` names the agent's ask, with that message's id, the oldest ask first (each click on the chip goes to
+/// the next one). A wait with no message (an older row, a review a person chose with no agent post) is not in the
+/// chip: the Inbox still lists it. Not one done here a moment ago.
+pub fn review_jumps<'a>(waits: &'a [Wait], room: &str, thread: &str, done: &HashSet<String>) -> Vec<(&'a Wait, i64)> {
+    let mut jumps: Vec<(&Wait, i64)> = waits
+        .iter()
+        .filter(|w| w.book_id == room && w.thread == thread && w.r#ref.starts_with('t') && !done.contains(&key(room, &w.r#ref)))
+        .filter_map(|w| review(w.about.as_deref()).msg.map(|m| (w, m)))
+        .collect();
+    jumps.sort_by_key(|(_, m)| *m);
+    jumps
+}
+
+/// The chip's words (web doneAction.ts `reviewChip`): "<Agent> pede seu ok · <task>" for one (no agent named: "Um
+/// agent"), "N esperando você" for two or more; then its muted call, "Ver", or "Próximo" once a click went to one of
+/// several (web `jumpAt > 0`).
+pub fn review_chip(jumps: &[(&Wait, i64)], at: usize, en: bool) -> (String, &'static str) {
+    let Some((first, _)) = jumps.first() else { return (String::new(), "") };
+    let call = tr_in(en, if jumps.len() > 1 && at > 0 { "Próximo" } else { "Ver" });
+    if jumps.len() > 1 {
+        return (trf_in(en, "{n} esperando você", &[("n", &jumps.len().to_string())]), call);
+    }
+    let name = review(first.about.as_deref()).agent.map(|a| agent_name(&a)).unwrap_or_else(|| tr_in(en, "Um agent").to_string());
+    let task = first.text.split_whitespace().collect::<Vec<_>>().join(" ");
+    (format!("{} · {task}", trf_in(en, "{name} pede seu ok", &[("name", &name)])), call)
+}
+
+/// A pill over the composer (web data-ask-pill, data-review-chip): h-7 rounded-full border bg-muted (accent under the
+/// pointer) px-2.5, text-xs medium: a 12 px icon, the words (cut to fit) and the call muted after them. `mark`: the
+/// parity check's names (`<mark>`, `<mark>.title`, `<mark>.more`).
+fn pill(ui: &mut egui::Ui, icon: Icon, words: String, call: &str, mark: Option<&str>, p: &Palette) -> egui::Response {
+    let font = crate::ds::font(12.0, crate::ds::weight::MEDIUM);
+    let title = ui.fonts_mut(|f| f.layout_no_wrap(words.clone(), font.clone(), p.foreground));
+    let more = ui.fonts_mut(|f| f.layout_no_wrap(call.to_string(), font.clone(), p.muted_fg));
+    let full = 10.0 + 12.0 + 6.0 + title.size().x + 6.0 + more.size().x + 10.0;
+    let width = full.min(ui.available_width());
+    let (r, resp) = ui.allocate_exact_size(vec2(width, 28.0), Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let pa = ui.painter();
+    pa.rect(r, r.height() / 2.0, if resp.hovered() { p.accent } else { p.muted }, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
+    let mut x = r.left() + 10.0;
+    icons::paint(pa, Rect::from_center_size(pos2(x + 6.0, r.center().y), Vec2::splat(12.0)), icon, 12.0, p.foreground);
+    x += 12.0 + 6.0;
+    let room_for_title = (r.right() - 10.0 - more.size().x - 6.0 - x).max(0.0);
+    let title = if title.size().x > room_for_title {
+        let mut job = egui::text::LayoutJob::simple_singleline(words, font, p.foreground);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(room_for_title);
+        ui.fonts_mut(|f| f.layout_job(job))
+    } else {
+        title
+    };
+    let tw = title.size().x;
+    let at = pos2(x, r.center().y - title.size().y / 2.0);
+    if let Some(m) = mark {
+        crate::parity::mark(ui, &format!("{m}.title"), Rect::from_min_size(at, title.size()));
+    }
+    pa.galley(at, title, p.foreground);
+    x += tw + 6.0;
+    let at = pos2(x, r.center().y - more.size().y / 2.0);
+    if let Some(m) = mark {
+        crate::parity::mark(ui, &format!("{m}.more"), Rect::from_min_size(at, more.size()));
+        crate::parity::mark(ui, m, r); // web [data-ask-pill]
+    }
+    pa.galley(at, more, p.muted_fg);
+    resp
+}
 
 /// What an action does (web DoneEffect, the kinds a room's bar uses).
 #[derive(Clone, Debug, PartialEq)]
@@ -37,8 +129,6 @@ pub enum Effect {
     Compose,
     /// The wait is done here: `undo`, after Desfazer's window.
     Resolve { undo: bool },
-    /// A room command as the person (`task.status`).
-    Command(Value),
 }
 
 /// One button of the bar (web DoneAction).
@@ -61,16 +151,14 @@ pub fn title(w: &Wait) -> &'static str {
     match kind(w) {
         Some('b') => "Seu agent espera você no terminal",
         Some('m') => "Uma mensagem pra você",
-        Some('t') => "Uma tarefa sua em revisão",
         _ => "",
     }
 }
 
-/// The pill's and the bar's icon (web BADGE_ICON: b alert-circle, m at-sign, t check).
+/// The pill's and the bar's icon (web BADGE_ICON: b alert-circle, m at-sign; t check, the review chip's).
 fn icon(w: &Wait) -> Icon {
     match kind(w) {
         Some('b') => Icon::CircleAlert,
-        Some('t') => Icon::Check,
         _ => Icon::AtSign,
     }
 }
@@ -78,15 +166,10 @@ fn icon(w: &Wait) -> Icon {
 /// The actions for a wait, the main one first, "Outra coisa…" last when none hands over to the composer (web
 /// doneActions + ComposerAsk waitActions).
 pub fn actions(w: &Wait) -> Vec<Action> {
-    let id = w.r#ref.get(1..).unwrap_or("");
     let mut list = match kind(w) {
         Some('m' | 'b') => vec![
             Action { label: "Responder", effect: Effect::Compose, primary: true },
             Action { label: "Feito", effect: Effect::Resolve { undo: true }, primary: false },
-        ],
-        Some('t') => vec![
-            Action { label: "Aprovar", effect: Effect::Command(json!({"t": "task.status", "id": id, "status": "done"})), primary: true },
-            Action { label: "Devolver", effect: Effect::Command(json!({"t": "task.status", "id": id, "status": "doing"})), primary: false },
         ],
         _ => vec![],
     };
@@ -118,14 +201,11 @@ pub struct Undo {
     pub at: Instant,
 }
 
-/// A wait write on its way (web: a command's `sending`, a resolve's commit).
+/// A wait write on its way (web: a resolve's commit).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Sent {
     /// ✓ Feito's `/api/waits/resolve`: the wait is off the bar already; a refusal brings it back.
     Resolve,
-    /// Aprovar / Devolver: the bar stays, busy ("Enviando…"), until it lands (then the wait leaves) or is refused
-    /// (then the error shows on it).
-    Command,
 }
 
 /// The bar's state across frames.
@@ -143,11 +223,13 @@ pub struct WaitBar {
     pub undo: Option<Undo>,
     /// The focused action (↑/↓, Enter).
     focus_at: usize,
-    /// The writes on their way, by wait (room/ref): each answer is its own wait's (a Feito's resolve and another
-    /// wait's Aprovar can be in flight together).
+    /// The writes on their way, by wait (room/ref): each answer is its own wait's (two Feitos' resolves can be in
+    /// flight together).
     pub sending: HashMap<String, Sent>,
-    /// The wait whose command the server refused: "Não deu para enviar." on its open bar (web failed).
-    failed: Option<String>,
+    /// The review chip: the ask its next click goes to (an index into `review_jumps`), and the asks it was counted
+    /// for (room:thread and their ids): another set starts again at the oldest (web Composer `jumpAt`, `jumpKey`).
+    review_at: usize,
+    review_for: String,
     /// DECO_WAITBAR read (at the first wait shown).
     env_done: bool,
     /// Under a probe: what the bar did, and when (the interaction checks' verdicts read it).
@@ -184,15 +266,10 @@ impl WaitBar {
         }
     }
 
-    /// The write for `k` answered (web runWait / Composer resolved): a command that landed takes the wait off; one
-    /// refused shows the error on the bar, still open; a refused resolve brings the wait back (the web shows no error
-    /// for it either: Composer's commit only drops it from doneHere).
+    /// The write for `k` answered (web Composer resolved): a refused resolve brings the wait back (the web shows no
+    /// error for it either: Composer's commit only drops it from doneHere).
     pub fn answered(&mut self, k: &str, ok: bool) {
         match (self.sending.remove(k), ok) {
-            (Some(Sent::Command), true) => {
-                self.done.insert(k.to_string());
-            }
-            (Some(Sent::Command), false) => self.failed = Some(k.to_string()),
             (Some(Sent::Resolve), false) => {
                 self.done.remove(k);
             }
@@ -243,16 +320,10 @@ impl App {
         let held = at("hold").zip(at("send")).map(|(h, s)| s.duration_since(h));
         let detail = format!("shows {show}, trace {:?}, held {held:?}, view {:?}", self.wbar.trace.iter().map(|(_, s)| s.as_str()).collect::<Vec<_>>(), self.view);
         let pass = match name {
-            // Aprovar / Devolver: the task's status sent once, landed, the wait off the bar
-            "write_waitbar_approve" | "write_waitbar_return" => {
-                if !ended && !late {
-                    return None;
-                }
-                let want = if name == "write_waitbar_approve" { "done" } else { "doing" };
-                steps == ["send", "landed"] && self.wbar.trace[0].1.ends_with(want) && show == "none"
-            }
-            // Outra coisa… / Esc: the composer back, the pill over it, nothing sent
-            "waitbar_other" | "waitbar_esc" => steps == ["compose"] && show == "pill" && self.hits.contains_key("composer") && !self.hits.contains_key("wait_bar"),
+            // Esc: the composer back, the pill over it, nothing sent
+            "waitbar_esc" => steps == ["compose"] && show == "pill" && self.hits.contains_key("composer") && !self.hits.contains_key("wait_bar"),
+            // a task of yours in review with no ask to go to (a person chose the review): no pill, no bar, no chip
+            "waitbar_review_none" => steps.is_empty() && show == "none" && !self.hits.contains_key("review_chip") && self.hits.contains_key("composer"),
             // Feito, Desfazer: the same wait back, folded as the pill (the web's Composer forgets `opened` once the thread
             // has no wait); nothing sent once its window would have closed
             "write_waitbar_undo" => {
@@ -370,45 +441,58 @@ impl App {
         }
     }
 
-    /// The pill over the composer (web data-ask-pill): h-7 rounded-full border bg-muted px-2.5, text-xs medium, its
-    /// icon, the title, and "Responder" muted. A click opens the bar.
+    /// The pill over the composer (web data-ask-pill): its icon, the title, and "Responder" muted. A click opens the
+    /// bar.
     pub(crate) fn wait_pill(&mut self, ui: &mut egui::Ui, w: &Wait, p: &Palette) {
-        let font = crate::ds::font(12.0, crate::ds::weight::MEDIUM);
-        let title = ui.fonts_mut(|f| f.layout_no_wrap(tr(title(w)).to_string(), font.clone(), p.foreground));
-        let more = ui.fonts_mut(|f| f.layout_no_wrap(tr("Responder").to_string(), font.clone(), p.muted_fg));
-        let full = 10.0 + 12.0 + 6.0 + title.size().x + 6.0 + more.size().x + 10.0;
-        let width = full.min(ui.available_width());
-        ui.add_space(4.0); // pt-2, the composer's own pt-1 above it
-        let (r, resp) = ui.allocate_exact_size(vec2(width, 28.0), Sense::click());
-        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-        let pa = ui.painter();
-        pa.rect(r, r.height() / 2.0, if resp.hovered() { p.accent } else { p.muted }, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
-        let mut x = r.left() + 10.0;
-        icons::paint(pa, Rect::from_center_size(pos2(x + 6.0, r.center().y), Vec2::splat(12.0)), icon(w), 12.0, p.foreground);
-        x += 12.0 + 6.0;
-        let room_for_title = (r.right() - 10.0 - more.size().x - 6.0 - x).max(0.0);
-        let title = if title.size().x > room_for_title {
-            let mut job = egui::text::LayoutJob::simple_singleline(tr(self::title(w)).to_string(), font, p.foreground);
-            job.wrap = egui::text::TextWrapping::truncate_at_width(room_for_title);
-            ui.fonts_mut(|f| f.layout_job(job))
-        } else {
-            title
-        };
-        let tw = title.size().x;
-        let at = pos2(x, r.center().y - title.size().y / 2.0);
-        crate::parity::mark(ui, "waits.pill.title", Rect::from_min_size(at, title.size()));
-        pa.galley(at, title, p.foreground);
-        x += tw + 6.0;
-        let at = pos2(x, r.center().y - more.size().y / 2.0);
-        crate::parity::mark(ui, "waits.pill.more", Rect::from_min_size(at, more.size()));
-        pa.galley(at, more, p.muted_fg);
-        self.hits.insert("wait_pill".into(), r);
-        crate::parity::mark(ui, "waits.pill", r); // web [data-ask-pill]
-        if resp.clicked() {
+        let r = pill(ui, icon(w), tr(title(w)).to_string(), tr("Responder"), Some("waits.pill"), p);
+        self.hits.insert("wait_pill".into(), r.rect);
+        if r.clicked() {
             if let Some((room, thread)) = self.wait_scope() {
                 let scope = format!("{room}:{thread}");
                 (self.wbar.opened, self.wbar.chat_in, self.wbar.focus_at) = (Some(scope), None, 0);
             }
+        }
+    }
+
+    /// The open thread's tasks of yours in review with an ask to go to (`review_jumps`): each ask's message, the oldest
+    /// first, and the task's wait (for the chip's words). A new set (another thread, an ask more or less) starts the
+    /// chip again at the oldest (web Composer `jumpKey`).
+    fn review_asks(&mut self) -> Vec<(Wait, i64)> {
+        let Some((room, thread)) = self.wait_scope().filter(|_| !self.nav.home) else { return vec![] };
+        let jumps: Vec<(Wait, i64)> = review_jumps(&self.waits, &room, &thread, &self.wbar.done).into_iter().map(|(w, m)| (w.clone(), m)).collect();
+        let set = format!("{room}:{thread}:{}", jumps.iter().map(|(_, m)| m.to_string()).collect::<Vec<_>>().join(","));
+        if self.wbar.review_for != set {
+            (self.wbar.review_for, self.wbar.review_at) = (set, 0);
+        }
+        jumps
+    }
+
+    /// Whether the open thread has the review chip ("Pedido de ok"): the composer draws it beside the wait's pill.
+    pub(crate) fn has_review_chip(&mut self) -> bool {
+        !self.review_asks().is_empty()
+    }
+
+    /// The review chip over the composer (web Composer data-review-chip, decocms/chat#1660): the pill's look, the t
+    /// badge's check, "<Agent> pede seu ok · <task>" or "N esperando você", and "Ver" (or "Próximo") muted. A click
+    /// goes to the next ask as a `#m` link does (jump.rs `jump_to`: the thread scrolls it to the middle and lights it),
+    /// then the one after, the oldest first, round again after the last.
+    pub(crate) fn review_chip_ui(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        let asks = self.review_asks();
+        if asks.is_empty() {
+            return;
+        }
+        let at = self.wbar.review_at % asks.len();
+        let (words, call) = {
+            let jumps: Vec<(&Wait, i64)> = asks.iter().map(|(w, m)| (w, *m)).collect();
+            review_chip(&jumps, at, crate::i18n::english())
+        };
+        let r = pill(ui, Icon::Check, words, call, None, p);
+        self.hits.insert("review_chip".into(), r.rect);
+        if r.clicked() {
+            let (w, msg) = &asks[at];
+            self.wbar.review_at = (at + 1) % asks.len();
+            self.wait_trace(format!("jump {} {msg}", w.r#ref));
+            self.jump_to(*msg, Some(w.thread.clone()).filter(|t| t != "main"));
         }
     }
 
@@ -532,12 +616,9 @@ impl App {
                     }
                 }
             });
-            // web: "Enviando…" (text-xs muted) while its command is on its way, the error (text-xs destructive) after
+            // web: "Enviando…" (text-xs muted) while its write is on its way
             if busy {
                 ui.label(egui::RichText::new(tr("Enviando…")).size(12.0).color(p.muted_fg));
-            }
-            if self.wbar.failed.as_deref() == Some(k.as_str()) {
-                ui.label(egui::RichText::new(tr("Não deu para enviar.")).size(12.0).color(p.destructive_text));
             }
             // text-xs on its 16 px line
             let hint = ui.fonts_mut(|f| f.layout_no_wrap(tr("1–9 escolhe · Enter confirma · Esc escreve").to_string(), FontId::proportional(12.0), p.muted_fg));
@@ -558,7 +639,6 @@ impl App {
     fn wait_act(&mut self, w: &Wait, a: Action) {
         let Some((room, thread)) = self.wait_scope() else { return };
         let k = key(&room, &w.r#ref);
-        self.wbar.failed = None;
         match a.effect {
             Effect::Compose => {
                 // Responder: a reply to the message that waits (m, b), else a message in the thread
@@ -581,14 +661,6 @@ impl App {
                     self.wait_commit();
                 }
             }
-            Effect::Command(cmd) => {
-                // web runWait: the bar stays (busy) until the room answers; the wait leaves once it lands
-                self.wait_commit();
-                let book = room.clone();
-                let what = cmd["t"].as_str().unwrap_or("command");
-                self.wait_trace(format!("send {what} {}", cmd["status"].as_str().unwrap_or("")));
-                self.wait_send(k, Sent::Command, "wait_command", move |pe| pe.command(&book, cmd).map(|_| Value::Null));
-            }
         }
     }
 }
@@ -606,11 +678,8 @@ mod tests {
         let labels = |r: &str| actions(&w(r, "main", 0)).into_iter().map(|a| a.label).collect::<Vec<_>>();
         assert_eq!(labels("m12"), ["Responder", "Feito"]);
         assert_eq!(labels("b3"), ["Responder", "Feito"]);
-        assert_eq!(labels("tk9"), ["Aprovar", "Devolver", "Outra coisa…"], "no compose of its own: Outra coisa… last");
+        assert!(labels("tk9").is_empty(), "a task in review has no card: its chip goes to the agent's ask");
         assert!(labels("a4").is_empty() && labels("e1").is_empty() && labels("ue1").is_empty(), "not the room bar's");
-        let t = actions(&w("tk9", "main", 0));
-        assert_eq!(t[0].effect, Effect::Command(json!({"t": "task.status", "id": "k9", "status": "done"})));
-        assert_eq!(t[1].effect, Effect::Command(json!({"t": "task.status", "id": "k9", "status": "doing"})));
         assert_eq!(actions(&w("m1", "main", 0))[1].effect, Effect::Resolve { undo: true });
         assert_eq!(title(&w("b1", "main", 0)), "Seu agent espera você no terminal");
     }
@@ -619,11 +688,11 @@ mod tests {
     fn the_bar_shows_the_threads_highest_wait_then_the_oldest() {
         let waits = [w("m5", "main", 50), w("tk1", "main", 10), w("m2", "main", 20), w("b9", "e1", 5), w("ue2", "main", 1)];
         let none = HashSet::new();
-        assert_eq!(first(&waits, "r1", "main", &none).map(|w| w.r#ref.as_str()), Some("m2"), "m before t, the oldest m");
+        assert_eq!(first(&waits, "r1", "main", &none).map(|w| w.r#ref.as_str()), Some("m2"), "the oldest m");
         assert_eq!(first(&waits, "r1", "e1", &none).map(|w| w.r#ref.as_str()), Some("b9"));
         assert!(first(&waits, "r2", "main", &none).is_none(), "another room's");
         let done: HashSet<String> = [key("r1", "m2"), key("r1", "m5")].into_iter().collect();
-        assert_eq!(first(&waits, "r1", "main", &done).map(|w| w.r#ref.as_str()), Some("tk1"), "done here: the next one");
+        assert!(first(&waits, "r1", "main", &done).is_none(), "done here, and a task in review is not the bar's");
     }
 
     #[test]
@@ -656,24 +725,62 @@ mod tests {
 
     #[test]
     fn writes_in_flight_together_settle_their_own_wait() {
-        // Feito on m2 (its window closing as Aprovar goes), Aprovar on tk9: both on their way
+        // Feito on m2 (its window closing as Feito on b3 opens): both resolves on their way
         let mut b = WaitBar::default();
-        let (m, t) = (key("r1", "m2"), key("r1", "tk9"));
-        b.done.insert(m.clone());
-        b.sending.insert(m.clone(), Sent::Resolve);
-        b.sending.insert(t.clone(), Sent::Command);
-        assert!(!b.done.contains(&t), "a command's wait stays on the bar (busy) until it lands");
-        b.keep_listed(&[w("m2", "main", 0), w("tk9", "main", 0)]);
-        assert!(b.done.contains(&m), "in flight: still hidden");
+        let (m, t) = (key("r1", "m2"), key("r1", "b3"));
+        for k in [&m, &t] {
+            b.done.insert(k.clone());
+            b.sending.insert(k.clone(), Sent::Resolve);
+        }
+        b.keep_listed(&[w("m2", "main", 0), w("b3", "main", 0)]);
+        assert!(b.done.contains(&m) && b.done.contains(&t), "in flight: still hidden");
         b.answered(&t, false);
-        assert_eq!(b.failed.as_deref(), Some(t.as_str()), "the error on the command's own bar");
+        assert!(!b.done.contains(&t), "a refused resolve brings its own wait back");
         assert!(b.done.contains(&m) && b.sending.contains_key(&m), "the other write untouched");
         b.answered(&m, true);
         assert!(b.sending.is_empty() && b.done.contains(&m), "the resolve landed: hidden until /api/me drops it");
-        b.keep_listed(&[w("tk9", "main", 0)]);
-        assert!(b.done.is_empty(), "m2 left /api/me; tk9 was never hidden");
-        b.sending.insert(t.clone(), Sent::Command);
-        b.answered(&t, true);
-        assert!(b.done.contains(&t), "a command that landed takes its wait off");
+        b.keep_listed(&[w("b3", "main", 0)]);
+        assert!(b.done.is_empty(), "m2 left /api/me");
+    }
+
+    fn review_wait(r: &str, thread: &str, about: Option<&str>, text: &str) -> Wait {
+        Wait { about: about.map(String::from), text: text.into(), ..w(r, thread, 0) }
+    }
+
+    #[test]
+    fn the_review_about_names_the_agent_and_its_ask() {
+        assert_eq!(review(Some(r#"{"agent":"claude","summary":"s","url":"https://x.test","msg":42}"#)), Review { agent: Some("claude".into()), msg: Some(42) });
+        assert_eq!(review(None), Review::default(), "an older row: no about");
+        assert_eq!(review(Some("not json")), Review::default());
+        assert_eq!(review(Some(r#"{"agent":"","msg":0}"#)), Review::default(), "an empty agent and no message say nothing");
+        assert_eq!(agent_name("claude"), "Claude");
+        assert_eq!(agent_name(""), "");
+    }
+
+    #[test]
+    fn the_chip_goes_to_each_ask_oldest_first_and_skips_reviews_with_none() {
+        let waits = [
+            review_wait("tk2", "e1", Some(r#"{"agent":"codex","msg":90}"#), "Segunda"),
+            review_wait("tk1", "e1", Some(r#"{"agent":"claude","msg":40}"#), "Primeira"),
+            review_wait("tk3", "e1", None, "Sem pedido"),
+            review_wait("tk4", "e2", Some(r#"{"msg":7}"#), "Outra thread"),
+            review_wait("m5", "e1", None, "Uma menção"),
+        ];
+        let none = HashSet::new();
+        let jumps = review_jumps(&waits, "r1", "e1", &none);
+        assert_eq!(jumps.iter().map(|(w, m)| (w.r#ref.as_str(), *m)).collect::<Vec<_>>(), [("tk1", 40), ("tk2", 90)], "by the ask's id; no about.msg, no entry");
+        assert!(review_jumps(&waits, "r2", "e1", &none).is_empty(), "another room's");
+        let done: HashSet<String> = [key("r1", "tk1")].into_iter().collect();
+        assert_eq!(review_jumps(&waits, "r1", "e1", &done).len(), 1, "done here: off the chip");
+        // the words: one ask, two or more, "Ver" then "Próximo" once a click went to one of several
+        assert_eq!(review_chip(&jumps, 0, false), ("2 esperando você".to_string(), "Ver"));
+        assert_eq!(review_chip(&jumps, 1, false).1, "Próximo");
+        assert_eq!(review_chip(&jumps, 1, true), ("2 waiting for you".to_string(), "Next"));
+        let one = review_jumps(&waits, "r1", "e2", &none);
+        assert_eq!(review_chip(&one, 0, false), ("Um agent pede seu ok · Outra thread".to_string(), "Ver"), "no agent named");
+        assert_eq!(review_chip(&one, 1, false).1, "Ver", "one ask: always Ver");
+        assert_eq!(review_chip(&jumps[1..], 0, false).0, "Codex pede seu ok · Segunda");
+        assert_eq!(review_chip(&jumps[..1], 0, true).0, "Claude asks for your ok · Primeira");
+        assert_eq!(review_chip(&[], 0, false), (String::new(), ""));
     }
 }

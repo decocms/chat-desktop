@@ -51,7 +51,7 @@ if (!seed || !seed.review || !(await me()).books?.some((b: any) => b.id === seed
   // a thread "Em revisão" (stored `review`): its status pill and menu
   const review = "a1b2c3d4";
   await commands(room, [{ t: "epic", id: review, title: "Revisar o plano" }, say(review, "Pronto pra revisão."), { t: "epic.status", id: review, status: "review" }]);
-  // a room bia owns, ana in it, news from bia: "Sair da sala" and "Marcar como lido" are on in its menu
+  // a room bia owns, ana in it, news from bia: "Sair da sala" and "Marcar como lida" are on in its menu
   const bias = (await post("/api/books", { title: "Projeto da Bia" }, BIA)).id as string;
   await post(`/api/books/${bias}/members`, { email: "ana@example.test" }, BIA);
   await post(`/api/books/${bias}/invite`, { yes: true });

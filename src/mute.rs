@@ -141,7 +141,7 @@ pub struct Hidden {
 }
 
 impl Hidden {
-    /// The level hides news or a number: "Marcar como lido" still has something to do.
+    /// The level hides news or a number: "Marcar como lida" still has something to do.
     pub fn any(&self) -> bool {
         self.unread.is_some() || self.waits > 0
     }

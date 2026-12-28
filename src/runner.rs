@@ -1,7 +1,9 @@
 //! This computer's runner (the CLI's `deco-chat watch`, decocms/chat cli/deco-chat.ts on 127.0.0.1:47321), as the
 //! web's agents/runner.ts reads it for the repo folder of the room's agent: `GET /where` (the folder, the home, how the
-//! folder came to be, the suggestions, the machine) and `POST /folder` (save it, and reopen a running agent there).
+//! folder came to be, the suggestions, the machine) and `POST /folder` (save it, and reopen a running agent there). The
+//! same two calls carry the room's Claude Code profile (`CLAUDE_CONFIG_DIR`: another claude.ai account).
 
+use reqwest::header::{HeaderMap, HeaderValue, ORIGIN};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -27,12 +29,14 @@ pub struct Where {
     pub how: Option<String>,
     pub suggestions: Vec<String>,
     pub machine: Option<String>,
+    /// The room's Claude Code profile ("": ~/.claude). None: this runner has no profiles (Windows, or an older CLI).
+    pub profile: Option<String>,
 }
 
 pub fn parse_where(v: &Value) -> Where {
     let s = |k: &str| v[k].as_str().filter(|s| !s.is_empty()).map(String::from);
     let suggestions = v["suggestions"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect();
-    Where { folder: s("folder"), home: s("home"), how: s("how"), suggestions, machine: s("machine") }
+    Where { folder: s("folder"), home: s("home"), how: s("how"), suggestions, machine: s("machine"), profile: v["profile"].as_str().map(String::from) }
 }
 
 /// runner.ts `runnerPath`: `folder` (the current one when None) with the home as `~`.
@@ -89,6 +93,15 @@ pub fn error_text(code: &str) -> &'static str {
     }
 }
 
+/// The same for a Claude Code profile (roomCopy PROFILE_ERROR_TEXT), where the folder's words name the repo.
+pub fn profile_error_text(code: &str) -> &'static str {
+    match code {
+        "absolute" | "home" => crate::i18n::tr("Use o caminho completo do perfil, como ~/.claude-pessoal."),
+        "unsafe" => crate::i18n::tr("Essa pasta precisa ser sua, e só você pode gravar nela (chmod go-w)."),
+        _ => error_text(code),
+    }
+}
+
 enum Slot {
     Fetching,
     Ready(Option<Where>, Instant),
@@ -97,7 +110,19 @@ enum Slot {
 static WHERE: Mutex<Option<HashMap<String, Slot>>> = Mutex::new(None);
 
 fn client(timeout: Duration) -> Option<reqwest::blocking::Client> {
-    reqwest::blocking::Client::builder().timeout(timeout).no_proxy().build().ok()
+    let site = reqwest::Url::parse(&crate::jobs::origin()).ok()?;
+    if !matches!(site.scheme(), "http" | "https") {
+        return None;
+    }
+    let origin = HeaderValue::from_str(&site.origin().ascii_serialization()).ok()?;
+    let mut headers = HeaderMap::new();
+    headers.insert(ORIGIN, origin);
+    reqwest::blocking::Client::builder()
+        .default_headers(headers)
+        .timeout(timeout)
+        .no_proxy()
+        .build()
+        .ok()
 }
 
 /// `/where` for `room` (read at most every 20 s, in the background; None until it answers, or when no runner does).
@@ -129,33 +154,113 @@ pub fn forget(room: &str) {
     }
 }
 
+/// What `POST /folder` saves: only what changed (runner.ts `FolderChange`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Change {
+    pub path: Option<String>,
+    pub profile: Option<String>,
+}
+
+impl Change {
+    pub fn is_empty(&self) -> bool {
+        self.path.is_none() && self.profile.is_none()
+    }
+
+    fn body(&self, restart: bool) -> Value {
+        let mut v = json!({ "restart": restart });
+        for (k, x) in [("path", &self.path), ("profile", &self.profile)] {
+            if let Some(x) = x {
+                v[k] = json!(x);
+            }
+        }
+        v
+    }
+}
+
 /// What `POST /folder` answered.
 #[derive(Debug, PartialEq)]
 pub enum Saved {
-    /// The folder it saved, and whether the room's agent runs in another one.
-    Ok { folder: String, running: bool },
-    /// A FOLDER_ERRORS code.
-    Refused(String),
+    /// The folder it saved (when one was sent), and whether the room's agent runs with another folder or profile.
+    Ok { folder: Option<String>, running: bool },
+    /// A FOLDER_ERRORS code, and whether it is the profile's.
+    Refused { code: String, profile: bool },
 }
 
-/// `saveFolder` (blocking: call it off the UI thread): `restart` reopens a running agent of the room there.
-pub fn save_folder(room: &str, path: &str, restart: bool) -> Saved {
+impl Saved {
+    fn failed() -> Self {
+        Saved::Refused { code: "failed".into(), profile: false }
+    }
+}
+
+fn parse_saved(ok: bool, v: &Value) -> Saved {
+    match (ok, v["error"].as_str()) {
+        (true, _) if v["running"].is_boolean() => Saved::Ok { folder: v["folder"].as_str().map(String::from), running: v["running"] == true },
+        (false, Some(e)) => Saved::Refused { code: e.to_string(), profile: v["field"] == "profile" },
+        _ => Saved::failed(),
+    }
+}
+
+/// `saveFolder` (blocking: call it off the UI thread): `restart` reopens a running agent of the room with them.
+pub fn save_folder(room: &str, change: &Change, restart: bool) -> Saved {
     let url = format!("{}/folder?room={}", origin(), crate::person::url_encode(room));
-    let Some(r) = client(Duration::from_secs(10)).and_then(|c| c.post(url).json(&json!({"path": path, "restart": restart})).send().ok()) else {
-        return Saved::Refused("failed".into());
+    let Some(r) = client(Duration::from_secs(10)).and_then(|c| c.post(url).json(&change.body(restart)).send().ok()) else {
+        return Saved::failed();
     };
     let ok = r.status().is_success();
     let v = r.json::<Value>().unwrap_or(Value::Null);
-    match (ok, v["folder"].as_str(), v["error"].as_str()) {
-        (true, Some(f), _) => Saved::Ok { folder: f.to_string(), running: v["running"] == true },
-        (false, _, Some(e)) => Saved::Refused(e.to_string()),
-        _ => Saved::Refused("failed".into()),
-    }
+    parse_saved(ok, &v)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folder_requests_send_the_configured_site_origin() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            for _ in 0..2 {
+                let (socket, _) = listener.accept().unwrap();
+                socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                let mut reader = BufReader::new(socket);
+                let mut request_line = String::new();
+                reader.read_line(&mut request_line).unwrap();
+                let mut origin = None;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some((name, value)) = line.split_once(':')
+                        && name.eq_ignore_ascii_case("origin")
+                    {
+                        origin = Some(value.trim().to_owned());
+                    }
+                }
+                reader.get_mut().write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n").unwrap();
+                requests.push((request_line, origin));
+            }
+            requests
+        });
+        let client = client(Duration::from_secs(3)).unwrap();
+        client.get(format!("http://{address}/where")).send().unwrap();
+        client.post(format!("http://{address}/folder")).send().unwrap();
+
+        let requests = server.join().unwrap();
+        let origin = reqwest::Url::parse(&crate::jobs::origin()).unwrap().origin().ascii_serialization();
+        assert_eq!(
+            requests,
+            vec![
+                ("GET /where HTTP/1.1\r\n".into(), Some(origin.clone())),
+                ("POST /folder HTTP/1.1\r\n".into(), Some(origin)),
+            ]
+        );
+    }
 
     #[test]
     fn the_folder_reads_as_the_webs_runner() {
@@ -174,5 +279,29 @@ mod tests {
         assert_eq!(person_machine_id("m1", "a@b").len(), 34);
         assert!(error_text("otherRoom").contains(".deco-chat"));
         assert_eq!(error_text("weird"), error_text("failed"));
+    }
+
+    #[test]
+    fn a_profile_shows_only_when_the_runner_has_profiles() {
+        assert_eq!(parse_where(&json!({"folder": "/h/r"})).profile, None);
+        assert_eq!(parse_where(&json!({"folder": "/h/r", "profile": ""})).profile.as_deref(), Some(""));
+        let w = parse_where(&json!({"home": "/h", "profile": "/h/.claude-personal"}));
+        assert_eq!(path(&w, w.profile.as_deref()), "~/.claude-personal");
+    }
+
+    #[test]
+    fn a_save_sends_only_what_changed() {
+        let folder = Change { path: Some("~/r".into()), profile: None };
+        assert_eq!(folder.body(false), json!({"path": "~/r", "restart": false}));
+        let none = Change { path: None, profile: Some(String::new()) };
+        assert_eq!(none.body(true), json!({"profile": "", "restart": true}));
+        assert!(!none.is_empty() && Change::default().is_empty());
+        assert_eq!(parse_saved(true, &json!({"folder": "/h/r", "running": false})), Saved::Ok { folder: Some("/h/r".into()), running: false });
+        assert_eq!(parse_saved(true, &json!({"profile": "/h/.p", "running": true})), Saved::Ok { folder: None, running: true });
+        assert_eq!(parse_saved(false, &json!({"error": "missing", "field": "profile"})), Saved::Refused { code: "missing".into(), profile: true });
+        assert_eq!(parse_saved(true, &json!(null)), Saved::failed());
+        assert_ne!(profile_error_text("home"), error_text("home"));
+        assert!(profile_error_text("unsafe").contains("chmod go-w"));
+        assert_eq!(profile_error_text("missing"), error_text("missing"));
     }
 }
