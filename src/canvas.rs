@@ -539,6 +539,8 @@ pub enum Status {
     Connecting,
     Live,
     Offline,
+    Disconnected,
+    Denied,
     /// A sample scene, no server (DECO_CANVAS_DEMO, the probes).
     Local,
 }
@@ -589,6 +591,14 @@ const RENEW_EVERY: Duration = Duration::from_secs(15);
 
 type Sock = Option<crate::person::Socket>;
 
+fn close_status(code: u16) -> Status {
+    match code {
+        4003 | 4401 | 4403 => Status::Denied,
+        4400..=4499 => Status::Disconnected,
+        _ => Status::Offline,
+    }
+}
+
 fn send_on(s: &mut Sock, bytes: Vec<u8>) {
     if let Some(x) = s.as_mut()
         && x.send(tungstenite::Message::Binary(bytes.into())).is_err()
@@ -620,9 +630,10 @@ fn run(ctx: egui::Context, name: String, user: Value, seed: Option<Vec<Element>>
     let (mut cursor_dirty, mut cursor_sent) = (true, Instant::now());
     let mut peers: Vec<Peer> = vec![];
     let mut watching = true;
+    let mut stopped = false;
     loop {
-        // Process a pending close before a connect or retry. The parked worker waits here without a timer.
-        let first = if local || !watching {
+        // A parked pane or a terminal close waits for the person to reopen the pane.
+        let first = if local || !watching || stopped {
             ops.recv().map_err(|_| true)
         } else if sock.is_some() || Instant::now() >= retry_at {
             ops.try_recv().map_err(|e| e == TryRecvError::Disconnected)
@@ -651,6 +662,7 @@ fn run(ctx: egui::Context, name: String, user: Value, seed: Option<Vec<Element>>
                         sock = None;
                         cursor = (None, vec![]);
                     } else if !local {
+                        stopped = false;
                         retry_at = Instant::now();
                         backoff = Duration::from_secs(1);
                         tell(Ev::Status(Status::Connecting));
@@ -675,7 +687,7 @@ fn run(ctx: egui::Context, name: String, user: Value, seed: Option<Vec<Element>>
         if gone {
             break;
         }
-        if sock.is_none() && watching && !local && Instant::now() >= retry_at {
+        if sock.is_none() && watching && !local && !stopped && Instant::now() >= retry_at {
             match crate::person::saved(&origin, |pe| pe.yjs(&name)) {
                 Ok(s) => {
                     let tcp = match s.get_ref() {
@@ -699,9 +711,14 @@ fn run(ctx: egui::Context, name: String, user: Value, seed: Option<Vec<Element>>
                 }
                 Err(e) => {
                     eprintln!("canvas: {name}: {e:#}");
-                    retry_at = Instant::now() + backoff;
-                    backoff = (backoff * 2).min(Duration::from_secs(30));
-                    tell(Ev::Status(Status::Offline));
+                    if crate::person::is_socket_denied(&e) {
+                        stopped = true;
+                        tell(Ev::Status(Status::Denied));
+                    } else {
+                        retry_at = Instant::now() + backoff;
+                        backoff = (backoff * 2).min(Duration::from_secs(30));
+                        tell(Ev::Status(Status::Offline));
+                    }
                 }
             }
         }
@@ -714,6 +731,7 @@ fn run(ctx: egui::Context, name: String, user: Value, seed: Option<Vec<Element>>
         }
         let Some(s) = sock.as_mut() else { continue };
         let (mut changed, mut closed, mut synced, mut moved) = (false, false, false, false);
+        let mut status_on_close = Status::Offline;
         for _ in 0..256 {
             match s.read() {
                 Ok(tungstenite::Message::Binary(b)) => {
@@ -724,7 +742,12 @@ fn run(ctx: egui::Context, name: String, user: Value, seed: Option<Vec<Element>>
                         closed |= s.send(tungstenite::Message::Binary(r.into())).is_err();
                     }
                 }
-                Ok(tungstenite::Message::Close(_)) => closed = true,
+                Ok(tungstenite::Message::Close(frame)) => {
+                    if let Some(frame) = frame {
+                        status_on_close = close_status(frame.code.into());
+                    }
+                    closed = true;
+                }
                 Ok(_) => {}
                 Err(tungstenite::Error::Io(e)) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => break,
                 Err(_) => closed = true,
@@ -747,8 +770,16 @@ fn run(ctx: egui::Context, name: String, user: Value, seed: Option<Vec<Element>>
         }
         if closed {
             sock = None;
-            retry_at = Instant::now() + backoff;
-            tell(Ev::Status(Status::Offline));
+            stopped = status_on_close != Status::Offline;
+            if stopped {
+                if !peers.is_empty() {
+                    peers.clear();
+                    tell(Ev::Peers(vec![]));
+                }
+            } else {
+                retry_at = Instant::now() + backoff;
+            }
+            tell(Ev::Status(status_on_close));
         }
     }
     if let Some(m) = doc.leave() {
@@ -1489,6 +1520,8 @@ impl View {
             Status::Live | Status::Local => None,
             Status::Connecting => Some("Conectando…"),
             Status::Offline => Some("Sem conexão · as mudanças vão quando voltar"),
+            Status::Disconnected => Some("Sem conexão"),
+            Status::Denied => Some("Sem acesso ao canvas desta sala."),
         };
         if let Some(s) = status {
             painter.text(pos2(full.max.x - 12.0, full.max.y - 28.0), Align2::RIGHT_CENTER, crate::i18n::tr(s), FontId::proportional(12.0), p.muted_fg);
@@ -1545,6 +1578,19 @@ fn glyph(painter: &egui::Painter, r: Rect, tool: Tool, c: Color32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn socket_close_distinguishes_denied_terminal_and_retryable_codes() {
+        for code in [4003, 4401, 4403] {
+            assert_eq!(close_status(code), Status::Denied);
+        }
+        for code in [4400, 4402, 4499] {
+            assert_eq!(close_status(code), Status::Disconnected);
+        }
+        for code in [1000, 1001, 1006, 1011, 1012, 4004, 4500] {
+            assert_eq!(close_status(code), Status::Offline);
+        }
+    }
 
     fn el(v: Value) -> Element {
         Element::from_json(&v).unwrap()

@@ -269,6 +269,13 @@ fn is_unauthorized(e: &anyhow::Error) -> bool {
     e.chain().any(|c| c.is::<Unauthorized>())
 }
 
+/// Access failures returned by the socket after the normal session renewal path had a chance to run.
+pub fn is_socket_denied(e: &anyhow::Error) -> bool {
+    is_unauthorized(e) || is_expired(e) || e.chain().any(|cause| {
+        matches!(cause.downcast_ref::<tungstenite::Error>(), Some(tungstenite::Error::Http(response)) if response.status().as_u16() == 403)
+    })
+}
+
 /// What the token endpoint said to a refresh.
 enum Refresh {
     Ok(Value),
@@ -1030,7 +1037,10 @@ fn connect(origin: &str, path: &str, token: &str) -> Result<Socket> {
     tcp.set_read_timeout(Some(Duration::from_secs(15)))?;
     let (sock, _) = tungstenite::client_tls(req, tcp).map_err(|e| match e {
         tungstenite::HandshakeError::Failure(tungstenite::Error::Http(r)) if r.status() == 401 => Unauthorized.into(),
-        tungstenite::HandshakeError::Failure(tungstenite::Error::Http(r)) => anyhow!("socket recusado: {}", r.status()),
+        tungstenite::HandshakeError::Failure(tungstenite::Error::Http(r)) => {
+            let status = r.status();
+            anyhow::Error::new(tungstenite::Error::Http(r)).context(format!("socket recusado: {status}"))
+        }
         e => anyhow!("{e}"),
     })?;
     Ok(sock)
@@ -1120,6 +1130,20 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
 
     const O: &str = "https://chat.test";
+
+    #[test]
+    fn socket_denial_survives_context_and_excludes_transient_failures() {
+        let http = |status: u16| {
+            let response = tungstenite::http::Response::builder().status(status).body(None).unwrap();
+            anyhow::Error::new(tungstenite::Error::Http(response)).context("socket recusado")
+        };
+        assert!(is_socket_denied(&Unauthorized.into()));
+        assert!(is_socket_denied(&Expired.into()));
+        assert!(is_socket_denied(&http(403)));
+        assert!(!is_socket_denied(&http(429)));
+        assert!(!is_socket_denied(&http(503)));
+        assert!(!is_socket_denied(&std::io::Error::from(std::io::ErrorKind::TimedOut).into()));
+    }
 
     #[test]
     fn gate_refreshes_then_checks_then_waits_for_30s() {

@@ -475,6 +475,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Texto", "Text"),
     ("Conectando…", "Connecting…"),
     ("Sem conexão · as mudanças vão quando voltar", "Offline · changes go out when it's back"),
+    ("Sem acesso ao canvas desta sala.", "No access to this room's canvas."),
     ("Desenhe aqui: caixa, círculo, seta ou texto", "Draw here: box, circle, arrow or text"),
     // Equipe "B" v3 (people.rs, web TeamAgentsCard / AgentUsage): a person's agents card; then "Adicionar agent"'s three
     // ways (agents.rs)
