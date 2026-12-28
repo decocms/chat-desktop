@@ -345,6 +345,12 @@ pub const SCHEME: &str = "decochat://";
 /// so a crafted link can't point the app anywhere but a room of chat.decocms.com.
 pub fn from_scheme(url: &str) -> Option<AppLink> {
     let rest = url.get(..SCHEME.len()).filter(|s| s.eq_ignore_ascii_case(SCHEME)).map(|_| &url[SCHEME.len()..])?;
+    // The web sends decochat://chat.decocms.com/b/… (host included); strip it so parse_at doesn't double it.
+    let rest = APP_ORIGINS.iter()
+        .filter_map(|o| o.strip_prefix("https://").or_else(|| o.strip_prefix("http://")))
+        .find_map(|host| rest.strip_prefix(host))
+        .unwrap_or(rest)
+        .trim_start_matches('/');
     // Windows may hand it with a trailing slash ("…?t=x/")
     parse_at(&format!("{}/{}", APP_ORIGINS[0], rest.trim_end_matches('/')), APP_ORIGINS[0])
 }
@@ -359,4 +365,31 @@ pub fn opened(link: AppLink) {
 
 pub fn take_opened() -> Option<AppLink> {
     OPENED.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn from_scheme_with_host() {
+        let link = from_scheme("decochat://chat.decocms.com/b/3b397ec35510?t=ca192aac").unwrap();
+        assert_eq!(link.room, "3b397ec35510");
+        assert_eq!(link.thread.as_deref(), Some("ca192aac"));
+        assert_eq!(link.message, None);
+    }
+
+    #[test]
+    fn from_scheme_without_host() {
+        let link = from_scheme("decochat://b/3b397ec35510?t=ca192aac").unwrap();
+        assert_eq!(link.room, "3b397ec35510");
+        assert_eq!(link.thread.as_deref(), Some("ca192aac"));
+    }
+
+    #[test]
+    fn from_scheme_room_only() {
+        let link = from_scheme("decochat://chat.decocms.com/b/3b397ec35510").unwrap();
+        assert_eq!(link.room, "3b397ec35510");
+        assert_eq!(link.thread, None);
+    }
 }
