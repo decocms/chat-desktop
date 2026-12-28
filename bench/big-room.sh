@@ -3,6 +3,8 @@
 # session-mock.py `big`, temp files and fake tokens only.
 #   bench/big-room.sh [threads] [frames]     (default 1400 and 200; the build in target/release, or DECO_APP)
 # BIG_ALL=1: on the "Todas" pill (every thread a row) instead of the room's landing (Pra você).
+# BIG_LONG=1: each thread line ~800 characters of Markdown, as the room's reviews (Dec 28: ~2,000 threads; 41 ms frames
+# before the sidebar kept each line's parse, main.rs `Lines`). BIG_MAIN=<n>: n lines in main (default 60).
 # Prints the app's "frames: … · median … · p90 … · max …" line (main.rs `time_frames`), with the room's main open.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
