@@ -352,6 +352,8 @@ pub enum Op {
     Redo,
     /// The pointer (world) and the selection, for the others' cursors (awareness `canvas`); None = off the canvas.
     Cursor(Option<(f32, f32)>, Vec<String>),
+    /// Connect while the pane is open. Keep the doc and undo while the socket is closed.
+    Watch(bool),
 }
 
 /// Another person on this canvas (awareness): name, colour, pointer, selection.
@@ -409,7 +411,7 @@ impl CanvasDoc {
             Op::Redo => {
                 self.undo.redo_blocking();
             }
-            Op::Cursor(..) => {}
+            Op::Cursor(..) | Op::Watch(_) => {}
         }
         self.undo.reset(); // each op its own step
         let u = doc.transact().encode_state_as_update_v1(&before);
@@ -547,11 +549,12 @@ enum Ev {
     Status(Status),
 }
 
-/// One open canvas: the thread that owns its doc and its socket. Dropping it ends the thread (and its cursor).
+/// A canvas's doc and worker. The socket and cursor belong to the time its pane is open.
 pub struct Live {
     pub key: (String, String),
     tx: Sender<Op>,
     rx: Receiver<Ev>,
+    watching: bool,
 }
 
 impl Live {
@@ -563,11 +566,18 @@ impl Live {
         let name = if epic.is_empty() { room.clone() } else { format!("{room}~{epic}") };
         let key = (room, epic);
         std::thread::Builder::new().name("canvas".into()).spawn(move || run(ctx, name, user, seed, ops, evs)).ok();
-        Live { key, tx, rx }
+        Live { key, tx, rx, watching: true }
     }
 
     pub fn send(&self, op: Op) {
         self.tx.send(op).ok();
+    }
+
+    fn watch(&mut self, watching: bool) {
+        if self.watching != watching {
+            self.watching = watching;
+            self.send(Op::Watch(watching));
+        }
     }
 }
 
@@ -609,37 +619,15 @@ fn run(ctx: egui::Context, name: String, user: Value, seed: Option<Vec<Element>>
     let mut cursor: (Option<(f32, f32)>, Vec<String>) = (None, vec![]);
     let (mut cursor_dirty, mut cursor_sent) = (true, Instant::now());
     let mut peers: Vec<Peer> = vec![];
+    let mut watching = true;
     loop {
-        if sock.is_none() && !local && Instant::now() >= retry_at {
-            match crate::person::saved(&origin, |pe| pe.yjs(&name)) {
-                Ok(s) => {
-                    let tcp = match s.get_ref() {
-                        tungstenite::stream::MaybeTlsStream::Plain(t) => Some(t),
-                        tungstenite::stream::MaybeTlsStream::Rustls(t) => Some(t.get_ref()),
-                        _ => None,
-                    };
-                    if let Some(t) = tcp {
-                        t.set_read_timeout(Some(READ_WAIT)).ok();
-                    }
-                    // Live once the server's state is in (its SyncStep2), not at the handshake
-                    sock = Some(s);
-                    send_on(&mut sock, doc.step1());
-                    backoff = Duration::from_secs(1);
-                    cursor_dirty = true;
-                }
-                Err(e) => {
-                    eprintln!("canvas: {name}: {e:#}");
-                    retry_at = Instant::now() + backoff;
-                    backoff = (backoff * 2).min(Duration::from_secs(30));
-                    tell(Ev::Status(Status::Offline));
-                }
-            }
-        }
-        // the canvas's ops: wait on them when there is no socket to read
-        let first = if sock.is_some() {
+        // Process a pending close before a connect or retry. The parked worker waits here without a timer.
+        let first = if local || !watching {
+            ops.recv().map_err(|_| true)
+        } else if sock.is_some() || Instant::now() >= retry_at {
             ops.try_recv().map_err(|e| e == TryRecvError::Disconnected)
         } else {
-            let wait = if local { Duration::from_secs(3600) } else { retry_at.saturating_duration_since(Instant::now()).max(Duration::from_millis(50)) };
+            let wait = retry_at.saturating_duration_since(Instant::now());
             ops.recv_timeout(wait).map_err(|e| e == RecvTimeoutError::Disconnected)
         };
         let mut next = match first {
@@ -653,6 +641,20 @@ fn run(ctx: egui::Context, name: String, user: Value, seed: Option<Vec<Element>>
                 Op::Cursor(at, sel) => {
                     cursor_dirty |= (at, &sel) != (cursor.0, &cursor.1);
                     cursor = (at, sel);
+                }
+                Op::Watch(show) => {
+                    watching = show;
+                    if !watching {
+                        if let Some(m) = doc.leave() {
+                            send_on(&mut sock, m);
+                        }
+                        sock = None;
+                        cursor = (None, vec![]);
+                    } else if !local {
+                        retry_at = Instant::now();
+                        backoff = Duration::from_secs(1);
+                        tell(Ev::Status(Status::Connecting));
+                    }
                 }
                 op => {
                     let u = doc.apply(op);
@@ -672,6 +674,36 @@ fn run(ctx: egui::Context, name: String, user: Value, seed: Option<Vec<Element>>
         }
         if gone {
             break;
+        }
+        if sock.is_none() && watching && !local && Instant::now() >= retry_at {
+            match crate::person::saved(&origin, |pe| pe.yjs(&name)) {
+                Ok(s) => {
+                    let tcp = match s.get_ref() {
+                        tungstenite::stream::MaybeTlsStream::Plain(t) => Some(t),
+                        tungstenite::stream::MaybeTlsStream::Rustls(t) => Some(t.get_ref()),
+                        _ => None,
+                    };
+                    if let Some(t) = tcp {
+                        t.set_read_timeout(Some(READ_WAIT)).ok();
+                    }
+                    // Live once the server's state is in (its SyncStep2), not at the handshake
+                    sock = Some(s);
+                    send_on(&mut sock, doc.step1());
+                    backoff = Duration::from_secs(1);
+                    if sock.is_none() {
+                        retry_at = Instant::now() + backoff;
+                    }
+                    cursor_dirty = true;
+                    // A pause can have arrived during the handshake. Process it before publishing awareness.
+                    continue;
+                }
+                Err(e) => {
+                    eprintln!("canvas: {name}: {e:#}");
+                    retry_at = Instant::now() + backoff;
+                    backoff = (backoff * 2).min(Duration::from_secs(30));
+                    tell(Ev::Status(Status::Offline));
+                }
+            }
         }
         if sock.is_some()
             && (cursor_dirty && cursor_sent.elapsed() >= CURSOR_EVERY || cursor_sent.elapsed() >= RENEW_EVERY)
@@ -778,6 +810,7 @@ pub struct View {
     fitted: bool,
     drag: Option<Drag>,
     editing: Option<Editing>,
+    shown: bool,
     /// A local sample scene instead of the server (DECO_CANVAS_DEMO; the probes).
     pub seed: Option<Vec<Element>>,
     /// The cursor last told to the doc (world), so a still pointer sends nothing.
@@ -798,6 +831,7 @@ impl Default for View {
             fitted: false,
             drag: None,
             editing: None,
+            shown: false,
             seed: demo_seed(),
             told: (None, vec![]),
         }
@@ -843,6 +877,21 @@ fn me_color(me: &str) -> &'static str {
 }
 
 impl View {
+    /// A pane that the layout did not draw this pass has no live cursor.
+    pub fn finish_pass(&mut self) {
+        if !std::mem::take(&mut self.shown) {
+            self.park();
+        }
+    }
+
+    pub fn park(&mut self) {
+        if let Some(live) = &mut self.live {
+            live.watch(false);
+        }
+        self.drag = None;
+        self.told = (None, vec![]);
+    }
+
     fn to_screen(&self, origin: Pos2, p: Pos2) -> Pos2 {
         origin + self.pan + p.to_vec2() * self.zoom
     }
@@ -862,7 +911,8 @@ impl View {
             (self.scene, self.peers, self.selected, self.fitted, self.drag, self.editing) = (vec![], vec![], vec![], false, None, None);
             self.status = Status::Connecting;
         }
-        let Some(live) = &self.live else { return };
+        let Some(live) = &mut self.live else { return };
+        live.watch(true);
         while let Ok(ev) = live.rx.try_recv() {
             match ev {
                 Ev::Scene(s) => {
@@ -925,6 +975,7 @@ impl View {
     /// The pane: `room`/`epic` say whose doc; `me` (email) signs what this person draws, `name` labels their cursor.
     #[allow(clippy::too_many_arguments)]
     pub fn ui(&mut self, ui: &mut egui::Ui, full: Rect, p: &Palette, room: &str, epic: &str, me: &str, name: &str, hits: &mut crate::probe::Hits) {
+        self.shown = true;
         let ctx = ui.ctx().clone();
         self.sync(&ctx, room, epic, me, name);
         if !self.fitted && self.status != Status::Connecting {
@@ -1624,6 +1675,26 @@ mod tests {
         assert_eq!(b.peers(), vec![Peer { name: "Ana".into(), color: Color32::from_rgb(0xee, 0x63, 0x52), at: Some(pos2(10.0, 20.0)), sel: vec!["x".into()] }]);
         b.receive(&a.leave().unwrap());
         assert!(b.peers().is_empty(), "a cursor that left is gone");
+    }
+
+    #[test]
+    fn undrawn_canvas_parks_and_reopens_the_same_doc() {
+        let (tx, ops) = mpsc::channel();
+        let (_evs, rx) = mpsc::channel();
+        let live = Live { key: ("room".into(), "epic".into()), tx, rx, watching: true };
+        let mut view = View { live: Some(live), shown: true, status: Status::Offline, ..Default::default() };
+        view.finish_pass();
+        assert!(matches!(ops.try_recv(), Err(TryRecvError::Empty)));
+
+        view.send(Op::Put(vec![rect("offline", 0.0, 0.0, 40.0, 40.0, 0.0)]));
+        view.finish_pass();
+        view.finish_pass();
+        assert!(matches!(ops.try_recv(), Ok(Op::Put(els)) if els[0].id == "offline"));
+        assert!(matches!(ops.try_recv(), Ok(Op::Watch(false))));
+        assert!(matches!(ops.try_recv(), Err(TryRecvError::Empty)));
+
+        view.sync(&egui::Context::default(), "room", "epic", "ana@example.com", "Ana");
+        assert!(matches!(ops.try_recv(), Ok(Op::Watch(true))));
     }
 
     #[test]

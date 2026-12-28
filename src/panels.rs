@@ -844,7 +844,7 @@ impl App {
             let me = self.me_email();
             // the name the others see on this person's cursor
             let name = self.room.as_ref().and_then(|r| r.live.as_ref()).map_or_else(|| me.split('@').next().unwrap_or("").to_string(), |l| l.name(&me));
-            if !room.is_empty() {
+            if !room.is_empty() && self.room_in_view() {
                 self.canvas.ui(ui, full, p, &room, &epic, &me, &name, &mut self.hits);
             }
             return true;

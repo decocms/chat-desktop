@@ -5217,6 +5217,7 @@ impl eframe::App for App {
         let hidden = false;
         if hidden || ctx.input(|i| i.viewport().visible()) == Some(false) {
             self.browser.watch(false);
+            self.canvas.park();
         }
     }
 
@@ -5232,6 +5233,7 @@ impl eframe::App for App {
         #[cfg(windows)]
         win::remember_window(frame); // the taskbar's number goes on this window (notify.rs → win.rs `taskbar_badge`)
         self.frame(ui, frame);
+        self.canvas.finish_pass();
         ds::motion::paint_exits(ui.ctx()); // menus, popovers and dialogs closed this pass leave in their own time
         ds::elevation::paint_focus_fallback(ui.ctx()); // the ring on a hand-drawn control reached with the keyboard
         self.sweep_doc_apps(ui.ctx().cumulative_frame_nr());
@@ -5501,6 +5503,7 @@ impl App {
         self.rooms.clear();
         (self.own_dm, self.own_dm_ref, self.dms, self.groups, self.archived_dms) = Default::default();
         self.room = None;
+        self.canvas = Default::default();
         self.my_name.clear();
         self.notify.forget();
         self.invites.forget();
