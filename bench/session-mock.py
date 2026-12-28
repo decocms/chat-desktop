@@ -29,7 +29,8 @@ mode pills  : the person's token is good: room.get answers a room where Ana's Cl
               bench/pills.sh (every button in a message is the same DS pill).
 mode agents : the person's token is good: room.get answers a room where one agent of each kind posts (Claude, Codex, Gemini,
               Cursor, Copilot, OpenCode), one of them with a code block, for scripts/screenshots.sh `agents`.
-mode app-share / app-share-public: a room with a chat-authored app attachment and a private/public share state.
+mode app-share / app-share-public: a room with a chat-authored app attachment and a private/public share state;
+              files.get lists the app and GET serves it, so the app opens in the panel (app-share-open*).
 mode doc-apps: the person's token is good: room r-docapps's doc embeds two room apps (apps/alto.html at its top,
               apps/baixo.html below the fold), for bench/doc-apps.sh (an embed first laid out off screen still opens).
 mode chat-channel: one official receive-only channel with an attached room app and a normal DM in the sidebar.
@@ -611,6 +612,8 @@ class H(BaseHTTPRequestHandler):
                         return self.send(200, {"jsonrpc": "2.0", "id": call.get("id"), "error": {"code": -32000, "message": "refused"}})
                 if mode == "doc-apps" and cmd.get("t") == "files.get":
                     result = {"events": [{"t": "files", "files": DOCAPPS_FILES}]}
+                elif mode in ("app-share", "app-share-public") and cmd.get("t") == "files.get":
+                    result = {"events": [{"t": "files", "files": share_room()["files"]}]}
                 elif mode == "chat-channel" and (call.get("params") or {}).get("room") == CHAT_CHANNEL_ID and cmd.get("t") == "files.get":
                     result = {"events": [{"t": "files", "files": [CHANNEL_FILE]}]}
                 else:
@@ -693,6 +696,15 @@ class H(BaseHTTPRequestHandler):
             token = "a" * 43
             link = {"url": f"http://{self.headers['host']}/s/{token}", "token": token}
             return self.send(200, {"link": link if mode == "app-share-public" else None})
+        if mode in ("app-share", "app-share-public") and self.path == "/api/books/r-share/files/f-report":
+            raw = b"<!doctype html><title>Retrospectiva</title><h1>Retrospectiva</h1>"
+            self.send_response(200)
+            self.send_header("content-type", "text/html; charset=utf-8")
+            self.send_header("content-length", str(len(raw)))
+            self.send_header("connection", "close")
+            self.end_headers()
+            self.wfile.write(raw)
+            return
         if mode == "doc-apps" and self.path.startswith("/api/books/r-docapps/files/"):
             html = DOCAPPS_HTML.get(self.path.rsplit("/", 1)[1])
             if html is None:
