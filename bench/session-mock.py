@@ -910,7 +910,14 @@ def docapps_room():
     return {"t": "state", "me": ana, "book": {"title": "Benchmarks", "owner": ana}, "members": [ana],
             "names": {ana: "Ana Teste"}, "online": [ana], "files": DOCAPPS_FILES, "epics": [],
             "messages": [{"id": 1, "thread": "main", "author": ana, "ts": int(time.time() * 1000), "text": "Os dois apps estão no doc."}],
-            "doc": f"# Benchmarks\n\n[[app:room/alto]]\n\n{filler}\n\n[[app:room/baixo]]\n\nFim."}
+            "doc": f"# Benchmarks\n\n[[app:room/alto]]\n\n```card\n{json.dumps(DOCAPPS_CARD)}\n```\n\n{filler}\n\n[[app:room/baixo]]\n\nFim."}
+
+
+# a doc card's "Abrir ao lado" LinkButton: `#app:room/<name>` opens that room app beside the doc (probe tap card_link)
+DOCAPPS_CARD = {"root": "c", "elements": {
+    "c": {"type": "Card", "props": {"title": "Abrir ao lado"}, "children": ["a"]},
+    "a": {"type": "Actions", "props": {}, "children": ["l"]},
+    "l": {"type": "LinkButton", "props": {"label": "Baixo", "url": "#app:room/baixo"}, "children": []}}}
 
 
 def share_room():

@@ -1949,7 +1949,15 @@ impl App {
             self.cards.insert(id, (card.clone(), a));
         }
         let (_, a) = self.cards.get_mut(&id).expect("just inserted");
-        a.card_ui(ui, p, cx)
+        let mut out = a.card_ui(ui, p, cx);
+        // a LinkButton's place (`#e…`, `#doc`, `#app:room/…`), here for every card: a doc's ```card dropped it
+        if let Some(r) = out.link_rect {
+            self.hits.insert("card_link".into(), r);
+        }
+        if let Some(l) = out.link.take() {
+            self.card_link(&l);
+        }
+        out
     }
 
     /// A link clicked in a message, a card or a doc of the open room: a link to this app (its chip's href, or the
@@ -2002,6 +2010,7 @@ impl App {
     /// Opens a room target (the web's RoomTarget): its room, thread, then the message (a jump: found, centred and
     /// lit, jump.rs), the file in the viewer, the doc or the app.
     pub(crate) fn follow(&mut self, t: links::Target) {
+        let app = links::app_to_open(&t);
         self.suggestion = None;
         match &t.thread {
             // the web's `pre:<n>`: the room's main, its suggestion's preview in the chat's place (suggestion.rs)
@@ -2023,11 +2032,8 @@ impl App {
             // a bare `#doc` in a message or card (no thread) is the room's doc (the web's card LinkButton contract)
             self.show_linked_doc(t.thread.is_none());
         }
-        match t.app {
-            Some((c, Some(tool))) if c == "room" => self.open_app(&tool),
-            Some((c, Some(tool))) => self.open_app_in(Some(c), &tool),
-            // ponytail: a connection without a tool (the web opens its pane); the desktop has no such pane yet
-            Some((_, None)) | None => {}
+        if let Some((conn, tool)) = app {
+            self.open_app_in(conn, &tool);
         }
     }
 
@@ -10257,9 +10263,6 @@ impl App {
                                 }
                                 if let Some(v) = out.answer {
                                     self.card_answer(m, &v);
-                                }
-                                if let Some(l) = out.link {
-                                    self.card_link(&l);
                                 }
                             }
                             if let Some(c) = &m.choices {
