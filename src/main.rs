@@ -283,6 +283,7 @@ enum Ev {
     /// Who of your contacts is online (live.rs `Out::Presence`).
     Presence(Vec<(String, bool)>, bool),
     Room(Room),
+    OpenCanvas { book: String, epic: String, received: Instant },
     Posted(String),
     /// A composer send's call left (its client_id): its deadline starts now (outbox.rs `left`).
     Left(String),
@@ -358,7 +359,7 @@ fn stale_after_sign_out(ev: &Ev, signed_out: bool, expired: bool) -> bool {
         && expired
         && matches!(
             ev,
-            Ev::Me(_) | Ev::Name(_) | Ev::Inbox(_) | Ev::Dms(..) | Ev::Presence(..) | Ev::Room(_) | Ev::Waiting(_) | Ev::Counts(_) | Ev::Invites(..)
+            Ev::Me(_) | Ev::Name(_) | Ev::Inbox(_) | Ev::Dms(..) | Ev::Presence(..) | Ev::Room(_) | Ev::OpenCanvas { .. } | Ev::Waiting(_) | Ev::Counts(_) | Ev::Invites(..)
                 | Ev::Alert { .. } | Ev::HomeInbox(_) | Ev::Pins(_) | Ev::RoomForYou(..) | Ev::Contacts(_) | Ev::Folders(_) | Ev::Agents(_) | Ev::Ring(_) | Ev::MeCopy(_)
         )
 }
@@ -369,6 +370,7 @@ fn ev_of(o: live::Out) -> Ev {
         live::Out::Me(e) => Ev::Me(e),
         live::Out::Name(n) => Ev::Name(n),
         live::Out::Room(r) => Ev::Room(r),
+        live::Out::OpenCanvas { book, epic, received } => Ev::OpenCanvas { book, epic, received },
         live::Out::Rooms(r) => Ev::Inbox(r),
         live::Out::MeCopy(v) => Ev::MeCopy(v),
         live::Out::Dms { own, own_ref, talked, groups, archived } => Ev::Dms(own, own_ref, talked, groups, archived),
@@ -2017,6 +2019,37 @@ impl App {
         self.doc.decisions = false;
     }
 
+    /// A live `open_canvas` names the current room's doc or a thread in it.
+    fn open_agent_canvas(&mut self, book: &str, epic: &str, received: Instant) {
+        if received.elapsed() >= OPEN_SIDE_FRESH
+            || self.expired
+            || !self.room_in_view()
+            || self.profile_page.is_some()
+            || self.room_id.as_deref() != Some(book)
+            || self.no_access.as_deref() == Some(book)
+            || self.is_conversation(book)
+        {
+            return;
+        }
+        let Some(room) = self.room.as_ref().filter(|room| room.room_id == book) else { return };
+        if !epic.is_empty() {
+            if !room.epics.iter().any(|entry| entry.id == epic) {
+                return;
+            }
+            if !matches!(&self.view, View::Epic(id) if id == epic) {
+                self.open_room_at(book, epic);
+            }
+        }
+        self.doc.room_doc_in = match &self.view {
+            View::Epic(id) if epic.is_empty() => Some(id.clone()),
+            _ => None,
+        };
+        self.doc.decisions = false;
+        let place = self.pane_set();
+        self.pane_tabs.entry(place).or_insert_with(|| opened_from_card(Pane::Doc, place));
+        self.open_pane(Pane::Canvas);
+    }
+
     /// A `#f<id>` link's file in the viewer, once the open room's messages show it.
     fn open_link_file(&mut self) {
         let Some((id, at)) = self.link_file.clone() else { return };
@@ -2412,6 +2445,7 @@ impl App {
                 }
                 Ev::Name(n) => self.my_name = n,
                 Ev::MeCopy(me) => (self.me_copy, self.copy_at) = (me, live_ui::now_ms()),
+                Ev::OpenCanvas { book, epic, received } => self.open_agent_canvas(&book, &epic, received),
                 Ev::Contacts(c) => self.contacts = c,
                 Ev::Dms(own, own_ref, talked, mut groups, archived) => {
                     // a group just made stays listed until /api/me has it (its row is made from the chips)

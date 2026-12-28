@@ -838,7 +838,7 @@ impl App {
         if side == Side::Canvas {
             let room = self.room_id.clone().unwrap_or_default();
             let epic = match &self.view {
-                View::Epic(id) => id.clone(),
+                View::Epic(id) if self.doc.room_doc_in.as_deref() != Some(id.as_str()) => id.clone(),
                 _ => String::new(),
             };
             let me = self.me_email();
