@@ -1300,6 +1300,7 @@ fn room_ref(b: &Value, seen: &HashMap<String, i64>, needs: &HashMap<String, u32>
         favorite_at: b["favorite_at"].as_f64().filter(|t| *t > 0.0),
         group: crate::groups::is_group_row(b),
         agent_on: crate::api::is_flag(&b["agent_on"]),
+        private: crate::api::is_flag(&b["private"]),
         room_id: id,
         hidden: None,
     }
@@ -2718,6 +2719,14 @@ mod tests {
         }
     }
 
+
+    /// /api/me sends `private: 1` only for a Sala privada (decocms/chat#1735): app_share.rs hides Público by it.
+    #[test]
+    fn a_private_room_row_is_private() {
+        let (none, nothing): (HashMap<String, i64>, HashMap<String, u32>) = Default::default();
+        assert!(room_ref(&json!({"id": "rh", "private": 1}), &none, &nothing).private);
+        assert!(!room_ref(&json!({"id": "produto"}), &none, &nothing).private);
+    }
 
     /// decocms/chat#1517, the DM rule (Gimenes's A): a DM is bold for its red number or news, never for a wait alone;
     /// "Você" is new only for your agents' news; the rail lists the unread rows, "Você" too, by their time.

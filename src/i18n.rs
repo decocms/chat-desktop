@@ -1095,6 +1095,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Só quem está na sala", "Only people in the room"),
     ("Qualquer pessoa com o link", "Anyone with the link"),
     ("Privado: só quem está na sala", "Private: only people in the room"),
+    ("Sala privada: só membros abrem este app", "Private room: only members open this app"),
     ("Público: qualquer pessoa com o link", "Public: anyone with the link"),
     ("Link copiado. Qualquer pessoa com o link vê este app.", "Link copied. Anyone with the link can see this app."),
     ("Link criado. Qualquer pessoa com o link vê este app.", "Link created. Anyone with the link can see this app."),
