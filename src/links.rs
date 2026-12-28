@@ -121,6 +121,14 @@ pub fn route(href: &str, origin: &str, here: Option<&str>) -> Option<Route> {
     }
 }
 
+/// The app a target opens beside the chat (main.rs `follow` → `open_app_in`): (None, name) the room's own
+/// `apps/<name>.html`, (Some(conn), tool) a connection's. A connection without a tool opens nothing.
+// ponytail: the web opens a connection's pane for `#app:<conn>`; the desktop has no such pane yet
+pub fn app_to_open(t: &Target) -> Option<(Option<String>, String)> {
+    let (conn, tool) = t.app.as_ref()?;
+    Some(((conn != "room").then(|| conn.clone()), tool.clone()?))
+}
+
 /// A link pasted in ⌘K (web app-navigation/search.ts `linkTarget`): the whole text is a link to a room of this app, on
 /// chat.decocms.com or on `origin` (the person's server), with or without the scheme (the server's, then https). None
 /// for other text, an invite or another page: that is a search.
@@ -380,5 +388,22 @@ mod tests {
         assert_eq!(href(&room("e557920a4fe6", "main")), "/b/e557920a4fe6");
         assert_eq!(href(&Target { message: Some(42), ..room("e557920a4fe6", "abc") }), "/b/e557920a4fe6?t=abc#m42");
         assert_eq!(href(&Target { doc: true, ..room("e557920a4fe6", "main") }), "/b/e557920a4fe6#doc");
+    }
+}
+
+#[cfg(test)]
+mod app_tests {
+    use super::*;
+
+    /// A card's (or a doc card's) LinkButton `#app:room/<name>` opens that room app beside the doc, as the web's CardView.
+    #[test]
+    fn app_room_link_opens_the_room_app() {
+        let Some(Route::Room(t)) = route("#app:room/startups", "https://chat.decocms.com", Some("abc123")) else { panic!("not a room route") };
+        assert_eq!((t.room.as_str(), t.thread.as_deref()), ("abc123", None), "the open room, its thread kept");
+        assert_eq!(app_to_open(&t), Some((None, "startups".into())));
+        let Some(Route::Room(t)) = route("#app:conn1/dash", "https://chat.decocms.com", Some("abc123")) else { panic!() };
+        assert_eq!(app_to_open(&t), Some((Some("conn1".into()), "dash".into())));
+        let Some(Route::Room(t)) = route("#app:conn1", "https://chat.decocms.com", Some("abc123")) else { panic!() };
+        assert_eq!(app_to_open(&t), None);
     }
 }
