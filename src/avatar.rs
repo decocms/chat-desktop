@@ -230,8 +230,7 @@ fn blur(m: &mut [f32], px: usize, sigma: f32) {
 /// A room's tile in `rect`, rounded by `radius` (points): its icon (`(room id, version)`) once fetched, else the
 /// marble its title draws (web rooms/RoomAvatar.svelte). True when the icon was drawn.
 pub fn paint_room(ctx: &Context, painter: &Painter, rect: Rect, title: &str, radius: f32, icon: Option<(&str, u64)>) -> bool {
-    let path = |room: &str| format!("/api/books/{}/icon", room.chars().filter(char::is_ascii_alphanumeric).collect::<String>());
-    if let Some(tex) = icon.and_then(|(room, v)| texture(ctx, &path(room), v)) {
+    if let Some(tex) = icon.and_then(|(room, v)| texture(ctx, &room_icon_path(room), v)) {
         // object-fit: cover, clipped to the rounded square, with the web's hairline so a white logo keeps its edge
         let [w, h] = tex.size().map(|n| n as f32);
         let (sx, sy) = if w > h { (h / w, 1.0) } else { (1.0, w / h) };
@@ -246,8 +245,8 @@ pub fn paint_room(ctx: &Context, painter: &Painter, rect: Rect, title: &str, rad
 }
 
 /// A bot's picture (`/api/books/<room>/<picture>`, web HookAvatar.svelte) in `rect`, cover-cropped and rounded by
-/// `radius`, once fetched. False while it loads or when it has none (a 404: retried a minute later): the caller draws
-/// the default tile. Asked without a version, as the web's chat does.
+/// `radius`, once fetched. False while it loads or when it has none (a 404: not asked again this session; a new picture
+/// is a new path): the caller draws the default tile. Asked without a version, as the web's chat does.
 pub fn paint_picture(ctx: &Context, painter: &Painter, rect: Rect, path: &str, radius: f32) -> bool {
     let Some(tex) = texture(ctx, path, 0) else { return false };
     let [w, h] = tex.size().map(|n| n as f32);
@@ -319,8 +318,51 @@ enum Slot {
     Fetching,
     Decoded(ColorImage),
     Ready(TextureHandle),
-    /// Retried a minute later (a brief negative cache: no retry storm, and no picture lost for the session).
+    /// Retried a minute later, or at once when the connection comes back (`retry_failed`): a brief negative cache, no
+    /// retry storm, and no picture lost for the session.
     Failed(Instant),
+    /// The server said 403 or 404 (not yours to see, or none): never asked again for this version this session. A new
+    /// version (a changed icon) is another key, so it still loads.
+    Denied,
+}
+
+/// Whether `texture` asks the server again for a picture in this slot (none: never asked).
+fn wants_fetch(slot: Option<&Slot>) -> bool {
+    match slot {
+        None => true,
+        Some(Slot::Failed(at)) => at.elapsed() >= Duration::from_secs(60),
+        Some(Slot::Fetching | Slot::Decoded(_) | Slot::Ready(_) | Slot::Denied) => false,
+    }
+}
+
+/// A 403 or a 404 from the server: asking again will not change the answer.
+fn denied(e: &anyhow::Error) -> bool {
+    e.chain().filter_map(|c| c.downcast_ref::<reqwest::Error>()).filter_map(reqwest::Error::status).any(|s| final_status(s.as_u16()))
+}
+
+fn final_status(code: u16) -> bool {
+    matches!(code, 403 | 404)
+}
+
+fn room_icon_path(room: &str) -> String {
+    format!("/api/books/{}/icon", room.chars().filter(char::is_ascii_alphanumeric).collect::<String>())
+}
+
+/// You just joined `room` (an invite's yes, the company list's Entrar): an icon refused while you were not in it (a
+/// 403) is asked again.
+pub fn joined(room: &str) {
+    let path = room_icon_path(room);
+    if let Some(m) = IMAGES.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        m.retain(|(p, _), s| *p != path || !matches!(s, Slot::Failed(_) | Slot::Denied));
+    }
+}
+
+/// The connection came back (live.rs): the pictures that failed for a passing reason are asked again at their next
+/// draw, without waiting out their minute. 403s and 404s stay as they are.
+pub fn retry_failed() {
+    if let Some(m) = IMAGES.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        m.retain(|_, s| !matches!(s, Slot::Failed(_)));
+    }
 }
 
 /// (API path without the query, version)
@@ -373,12 +415,8 @@ fn texture(ctx: &Context, path: &str, v: u64) -> Option<TextureHandle> {
             map.insert(key, Slot::Ready(t.clone()));
             return Some(t);
         }
-        Some(s @ Slot::Fetching) => {
+        Some(s) if !wants_fetch(Some(&s)) => {
             map.insert(key, s);
-            return None;
-        }
-        Some(Slot::Failed(at)) if at.elapsed() < Duration::from_secs(60) => {
-            map.insert(key, Slot::Failed(at));
             return None;
         }
         _ => {}
@@ -389,7 +427,11 @@ fn texture(ctx: &Context, path: &str, v: u64) -> Option<TextureHandle> {
         // one thread for every picture, one request at a time: each (path, version) is fetched once per session
         std::thread::spawn(move || {
             for ((path, v), ctx) in rx {
-                let slot = fetch(&path, v).map_or(Slot::Failed(Instant::now()), Slot::Decoded);
+                let slot = match fetch(&path, v) {
+                    Ok(img) => Slot::Decoded(img),
+                    Err(Some(e)) if denied(&e) => Slot::Denied,
+                    Err(_) => Slot::Failed(Instant::now()),
+                };
                 if let Some(m) = IMAGES.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
                     m.insert((path, v), slot);
                 }
@@ -403,24 +445,28 @@ fn texture(ctx: &Context, path: &str, v: u64) -> Option<TextureHandle> {
 }
 
 /// From the disk cache (`<cache>/deco-chat-desktop/images/<path>-<version>`), else the server (saved there once it
-/// decodes). A photo comes back square and round, 128 px.
-fn fetch(path: &str, v: u64) -> Option<ColorImage> {
+/// decodes). A photo comes back square and round, 128 px. The server's error when it refused (none: the bytes did not
+/// decode).
+fn fetch(path: &str, v: u64) -> Result<ColorImage, Option<anyhow::Error>> {
     let photo = path.starts_with("/api/avatar/");
     let decode = |b: &[u8]| if photo { round_photo(b) } else { crate::emoji::decode_max(b, 128) };
     let name = format!("{}-{v}", path.trim_start_matches('/').replace('/', "_"));
     // version 0 (a bot's picture, asked without one): never from or to the disk, or a changed one would stay old
     let file = (v > 0).then(|| dirs::cache_dir().map(|d| d.join("deco-chat-desktop/images").join(name))).flatten();
     if let Some(img) = file.as_ref().and_then(|f| std::fs::read(f).ok()).and_then(|b| decode(&b)) {
-        return Some(img);
+        return Ok(img);
     }
     let query = if v > 0 { format!("{path}?v={v}") } else { path.to_string() };
-    let bytes = crate::person::get_bytes(&crate::jobs::origin(), &query).map_err(|e| eprintln!("{path}: {e:#}")).ok()?;
-    let img = decode(&bytes)?;
+    let bytes = crate::person::get_bytes(&crate::jobs::origin(), &query).map_err(|e| {
+        eprintln!("{path}: {e:#}");
+        Some(e)
+    })?;
+    let img = decode(&bytes).ok_or(None)?;
     if let Some(f) = file {
         let _ = f.parent().map(std::fs::create_dir_all);
         let _ = std::fs::write(f, &bytes);
     }
-    Some(img)
+    Ok(img)
 }
 
 /// object-fit: cover into a 128 px square, clipped to its circle (½ px of anti-aliasing).
@@ -498,4 +544,43 @@ pub fn paint(ctx: &Context, painter: &Painter, rect: Rect, email: &str) -> bool 
     });
     painter.image(tex.id(), rect, uv, Color32::WHITE);
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_403_or_404_is_never_asked_again() {
+        assert!(final_status(403) && final_status(404));
+        assert!(!final_status(500) && !final_status(502) && !final_status(429), "a server hiccup is retried");
+        assert!(!denied(&anyhow::anyhow!("connection refused")), "so is the network");
+        assert!(!wants_fetch(Some(&Slot::Denied)));
+    }
+
+    #[test]
+    fn a_passing_failure_waits_a_minute_or_the_reconnect() {
+        assert!(wants_fetch(None));
+        assert!(!wants_fetch(Some(&Slot::Fetching)));
+        assert!(!wants_fetch(Some(&Slot::Failed(Instant::now()))));
+        assert!(wants_fetch(Some(&Slot::Failed(Instant::now() - Duration::from_secs(61)))));
+        let key = |p: &str| (p.to_string(), 7);
+        IMAGES.lock().unwrap().get_or_insert_with(HashMap::new).extend([(key("/t/failed"), Slot::Failed(Instant::now())), (key("/t/denied"), Slot::Denied)]);
+        retry_failed();
+        let g = IMAGES.lock().unwrap();
+        let m = g.as_ref().unwrap();
+        assert!(!m.contains_key(&key("/t/failed")), "asked again at its next draw");
+        assert!(matches!(m.get(&key("/t/denied")), Some(Slot::Denied)), "a 403 stays");
+    }
+
+    #[test]
+    fn joining_a_room_asks_its_refused_icon_again() {
+        let key = |room: &str| (room_icon_path(room), 9);
+        IMAGES.lock().unwrap().get_or_insert_with(HashMap::new).extend([(key("joined1"), Slot::Denied), (key("other1"), Slot::Denied)]);
+        joined("joined1");
+        let g = IMAGES.lock().unwrap();
+        let m = g.as_ref().unwrap();
+        assert!(!m.contains_key(&key("joined1")), "a member now: asked again");
+        assert!(matches!(m.get(&key("other1")), Some(Slot::Denied)), "another room's 403 stays");
+    }
 }

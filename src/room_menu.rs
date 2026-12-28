@@ -170,6 +170,11 @@ pub fn delete_room(pe: &mut crate::person::Person, id: &str) -> anyhow::Result<V
     delete_answer(status, &body).map(|()| json!({ "id": id })).map_err(anyhow::Error::msg)
 }
 
+/// `POST /api/books/<id>/icon`'s answer (RoomIconResult `{ok, icon}`): the new version, none when it was taken off.
+fn icon_version(v: &Value) -> Option<u64> {
+    v["icon"].as_f64().filter(|n| *n > 0.0).map(|n| n as u64)
+}
+
 /// The writes whose answers `room_wrote` takes (panels.rs nav_frame hands them over).
 pub fn answers(kind: &str) -> bool {
     matches!(kind, "room_read" | "room_tint" | "room_favorite" | "room_agent_on" | "room_icon" | "room_title" | "room_restore") || drops_room(kind) || reads(kind)
@@ -525,7 +530,13 @@ impl App {
         }
         let err = r.as_ref().err().map(|e| issue(e, crate::snackbar::write_action(kind)));
         match (kind, self.room_menu.dialog.as_mut()) {
-            ("room_icon", Some(RoomDialog::Edit { icon_busy, error, .. })) => (*icon_busy, *error) = (false, err.clone()),
+            ("room_icon", Some(RoomDialog::Edit { id, icon_busy, error, .. })) => {
+                (*icon_busy, *error) = (false, err.clone());
+                // the answer's version (`{ok, icon}`): the new icon at once, here and on the rail, not at /api/me's next read
+                if let (Ok(v), Some(room)) = (&r, self.rooms.iter_mut().find(|x| x.room_id == *id)) {
+                    room.icon = icon_version(v);
+                }
+            }
             ("room_tint", Some(RoomDialog::Edit { id, tint_busy, error, tint_was, .. })) => {
                 (*tint_busy, *error) = (false, err.clone());
                 // refused (403, no network): the rail goes back to the tint it had
@@ -915,5 +926,16 @@ mod archive_tests {
         assert_eq!(archive_body(true, true), json!({"archived": true, "scope": "room"}));
         assert_eq!(archive_body(true, false), json!({"archived": true}));
         assert_eq!(archive_body(false, true), json!({"archived": false, "scope": "room"}));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    #[test]
+    fn the_icon_answer_gives_the_new_version() {
+        assert_eq!(super::icon_version(&json!({"ok": true, "icon": 1766000000123_i64})), Some(1766000000123));
+        assert_eq!(super::icon_version(&json!({"ok": true, "icon": null})), None, "taken off: the marble");
     }
 }

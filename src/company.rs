@@ -79,6 +79,15 @@ pub fn corporate_domain(email: &str) -> Option<String> {
     ok.then_some(domain)
 }
 
+/// A room's icon version for its header: /api/me's (your rooms) when the room is there, else the company list's (a
+/// room you opened from it), else a pending invite's. None: the marble.
+pub fn room_icon(id: &str, rooms: &[crate::api::RoomRef], company: &[OrgRoom], invites: &[crate::invites::Invite]) -> Option<u64> {
+    match rooms.iter().find(|r| r.room_id == id) {
+        Some(r) => r.icon,
+        None => company.iter().find(|r| r.id == id).and_then(|r| r.icon).or_else(|| invites.iter().find(|i| i.book_id == id).and_then(|i| i.icon)),
+    }
+}
+
 /// The rows in order: unseen first (the server sorts them so too).
 fn sorted<'a>(rooms: &'a [OrgRoom], kept: &HashSet<String>) -> Vec<(&'a OrgRoom, bool)> {
     let mut v: Vec<_> = rooms.iter().map(|r| (r, r.new || kept.contains(&r.id))).collect();
@@ -127,7 +136,14 @@ impl App {
                 let room = self.company.busy.take().unwrap_or_default();
                 match r {
                     Ok(_) => {
+                        // on the rail now, with its icon, as onboarding's join; /api/me brings the rest of it
+                        if let Some(r) = self.company.rooms.iter().find(|r| r.id == room)
+                            && !self.rooms.iter().any(|x| x.room_id == room)
+                        {
+                            self.rooms.push(crate::api::RoomRef { room_id: room.clone(), title: r.title.clone(), icon: r.icon, ..Default::default() });
+                        }
                         self.company.rooms.retain(|r| r.id != room);
+                        crate::avatar::joined(&room);
                         self.company_close();
                         self.tx.send(crate::Cmd::Me).ok();
                         self.open_room(&room);
@@ -285,5 +301,24 @@ impl App {
             return true;
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::RoomRef;
+    use crate::invites::Invite;
+
+    #[test]
+    fn the_header_icon_falls_back_to_the_company_list_then_the_invite() {
+        let mine = vec![RoomRef { room_id: "a".into(), icon: Some(3), ..Default::default() }, RoomRef { room_id: "b".into(), ..Default::default() }];
+        let company = vec![OrgRoom { id: "c".into(), icon: Some(5), ..Default::default() }, OrgRoom { id: "b".into(), icon: Some(9), ..Default::default() }];
+        let invites = vec![Invite { book_id: "d".into(), icon: Some(7), ..Default::default() }];
+        assert_eq!(room_icon("a", &mine, &company, &invites), Some(3), "your room: /api/me's");
+        assert_eq!(room_icon("b", &mine, &company, &invites), None, "your room without an icon stays without (its icon was removed)");
+        assert_eq!(room_icon("c", &mine, &company, &invites), Some(5), "not yours: the company list's");
+        assert_eq!(room_icon("d", &mine, &company, &invites), Some(7), "invited: the invite's");
+        assert_eq!(room_icon("e", &mine, &company, &invites), None);
     }
 }

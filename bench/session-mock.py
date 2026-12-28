@@ -654,6 +654,17 @@ class H(BaseHTTPRequestHandler):
             self.wfile.write(raw)
             self.close_connection = True
             return
+        # the archived rooms' icons (menus_archived: Vendas 2025 for everyone, Site antigo only for you)
+        if mode == "menus" and self.path.split("?")[0] in ("/api/books/a-vendas/icon", "/api/books/a-site/icon"):
+            raw = png(64, 64)
+            self.send_response(200)
+            self.send_header("content-type", "image/png")
+            self.send_header("content-length", str(len(raw)))
+            self.send_header("connection", "close")
+            self.end_headers()
+            self.wfile.write(raw)
+            self.close_connection = True
+            return
         # an agent's own picture (agents.picture): the room's `agent-avatar/<id>`; in `agents` its roster gives Ana's
         # claude one, in TEAM her first agent has one
         if (mode == "agents" or TEAM) and "/agent-avatar/" in self.path:
@@ -1550,11 +1561,14 @@ def menus_archived():
     org = [("a-vendas", "Vendas 2025", "bia@example.test", "Bia Souza", "bia@example.test,caio@example.test,dani@example.test", False, 12),
            ("a-lancamento", "Lançamento", "ana@example.test", "Ana Lima", "ana@example.test,bia@example.test", True, 2)]
     mine = [("a-offsite", "Offsite", "caio@example.test", "Caio Teste", "ana@example.test", True, 5)]
+    # icons (served by do_GET): one archived for everyone, one only for you (an optional field there; absent on the others)
+    ICONS = {"a-vendas": 3, "a-site": 4}
     forall = lambda rs: [{"id": i, "title": t, "folder": None, "summary": None, "updated_at": now, "archived_at": now - d * 86400000,
-                          "members": m, "archived_by": by, "archived_by_name": name, "member": member, "icon": None}
+                          "members": m, "archived_by": by, "archived_by_name": name, "member": member, "icon": ICONS.get(i)}
                          for i, t, by, name, m, member, d in rs if MENUS_RESTORED.get(i, 1) > 0]
     return {"books": [{"id": i, "title": t, "folder": None, "summary": s, "updated_at": now, "archived_at": now - d * 86400000,
-                       "members": "ana@example.test", "dm": dm, "group": False} for i, t, s, d, dm in rows if MENUS_RESTORED.get(i, 1) > 0],
+                       "members": "ana@example.test", "dm": dm, "group": False, **({"icon": ICONS[i]} if i in ICONS else {})}
+                      for i, t, s, d, dm in rows if MENUS_RESTORED.get(i, 1) > 0],
             "org": forall(org), "rooms": forall(mine), "domain": "example.test"}
 
 

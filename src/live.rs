@@ -2339,6 +2339,7 @@ impl<F: Fn(Out)> Worker<F> {
                 None => Instant::now(),
             });
             self.call_due = self.call_room.as_ref().map(|_| Instant::now()); // and the call's events
+            crate::avatar::retry_failed(); // icons and photos that failed while it was down (not a 403/404)
             // live events are not logged: what was read before this socket may have missed some
             for v in self.shown().filter(|v| v.wire.is_some()) {
                 v.reread();

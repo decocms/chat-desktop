@@ -8456,7 +8456,7 @@ impl App {
     fn room_crumb(&mut self, ui: &mut egui::Ui, main: bool, room: f32, p: &Palette) -> bool {
         let Some(id) = self.room_id.clone() else { return false };
         let title = self.room_title();
-        let icon = self.rooms.iter().find(|x| x.room_id == id).and_then(|x| x.icon);
+        let icon = company::room_icon(&id, &self.rooms, &self.company.rooms, &self.invites.list);
         let unread = !main && self.room.as_ref().and_then(|r| r.live.as_ref()).is_some_and(|l| l.unread.contains("main"));
         let draft = !main && self.comp.unsent(&id, "main").is_some();
         let (weight, ink) = if main {
