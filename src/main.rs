@@ -3917,6 +3917,21 @@ mod account_copy_tests {
 }
 
 #[cfg(test)]
+mod under_block_tests {
+    use super::under_block_pad;
+
+    /// Pamela (deco.chat thread 0f346c0a): an agent's choices with no row under them keep 8 px (with the body's 4) to
+    /// its next message, which has no space of its own; with the row, or under text, nothing is added.
+    #[test]
+    fn eight_px_under_a_block_with_no_row() {
+        assert_eq!(under_block_pad(true, false) + 4.0, 8.0);
+        assert_eq!(under_block_pad(true, true), 0.0);
+        assert_eq!(under_block_pad(false, false), 0.0);
+        assert_eq!(under_block_pad(false, true), 0.0);
+    }
+}
+
+#[cfg(test)]
 mod chip_landing_tests {
     use super::ChipLanding;
 
@@ -10212,6 +10227,8 @@ impl App {
                         let fold_on = !self.editing(m.id) && !m.deleted && summary.is_none() && (!text.is_empty() || !m.files.is_empty() || m.card.is_some() || m.choices.is_some() || m.poll.is_some());
                         let reveal = self.flash.is_some_and(|f| f.id == m.id) || self.jump.as_ref().is_some_and(|j| j.id == m.id);
                         let mut under = Under::Text;
+                        // whether the body ends in a card, choices or a poll (web `[data-interactive-state]:last-child`)
+                        let mut block_last = false;
                         fold::fold(ui, egui::Id::new(("message_fold", m.id)), fold_on, reveal, p, |ui| {
                             if let Some(b) = &summary {
                                 let at = chrono::DateTime::parse_from_rfc3339(&m.at).map_or(b.at, |t| t.timestamp_millis());
@@ -10238,6 +10255,7 @@ impl App {
                                 self.track_ui(ui, m.id, t, p);
                             } else if let Some(card) = m.card.as_ref().filter(|_| summary.is_none()) {
                                 under = Under::Media;
+                                block_last = true;
                                 ui.add_space(6.0); // web pt-1.5
                                 let out = self.card_ui(ui, m.id, card, native_app::CardCx { actionable, picked: picked.as_deref() }, p);
                                 if let Some(r) = out.answer_rect {
@@ -10254,6 +10272,7 @@ impl App {
                             }
                             if let Some(c) = &m.choices {
                                 under = Under::Media;
+                                block_last = true;
                                 self.choices(ui, room, m, c, p);
                             }
                             if m.card.is_some() || m.choices.is_some() {
@@ -10261,10 +10280,12 @@ impl App {
                             }
                             if let Some(id) = &m.poll {
                                 under = Under::Media;
+                                block_last = true;
                                 self.poll(ui, room, id, cont && m.text.is_empty(), p);
                             }
                             if !m.files.is_empty() {
                                 under = Under::Media;
+                                block_last = false;
                                 ui.add_space(ds::sp(2.0) - 4.0); // mt-2 (the body's 4 px spacing is in it)
                                 rows::files(ui, &m.files, |ui, f| self.message_file(ui, room, f, p));
                             }
@@ -10273,6 +10294,7 @@ impl App {
                                 for id in tweets::ids(&m.text) {
                                     if tweets::card(ui, &id, p) {
                                         under = Under::Media;
+                                        block_last = false;
                                     }
                                 }
                             }
@@ -10280,7 +10302,8 @@ impl App {
                         if !origin && self.thread_cards(ui, room, m.id, p) {
                             under = Under::ThreadCard;
                         }
-                        self.reaction_row(ui, m, foot, origin, under, body_w, p);
+                        let row = self.reaction_row(ui, m, foot, origin, under, body_w, p);
+                        ui.add_space(under_block_pad(block_last, row));
                     });
                 });
             });
@@ -10382,8 +10405,9 @@ impl App {
     /// reaction chips at the left and the footer (acks, the faces of who saw it) at the right, on one middle line. Right
     /// under the text (its 24 px line's leading is the gap); 8 px under files, a card, choices or a poll (mt-2), 6 under
     /// a thread card (mt-1.5). Faces alone take the same line, right-aligned: they never sit on the next message.
+    /// Whether it drew the row (none: no reactions and no footer).
     #[allow(clippy::too_many_arguments)]
-    fn reaction_row(&mut self, ui: &mut egui::Ui, m: &Message, foot: Foot, origin: bool, under: Under, body_w: f32, p: &Palette) {
+    fn reaction_row(&mut self, ui: &mut egui::Ui, m: &Message, foot: Foot, origin: bool, under: Under, body_w: f32, p: &Palette) -> bool {
         // your reactions on their way, drawn over the room's copy (unconfirmed.rs, web optimisticReactions.ts `apply`)
         let over = self.reactions_over(m);
         let m = over.as_ref().unwrap_or(m);
@@ -10397,7 +10421,7 @@ impl App {
         };
         let reacted = reacted || reaction_chips::leaving(ui.ctx(), m.id);
         if !reacted && matches!(foot, Foot::None) {
-            return;
+            return false;
         }
         // the 🙂 beside the chips: on people's and agents' messages, drawn while the message is hovered (its bar is up)
         let can_react = !origin && !m.deleted && m.id > 0 && m.from != "@vibe" && m.tag.as_deref() != Some("reminder");
@@ -10421,6 +10445,7 @@ impl App {
                 self.reactions(ui, m, can_react, hovered, p);
             }
         }
+        true
     }
 
     /// The cards of the threads started from message `id` (web ThreadCards.svelte), under it, in any thread. Whether there
@@ -11437,6 +11462,14 @@ fn under_row_gap(under: Under) -> f32 {
         Under::Media => ds::sp(2.0) - 4.0,
         Under::ThreadCard => ds::sp(1.5) - 4.0,
     }
+}
+
+/// The space under a message's body that ends in a card, choices or a poll (`block_last`) when no row is under it
+/// (`row`): pb-2 (web Message.svelte, deco.chat thread 0f346c0a). The same author's next message has no space of its
+/// own (pt-0), so without it its first line touched the buttons. With the row, the row's mt-2 is that space; under text
+/// nothing changes. 0 adds nothing (the body's item spacing under its last part is not in its size).
+fn under_block_pad(block_last: bool, row: bool) -> f32 {
+    if block_last && !row { ds::sp(2.0) - 4.0 } else { 0.0 } // the body's 4 px item spacing is in it
 }
 
 /// (space above the row, the row's own top padding): a group starts 24 px below the previous message (mt-5 + pt-1),
