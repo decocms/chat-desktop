@@ -63,6 +63,7 @@ mode foryou : the person's token is good: room.get of r-foryou-<n> answers a roo
 mode big    : the person's token is good: room.get answers a code review room the PR feed filled (the decentralized code
               review room, Dec 2026): BIG_THREADS threads (default 1400; 44% in review, 34% todo, 22% done), each with a short
               doc and the hook's line in main, the open ones with three lines each (as a room open sends them), for bench/big-room.sh (DECO_FRAMES).
+              BIG_LONG=1 makes each thread line a ~800-character review; BIG_MAIN=<n> keeps n lines in main (60).
 mode heavy  : the person's token is good: a large account as Gui's (bench/cpu.ts --heavy): /api/me lists HEAVY_ROOMS rooms
               (default 40, a third with an agent at work), and room.get of any room answers 30 threads, the open one
               (h-open) with 200 markdown messages and a task in doing by Claude, 250 lines in main.
@@ -1244,6 +1245,8 @@ def big_room():
     now, n = int(time.time() * 1000), int(os.environ.get("BIG_THREADS", "1400"))
     ana, bia, hook = "ana@example.test", "bia@example.test", "PR feed <hook@example.test>"
     epics, msgs = [], []
+    # BIG_LONG=1: each thread line a review as long as the real room's (~800 characters of Markdown)
+    long = "" if not os.environ.get("BIG_LONG") else "\n\n## Review\n\n" + "- **src/main.rs:120** `fn frame` reads the whole room each pass; @bia veja se faz sentido.\n" * 8
     for i in range(n):
         title = f"decocms/repo{i % 9}#{1000 + i} fix(part{i % 13}): a change the feed opened a thread for, number {i}"
         status = "done" if i % 9 < 2 else "review" if i % 9 < 6 else "todo"
@@ -1255,8 +1258,8 @@ def big_room():
             # a room open sends the newest 5 lines of every open thread (decocms/chat Book.roomWindow): ~3 here
             for k, who in enumerate((bia, hook, ana)):
                 msgs.append({"id": 10 * i + 2 + k, "thread": f"t{i:05d}", "author": who, "ts": now - (n - i) * 600000 + k + 1,
-                             "text": ("Revisando.", "CI passou.", "Aprovado, pode mergear.")[k]})
-    msgs = [m for m in msgs if m["thread"] != "main"] + [m for m in msgs if m["thread"] == "main"][-60:]
+                             "text": ("Revisando.", "CI passou.", "Aprovado, pode mergear.")[k] + long})
+    msgs = [m for m in msgs if m["thread"] != "main"] + [m for m in msgs if m["thread"] == "main"][-int(os.environ.get("BIG_MAIN", "60")):]
     msgs.sort(key=lambda m: m["id"])
     return {"t": "state", "me": ana, "book": {"title": "decentralized code review", "owner": ana}, "messages": msgs,
             "epics": epics, "members": [ana, bia], "names": NAMES, "online": [ana], "doc": "# Code review"}

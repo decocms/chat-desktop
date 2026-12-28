@@ -4318,6 +4318,65 @@ fn sending_at(outbox: &outbox::Outbox, room: &str) -> HashMap<String, i64> {
     at
 }
 
+/// What a thread's row reads of each of its lines, kept per message while its text stays the same. The sidebar builds
+/// every thread's row on every frame: the code review room (27bb021889d1, ~2,000 threads, a few ~800-character reviews
+/// each) parsed every line for @mentions and every last line's Markdown on each frame (41 ms frames).
+#[derive(Default)]
+struct Lines {
+    /// The handles `mentions` matched; others start over.
+    handles: Vec<String>,
+    /// message id → its text, whether it @s you, its preview
+    seen: HashMap<i64, (String, Option<bool>, Option<String>)>,
+}
+
+thread_local! {
+    static LINES: std::cell::RefCell<Lines> = Default::default();
+}
+
+fn with_line<T>(m: &Message, handles: &[String], f: impl FnOnce(&mut Option<bool>, &mut Option<String>) -> T) -> T {
+    LINES.with_borrow_mut(|l| {
+        // ponytail: all or nothing past 20,000 lines (a few big rooms); an LRU if a session holds many more
+        if l.handles != handles || l.seen.len() >= 20_000 {
+            *l = Lines { handles: handles.to_vec(), ..Default::default() };
+        }
+        // ids are per room: the text decides (an edit, another room's line with the same id)
+        let e = l.seen.entry(m.id).or_default();
+        if e.0 != m.text {
+            *e = (m.text.clone(), None, None);
+        }
+        f(&mut e.1, &mut e.2)
+    })
+}
+
+/// `inbox::ats` of a line, once per text.
+fn line_mentions(m: &Message, handles: &[String]) -> bool {
+    with_line(m, handles, |at, _| {
+        *at.get_or_insert_with(|| {
+            #[cfg(test)]
+            PARSED.with(|n| n.set(n.get() + 1));
+            inbox::ats(&m.text, handles)
+        })
+    })
+}
+
+/// A thread's last line as its row shows it (`inbox::preview` of `display_text`), once per text.
+fn line_preview(m: &Message, handles: &[String]) -> String {
+    with_line(m, handles, |_, line| {
+        line.get_or_insert_with(|| {
+            #[cfg(test)]
+            PARSED.with(|n| n.set(n.get() + 1));
+            inbox::preview(&display_text(&m.text))
+        })
+        .clone()
+    })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times `line_mentions` and `line_preview` parsed a text (the regression test of their memo).
+    static PARSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn inbox_lines(room: &Room, me: &str, handles: &[String], waiting: &std::collections::HashSet<&str>, sending: &HashMap<String, i64>) -> Vec<InboxLine> {
     let unread = room.live.as_ref().map(|l| &l.unread);
     // each thread's lines in one pass: a filter of every message per thread ran every frame, threads × messages (the
@@ -4339,7 +4398,7 @@ fn inbox_lines(room: &Room, me: &str, handles: &[String], waiting: &std::collect
                     wrote = true;
                 } else if author == me && m.by_agent {
                     agent_wrote = true;
-                } else if inbox::ats(&m.text, handles) {
+                } else if line_mentions(m, handles) {
                     mentioned = true;
                 }
             }
@@ -4362,7 +4421,7 @@ fn inbox_lines(room: &Room, me: &str, handles: &[String], waiting: &std::collect
                 } else {
                     LastWho::Name(author.0)
                 };
-                (who, inbox::preview(&display_text(&m.text)))
+                (who, line_preview(m, handles))
             });
             let total = e.tasks.len();
             let tasks = (e.tasks.iter().filter(|t| t.done).count(), total);
@@ -11785,6 +11844,37 @@ mod inbox_lines_tests {
         let got: Vec<(&str, &str, Option<&str>)> = lines.iter().map(|l| (l.id.as_str(), l.face.as_str(), l.last.as_ref().map(|(_, t)| t.as_str()))).collect();
         assert_eq!(got, [("a", "bia@x.test", Some("três")), ("b", "caio@x.test", Some("dois")), ("c", "", None)]);
         assert!(matches!(lines[0].last, Some((LastWho::You, _))));
+    }
+
+    /// The sidebar builds every thread's row on every frame: each line is parsed (@mentions, the last one's preview) once,
+    /// not once a frame (the code review room, ~2,000 threads, spent most of each frame re-parsing them), and again only
+    /// when its text changes.
+    #[test]
+    fn row_lines_parse_once() {
+        let epic = |id: String| serde_json::from_value::<Epic>(serde_json::json!({"id": id, "title": id})).expect("an epic");
+        let review = "## Review\n\n- **src/main.rs:120** `fn frame` lê a sala inteira; @bia veja [o PR](https://x.test).\n".repeat(8);
+        let mut room = Room {
+            room_id: "r".into(),
+            epics: (0..2000).map(|i| epic(format!("t{i}"))).collect(),
+            messages: (0..2000).map(|i| Message { id: 10_000 + i, epic_id: Some(format!("t{i}")), from: "bia@x.test".into(), text: review.clone(), ..Default::default() }).collect(),
+            ..Default::default()
+        };
+        let parsed = || super::PARSED.with(std::cell::Cell::get);
+        let handles = ["ana".to_string()];
+        let lines = |room: &Room| inbox_lines(room, "ana@x.test", &handles, &HashSet::new(), &HashMap::new());
+        let before = parsed();
+        let first = lines(&room);
+        assert_eq!(parsed() - before, 4000); // each line's @mentions and its preview (each line is a thread's last)
+        for _ in 0..10 {
+            lines(&room); // frames
+        }
+        assert_eq!(parsed() - before, 4000, "a frame parsed the rows' lines again");
+        room.messages[7].text = "editada, @ana".into();
+        let edited = lines(&room);
+        assert_eq!(parsed() - before, 4002);
+        assert_eq!(edited[7].last.as_ref().map(|(_, t)| t.as_str()), Some("editada, @ana"));
+        assert!(edited[7].for_you && !first[7].for_you);
+        assert_eq!(first[8].last.as_ref().map(|(_, t)| t.clone()), edited[8].last.as_ref().map(|(_, t)| t.clone()));
     }
 }
 
