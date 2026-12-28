@@ -915,6 +915,9 @@ struct App {
     asks: askbar::Asks,
     /// The chat's rows popping in (arrive.rs: a live append, your send).
     arrivals: arrive::Arrivals,
+    /// Each chat row's height the last time it was drawn, at its width, for the thread on screen (room:thread): a row
+    /// far off screen takes its space without being laid out (a long thread laid out all its rows every frame).
+    row_heights: (String, HashMap<String, (f32, f32)>),
     /// The conversations unread for you in all rooms (room_menu.rs `recount`, web `badge(facts, "all")`): the Dock
     /// and the window's title.
     waiting: u32,
@@ -1210,6 +1213,13 @@ impl DocApp {
     }
 }
 
+/// A doc app's HTML for its first webview, only once it shows: off screen (below the fold, under a popup) the HTML
+/// stays for the frame it scrolls in. Taking it first lost it, and that embed stayed blank for good.
+fn take_when_shown(show: Option<egui::Rect>, html: &mut Option<String>) -> Option<(egui::Rect, String)> {
+    let vis = show?;
+    Some((vis, html.take()?))
+}
+
 /// The pane's app or a doc's inline one, by its opening (generation).
 fn web_app<'a>(pane: &'a mut Option<OpenApp>, docs: &'a mut HashMap<String, DocApp>, g: u64) -> Option<&'a mut OpenApp> {
     pane.as_mut().filter(|a| a.generation == g).or_else(|| {
@@ -1315,6 +1325,7 @@ impl App {
     fn new(cc: &eframe::CreationContext) -> Self {
         install_fonts(&cc.egui_ctx);
         emoji::install(&cc.egui_ctx);
+        cc.egui_ctx.add_plugin(doc_edit::Grab::default());
         #[cfg(windows)]
         win::on_wake(cc.egui_ctx.clone());
         let (tx, copy_tx, rx) = spawn_worker(cc.egui_ctx.clone());
@@ -1413,6 +1424,7 @@ impl App {
             unreachable: false,
             expired: false,
             arrivals: Default::default(),
+            row_heights: Default::default(),
             outbox: cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value::<outbox::Outbox>(s, OUTBOX_KEY)).unwrap_or_default().loaded(),
             asks: Default::default(),
             waiting: 0,
@@ -4912,7 +4924,8 @@ fn inbox_row(ui: &mut egui::Ui, e: &InboxLine, selected: bool, digit: Option<usi
         let b = row_check_rect(ui.painter(), row, &count);
         let br = ui
             .interact(b, egui::Id::new(("epic_row_action", &e.id)), Sense::click())
-            .ds_tooltip_side(i18n::tr(action.label()), Side::Bottom, 0.0)
+            // the open thread's: its keys too in gray (⌘⇧E acts on the open thread only; Gui, msg 8844)
+            .ds_tip(Tip::new(i18n::tr(action.label())).side(Side::Bottom, 0.0).keys(if selected { thread_menu::done_key_list().to_vec() } else { vec![] }))
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         if pointed {
             let tick = egui::Rect::from_center_size(pos2(b.right() - 10.0, b.center().y), Vec2::splat(20.0));
@@ -5071,9 +5084,8 @@ fn status_pill(ui: &mut egui::Ui, e: &Epic, compact: bool, hits: &mut Hits, p: &
     let current = if e.status == "dismissed" { "done" } else { e.status.as_str() };
     let label = i18n::tr(STATES.iter().find(|s| s.0 == current).map_or("A fazer", |s| s.1));
     let (icon, fg, bg) = status_look(current, p);
-    // the tooltip names ⌘⇧E (thread_menu.rs), as the web's EpicActions
-    let hint = if current == "done" { "Reabrir thread ({keys})" } else { "Marcar como feita ({keys})" };
-    let tip = i18n::tr(hint).replace("{keys}", thread_menu::done_keys());
+    // the tooltip names ⌘⇧E (thread_menu.rs) in gray keys after its words, as the web's EpicActions
+    let tip = i18n::tr(if current == "done" { "Reabrir thread" } else { "Marcar como feita" });
     // its slot's width whatever the label (status_pill_w), the icon, label and chevron centred in it
     let (r, resp) = ui.allocate_exact_size(vec2(status_pill_w(compact), 24.0), Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -5093,7 +5105,8 @@ fn status_pill(ui: &mut egui::Ui, e: &Epic, compact: bool, hits: &mut Hits, p: &
         pt.galley(ds::text_pos(gx, r.center().y, &g), g, fg);
         icons::paint(pt, Rect::from_center_size(pos2(chev + 7.0, r.center().y), Vec2::splat(14.0)), Icon::ChevronDown, 14.0, fg.gamma_multiply(0.7));
     }
-    let r = if compact { resp.ds_tooltip(format!("{label} · {tip}")) } else { resp.ds_tooltip(tip) };
+    let tip = if compact { format!("{label} · {tip}") } else { tip.to_string() };
+    let r = resp.ds_tip(Tip::new(tip).keys(thread_menu::done_key_list()));
     let _ = p;
     hits.insert("status_pill".into(), r.rect);
     let mut act = None;
@@ -6188,6 +6201,10 @@ impl App {
         {
             p.seen.push(r.width().round());
         }
+        // room_switch_frees_images: the most image texture held while the script ran (before the switch)
+        if p.name == "room_switch_frees_images" {
+            p.before = p.before.max(panels::image_mb(&self.nav.files));
+        }
         // last_tab_keys: the card's first row had the focus at some point (after Enter on the last tab's ×)
         if p.name == "last_tab_keys" && self.hits.contains_key("side_card_focused") {
             p.seen.push(1.0);
@@ -6274,6 +6291,10 @@ impl App {
                     a.state().as_object().is_some_and(|s| init.iter().any(|(k, v)| s.get(k) != Some(v)))
                 });
                 (changed, format!("a card's state changed after the click: {changed}"))
+            }
+            "room_switch_frees_images" => {
+                let (now, left) = (panels::image_mb(&self.nav.files), self.room_id != std::env::var("DECO_ROOM").ok());
+                (left && p.before > 0.0 && now == 0.0, format!("left the room: {left}; image textures {:.1} MB before, {:.1} MB after", p.before, now.abs()))
             }
             "room_switcher" => {
                 let ok = p.want.is_some() && self.room_id == p.want && !self.switcher.active();
@@ -6445,7 +6466,9 @@ impl App {
             }
             // now: the Undo toast lasts 5 s, a notice 2.4 s, a highlight 1.8; a scripted state is the one its last
             // step left
-            if p.name.ends_with("_jump") || p.name.ends_with("_keeps_reply") || p.name == "write_thread_start" || p.name.ends_with("steps") {
+            // a doc app on screen: maybe_screenshot waits for its webview's own snapshot (egui's picture has a hole there)
+            let web = self.doc_apps.values().any(|d| matches!(d, DocApp::Web(a, _) if a.view.is_some() && a.visible.is_positive()));
+            if p.name.ends_with("_jump") || p.name.ends_with("_keeps_reply") || p.name == "write_thread_start" || (p.name.ends_with("steps") && !web) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
             }
             return; // DECO_PROBE + DECO_SCREENSHOT: a picture of the state after the script instead of the verdict
@@ -6564,8 +6587,8 @@ impl App {
                     let tile = egui::Rect::from_center_size(home_c, Vec2::splat(36.0));
                     self.hits.insert("cube_count".into(), live_ui::count_badge(ui.painter(), tile.max + vec2(2.0, 2.0), self.cube, p));
                 }
-                // the ✻'s turn: one a second (animate-spin)
-                let star = if still { 0.0 } else { (ui.input(|i| i.time) % 1.0) as f32 };
+                // the ✻'s turn, in steps (ds::motion::loop_frame)
+                let star = if still { 0.0 } else { ds::motion::star_turn(ui.input(|i| i.time)) };
                 self.hits.insert("rail_home".into(), home);
                 let tip = match (working, self.waiting) {
                     (true, _) => format!("{} · {}", cube_name, i18n::tr("um agente está trabalhando")),
@@ -6728,7 +6751,7 @@ impl App {
                     ui.add_space(0.0);
                 });
                 if moving {
-                    ui.ctx().request_repaint_after(Duration::from_millis(33)); // ponytail: 30 fps while something turns
+                    ds::motion::loop_frame(ui.ctx());
                 }
             });
     }
@@ -6788,9 +6811,9 @@ impl App {
             // room's foot has them
             let update = self.foot_update();
             if update.is_some() || self.foot_cards_height() > 0.0 {
-                let foot = panels::cards_foot_rect(l, r, full.bottom(), update.as_ref(), self.foot_cards_height());
+                let foot = panels::cards_foot_rect(ui.ctx(), l, r, full.bottom(), update.as_ref(), self.foot_cards_height());
                 let row = panels::cards_foot(ui, foot, "update_row", update.as_ref(), p);
-                self.foot_cards(ui, foot.left(), foot.right(), foot.top() + panels::update_space(update.as_ref()), p);
+                self.foot_cards(ui, foot.left(), foot.right(), foot.top() + panels::update_space(ui.ctx(), update.as_ref(), foot.width()), p);
                 if let Some((rect, clicked)) = row {
                     self.hits.insert("update_row".into(), rect);
                     if let Some(id) = clicked {
@@ -6808,7 +6831,7 @@ impl App {
         let smart = self.smart_sidebar_here();
         if smart || dm.is_some() {
             let id = dm.unwrap_or_default();
-            let update_h = panels::update_space(self.foot_update().as_ref()) + self.foot_cards_height();
+            let update_h = panels::update_space(ui.ctx(), self.foot_update().as_ref(), r - l) + self.foot_cards_height();
             // your agent's row (the official chat channel has none); you are on the rail's foot (decocms/chat#1632)
             let account_h = if chat_channel::is_id(&id) { 0.0 } else { FOOT_AGENT_H };
             let foot = egui::Rect::from_min_max(pos2(l, full.bottom() - 8.0 - account_h - update_h), pos2(r, full.bottom() - 8.0));
@@ -6950,7 +6973,7 @@ impl App {
         let pins_open = self.filter == "pins";
         // the foot: your agent, in a muted card (you are on the rail's foot, decocms/chat#1632)
         // the update row (tray.rs) goes on top of it: 48 + 2
-        let update_h = panels::update_space(self.foot_update().as_ref()) + self.foot_cards_height();
+        let update_h = panels::update_space(ui.ctx(), self.foot_update().as_ref(), r - l) + self.foot_cards_height();
         let foot = egui::Rect::from_min_max(pos2(l, full.bottom() - 8.0 - FOOT_AGENT_H - update_h), pos2(r, full.bottom() - 8.0));
         self.sidebar_foot(ui, foot, &room, p);
         // the call you are in, over the foot (CallPanel)
@@ -7134,6 +7157,9 @@ impl App {
                 }
                 inbox_passes(r, &room, filter) || (held == Some(r.id.as_str()) && filter != "pins")
             })
+            // marked done here: out of the list while it stays done, Todas too (Gui, thread 000df478); the search
+            // still finds it
+            .filter(|r| (searching && !query.is_empty()) || !(r.done && self.smart.gone.contains(&key(&r.id))))
             .collect();
         let in_list: std::collections::HashSet<String> = rows.iter().map(|r| key(&r.id)).collect();
         hold_place(&mut self.thread_hold, open_key, &self.thread_drawn, |k| in_list.contains(k));
@@ -7521,7 +7547,7 @@ impl App {
         // "Pronto · Reiniciar agora" (update_ui.rs; a click goes to the menu's update line)
         let mut top = foot.top();
         if let Some(v) = self.foot_update() {
-            let h = update_ui::card_height(&v);
+            let h = update_ui::card_height(ui.ctx(), &v, foot.width() - 8.0);
             let row = egui::Rect::from_min_size(pos2(foot.left() + 4.0, top + 4.0), vec2(foot.width() - 8.0, h));
             top += h + 2.0;
             self.hits.insert("update_row".into(), row);
@@ -7601,9 +7627,11 @@ impl App {
         }
     }
 
-    /// The open room is a DM: the other person's email (yours in your own DM).
+    /// The open room is a DM: the other person's email (yours in your own DM). Never the Inbox or a chat channel
+    /// (`is_owner_only`, as `is_dm`): `/api/me`'s books list the Inbox among your DMs once it has a line, and as a DM
+    /// it lost its Doc ("Hoje"), its card's Doc row and its "chat" title.
     fn dm_peer(&self) -> Option<String> {
-        let id = self.room_id.as_deref().filter(|id| !id.is_empty() && !chat_channel::is_id(id))?;
+        let id = self.room_id.as_deref().filter(|id| !id.is_empty() && !inbox_chat::is_owner_only(id))?;
         if id == self.own_dm {
             return Some(self.me.clone());
         }
@@ -8522,10 +8550,9 @@ impl App {
         };
         let doc = if epic.is_some() { tasks_slot(&raw) } else { raw.clone() };
         let (mut calls, mut want, mut settled, mut act) = (vec![], vec![], false, None);
-        // a click on the doc's text opens the editor there (the web's): the preview's labels are recorded for it, and
-        // what takes its own click (tasks, cards, apps, the Inbox's "Hoje") is kept out
-        let editable = !self.doc.editing && self.doc_editable() && !doc.trim().is_empty();
-        let (mut own_click, mut text_area, mut layer) = (vec![], None::<egui::Rect>, None);
+        // a click on the doc's text selects it, as anywhere else (Gui, deco.chat msg 8757): "Editar" opens the editor;
+        // what takes its own click (tasks, cards, apps, the Inbox's "Hoje") is kept out of the quote's selection
+        let (mut own_click, mut text_area) = (vec![], None::<egui::Rect>);
         // the doc's HTML apps laid out this frame (name, opening, rect, the doc's visible part) and a marker resized
         let (mut webs, mut resize) = (vec![], None);
         egui::CentralPanel::default_margins()
@@ -8543,10 +8570,7 @@ impl App {
                 if self.doc_body(ui, p) {
                     return;
                 }
-                md::record_doc(editable);
                 let scrolled = egui::ScrollArea::vertical().id_salt("doc").auto_shrink(false).show(ui, |ui| {
-                    // the hover's outline and tint go under the text
-                    let under = ui.painter().add(egui::Shape::Noop);
                     let framed = Frame::new().inner_margin(Margin { left: 16, right: 16, top: 23, bottom: 12 }).show(ui, |ui| {
                         // a block that takes its own clicks: the rect it took
                         let block = |ui: &egui::Ui, top: f32| egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=ui.cursor().top());
@@ -8685,28 +8709,12 @@ impl App {
                     // the doc's text, with the web's `.doc` padding around it (px-2 py-1)
                     let m = framed.response.rect;
                     let text = egui::Rect::from_min_max(m.min + vec2(8.0, 19.0), m.max - vec2(8.0, 8.0));
-                    (text_area, layer) = (Some(text), Some(ui.layer_id()));
-                    // hover: a text cursor and a light outline (not over a link, a task, a card or an app)
-                    let over = ui.ctx().pointer_hover_pos().filter(|&at| text.contains(at) && ui.clip_rect().contains(at) && ui.ctx().layer_id_at(at) == Some(ui.layer_id()));
-                    let busy = ui.ctx().output(|o| o.cursor_icon != egui::CursorIcon::Default && o.cursor_icon != egui::CursorIcon::Text);
-                    if editable && !busy && over.is_some_and(|at| !own_click.iter().any(|r| r.contains(at))) {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
-                        let shape = egui::epaint::RectShape::new(text, radius::LG, p.muted.gamma_multiply(0.35), Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
-                        ui.painter().set(under, shape);
-                    }
+                    text_area = Some(text);
                 });
-                let labels = md::record_doc(false);
                 if let Some(t) = text_area {
-                    self.hits.insert("doc_text".into(), t.intersect(scrolled.inner_rect));
-                }
-                // a click on the text (not a drag, not on what takes its own click): the editor, the caret there
-                let clicked = ui.input(|i| (i.pointer.primary_clicked() && !i.modifiers.shift).then(|| i.pointer.interact_pos()).flatten());
-                let busy = ui.ctx().output(|o| o.cursor_icon != egui::CursorIcon::Default && o.cursor_icon != egui::CursorIcon::Text);
-                if let (true, Some(at), Some(text)) = (editable, clicked, text_area) {
-                    let on_text = text.contains(at) && scrolled.inner_rect.contains(at) && ui.ctx().layer_id_at(at) == layer;
-                    if on_text && !busy && act.is_none() && !md::link_clicked() && !own_click.iter().any(|r| r.contains(at)) {
-                        self.edit_doc_at(ui.ctx(), &labels, at, at.y - scrolled.inner_rect.top());
-                    }
+                    let t = t.intersect(scrolled.inner_rect);
+                    self.hits.insert("doc_text".into(), t);
+                    self.doc_quote(ui.ctx(), t);
                 }
             });
         if let Some(a) = act {
@@ -8797,7 +8805,7 @@ impl App {
             }
             return;
         }
-        let (Some(vis), Some(html)) = (show, a.html.take()) else { return };
+        let Some((vis, html)) = take_when_shown(show, &mut a.html) else { return };
         let built = apps::Clip::new(frame).ok_or_else(|| "no window".to_string()).and_then(|c| {
             c.place_frame(vis, zoom);
             let ipc = a.ipc.take().expect("one view per opening");
@@ -9263,6 +9271,12 @@ impl App {
                         let now = Instant::now();
                         let live_now = room.live.as_ref().is_some_and(|l| l.connected);
                         self.arrivals.see(&format!("{}:{view_epic}", room.room_id), &seen, live_now, !ds::motion::reduce_motion(), now);
+                        let scope = format!("{}:{view_epic}", room.room_id);
+                        if self.row_heights.0 != scope {
+                            self.row_heights = (scope, HashMap::new());
+                        }
+                        // rows more than a screen away from the visible part are only their space
+                        let near = ui.clip_rect().expand2(vec2(0.0, view_h)).y_range();
                         let mut prev: Option<&Message> = None;
                         let mut skip_to = 0;
                         for (i, row) in rows.iter().enumerate() {
@@ -9321,6 +9335,16 @@ impl App {
                             // yours, back from the room: its fade from "sending" ends here (the same tween as the unsent row's)
                             let fade = if key.starts_with("c:") { ds::motion::tween(ui.ctx(), egui::Id::new(("outgoing", key)), 1.0, arrive::FADE_SECS, ds::motion::EASE_TW) } else { 1.0 };
                             let (t, full) = (self.arrivals.progress(key, now), self.arrivals.height(key));
+                            let busy = t.is_some() || target.is_some_and(|t| (i..i + span.len()).contains(&t)) || landing.is_some_and(&holds) || self.flash.is_some_and(|f| holds(f.id)) || span.iter().any(|r| self.editing(r.m().id));
+                            if let Some(&(w, h)) = self.row_heights.1.get(key).filter(|_| !busy)
+                                && w == row_w
+                                && !near.intersects(egui::Rangef::new(top, top + h))
+                            {
+                                ui.add_space(h);
+                                skip_to = i + span.len();
+                                prev = Some(span[span.len() - 1].m());
+                                continue;
+                            }
                             let ((), h) = arrive::row(ui, t, full, |ui| {
                                 ui.scope(|ui| {
                                     ui.multiply_opacity(fade);
@@ -9371,6 +9395,7 @@ impl App {
                                 .inner
                             });
                             self.arrivals.set_height(key, h);
+                            self.row_heights.1.insert(key.clone(), (row_w, h));
                             // a mention of you on screen is seen: the @ stops counting it (controller.ts passMentions)
                             let clip = ui.clip_rect();
                             if !mention_ids.is_empty() && top >= clip.top() && top < clip.bottom() - unread::SEEN_SLACK {
@@ -10595,7 +10620,8 @@ impl App {
             }
         } else if !webs.is_empty() || loading {
             // egui's screenshot has no webview pixels: WebKit's own snapshot of each goes in (no Screen Recording)
-            let mut ready = !webs.is_empty();
+            // DECO_PROBE: the webviews the script ends on, not the ones up before it ran
+            let mut ready = !webs.is_empty() && self.probe.as_ref().is_none_or(|p| !p.running());
             for a in &mut webs {
                 ready &= a.snap.as_ref().is_some_and(|s| s.lock().is_ok_and(|s| s.is_some()));
                 if let Some(view) = a.view.as_ref().filter(|_| a.snap.is_none() && a.since.elapsed() > Duration::from_secs(3)) {
@@ -10748,7 +10774,7 @@ fn tasks_block(ui: &mut egui::Ui, e: &Epic, acts: &mut actions::Acts, owners: &[
                 Some(kind) => {
                     let (glyph, _, _) = theme::agent_glyph(kind, p);
                     if live_ui::spin_mark(ui.painter(), check.center(), 16.0, glyph, theme::agent_name(kind, p), ui.input(|i| i.time)) {
-                        ui.ctx().request_repaint();
+                        ds::motion::loop_frame(ui.ctx());
                     }
                     hits.entry("task_doing_mark".into()).or_insert(check);
                 }
@@ -11168,7 +11194,7 @@ fn working_banner(ui: &mut egui::Ui, w: &[live_ui::Worker], doing: Option<(&api:
     painter.galley(text_at, g, fg);
     let t = ui.input(|i| i.time);
     if live_ui::spin_mark(&painter, pos2(rect.right() - 16.0 - 7.0, rect.center().y), 14.0, glyph, fg, t) {
-        ui.ctx().request_repaint();
+        ds::motion::loop_frame(ui.ctx());
     }
     hits.insert("chat_working".into(), rect);
     go
@@ -11774,5 +11800,21 @@ mod inbox_lines_tests {
         let got: Vec<(&str, &str, Option<&str>)> = lines.iter().map(|l| (l.id.as_str(), l.face.as_str(), l.last.as_ref().map(|(_, t)| t.as_str()))).collect();
         assert_eq!(got, [("a", "bia@x.test", Some("três")), ("b", "caio@x.test", Some("dois")), ("c", "", None)]);
         assert!(matches!(lines[0].last, Some((LastWho::You, _))));
+    }
+}
+
+#[cfg(test)]
+mod doc_app_tests {
+    use super::take_when_shown;
+
+    /// An embed laid out off screen first (below the fold) keeps its HTML, and builds when it scrolls in.
+    #[test]
+    fn offscreen_doc_app_keeps_its_html() {
+        let mut html = Some("<h1>Saúde e custos</h1>".to_string());
+        assert!(take_when_shown(None, &mut html).is_none());
+        assert!(html.is_some(), "off screen must not drop the HTML");
+        let vis = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(10.0, 10.0));
+        assert_eq!(take_when_shown(Some(vis), &mut html), Some((vis, "<h1>Saúde e custos</h1>".to_string())));
+        assert!(html.is_none());
     }
 }

@@ -78,6 +78,17 @@ standalone "deco.chat Desktop.app" (`v0.x` releases, `release.sh`, its self-upda
   update line (the sidebar foot's "Nova versão", the menu's "Instalar atualização") reads it and runs decocms/chat's
   `setup.sh`, which downloads from those links; new installs: `curl -fsSL https://chat.decocms.com/setup.sh | sh`
   or chat.decocms.com/download. Those live in decocms/chat (core): changing them is a PR there.
+- **What is new (every version bump needs it).** Gui, Dec 2026: "every update should have like 1-3 bullet points,
+  short, describing new features", a reason to update. A version bump adds `release-notes/<version>.json`:
+  `{"pt": ["..."], "en": ["..."]}`, 1 to 3 lines for people (not a changelog: "Resumo do dia no Inbox, com triagem"),
+  each at most 56 characters (one line of the card, cut with "…"; the pointer or the focus on the card grows it upward and shows them whole), English the same lines (optional; the card falls back to pt).
+  Write them from the PRs since the last release (`git log v<last>..main`). `scripts/plan.ts` checks the file: a
+  pull request that bumps the version, and the release, fail without it (a dry run by hand only warns); a CLI patch
+  (automatic) has none. The release's notes open with them ("## Novidades", "## What's new"), and its `release.json`
+  carries `notes`, the notes of the newest 20 versions up to it, newest first. decocms/chat's `/api/tray/latest`
+  passes them on; the app's update card ("Nova versão" and "Pronto · Reiniciar agora", src/update_ui.rs) shows those of
+  every version above the installed one, newest first, at most 3 (updater.rs `notes_between`). No notes (an older
+  server, offline): the card as before. Prints: screenshots.sh `update-ready`, `update-ready-en`, `update-offer`, `update-ready-hover`, `update-offer-hover`.
 
 The first release from here (1.11.0) waits for decocms/chat's side (the PR that makes `/api/tray/latest` read this
 repo and `setup.sh` download from its links, and the CLI 1.10.60 it publishes): merge and deploy that first, then
@@ -98,8 +109,11 @@ team ship; a senior review is kept for the parts that are expensive to get wrong
 Two tiers:
 
 - **Surfaces**: decocms/chat-desktop, chat-ios, chat-android and chat-ux. A green PR may be merged by its author.
-  Green = every CI check passes and the automated reviewer (cubic, where it is installed) has run, with each of its
-  comments fixed or answered. Everyone on the team is invited to open PRs here and ship them to production. No human
+  Green = every CI check passes, and each finding of the PR's review in the deco.chat room decentralized code review
+  (https://chat.decocms.com/b/27bb021889d1: a thread per PR, where a Reviewer agent reviews it with the deco-pr-review
+  skill) is fixed or answered. Most reviews there come after the merge, so do not wait for one: fix forward when it
+  comes. cubic is no longer used (Gui, Dec 27 2026).
+  Everyone on the team is invited to open PRs here and ship them to production. No human
   approval is needed; ask for one when you want a second opinion.
 - **Core**: decocms/chat, the whole repo: the web app, the Workers and the server, the CLI and the plugins, the data
   model (D1 and Durable Object schemas, migrations, stored formats), the protocols and APIs that the clients depend on
@@ -143,9 +157,9 @@ In this repo:
 
 - Tier: surface. Merge your own PR when it is green.
 - Green: `CI` (`cargo build --all-targets` with warnings as errors on macOS, Windows and Linux; the Windows and Linux
-  packages and the Linux window under Xvfb run on main only) and cubic. Before the PR, also run the parity bench states
-  and checks of the area (`bun bench/bench.ts --only …`) and look at a `DECO_SCREENSHOT` of a visible change; put both
-  in the PR. A parity PR (desktop ≈ web) also runs the pixel parity check (`bun bench/parity.ts`, "Pixel parity
+  packages and the Linux window under Xvfb run on main only). Review: the PR's thread in the room above. Before the PR,
+  also run the parity bench states and checks of the area (`bun bench/bench.ts --only …`) and look at a
+  `DECO_SCREENSHOT` of a visible change; put both in the PR. A parity PR (desktop ≈ web) also runs the pixel parity check (`bun bench/parity.ts`, "Pixel parity
   check" below) with a check for each region it touches, and puts its report table in the PR.
 - Shipping: this repo releases itself (`.github/workflows/release.yml`): a merge that raises `Cargo.toml`'s version
   publishes deco.chat `v<version>` here, and installed apps offer it within minutes. A merge without a bump ships with
@@ -166,8 +180,7 @@ In this repo:
   Actions run (do not sign off locally). `ci-ok` is the check that branch protection will require. Trust: anyone with
   write access can post a status; the description says who signed off.
 - Gaps: the parity bench, the probes and the memory bench are not in CI (they need a decocms/chat checkout). `main` has
-  no branch protection, so nothing stops a red merge. cubic does not review a push that rewrites the branch: after a
-  rebase or force push, start a manual review from cubic's link on the PR.
+  no branch protection, so nothing stops a red merge.
 
 ## How it works
 - `src/api.rs`: calls the same `/mcp` tool endpoint as the `deco-chat` CLI (`inbox`, `read_room`, `post`),
@@ -235,7 +248,7 @@ In this repo:
   lacks (double tick, quote, pause) are. `DECO_DS_GALLERY=icons` shows them all.
 - `src/cube.rs`: the rail's home cube, the web's own shader (`assets/cube.frag`, verbatim from cubeShader.ts) in a glow
   paint callback at the window's pixel density; still at rest, one turn every 6 s while an agent works in any of your
-  rooms (it finishes the turn when that stops). While the cube or a ✻ turns the app repaints at 30 fps; scripted runs
+  rooms (it finishes the turn when that stops). While the cube or a ✻ turns the app repaints in steps of 150 ms (`ds::motion::loop_frame`); scripted runs
   stay still (the bench's web runs with reduced motion).
 - `src/avatar.rs`: people as the web's PersonAvatar: the photo (`/api/avatar/<email>?v=<version>`, versions from the room
   state's `avatars` and /api/me) once fetched, else the generated face; room icons the same way. One fetch thread,
@@ -280,8 +293,13 @@ In this repo:
   2026): the web opens it with ⌥⌘N because a page cannot take ⌘N; the app takes ⌘N, and on a Mac ⌥⌘N works too (not
   Ctrl+Alt+N off a Mac: AltGr+N types a letter on some layouts).
 - `src/thread_menu.rs`: also ⌘⇧E (Ctrl+Shift+E off a Mac), the web's RoomHeader key: the open thread is done, or open again
-  (the same `row_status` as the menu, its notice). Nothing in the main thread; the composer keeps it for its code block.
-  The status pill's tooltip and the menu's status item show the keys.
+  (the same `row_status` as the menu, its notice). Nothing in the main thread; from the composer too (Gui, thread
+  000df478: it no longer makes a code block there). Done here, the thread leaves the list on screen while it stays done
+  (`smart.gone`: the room's, Todas too, or the Inbox's beside it) and the next row opens in its place (`next_after_done`,
+  `smart_after_done`; beside the Inbox the next *thread*: a DM between is skipped, it has no done, so ⌘⇧E again goes
+  on: Gui, msg 8844); `bench/thread-stays.sh` (the room) and `bench/inbox-done.sh` (Pra você, ⌘⇧E three times) show it.
+  The keys in gray `kbd`s after the words (`done_key_list`, `ds::tooltip::Tip::keys`) on the status pill's tooltip and
+  the open row's ✓; at the right of the thread menu's status item and of the open Inbox row's Marcar como feita.
 - The thread menu's order (web ThreadMenu): Copiar link da thread, Renomear thread (`can_rename_thread`; the open
   thread's title becomes its field, another thread opens first), one read item never disabled (Pamela, deco.chat
   04b8d09e: "Marcar como lida" while the row is bold, `inbox::thread_bold`, else "Marcar como não lida"; `POST
@@ -347,7 +365,7 @@ In this repo:
   uploads the files as any attachment. Nothing is sent before Enter. A file that fails keeps the picker open and is
   named. `POST /api/books/<id>/forwarded` gets counts only, and its failure is ignored. A scripted run never touches the
   clipboard. Checks: `bench/forward.sh`; prints: screenshots.sh `forward-*` (session-mock.py `forward`).
-- `src/mdkeys.rs`: the web's markdownShortcuts.ts: ⌘B/⌘I/⌘U/⌘E/⌘⇧X/⌘⇧E/⌘⇧9/⌘⇧K in the composer, a URL pasted over a
+- `src/mdkeys.rs`: the web's markdownShortcuts.ts: ⌘B/⌘I/⌘U/⌘E/⌘⇧X/⌘⇧9/⌘⇧K in the composer (the code block only from the bar: ⌘⇧E is the thread's done), a URL pasted over a
   selection makes a link, a formatting bar (DS popover + icon buttons, each tip shows its keys) over the selection
   while text is selected (the selection is mapped through the field's chip view; the web has only a hints strip). The
   field styles the marks as you type (`md::field_marks`: markers muted, the text bold/italic/…; not on the web). A person's message renders the marks (`md::person`: inlineMarks.ts + project.ts `human`: bold, italic,
@@ -487,7 +505,7 @@ In this repo:
   is out while it is pending, a failure brings it back with "Não deu pra dispensar as notificações. Tente de novo.", and a
   dismissal confirmed at the server's `dismiss_revision` lets the row back when a later read has it with a higher
   `follow_revision`: `Dismissals`, web inbox.ts `dismiss`/`confirmFollowing`) and
-  Marcar como feita (`POST /api/books/:id/threads/:epic/done`; the row leaves, the thread open beside it closes), web
+  Marcar como feita (`POST /api/books/:id/threads/:epic/done`; the row leaves, the row under it opens beside the list), web
   InboxNav `markDone`; room rows: its icon); DMs is in Pra você's pattern: one
   list of DmNav's rows by time, "Você" among them by its time (always there: the tab is its shortcut; at the bottom before you ever wrote there, as
   the web DmNav `flat`), no "Conversas"
@@ -1789,6 +1807,27 @@ DECO_BENCH_WEB=<decocms/chat checkout with node_modules> bun bench/parity.ts [--
 - Calibrated (decocms/chat main 227bb92b): the composer's +, emoji and send buttons and the author's name pass at 0–3.8 %;
   a 2 pt padding added to the icon button fails them all (size +4, 25–68 %), and its icon 2 pt off centre fails 5 of 6
   (send in dark: 1.1 %, under the line).
+
+## CPU while an agent works
+```bash
+DECO_BENCH_WEB=<decocms/chat checkout with node_modules> DECO_BIN=<a release build> bun bench/cpu.ts [--secs 30]
+```
+- One room whose thread has a task in doing (the doc's turning ✻, the chat's "… está fazendo isso"); the app opens on it
+  with a temp HOME and is left alone; prints its mean CPU %. Loops that last as long as a state (spinners, an agent's ✻)
+  repaint through `ds::motion::loop_frame` (one step every 150 ms, drawn at `motion::stepped(t)`, the ✻ at
+  `motion::star_turn`), never `request_repaint()` each frame: every frame lays out the whole window, so one mark at the
+  screen's rate kept the main thread busy all day (1.11.201 on a real account: 75–90 %). Measured 13 % → 6.4 % on this
+  room on a 60 Hz screen at 30 fps; bench/session-mock.py `heavy`, focused: 25–34 % (53 frames/s) at "30 fps" → 3.5–4.9 %
+  (6 frames/s) in steps.
+
+## Pictures freed with their room
+```bash
+DECO_BENCH_WEB=<decocms/chat checkout with node_modules> DECO_BIN=<a release build> bun bench/images.ts
+```
+- Room A with 6 PNGs 2880×1800, room B with a line; `DECO_PROBE=room_switch_frees_images` opens A, waits for its
+  images, Ctrl+Tab to B and checks that no image texture is left (`panels::forget_heavy`, run by `forget_room_files`:
+  a message's or a tile's picture is a texture of up to 1600 px, and leaving a room drops them with its pages). Before:
+  36.6 MB of textures stayed and the footprint did not come down; after: 0 MB, footprint −35 to −40 MB on B.
 
 ## Memory bench (desktop vs Tauri-equivalent vs Chrome)
 ```bash

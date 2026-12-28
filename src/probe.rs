@@ -320,6 +320,8 @@ impl Probe {
             "company_open" => Some([tap("rail_company"), wait(30)].concat()),
             // DECO_EPIC: ⌥⌘B closes the thread's doc, then ← to the room's chat, which opens with its doc (main.rs doc_frame)
             "doc_on_thread_open" => Some([wait(30), steps(key(Key::B, command_mods() | Modifiers::ALT)), wait(10), tap("thread_back"), wait(30)].concat()),
+            // DECO_SMART=1 opens the Inbox room: its doc "Hoje" beside the chat (main.rs dm_peer: the Inbox is no DM)
+            "smart_doc" => Some(wait(90)),
             "home_forward" => Some([tap("rail_home"), vec![Step::Hover("smart_tabs")], wait(4), cmd(Key::OpenBracket), wait(4), cmd(Key::CloseBracket), wait(4)].concat()),
             // the waits bar (waitbar.rs, bench/waitbar.ts): the pill opens the bar, then Esc; Feito then Desfazer, Feito
             // alone, Feito then out of the thread; a task of yours in review with no ask to go to: nothing over the composer
@@ -370,6 +372,12 @@ impl Probe {
                 let tab = |m| steps(key(Key::Tab, m));
                 Some([vec![Step::Mods(ctrl)], tab(ctrl), wait(2), tab(ctrl), wait(2), tab(ctrl | Modifiers::SHIFT), wait(3), vec![Step::Mods(Modifiers::NONE)], wait(4)].concat())
             }
+            // the pictures of the room left behind are freed (panels.rs forget_heavy): once its images are on
+            // screen, the room switcher's next room
+            "room_switch_frees_images" => hits.contains_key("message_image").then(|| {
+                let ctrl = Modifiers::CTRL;
+                [wait(60), vec![Step::Mods(ctrl)], steps(key(Key::Tab, ctrl)), wait(2), vec![Step::Mods(Modifiers::NONE)], wait(300)].concat()
+            }),
             "files_panel" => Some([tap("files_button"), wait(3), tap("file_tile"), wait(3)].concat()),
             // MCP Apps bridge (bridge.rs): once the room app shows the room (it pressed its post button), allow the
             // question; a pinned app's row in the sidebar opens it
@@ -385,6 +393,14 @@ impl Probe {
             // the doc side (doc_edit.rs, board.rs): these write to the bench's local room, as the web's checks do
             "doc_edit_saves" => Some([tap("doc_edit"), wait(5), tap("doc_editor"), text(" Editado pelo desktop"), wait(40), tap("doc_edit"), wait(10)].concat()),
             "doc_versions" => Some([tap("doc_versions"), wait(5), tap("doc_version_1"), wait(10)].concat()),
+            // a click on the doc's text selects, it does not edit (deco.chat msg 8757); a drag over it, then the floating
+            // "Citar na resposta": the passage is a quote chip in the composer
+            "doc_click_selects" => Some([tap("doc_text"), wait(10)].concat()),
+            // ✎ then Esc: the editor closes, and what was typed goes as "Pronto" sends it (deco.chat msg 8879)
+            "doc_esc_leaves" => Some([tap("doc_edit"), wait(5), tap("doc_editor"), text(" Saiu com Esc"), wait(2), steps(key(Key::Escape, Modifiers::NONE)), wait(20)].concat()),
+            "doc_quote" => Some(
+                [vec![Step::Glide("doc_text", 0.08), Step::Press, Step::Glide("doc_text", 0.4), Step::Release], wait(3), tap("doc_quote"), wait(5)].concat(),
+            ),
             "decisions_panel" => Some([tap("doc_more"), wait(2), tap("doc_decisions"), wait(4), tap("decision_del"), wait(3), tap("decision_confirm"), wait(5)].concat()),
             "reminders_panel" => Some(
                 [tap("reminders_button"), wait(4), tap("rem_new"), wait(3), tap("rem_name"), text("lembrete-do-desktop"), wait(1), tap("rem_text"), text("Todo dia às 9h: resumo da sala."), wait(2), tap("rem_save"), wait(5)].concat(),

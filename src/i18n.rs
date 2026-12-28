@@ -1130,6 +1130,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Manter o meu", "Keep mine"),
     ("Alterações enviadas; confirmação pendente.", "Changes sent; confirmation is pending."),
     ("Edição em texto simples, pela conexão da sala.", "Plain-text editing, over the room connection."),
+    ("Citar na resposta", "Quote in reply"),
     ("Diagrama", "Diagram"),
     // decisions and reminders (web/features/decisions, reminders)
     ("Decisões", "Decisions"),
@@ -1202,8 +1203,6 @@ const TABLE: &[(&str, &str)] = &[
     ("Copiar link da thread", "Copy thread link"),
     ("Marcar como feita", "Mark as done"),
     // the status pill's tooltip: ⌘⇧E (thread_menu.rs)
-    ("Marcar como feita ({keys})", "Mark as done ({keys})"),
-    ("Reabrir thread ({keys})", "Reopen thread ({keys})"),
     ("Webhooks", "Webhooks"),
     ("Webhooks abrem no navegador", "Webhooks open in the browser"),
     // "Deletar thread" and "Renomear thread" (thread_actions.rs, web application/copy.ts)

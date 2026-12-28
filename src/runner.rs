@@ -3,6 +3,7 @@
 //! folder came to be, the suggestions, the machine) and `POST /folder` (save it, and reopen a running agent there). The
 //! same two calls carry the room's Claude Code profile (`CLAUDE_CONFIG_DIR`: another claude.ai account).
 
+use reqwest::header::{HeaderMap, HeaderValue, ORIGIN};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -109,7 +110,19 @@ enum Slot {
 static WHERE: Mutex<Option<HashMap<String, Slot>>> = Mutex::new(None);
 
 fn client(timeout: Duration) -> Option<reqwest::blocking::Client> {
-    reqwest::blocking::Client::builder().timeout(timeout).no_proxy().build().ok()
+    let site = reqwest::Url::parse(&crate::jobs::origin()).ok()?;
+    if !matches!(site.scheme(), "http" | "https") {
+        return None;
+    }
+    let origin = HeaderValue::from_str(&site.origin().ascii_serialization()).ok()?;
+    let mut headers = HeaderMap::new();
+    headers.insert(ORIGIN, origin);
+    reqwest::blocking::Client::builder()
+        .default_headers(headers)
+        .timeout(timeout)
+        .no_proxy()
+        .build()
+        .ok()
 }
 
 /// `/where` for `room` (read at most every 20 s, in the background; None until it answers, or when no runner does).
@@ -201,6 +214,53 @@ pub fn save_folder(room: &str, change: &Change, restart: bool) -> Saved {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folder_requests_send_the_configured_site_origin() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            for _ in 0..2 {
+                let (socket, _) = listener.accept().unwrap();
+                socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                let mut reader = BufReader::new(socket);
+                let mut request_line = String::new();
+                reader.read_line(&mut request_line).unwrap();
+                let mut origin = None;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if let Some((name, value)) = line.split_once(':')
+                        && name.eq_ignore_ascii_case("origin")
+                    {
+                        origin = Some(value.trim().to_owned());
+                    }
+                }
+                reader.get_mut().write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n").unwrap();
+                requests.push((request_line, origin));
+            }
+            requests
+        });
+        let client = client(Duration::from_secs(3)).unwrap();
+        client.get(format!("http://{address}/where")).send().unwrap();
+        client.post(format!("http://{address}/folder")).send().unwrap();
+
+        let requests = server.join().unwrap();
+        let origin = reqwest::Url::parse(&crate::jobs::origin()).unwrap().origin().ascii_serialization();
+        assert_eq!(
+            requests,
+            vec![
+                ("GET /where HTTP/1.1\r\n".into(), Some(origin.clone())),
+                ("POST /folder HTTP/1.1\r\n".into(), Some(origin)),
+            ]
+        );
+    }
 
     #[test]
     fn the_folder_reads_as_the_webs_runner() {

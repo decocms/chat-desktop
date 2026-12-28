@@ -811,7 +811,7 @@ impl App {
                 if row.status.spins() && !row.taken {
                     let reduced = crate::ds::motion::reduce_motion();
                     crate::ds::spinner::paint(ui.painter(), pos2(lx + 5.0, cy + 10.0), 10.0, p.muted_fg, crate::ds::spinner::angle(ui.input(|i| i.time), reduced));
-                    ui.ctx().request_repaint();
+                    crate::ds::motion::loop_frame(ui.ctx());
                     lx += 14.0;
                 }
                 let mut job = egui::text::LayoutJob::simple_singleline(row.line.clone(), crate::ds::font(crate::ds::text::XS.size, weight), line_c);
