@@ -1379,7 +1379,10 @@ In this repo:
   …, como você:" in egui above the webview, then go as the person by `room.command` or /api; metrics as GETs),
   ui/message (a draft into the composer, or a post, asked), ui/open-link (http(s), asked, browser),
   ui/update-model-context (connection apps), ui/request-display-mode, ping, the old `{vbEmbed}` send. A connection app's
-  tools/call goes to its own connection (as the web). 16 pending calls, 16 questions. Screenshots paste WebKit's own
+  tools/call goes to its own connection (as the web). 16 pending calls, 16 questions. An app whose HTML or webview
+  fails stays in the pane as "Não deu para abrir o app." with "Tentar de novo" (web AppFrame `error`; "Fechar" in the
+  header as always). "Conectar app" on a server that wants its own login (`needs_sign_in` in the answer) opens
+  `apps::signin_url` in the browser, as the web's AppsPanel `connect`; back in the window the pane reads its apps again. Screenshots paste WebKit's own
   snapshot (`takeSnapshot`) into egui's: no Screen Recording permission. ⌘C/⌘V/⌘X/⌘A/⌘Z/⇧⌘Z inside them (macOS):
   WebKit edits only on the Edit menu's actions and winit's default menu has none, so mac.rs `edit_menu_start` adds
   Editar; its items send `copy:`, `paste:`… to a focused AppKit view (the webview) and hand the key itself to eframe's

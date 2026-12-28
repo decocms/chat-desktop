@@ -24,6 +24,8 @@ pub struct Connect {
     pub error: Option<String>,
     /// "Remover conexão": (id, title).
     pub remove: Option<(String, String)>,
+    /// A new connection's sign-in went to the browser: back in the window, the pane reads its apps again.
+    pub signin_sent: bool,
 }
 
 /// The kinds of the writes (panels.rs's job loop sends their answers to `connections_answered`).
@@ -49,9 +51,15 @@ impl App {
         let c = &mut self.nav.connect;
         c.busy = false;
         match r {
-            Ok(_) => {
+            Ok(v) => {
                 if kind == "apps_connect" {
                     c.form = None;
+                    // a server that wants its own login lists no tools before it: its consent page in the browser, as
+                    // the web's AppsPanel `connect` (navigate to `signinUrl` on `needs_sign_in`)
+                    let cid = v["connection"]["id"].as_str().filter(|_| v["connection"]["needs_sign_in"] == true);
+                    if let (Some(room), Some(cid)) = (self.room_id.as_deref(), cid) {
+                        c.signin_sent = crate::open_url(&crate::apps::signin_url(&jobs::origin(), room, cid)).is_ok();
+                    }
                 }
                 c.remove = None;
             }

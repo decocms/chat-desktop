@@ -863,6 +863,11 @@ impl App {
     /// each connection with its apps (its screens when it has any). A row opens the app in the pane, as a pin does.
     fn apps_pane(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let (Some(room), Some(id)) = (self.room.clone(), self.room_id.clone()) else { return };
+        // back from a new connection's sign-in (connections.rs): its apps are there now
+        if self.nav.connect.signin_sent && ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::WindowFocused(true)))) {
+            self.nav.connect.signin_sent = false;
+            self.nav.apps_for = None;
+        }
         // once per room: the whole file list (the state has the newest 12) and the connections, as the person
         // (asked once the room is live: a pane open as the room loads asks when its state comes, not never)
         if self.nav.apps_for.as_deref() != Some(id.as_str()) && room.live.is_some() && self.nav.read_after.is_none_or(|t| std::time::Instant::now() >= t) {

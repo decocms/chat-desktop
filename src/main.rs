@@ -290,6 +290,8 @@ enum Ev {
     App { name: String, html: String, tool: serde_json::Value },
     /// The app's server answered its `ui` with 401 `sign_in`: "Entre pra abrir este app" (web AppFrame `signin`).
     AppSignIn { name: String },
+    /// The app's HTML didn't come (web AppFrame `error`): "Não deu para abrir o app." with "Tentar de novo".
+    AppFailed { name: String },
     DocWeb { room: String, name: String, r: Result<(String, serde_json::Value), String> },
     Tool(native_app::Call, Option<String>, Result<serde_json::Value, String>),
     Spec { name: String, key: Option<String>, r: Result<serde_json::Value, String> },
@@ -430,7 +432,11 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Cmd>, Sender<Ev>, Receiver<Ev>) {
                             Ok((html, tool)) => Ok(Ev::App { name, html, tool }),
                             // the app's own server wants you signed in there: not an error, and not the session's
                             Err(e) if person::is_sign_in(&e) => Ok(Ev::AppSignIn { name }),
-                            Err(e) => Err(e),
+                            // said in the pane with a way forward, not a snackbar that closes it
+                            Err(e) => {
+                                eprintln!("error: app {name}: {e:#}");
+                                Ok(Ev::AppFailed { name })
+                            }
                         },
                         Cmd::DocWeb { room, name } => {
                             let r = apps::fetch_app(&client, &origin, &room, None, &name).map_err(|e| format!("{e:#}"));
@@ -1285,6 +1291,8 @@ struct OpenApp {
     signin: bool,
     /// "Entrar" was clicked: back in the window, the app opens again.
     signin_sent: bool,
+    /// It failed to load (its HTML or its webview): "Tentar de novo" in place of "Carregando app…".
+    failed: bool,
 }
 
 impl OpenApp {
@@ -1311,6 +1319,7 @@ impl OpenApp {
             shown: 0,
             signin: false,
             signin_sent: false,
+            failed: false,
         }
     }
 
@@ -2564,6 +2573,11 @@ impl App {
                         a.signin = true;
                     }
                 }
+                Ev::AppFailed { name } => {
+                    if let Some(a) = self.app.as_mut().filter(|a| a.name == name && a.view.is_none()) {
+                        a.failed = true;
+                    }
+                }
                 Ev::Tool(c, key, r) => {
                     if let Some(a) = self.app_for(&key) {
                         a.finish(c, r);
@@ -2652,9 +2666,6 @@ impl App {
                 Ev::Error(action, e) => {
                     self.sending = false;
                     self.undo_to = None; // a "Desfazer" that failed: no later epic.del takes you anywhere
-                    if self.app.as_ref().is_some_and(|a| a.html.is_none()) {
-                        self.app = None; // the app failed to load: back to the doc
-                    }
                     self.warn(action, e);
                 }
             }
@@ -8997,6 +9008,23 @@ impl App {
                     }
                     return;
                 }
+                if a.failed {
+                    // web AppFrame's error: the line and "Tentar de novo"; "Fechar" stays in the header
+                    let (conn, name) = (a.bridge.conn.clone(), a.name.clone());
+                    let mut retry = false;
+                    ui.vertical_centered(|ui| {
+                        ui.add_space((ui.available_height() / 2.0 - 120.0).max(0.0));
+                        let state = ds::empty_state::EmptyState::new(i18n::tr("Não deu para abrir o app.")).icon(Icon::CircleAlert).action(None, i18n::tr("Tentar de novo"));
+                        if let Some(r) = state.show(ui, |_| {}) {
+                            self.hits.insert("app_retry".into(), r.rect);
+                            retry = r.clicked();
+                        }
+                    });
+                    if retry {
+                        self.open_app_in(conn, &name);
+                    }
+                    return;
+                }
                 match (&a.view, a.html.take()) {
                     (None, Some(html)) => match apps::open(frame, html, apps::bounds(rect, zoom), a.ipc.take().expect("one view per opening"), ui.ctx().clone()) {
                         Ok(v) => {
@@ -9005,8 +9033,8 @@ impl App {
                             a.since = Instant::now();
                         }
                         Err(e) => {
-                            self.warn("Não deu para abrir o app.", format!("app: {e}"));
-                            self.app = None;
+                            eprintln!("error: app: {e}");
+                            a.failed = true;
                         }
                     },
                     (Some(v), _) if a.rect != rect => {

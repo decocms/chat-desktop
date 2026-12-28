@@ -1,0 +1,4 @@
+{
+  "pt": ["Conectar app abre o login do servidor", "App que não abre mostra Tentar de novo"],
+  "en": ["Connecting an app opens its sign-in", "An app that fails to open offers Try again"]
+}
