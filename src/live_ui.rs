@@ -407,7 +407,7 @@ pub fn spin_mark(painter: &egui::Painter, c: egui::Pos2, size: f32, glyph: &str,
         return false;
     }
     let still = crate::ds::motion::reduce_motion();
-    let a0 = (if still { 0.0 } else { t.fract() } as f32) * std::f32::consts::TAU;
+    let a0 = if still { 0.0 } else { crate::ds::motion::star_turn(t) } * std::f32::consts::TAU;
     for k in 0..4 {
         let d = Vec2::angled(a0 + k as f32 * std::f32::consts::FRAC_PI_4) * (size * 0.36);
         painter.line_segment([c - d, c + d], egui::Stroke::new(size / 8.0, color));
@@ -570,7 +570,7 @@ pub fn footer(ui: &mut egui::Ui, rect: Rect, key: i64, f: &Footer, live: &Extra,
             x -= 16.0;
             let glyph = theme::agent_mark(a.kind.as_deref().unwrap_or(&a.who));
             if spin_mark(painter, pos2(x + 6.0, y), 12.0, glyph, color, t) {
-                ui.ctx().request_repaint();
+                crate::ds::motion::loop_frame(ui.ctx());
             }
             r.min.x = x;
         }

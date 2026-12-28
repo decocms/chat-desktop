@@ -35,7 +35,8 @@ impl Spin {
             self.last = None;
             return false;
         }
-        let dt = self.last.map_or(0.0, |l| (now - l).as_secs_f32().min(0.05));
+        // frames come a step apart while it turns (ds::motion::STEP, 150 ms): a longer gap (the window was away) is cut
+        let dt = self.last.map_or(0.0, |l| (now - l).as_secs_f32().min(0.25));
         self.last = Some(now);
         self.angle += SPEED * dt;
         if self.angle >= TURN {

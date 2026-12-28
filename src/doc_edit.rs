@@ -57,11 +57,8 @@ pub struct DocEdit {
     asked: bool,
     /// The copy button was clicked then: ✓ "Copiado" until COPIED_FOR has passed.
     copied: Option<Instant>,
-    /// A click on the preview opened the editor: the caret's character and how far below the pane's top the click
-    /// was, so the editor scrolls the caret's line to where the pointer is (set once the editor's text is laid out).
-    caret_at: Option<(usize, f32)>,
-    /// The editor's scroll offset to take on the next frame (from `caret_at`).
-    scroll_to: Option<f32>,
+    /// Where the pointer let go of a selection made in the preview: "Citar na resposta" floats there.
+    quote_at: Option<egui::Pos2>,
 }
 
 impl DocEdit {
@@ -103,6 +100,16 @@ impl DocEdit {
     pub fn flush(&mut self, now: Instant) -> Option<String> {
         (self.editing && self.conflict.is_none() && self.text != self.base)
             .then(|| self.take_send(now))
+    }
+
+    /// Esc pressed while editing: the editor closes, and what is typed and not sent yet is returned to send now.
+    pub fn esc_leaves(&mut self, esc: bool, now: Instant) -> Option<String> {
+        if !(esc && self.editing) {
+            return None;
+        }
+        let t = self.flush(now);
+        self.editing = false;
+        t
     }
 
     pub fn pending(&self) -> bool {
@@ -212,121 +219,83 @@ fn menu_anchor(pill: egui::Rect, row_w: f32, window: egui::Rect) -> egui::Rect {
     egui::Rect::from_min_max(pos2(x, pill.top()), pill.max)
 }
 
-/// The characters a doc line's Markdown shows, each with its byte in `body`: `**`, `__`, `~~`, `*` and `` ` `` marks
-/// dropped, `[label](href)` as its label, `\x` as x. Close enough to md.rs's drawing to put a caret where a click
-/// landed (`source_at` skips what the label shows and this does not, a chip's padding).
-fn shown_chars(body: &str) -> Vec<(char, usize)> {
-    let mut out = vec![];
-    let mut i = 0;
-    while i < body.len() {
-        let rest = &body[i..];
-        if rest.starts_with("**") || rest.starts_with("__") || rest.starts_with("~~") {
-            i += 2;
-            continue;
-        }
-        if rest.starts_with('*') || rest.starts_with('`') || rest.starts_with("![") {
-            i += 1;
-            continue;
-        }
-        if rest.starts_with('\\') && rest.len() > 1 {
-            i += 1;
-        } else if rest.starts_with('[') {
-            // [label](href): the label's characters, then past the `)`
-            if let Some(mid) = rest.find("](") {
-                if let Some(close) = rest[mid + 2..].find(')') {
-                    out.extend(shown_chars(&rest[1..mid]).into_iter().map(|(c, b)| (c, i + 1 + b)));
-                    i += mid + 2 + close + 1;
-                    continue;
-                }
-            }
-        }
-        let c = body[i..].chars().next().expect("in the text");
-        out.push((c, i));
-        i += c.len_utf8();
-    }
-    out
+/// The text selected in labels, read when "Citar na resposta" is pressed. egui keeps a label selection's text to
+/// itself and hands it over only as a copy (⌘C): so the press on the button's `at` (last frame's) gets a copy event
+/// in that same pass, before the press clears the selection, and the copy it makes is taken here instead of reaching
+/// the clipboard. Runs after egui's LabelSelectionState, whose end of pass makes the copy (plugins run in order).
+#[derive(Default)]
+pub struct Grab {
+    pub at: Option<egui::Rect>,
+    pub text: Option<String>,
+    armed: bool,
 }
 
-/// The byte of `line` a click on its label's character `at` lands on: the label shows `skip` characters first (a
-/// task's box), then the line's text from byte `body`. Each shown character is found in the next few of the source's
-/// (`shown_chars`); one that is not there (a chip's padding) moves nothing.
-fn source_at(line: &str, body: usize, skip: usize, shown: &str, at: usize) -> usize {
-    let source = shown_chars(&line[body.min(line.len())..]);
-    let mut j = 0;
-    for c in shown.chars().take(at).skip(skip) {
-        if let Some(k) = source[j.min(source.len())..].iter().take(4).position(|s| s.0 == c) {
-            j += k + 1;
+impl egui::Plugin for Grab {
+    fn debug_name(&self) -> &'static str {
+        "doc_quote_grab"
+    }
+
+    fn input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
+        let at = self.at.take();
+        self.armed = at.is_some_and(|r| {
+            input.events.iter().any(|e| matches!(e, egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, .. } if r.contains(*pos)))
+        });
+        if self.armed {
+            input.events.push(egui::Event::Copy);
         }
     }
-    source.get(j).map_or(line.len(), |s| body + s.1)
+
+    fn on_end_pass(&mut self, ui: &mut egui::Ui) {
+        if std::mem::take(&mut self.armed) {
+            ui.ctx().output_mut(|o| {
+                o.commands.retain(|c| match c {
+                    egui::OutputCommand::CopyText(t) => {
+                        self.text = Some(t.clone());
+                        false
+                    }
+                    _ => true,
+                })
+            });
+        }
+    }
 }
 
-/// Where in `doc` the `nth` line (0 first) whose text ends with `line` has that text start (a quote's line is drawn
-/// without its `> `). None: no such line.
-fn line_in(doc: &str, line: &str, nth: usize) -> Option<usize> {
-    let mut at = 0;
-    let mut seen = 0;
-    for raw in doc.split('\n') {
-        let r = raw.strip_suffix('\r').unwrap_or(raw);
-        if !line.is_empty() && r.ends_with(line) {
-            if seen == nth {
-                return Some(at + r.len() - line.len());
-            }
-            seen += 1;
-        }
-        at += raw.len() + 1;
-    }
-    None
-}
-
-/// The byte of `doc` a click at `pos` on the preview opens the editor at: the character under the pointer in the label
-/// there (`char_at` lays the label out and says which of its characters is at a point), else the end of the line of
-/// the label above the click, else the doc's start.
-pub(crate) fn click_offset(doc: &str, labels: &[md::DocLabel], pos: egui::Pos2, char_at: impl Fn(&md::DocLabel, egui::Vec2) -> (String, usize)) -> usize {
-    let nth = |i: usize| labels[..i].iter().filter(|l| l.line == labels[i].line).count();
-    if let Some(i) = labels.iter().position(|l| l.rect.contains(pos)) {
-        let l = &labels[i];
-        if let Some(start) = line_in(doc, &l.line, nth(i)) {
-            let (shown, at) = char_at(l, pos - l.rect.min);
-            return start + source_at(&l.line, l.body, l.skip, &shown, at);
-        }
-    }
-    let above = labels.iter().enumerate().filter(|(_, l)| l.rect.top() <= pos.y).last();
-    above.and_then(|(i, l)| line_in(doc, &l.line, nth(i)).map(|s| s + l.line.len())).unwrap_or(0)
+/// A passage picked in the doc as a Markdown quote: each line after `> ` (a blank one as `>`).
+fn quoted(text: &str) -> String {
+    text.trim().lines().map(|l| if l.trim().is_empty() { ">".to_string() } else { format!("> {}", l.trim_end()) }).collect::<Vec<_>>().join("\n")
 }
 
 impl App {
-    /// Whether the doc on screen can be edited here: the person is one of the room's members (the web's `editable`:
-    /// not denied, a member) and the live doc is on screen (not an old version, not the decision log).
-    pub(crate) fn doc_editable(&self) -> bool {
-        let member = self
-            .room
-            .as_ref()
-            .and_then(|r| r.live.as_ref())
-            .is_none_or(|l| l.me.is_empty() || l.members.is_empty() || l.members.iter().any(|m| m.eq_ignore_ascii_case(&l.me)));
-        member && self.doc.want.is_none() && !self.doc.decisions
+    /// Text selected in the doc's preview (`text`, on screen): "Citar na resposta" floats over where the pointer let go
+    /// of it; pressed, the passage goes to the composer as a quote chip (composer.rs `Quote`, sent before the typed
+    /// text as `> ` lines) and the composer takes the focus. A click on the text only selects (deco.chat msg 8757).
+    pub(crate) fn doc_quote(&mut self, ctx: &egui::Context, text: egui::Rect) {
+        if let Some(t) = ctx.with_plugin(|g: &mut Grab| g.text.take()).flatten().filter(|t| !t.trim().is_empty()) {
+            let label = t.split_whitespace().collect::<Vec<_>>().join(" ");
+            self.comp.quote(crate::composer::Quote { label, text: quoted(&t) });
+            ctx.memory_mut(|m| m.request_focus(egui::Id::from("composer")));
+            ctx.plugin::<egui::text_selection::LabelSelectionState>().lock().clear_selection();
+            self.doc.quote_at = None;
+            return;
+        }
+        if !ctx.plugin::<egui::text_selection::LabelSelectionState>().lock().has_selection() || self.doc.editing {
+            self.doc.quote_at = None;
+            return;
+        }
+        // egui forgets where a press began once it is let go: the selection's end decides
+        if let Some(to) = ctx.input(|i| i.pointer.primary_released().then(|| i.pointer.interact_pos()).flatten()) {
+            self.doc.quote_at = text.contains(to).then_some(to);
+        }
+        let Some(at) = self.doc.quote_at else { return };
+        let pos = pos2(at.x.clamp(text.left(), (text.right() - 160.0).max(text.left())), (at.y - 40.0).max(text.top()));
+        let r = egui::Area::new(egui::Id::new("doc_quote"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .show(ctx, |ui| ui.add(Button::new(tr("Citar na resposta")).leading(Icon::TextQuote).variant(Variant::Outline).size(Size::Sm)))
+            .inner;
+        self.hits.insert("doc_quote".into(), r.rect);
+        ctx.with_plugin(|g: &mut Grab| g.at = Some(r.rect));
     }
-
-    /// A click on the doc's text in preview (main.rs doc_pane): the editor opens with the caret on the clicked
-    /// character, its line kept `below` points under the pane's top as it was.
-    pub(crate) fn edit_doc_at(&mut self, ctx: &egui::Context, labels: &[md::DocLabel], pos: egui::Pos2, below: f32) {
-        let byte = click_offset(&self.doc.text, labels, pos, |l, at| {
-            let mut job = l.job.clone();
-            job.wrap.max_width = l.rect.width() + 0.5;
-            let g = ctx.fonts_mut(|f| f.layout_job(job));
-            (g.text().to_string(), g.cursor_from_pos(at).index.into())
-        });
-        let text = &self.doc.text;
-        let byte = (0..=byte.min(text.len())).rev().find(|&b| text.is_char_boundary(b)).unwrap_or(0);
-        let c = text[..byte].chars().count();
-        let id = egui::Id::new("doc_editor");
-        let mut state = egui::text_edit::TextEditState::load(ctx, id).unwrap_or_default();
-        state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(c))));
-        state.store(ctx, id);
-        ctx.memory_mut(|m| m.request_focus(id));
-        (self.doc.editing, self.doc.want, self.doc.caret_at) = (true, None, Some((c, below)));
-    }
-
     /// The room command goes over the live socket (or a one-off socket as the person when not live).
     pub(crate) fn room_cmd(&self, cmd: Value) {
         if let Some(room) = self.room_id.clone() {
@@ -636,15 +605,18 @@ impl App {
                     }
                 }
             }
+            // Esc leaves the editor as "Pronto" does: what is typed goes now (egui drops the focus on Esc, which alone
+            // left the doc in edit mode with no keyboard way out; Gui, deco.chat msg 8879)
+            if let Some(t) = self.doc.esc_leaves(ui.input(|i| i.key_pressed(egui::Key::Escape)), Instant::now()) {
+                self.send_doc(t, &epic);
+            }
+            if !self.doc.editing {
+                return false;
+            }
             let foot = 33.0;
             let h = (ui.available_height() - foot).max(80.0);
-            let mut area = egui::ScrollArea::vertical().id_salt("doc_editor_scroll").max_height(h).auto_shrink(false);
-            if let Some(y) = self.doc.scroll_to.take() {
-                area = area.vertical_scroll_offset(y);
-            }
-            let caret_at = self.doc.caret_at.take();
-            let mut caret_y = None;
-            let scrolled = area
+            let area = egui::ScrollArea::vertical().id_salt("doc_editor_scroll").max_height(h).auto_shrink(false);
+            area
                 .show(ui, |ui| {
                     let dark = crate::ds::is_dark(ui.ctx());
                     let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
@@ -674,16 +646,7 @@ impl App {
                     if out.response.changed() {
                         self.doc.typed = Some(Instant::now());
                     }
-                    // where the clicked character's line is, from the scroll area's top
-                    if let Some((c, below)) = caret_at {
-                        let at = out.galley.pos_from_cursor(egui::text::CCursor::new(c));
-                        caret_y = Some((out.galley_pos.y + at.top() - ui.min_rect().top(), below));
-                    }
                 });
-            if let Some((y, below)) = caret_y {
-                self.doc.scroll_to = Some((y - below).clamp(0.0, (scrolled.content_size.y - scrolled.inner_rect.height()).max(0.0)));
-                ui.ctx().request_repaint();
-            }
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), foot), Sense::hover());
             ui.painter()
                 .hline(r.x_range(), r.top(), Stroke::new(1.0, p.border));
@@ -790,6 +753,16 @@ impl App {
                     ),
                 )
             }
+            "doc_esc_leaves" => {
+                let doc = self.room.as_ref().map(|r| r.doc.clone()).unwrap_or_default();
+                let kept = self.doc.pending() || doc.contains("Saiu com Esc");
+                out(!self.doc.editing && kept, format!("editing: {}, edit kept: {kept}", self.doc.editing))
+            }
+                        "doc_click_selects" => out(!self.doc.editing && self.hits.contains_key("doc_text"), format!("editing: {}", self.doc.editing)),
+            "doc_quote" => {
+                let q = self.comp.quotes.last().map(|q| q.text.clone()).unwrap_or_default();
+                out(!self.doc.editing && q.starts_with("> ") && q.len() > 4, format!("editing: {}, quote: {q:?}", self.doc.editing))
+            }
             "doc_versions" => {
                 let v = self.open_version();
                 out(
@@ -806,70 +779,25 @@ impl App {
     }
 }
 
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn shown_chars_drop_the_marks() {
-        let s: String = shown_chars("**Agora:** a [nota](https://x.y/1.11) e `md`").iter().map(|c| c.0).collect();
-        assert_eq!(s, "Agora: a nota e md");
+    fn esc_leaves_the_editor_and_keeps_the_edit() {
+        let now = Instant::now();
+        let mut d = DocEdit { editing: true, text: "# A\nnovo".into(), base: "# A".into(), ..Default::default() };
+        assert_eq!(d.esc_leaves(false, now), None);
+        assert!(d.editing);
+        assert_eq!(d.esc_leaves(true, now).as_deref(), Some("# A\nnovo"));
+        assert!(!d.editing);
+        assert_eq!(d.esc_leaves(true, now), None);
     }
 
     #[test]
-    fn a_click_lands_on_its_character_in_the_source() {
-        let line = "**Agora:** a beta e a [nota da versão](https://x.y/n.1). Fim";
-        let shown = "Agora: a beta e a nota da versão. Fim";
-        // on "beta": 9 characters in
-        assert_eq!(&line[source_at(line, 0, 0, shown, 9)..][..4], "beta");
-        // inside the link's label
-        let at = shown.find("versão").unwrap();
-        assert!(line[source_at(line, 0, 0, shown, shown[..at].chars().count())..].starts_with("versão]"));
-        // after the link: ". Fim" (not a dot inside the URL)
-        let dot = shown.chars().count() - 5;
-        assert_eq!(&line[source_at(line, 0, 0, shown, dot)..], ". Fim");
-        // past the end: the line's end
-        assert_eq!(source_at(line, 0, 0, shown, 999), line.len());
-    }
-
-    #[test]
-    fn a_task_skips_its_box() {
-        let line = "- [ ] Ícone novo";
-        // the label shows "☐ Ícone novo" (2 characters before the text)
-        let at = source_at(line, 6, 2, "☐ Ícone novo", 4);
-        assert_eq!(&line[at..], "one novo");
-    }
-
-    #[test]
-    fn repeated_lines_are_told_apart() {
-        let doc = "# A\n- x\n\n> - x\n- x\n";
-        assert_eq!(line_in(doc, "- x", 0), Some(4));
-        assert_eq!(line_in(doc, "- x", 1), Some(11)); // the quote's, after its "> "
-        assert_eq!(line_in(doc, "- x", 2), Some(15));
-        assert_eq!(line_in(doc, "- x", 3), None);
-    }
-
-    fn label(line: &str, top: f32) -> md::DocLabel {
-        md::DocLabel {
-            rect: egui::Rect::from_min_size(egui::pos2(0.0, top), egui::vec2(200.0, 20.0)),
-            job: Default::default(),
-            line: line.into(),
-            body: 0,
-            skip: 0,
-        }
-    }
-
-    #[test]
-    fn a_click_opens_the_editor_where_it_landed() {
-        let doc = "# Título\n\nUm parágrafo.\n\nOutro parágrafo.";
-        let labels = [label("# Título", 0.0), label("Um parágrafo.", 30.0), label("Outro parágrafo.", 60.0)];
-        // the second paragraph, 3 characters in: what char_at says the label shows there
-        let at = click_offset(doc, &labels, egui::pos2(20.0, 65.0), |_, _| ("Outro parágrafo.".into(), 3));
-        assert_eq!(&doc[at..], "ro parágrafo.");
-        // between the paragraphs: the end of the one above
-        let gap = click_offset(doc, &labels, egui::pos2(20.0, 55.0), |_, _| unreachable!());
-        assert_eq!(&doc[..gap], "# Título\n\nUm parágrafo.");
-        // above everything: the start
-        assert_eq!(click_offset(doc, &labels, egui::pos2(20.0, -5.0), |_, _| unreachable!()), 0);
+    fn a_passage_quotes_as_markdown() {
+        assert_eq!(quoted("  Um trecho.\n"), "> Um trecho.");
+        assert_eq!(quoted("Primeira linha\n\nSegunda  "), "> Primeira linha\n>\n> Segunda");
     }
 }

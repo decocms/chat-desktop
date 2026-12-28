@@ -63,6 +63,17 @@ pub enum Dialog {
     Pin { url: String, title: String },
 }
 
+/// What leaving a room drops from the files it showed: pictures, pages, failures. A fetch on its way stays (it lands
+/// under its id and is dropped at the next switch); text stays.
+pub(crate) fn forget_heavy(files: &mut HashMap<String, FileData>) {
+    files.retain(|_, d| matches!(d, FileData::Loading | FileData::Text(_)));
+}
+
+/// The pictures' texture bytes held now, MB (the probe `room_switch_frees_images`).
+pub(crate) fn image_mb(files: &HashMap<String, FileData>) -> f32 {
+    files.values().map(|d| if let FileData::Image(t) = d { (t.size()[0] * t.size()[1] * 4) as f32 / 1048576.0 } else { 0.0 }).sum()
+}
+
 pub enum FileData {
     Loading,
     Image(TextureHandle),
@@ -521,9 +532,9 @@ impl App {
         // ⌘⇧K in the composer is its link shortcut (mdkeys.rs), not the search
         let in_composer = ctx.memory(|m| m.has_focus(egui::Id::from("composer")));
         let k = ctx.input_mut(|i| !(i.modifiers.shift && in_composer) && i.consume_key(egui::Modifiers::COMMAND, egui::Key::K));
-        // ⌘⇧E: the open thread is done, or open again (thread_menu.rs); the composer keeps it for its code block
+        // ⌘⇧E: the open thread is done, or open again (thread_menu.rs), from the composer too
         let in_thread = self.current_epic().is_some();
-        if ctx.input_mut(|i| crate::thread_menu::take_done_key(i, in_thread, in_composer)) {
+        if ctx.input_mut(|i| crate::thread_menu::take_done_key(i, in_thread)) {
             self.thread_done_key();
         }
         if k {
@@ -667,7 +678,7 @@ impl App {
 
     /// The foot's update card when it is up (main.rs `update_view`; update_ui.rs draws it).
     pub(crate) fn foot_update(&self) -> Option<crate::tray_menu::View> {
-        self.tray.as_ref().and_then(|t| t.update_view()).filter(|v| crate::update_ui::card_height(v) > 0.0)
+        self.tray.as_ref().and_then(|t| t.update_view()).filter(crate::update_ui::shows)
     }
 
     /// The agents' login, refused (tray.rs): its card's state (Fine without a menu bar).
@@ -735,7 +746,7 @@ impl App {
                 return;
             }
             Landing::Opening => {
-                ui.ctx().request_repaint();
+                crate::ds::motion::loop_frame(ui.ctx());
                 let turn = crate::ds::spinner::angle(ui.input(|i| i.time), crate::ds::motion::reduce_motion());
                 crate::ds::spinner::paint(&painter, pane.center(), 20.0, p.muted_fg, turn);
                 let r = ui.interact(egui::Rect::from_center_size(pane.center(), Vec2::splat(20.0)), egui::Id::new("smart_landing"), Sense::hover());
@@ -771,10 +782,10 @@ impl App {
         painter.vline(side.right(), side.y_range(), Stroke::new(1.0, p.border));
         let (l, r) = (side.left() + 9.0, side.right() - 8.0);
         let update = self.foot_update();
-        let foot = cards_foot_rect(l, r, full.bottom(), update.as_ref(), self.foot_cards_height());
+        let foot = cards_foot_rect(ui.ctx(), l, r, full.bottom(), update.as_ref(), self.foot_cards_height());
         self.smart_nav(ui, egui::Rect::from_min_max(side.min, pos2(side.right(), foot.top() - 8.0)), p);
         let row = cards_foot(ui, foot, "home_update_row", update.as_ref(), p);
-        self.foot_cards(ui, foot.left(), foot.right(), foot.top() + update_space(update.as_ref()), p);
+        self.foot_cards(ui, foot.left(), foot.right(), foot.top() + update_space(ui.ctx(), update.as_ref(), foot.width()), p);
         if let Some((rect, clicked)) = row {
             self.hits.insert("update_row".into(), rect);
             if let Some(id) = clicked {
@@ -1189,8 +1200,10 @@ impl App {
         for s in self.nav.sounds.values_mut() {
             s.stop();
         }
-        // a fetch that failed is asked again in the next room, not kept under the file id
-        self.nav.files.retain(|_, d| !matches!(d, FileData::Failed));
+        // a fetch that failed is asked again in the next room, not kept under the file id; and the pictures (a
+        // texture of up to 1600 px each, on the GPU) and pages go with their room: kept, every image ever seen
+        // stayed for the session (hundreds of MB after a day of rooms). Text is small and stays.
+        forget_heavy(&mut self.nav.files);
         // what is known by file id alone (the copies on disk stay, under their room)
         self.nav.sounds.clear();
         self.nav.sound_seen.clear();
@@ -1320,7 +1333,7 @@ impl App {
                     _ => {
                         let turn = crate::ds::spinner::angle(ui.input(|i| i.time), false);
                         crate::ds::spinner::paint(ui.painter(), r.center(), 20.0, crate::ds::tokens::LIGHT.call_foreground, turn);
-                        ui.ctx().request_repaint();
+                        crate::ds::motion::loop_frame(ui.ctx());
                     }
                 }
             } else {
@@ -1885,6 +1898,13 @@ impl App {
                 let (ok, d) = self.company.probe();
                 out(ok && self.hits.contains_key("company_rooms"), d)
             }
+            // the Inbox room shows its doc "Hoje" beside the chat (smart_inbox.rs open_smart), never as a DM without one
+            // with the Inbox's panes (web sidePanelItems `solo`: Doc, Arquivos, Apps, Lembretes, no Equipe) and "Uso da
+            // semana" on top of the doc (web RoomScene `data-smart-today`)
+            "smart_doc" => {
+                let (set, doc, usage) = (self.pane_set(), self.hits.contains_key("doc"), self.hits.contains_key("smart_usage_card"));
+                out(self.in_smart() && set == crate::PaneSet::Inbox && doc && usage, format!("Inbox room open: {}, panes {set:?}, its doc drawn: {doc}, Uso da semana: {usage}", self.in_smart()))
+            }
             "home_forward" => out(self.in_smart(), format!("Inbox room open: {}, room {:?}", self.in_smart(), self.room_id)),
             "new_room_dialog" => out(self.nav.swallowed.as_deref().is_some_and(|s| s.starts_with("room ")), format!("write: {:?}", self.nav.swallowed)),
             "new_dm_dialog" => out(self.nav.swallowed.as_deref().is_some_and(|s| s.starts_with("dm ")), format!("write: {:?}", self.nav.swallowed)),
@@ -1938,21 +1958,21 @@ impl App {
 
 /// The update card is up when the core's menu has an update line a click acts on (tray.rs `update_item`, as a room's
 /// foot): that item's id, where the card's click goes.
-/// The update card's room in a foot: its height and 2 pt, 0 without one.
-pub(crate) fn update_space(update: Option<&crate::tray_menu::View>) -> f32 {
-    update.map(crate::update_ui::card_height).filter(|h| *h > 0.0).map_or(0.0, |h| h + 2.0)
+/// The update card's room in a foot `width` wide: its height and 2 pt, 0 without one.
+pub(crate) fn update_space(ctx: &egui::Context, update: Option<&crate::tray_menu::View>, width: f32) -> f32 {
+    update.map(|v| crate::update_ui::card_height(ctx, v, width - 8.0)).filter(|h| *h > 0.0).map_or(0.0, |h| h + 2.0)
 }
 
 /// The home's foot card: 60 pt for you at the bottom, the update card's room over it when it is up (as a room's
 /// foot: 50 for each state), and `invites` (invites.rs rows, under the update card).
-pub(crate) fn home_foot_rect(l: f32, r: f32, bottom: f32, update: Option<&crate::tray_menu::View>, invites: f32) -> egui::Rect {
-    egui::Rect::from_min_max(pos2(l, bottom - 8.0 - 60.0 - update_space(update) - invites), pos2(r, bottom - 8.0))
+pub(crate) fn home_foot_rect(ctx: &egui::Context, l: f32, r: f32, bottom: f32, update: Option<&crate::tray_menu::View>, invites: f32) -> egui::Rect {
+    egui::Rect::from_min_max(pos2(l, bottom - 8.0 - 60.0 - update_space(ctx, update, r - l) - invites), pos2(r, bottom - 8.0))
 }
 
 /// The home's foot without you (you are on the rail's foot, decocms/chat#1632): the update card's room and `invites`
 /// (invites.rs rows, under it), 4 pt in. Nothing to show: 0 tall, and no card is drawn (web: an empty user center).
-pub(crate) fn cards_foot_rect(l: f32, r: f32, bottom: f32, update: Option<&crate::tray_menu::View>, invites: f32) -> egui::Rect {
-    let h = update_space(update) + invites;
+pub(crate) fn cards_foot_rect(ctx: &egui::Context, l: f32, r: f32, bottom: f32, update: Option<&crate::tray_menu::View>, invites: f32) -> egui::Rect {
+    let h = update_space(ctx, update, r - l) + invites;
     let h = if h > 0.0 { h + 6.0 } else { 0.0 };
     egui::Rect::from_min_max(pos2(l, bottom - 8.0 - h), pos2(r, bottom - 8.0))
 }
@@ -1965,8 +1985,8 @@ pub(crate) fn cards_foot(ui: &mut egui::Ui, foot: egui::Rect, id: &str, update: 
         return None;
     }
     ui.painter().rect_filled(foot, radius::SURFACE, p.muted);
-    update.filter(|v| crate::update_ui::card_height(v) > 0.0).map(|v| {
-        let row = egui::Rect::from_min_size(pos2(foot.left() + 4.0, foot.top() + 4.0), vec2(foot.width() - 8.0, crate::update_ui::card_height(v)));
+    update.filter(|v| crate::update_ui::shows(v)).map(|v| {
+        let row = egui::Rect::from_min_size(pos2(foot.left() + 4.0, foot.top() + 4.0), vec2(foot.width() - 8.0, crate::update_ui::card_height(ui.ctx(), v, foot.width() - 8.0)));
         (row, crate::update_ui::card(ui, row, v, id, p))
     })
 }
@@ -1975,8 +1995,8 @@ pub(crate) fn cards_foot(ui: &mut egui::Ui, foot: egui::Rect, id: &str, update: 
 pub(crate) fn account_foot(ui: &mut egui::Ui, foot: egui::Rect, id: &str, (email, me): (&str, &str), update: Option<&crate::tray_menu::View>, current: bool, p: &Palette) -> (Option<(egui::Rect, Option<String>)>, bool) {
     let painter = ui.painter().clone();
     painter.rect_filled(foot, radius::SURFACE, p.muted);
-    let resp = update.filter(|v| crate::update_ui::card_height(v) > 0.0).map(|v| {
-        let row = egui::Rect::from_min_size(pos2(foot.left() + 4.0, foot.top() + 4.0), vec2(foot.width() - 8.0, crate::update_ui::card_height(v)));
+    let resp = update.filter(|v| crate::update_ui::shows(v)).map(|v| {
+        let row = egui::Rect::from_min_size(pos2(foot.left() + 4.0, foot.top() + 4.0), vec2(foot.width() - 8.0, crate::update_ui::card_height(ui.ctx(), v, foot.width() - 8.0)));
         (row, crate::update_ui::card(ui, row, v, id, p))
     });
     let y = foot.bottom() - 30.0; // the middle of the bottom 60: where you sat before
@@ -2063,4 +2083,27 @@ fn content_bytes(content: &Value, text_ok: bool) -> Option<Vec<u8>> {
     let text = parts.iter().filter_map(|c| c["text"].as_str()).collect::<Vec<_>>().join("\n");
     let t = serde_json::from_str::<Value>(&text).ok().and_then(|v| v["text"].as_str().map(String::from)).unwrap_or(text);
     (!t.is_empty()).then(|| t.into_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn leaving_a_room_frees_its_pictures_and_pages() {
+        let ctx = egui::Context::default();
+        let tex = ctx.load_texture("t", egui::ColorImage::new([1600, 1000], vec![egui::Color32::WHITE; 1600 * 1000]), Default::default());
+        let mut files: HashMap<String, FileData> = HashMap::new();
+        files.insert("img".into(), FileData::Image(tex));
+        files.insert("thumb/img".into(), FileData::Loading);
+        files.insert("pdf".into(), FileData::Raw(std::sync::Arc::new(vec![0; 10])));
+        files.insert("txt".into(), FileData::Text("oi".into()));
+        files.insert("bad".into(), FileData::Failed);
+        assert!((image_mb(&files) - 6.1).abs() < 0.1);
+        forget_heavy(&mut files);
+        let mut kept: Vec<_> = files.keys().cloned().collect();
+        kept.sort();
+        assert_eq!(kept, ["thumb/img", "txt"]);
+        assert_eq!(image_mb(&files), 0.0);
+    }
 }
