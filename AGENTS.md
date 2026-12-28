@@ -263,7 +263,9 @@ In this repo:
   go there, http opens the browser. `$file` loads with key `m:<id>` (as the person, like room apps).
   A doc's ```card fence draws the same way (`native_app::doc_card`, the web's DocumentCard → cardOf; state per thread +
   block index): the `{root, elements}` spec, or one component given flat (`{"type":"table","title","columns","rows"}`,
-  which the web's cardOf refuses and shows as code); anything else stays a code block.
+  which the web's cardOf refuses and shows as code); anything else stays a code block. Its LinkButtons go there as a
+  message card's do (main.rs `card_ui` routes every card's link; `#app:room/<name>` opens that app beside the doc;
+  `bench/session-mock.py doc-apps` has one: `DECO_PROBE_STEPS=wait:120,tap:card_link,wait:400`).
   Fixtures: `bench/cards.json` (raw) and `bench/cards.stored.json` (what the server stores: regenerate with the chat
   checkout's `shared/card.ts` `cardOf` when the catalog changes); unit tests render them headless.
 - `src/composer.rs`: the web's composer. `+` menu (native open panel, `src/mac.rs`), drop on the window, ⌘V of an image
