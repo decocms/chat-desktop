@@ -1,6 +1,7 @@
 // Windows release builds open no console window (the Tauri tray did the same); debug builds keep it for the logs.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod access;
+mod canvas;
 mod welcome_prompt;
 mod agent_queue;
 mod runner;
@@ -282,6 +283,7 @@ enum Ev {
     /// Who of your contacts is online (live.rs `Out::Presence`).
     Presence(Vec<(String, bool)>, bool),
     Room(Room),
+    OpenCanvas { book: String, epic: String, received: Instant },
     Posted(String),
     /// A composer send's call left (its client_id): its deadline starts now (outbox.rs `left`).
     Left(String),
@@ -357,7 +359,7 @@ fn stale_after_sign_out(ev: &Ev, signed_out: bool, expired: bool) -> bool {
         && expired
         && matches!(
             ev,
-            Ev::Me(_) | Ev::Name(_) | Ev::Inbox(_) | Ev::Dms(..) | Ev::Presence(..) | Ev::Room(_) | Ev::Waiting(_) | Ev::Counts(_) | Ev::Invites(..)
+            Ev::Me(_) | Ev::Name(_) | Ev::Inbox(_) | Ev::Dms(..) | Ev::Presence(..) | Ev::Room(_) | Ev::OpenCanvas { .. } | Ev::Waiting(_) | Ev::Counts(_) | Ev::Invites(..)
                 | Ev::Alert { .. } | Ev::HomeInbox(_) | Ev::Pins(_) | Ev::RoomForYou(..) | Ev::Contacts(_) | Ev::Folders(_) | Ev::Agents(_) | Ev::Ring(_) | Ev::MeCopy(_)
         )
 }
@@ -368,6 +370,7 @@ fn ev_of(o: live::Out) -> Ev {
         live::Out::Me(e) => Ev::Me(e),
         live::Out::Name(n) => Ev::Name(n),
         live::Out::Room(r) => Ev::Room(r),
+        live::Out::OpenCanvas { book, epic, received } => Ev::OpenCanvas { book, epic, received },
         live::Out::Rooms(r) => Ev::Inbox(r),
         live::Out::MeCopy(v) => Ev::MeCopy(v),
         live::Out::Dms { own, own_ref, talked, groups, archived } => Ev::Dms(own, own_ref, talked, groups, archived),
@@ -1153,6 +1156,8 @@ struct App {
     nav: panels::Nav,
     /// The doc bar's editing, versions and expand (doc_edit.rs); the Decisões and Lembretes panes (board.rs).
     doc: doc_edit::DocEdit,
+    /// The Canvas pane: the open doc's canvas (canvas.rs).
+    canvas: canvas::View,
     board: board::Board,
     /// Ctrl+Tab's room switcher (switcher.rs).
     switcher: switcher::Switcher,
@@ -1544,6 +1549,7 @@ impl App {
             typing_at: Default::default(),
             nav: panels::Nav::new(&cc.egui_ctx),
             doc: Default::default(),
+            canvas: Default::default(),
             board: Default::default(),
             switcher: switcher::Switcher {
                 mru: kept().and_then(|s| eframe::get_value(s, switcher::MRU_KEY)).unwrap_or_default(),
@@ -1609,7 +1615,7 @@ impl App {
         if std::env::var("DECO_SIDE").as_deref() == Ok("people") {
             app.nav.side = Some(panels::Side::People); // the web's remembered pane (vb.restingPane), for the bench
             app.resting_people = true;
-            app.pane_tabs.insert(PaneSet::Room, vec![Pane::Doc, Pane::People]); // as after a card's Doc row, then the Equipe chip
+            app.pane_tabs.insert(PaneSet::Room, opened_from_card(Pane::Doc, PaneSet::Room)); // as after a card's Doc row
         }
         // DECO_EXPAND=1: the doc expanded with the column's ⤢ (screenshots)
         if std::env::var("DECO_EXPAND").as_deref() == Ok("1") {
@@ -1621,6 +1627,10 @@ impl App {
         }
         if std::env::var("DECO_SIDE").as_deref() == Ok("apps") {
             app.nav.side = Some(panels::Side::Apps); // the Apps pane, for screenshots
+        }
+        if std::env::var("DECO_SIDE").as_deref() == Ok("canvas") {
+            app.nav.side = Some(panels::Side::Canvas); // the doc's Canvas, for screenshots and the CPU check
+            app.pane_tabs.insert(PaneSet::Room, opened_from_card(Pane::Doc, PaneSet::Room));
         }
         if std::env::var("DECO_SIDE").as_deref() == Ok("files") {
             app.nav.side = Some(panels::Side::Files);
@@ -2030,6 +2040,39 @@ impl App {
         self.doc.decisions = false;
     }
 
+    /// A live `open_canvas` names the current room's doc or a thread in it.
+    fn open_agent_canvas(&mut self, book: &str, epic: &str, received: Instant) {
+        if received.elapsed() >= OPEN_SIDE_FRESH
+            || self.expired
+            || !self.room_in_view()
+            || self.profile_page.is_some()
+            || self.room_id.as_deref() != Some(book)
+            || self.no_access.as_deref() == Some(book)
+            || self.is_conversation(book)
+        {
+            return;
+        }
+        let Some(room) = self.room.as_ref().filter(|room| room.room_id == book) else { return };
+        if !epic.is_empty() {
+            if !room.epics.iter().any(|entry| entry.id == epic) {
+                return;
+            }
+            if !matches!(&self.view, View::Epic(id) if id == epic) {
+                self.open_room_at(book, epic);
+            }
+        }
+        self.doc.room_doc_in = match &self.view {
+            View::Epic(id) if epic.is_empty() => Some(id.clone()),
+            _ => None,
+        };
+        self.doc.decisions = false;
+        // This navigation already requested a pane explicitly. A later place still defaults to Doc.
+        self.doc_place = Some((book.to_string(), view_key(&self.view)));
+        let place = self.pane_set();
+        self.pane_tabs.entry(place).or_insert_with(|| opened_from_card(Pane::Doc, place));
+        self.open_pane(Pane::Canvas);
+    }
+
     /// A `#f<id>` link's file in the viewer, once the open room's messages show it.
     fn open_link_file(&mut self) {
         let Some((id, at)) = self.link_file.clone() else { return };
@@ -2425,6 +2468,7 @@ impl App {
                 }
                 Ev::Name(n) => self.my_name = n,
                 Ev::MeCopy(me) => (self.me_copy, self.copy_at) = (me, live_ui::now_ms()),
+                Ev::OpenCanvas { book, epic, received } => self.open_agent_canvas(&book, &epic, received),
                 Ev::Contacts(c) => self.contacts = c,
                 Ev::Dms(own, own_ref, talked, mut groups, archived) => {
                     // a group just made stays listed until /api/me has it (its row is made from the chips)
@@ -3157,6 +3201,8 @@ fn tab_width(ui: &egui::Ui, label: &str, count: Option<String>) -> f32 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Pane {
     Doc,
+    /// The doc's canvas (canvas.rs; chat-ux chat.doc-canvas): a tab beside Doc and Equipe.
+    Canvas,
     People,
     Files,
     Apps,
@@ -3185,7 +3231,7 @@ impl Pane {
     /// and dark; the tile is this at 15 %.
     fn tint(self) -> Color32 {
         match self {
-            Pane::Doc => crate::ds::tokens::LIGHT.project_purple,
+            Pane::Doc | Pane::Canvas => crate::ds::tokens::LIGHT.project_purple,
             Pane::Files => crate::ds::tokens::LIGHT.project_blue,
             Pane::Apps => crate::ds::tokens::LIGHT.project_green,
             Pane::Reminders => crate::ds::tokens::LIGHT.project_amber,
@@ -3194,12 +3240,13 @@ impl Pane {
     }
 
     /// Every pane, in the card's order: the web's (sidePanelItems: Doc, Arquivos, Apps, Lembretes, Equipe).
-    const ALL: [Pane; 5] = [Pane::Doc, Pane::Files, Pane::Apps, Pane::Reminders, Pane::People];
+    const ALL: [Pane; 6] = [Pane::Doc, Pane::Canvas, Pane::Files, Pane::Apps, Pane::Reminders, Pane::People];
 
     /// The side pane it opens; None = the Doc.
     fn side(self) -> Option<panels::Side> {
         match self {
             Pane::Doc => None,
+            Pane::Canvas => Some(panels::Side::Canvas),
             Pane::People => Some(panels::Side::People),
             Pane::Files => Some(panels::Side::Files),
             Pane::Apps => Some(panels::Side::Apps),
@@ -3212,6 +3259,7 @@ impl Pane {
         match side {
             None => Some(Pane::Doc),
             Some(panels::Side::People) => Some(Pane::People),
+            Some(panels::Side::Canvas) => Some(Pane::Canvas),
             Some(panels::Side::Files) => Some(Pane::Files),
             Some(panels::Side::Apps) => Some(Pane::Apps),
             Some(panels::Side::Reminders) => Some(Pane::Reminders),
@@ -3222,6 +3270,7 @@ impl Pane {
     fn icon(self) -> Icon {
         match self {
             Pane::Doc => Icon::Doc,
+            Pane::Canvas => Icon::Grid,
             Pane::People => Icon::Users,
             Pane::Files => Icon::Paperclip,
             Pane::Apps => Icon::Poll,
@@ -3232,6 +3281,7 @@ impl Pane {
     fn label(self) -> &'static str {
         match self {
             Pane::Doc => "Doc",
+            Pane::Canvas => "Canvas",
             Pane::People => i18n::tr("Equipe"),
             Pane::Files => i18n::tr("Arquivos"),
             Pane::Apps => "Apps",
@@ -3243,6 +3293,7 @@ impl Pane {
     fn kind(self) -> &'static str {
         match self {
             Pane::Doc => i18n::tr("Documento da sala"),
+            Pane::Canvas => i18n::tr("Desenho do doc"),
             Pane::People => i18n::tr("Pessoas e agents da sala"),
             Pane::Files => i18n::tr("Arquivos da sala"),
             Pane::Apps => i18n::tr("Apps da sala"),
@@ -3254,6 +3305,7 @@ impl Pane {
     fn hit(self) -> &'static str {
         match self {
             Pane::Doc => "doc_button",
+            Pane::Canvas => "canvas_button",
             Pane::People => "people_button",
             Pane::Files => "files_button",
             Pane::Apps => "apps_button",
@@ -3269,7 +3321,7 @@ impl Pane {
             .filter(|p| match place {
                 PaneSet::Room => true,
                 PaneSet::Inbox => *p != Pane::People,
-                PaneSet::Conversation => !matches!(p, Pane::Doc | Pane::People),
+                PaneSet::Conversation => !matches!(p, Pane::Doc | Pane::Canvas | Pane::People),
             })
             .collect()
     }
@@ -3311,9 +3363,18 @@ fn pane_chips(chips: &[Pane], open: Option<Pane>, place: PaneSet) -> Vec<Pane> {
     out
 }
 
-/// A card row opens its pane and adds Equipe as the second chip (unless it is Equipe, or a DM has none).
+/// A card row opens its pane and adds Equipe as the last chip (unless it is Equipe, or a DM has none); the Doc brings
+/// its Canvas beside it (Gui, Dec 2026: Doc, Canvas, Equipe on top).
 fn opened_from_card(pane: Pane, place: PaneSet) -> Vec<Pane> {
-    if Pane::available(place).contains(&Pane::People) && pane != Pane::People { vec![pane, Pane::People] } else { vec![pane] }
+    let can = Pane::available(place);
+    let mut out = vec![pane];
+    if pane == Pane::Doc && can.contains(&Pane::Canvas) {
+        out.push(Pane::Canvas);
+    }
+    if can.contains(&Pane::People) && pane != Pane::People {
+        out.push(Pane::People);
+    }
+    out
 }
 
 /// What the top bar's + offers: every pane of the conversation that is not a chip yet.
@@ -3940,6 +4001,21 @@ mod chip_landing_tests {
         chips.pick("a", "all", &mut filter);
         chips.land("b", false, &mut filter);
         assert_eq!(filter, "all");
+    }
+}
+
+#[cfg(test)]
+mod canvas_tab_tests {
+    use super::{Pane, PaneSet, opened_from_card, panel_more};
+
+    /// chat.doc-canvas (Gui, 25/12): Canvas is a top tab beside Doc and Equipe, not a split; a DM or a group has none.
+    #[test]
+    fn the_doc_opens_with_canvas_beside_it() {
+        assert_eq!(opened_from_card(Pane::Doc, PaneSet::Room), vec![Pane::Doc, Pane::Canvas, Pane::People]);
+        assert_eq!(opened_from_card(Pane::Doc, PaneSet::Inbox), vec![Pane::Doc, Pane::Canvas]);
+        assert_eq!(opened_from_card(Pane::Files, PaneSet::Room), vec![Pane::Files, Pane::People]);
+        assert!(!Pane::available(PaneSet::Conversation).contains(&Pane::Canvas));
+        assert!(panel_more(&[Pane::Doc, Pane::People], PaneSet::Room).contains(&Pane::Canvas), "the + offers it when closed");
     }
 }
 
@@ -5198,6 +5274,7 @@ impl eframe::App for App {
         let hidden = false;
         if hidden || ctx.input(|i| i.viewport().visible()) == Some(false) {
             self.browser.watch(false);
+            self.canvas.park();
         }
     }
 
@@ -5213,6 +5290,7 @@ impl eframe::App for App {
         #[cfg(windows)]
         win::remember_window(frame); // the taskbar's number goes on this window (notify.rs → win.rs `taskbar_badge`)
         self.frame(ui, frame);
+        self.canvas.finish_pass();
         ds::motion::paint_exits(ui.ctx()); // menus, popovers and dialogs closed this pass leave in their own time
         ds::elevation::paint_focus_fallback(ui.ctx()); // the ring on a hand-drawn control reached with the keyboard
         self.sweep_doc_apps(ui.ctx().cumulative_frame_nr());
@@ -5482,6 +5560,7 @@ impl App {
         self.rooms.clear();
         (self.own_dm, self.own_dm_ref, self.dms, self.groups, self.archived_dms) = Default::default();
         self.room = None;
+        self.canvas = Default::default();
         self.my_name.clear();
         self.notify.forget();
         self.invites.forget();
@@ -7762,7 +7841,7 @@ impl App {
                 }
             }
             Pane::Apps => self.nav.apps_for = None, // the web's loadFiles on each opening: the list read anew
-            Pane::Files | Pane::Reminders => {}
+            Pane::Files | Pane::Reminders | Pane::Canvas => {}
         }
         self.nav.side = pane.side();
         self.show_doc = true;

@@ -1,0 +1,16 @@
+{
+  "note": "A scene in the spec's format (decocms/chat-ux chat.doc-canvas, CanvasElement): the meeting map an agent drew, a person's note and open item. The canvas probes and DECO_CANVAS_DEMO draw it; the tests round-trip it.",
+  "elements": [
+    {"id": "t0", "type": "text", "x": 40, "y": -16, "w": 420, "h": 32, "text": "Reunião · Planejamento Q1", "size": 20, "z": 1, "by": "gui@deco.cx", "agent": "claude", "at": 1766700000000},
+    {"id": "a", "type": "rect", "x": 40, "y": 56, "w": 184, "h": 72, "text": "Onboarding\nguiado pelo agent", "z": 2, "by": "gui@deco.cx", "agent": "claude", "at": 1766700000001},
+    {"id": "b", "type": "rect", "x": 40, "y": 176, "w": 184, "h": 72, "text": "Canvas\njunto ao doc", "z": 3, "by": "gui@deco.cx", "agent": "claude", "at": 1766700000002},
+    {"id": "c", "type": "rect", "x": 40, "y": 296, "w": 184, "h": 72, "text": "Inbox\ninteligente", "z": 4, "by": "gui@deco.cx", "agent": "claude", "at": 1766700000003},
+    {"id": "g", "type": "ellipse", "x": 320, "y": 152, "w": 152, "h": 128, "text": "Meta Q1:\nativação", "z": 5, "by": "gui@deco.cx", "agent": "claude", "at": 1766700000004},
+    {"id": "a1", "type": "arrow", "x": 0, "y": 0, "w": 0, "h": 0, "from": "a", "to": "g", "z": 6, "by": "gui@deco.cx", "agent": "claude", "at": 1766700000005},
+    {"id": "a2", "type": "arrow", "x": 0, "y": 0, "w": 0, "h": 0, "from": "b", "to": "g", "z": 7, "by": "gui@deco.cx", "agent": "claude", "at": 1766700000006},
+    {"id": "a3", "type": "arrow", "x": 0, "y": 0, "w": 0, "h": 0, "from": "c", "to": "g", "z": 8, "by": "gui@deco.cx", "agent": "claude", "at": 1766700000007},
+    {"id": "n1", "type": "text", "x": 536, "y": 168, "w": 232, "h": 48, "text": "Valls: canvas primeiro,\nos agents já desenham nas calls", "size": 13, "color": "muted", "z": 9, "by": "valls@deco.cx", "at": 1766700000008},
+    {"id": "d", "type": "rect", "x": 536, "y": 256, "w": 200, "h": 64, "text": "Decidir a ordem", "color": "orange", "z": 10, "by": "valls@deco.cx", "at": 1766700000009},
+    {"id": "a4", "type": "arrow", "x": 0, "y": 0, "w": 0, "h": 0, "from": "g", "to": "d", "z": 11, "by": "valls@deco.cx", "agent": "claude", "at": 1766700000010}
+  ]
+}

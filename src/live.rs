@@ -1309,6 +1309,8 @@ fn room_ref(b: &Value, seen: &HashMap<String, i64>, needs: &HashMap<String, u32>
 
 pub enum Out {
     Room(Room),
+    /// A live-only request to show the Canvas in the room already on screen.
+    OpenCanvas { book: String, epic: String, received: Instant },
     Rooms(Vec<RoomRef>),
     /// An /api/me answer as it came, for the account's copy on this device (main.rs `Cache`).
     MeCopy(Value),
@@ -2365,6 +2367,18 @@ impl<F: Fn(Out)> Worker<F> {
                         (self.on)(Out::Call { book: book.to_string(), call });
                     }
                     let e = &p["event"];
+                    if e["t"] == "openDoc" && e["pane"] == "canvas" {
+                        if self.room.as_ref().is_some_and(|view| view.id == book)
+                            && let Some(epic) = e["epic"].as_str()
+                        {
+                            (self.on)(Out::OpenCanvas {
+                                book: book.to_string(),
+                                epic: epic.to_string(),
+                                received: Instant::now(),
+                            });
+                        }
+                        continue;
+                    }
                     if let (Some(t @ ("typingStart" | "typingEnd")), Some(by), Some(thread)) = (e["t"].as_str(), e["by"].as_str(), e["thread"].as_str()) {
                         (self.on)(Out::Typing { book: book.to_string(), by: by.to_string(), thread: thread.to_string(), start: t == "typingStart", message: false });
                         continue;

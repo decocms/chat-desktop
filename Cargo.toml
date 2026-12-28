@@ -30,6 +30,8 @@ serde = { version = "1.0.229", features = ["derive"] }
 # preserve_order: a message's reactions come as an object whose keys are in the order they were given
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
 sha2 = "0.11.2"
+# Each doc's canvas (src/canvas.rs): the Yjs CRDT and y-websocket's sync messages over /yjs, as the web's y-websocket.
+yrs = { version = "0.28", default-features = false }
 tungstenite = { version = "0.30.0", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
 # Already in the tree through egui-winit's clipboard: image paste (arboard), thumbnails and Twemoji decoding (image).
 arboard = { version = "3.7", default-features = false, features = ["image-data"] }
