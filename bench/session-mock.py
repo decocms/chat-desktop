@@ -152,6 +152,10 @@ port_file, log_file, mode = sys.argv[1], sys.argv[2], sys.argv[3]
 FORWARD_FAIL = "f-plano" if mode == "forward-fail" else os.environ.get("FORWARD_FAIL")
 if mode == "forward-fail":
     mode = "forward"
+# mode app-share-room-private: mode app-share where r-share is a Sala privada (/api/me `private: 1`, decocms/chat#1735)
+SHARE_PRIVATE = mode == "app-share-room-private"
+if SHARE_PRIVATE:
+    mode = "app-share"
 # mode inbox-dismissed: mode inbox where Ana dismissed the thread e4 ("Dispensar notificações", decocms/chat #1363)
 DISMISSED = "e4" if mode == "inbox-dismissed" else None
 if DISMISSED:
@@ -888,6 +892,9 @@ class H(BaseHTTPRequestHandler):
                                    "limits": {"five_hour": {"p": 42, "r": int(now / 1000) + 7200}, "seven_day": {"p": 86, "r": int(now / 1000) + 3 * 86400}},
                                    "hits": [{"kind": "five_hour", "at": now - 5 * day}]})
         if self.path.startswith("/api/me"):
+            if SHARE_PRIVATE:
+                return self.send(200, {"email": "ana@example.test", "name": "Ana Teste", "waits": [], "books": [
+                    {"id": "r-share", "title": "Produto", "owner": "ana@example.test", "private": 1, "updated_at": now}]})
             if mode == "chat-channel":
                 return self.send(200, channel_me())
             if mode == "inbox":
