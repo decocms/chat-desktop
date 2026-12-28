@@ -1743,6 +1743,9 @@ impl App {
             return;
         }
         self.doc_place = here;
+        if self.room_id.as_deref().is_some_and(|id| self.is_conversation(id)) {
+            return;
+        }
         if !matches!(self.nav.side, Some(panels::Side::Search | panels::Side::Browser | panels::Side::Screen)) {
             self.open_pane(Pane::Doc);
         }
