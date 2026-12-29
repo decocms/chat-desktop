@@ -1104,6 +1104,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Continue no navegador para entrar…", "Continue in the browser to sign in…"),
     ("Entre com sua conta para ver isto.", "Sign in with your account to see this."),
     ("Voltar", "Back"),
+    ("Avançar", "Forward"),
     // doc pane (web/features/documents)
     ("Editar", "Edit"),
     ("Expandir", "Expand"),

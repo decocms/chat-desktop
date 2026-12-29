@@ -800,6 +800,7 @@ impl App {
     pub(crate) fn inbox_frame(&mut self, _ctx: &egui::Context) {
         self.smart_frame();
         self.resume_frame();
+        self.stepped_frame();
         if self.nav.home != self.home_told {
             self.home_told = self.nav.home;
             self.tx.send(Cmd::Home(self.nav.home || self.smart_reads())).ok();
