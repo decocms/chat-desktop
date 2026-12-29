@@ -363,6 +363,8 @@ impl Probe {
             "new_room_open" => Some([tap("rail_new"), wait(3)].concat()),
             // the sidebar's Fixados: a right click on the first pin, then Desafixar in its menu
             "pins_unpin" => Some([tap("filter_pins"), wait(2), vec![Step::Hover("pin_row"), Step::Secondary], wait(3), tap("pin_unpin"), wait(3)].concat()),
+            // the rail's pinned rooms (convos.rs): a right click on the first one opens the room's menu, Arquivar, its confirm
+            "pinned_room_archive" => Some([wait(60), vec![Step::Hover("convos_slot_0"), Step::Secondary], wait(3), tap("room_menu_archive"), wait(3), tap("room_archive_ok"), wait(3)].concat()),
             "pins_panel" => Some([tap("filter_pins"), wait(1), tap("pins_add"), wait(3), tap("pin_url"), text("https://example.com"), wait(2), tap("pin_submit"), wait(3)].concat()),
             // Ctrl held: Tab, Tab, Shift+Tab, release → the room after the current one (switcher.rs)
             "room_switcher" => {

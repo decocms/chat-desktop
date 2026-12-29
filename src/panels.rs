@@ -1922,6 +1922,7 @@ impl App {
             "new_room_open" => out(matches!(self.nav.dialog, Some(Dialog::NewRoom { .. })), format!("dialog: {}", self.nav.dialog.is_some())),
             "status_menu" => out(self.hits.contains_key("status_done"), format!("menu open: {}", self.hits.contains_key("status_done"))),
             "pins_panel" => out(self.nav.swallowed.as_deref().is_some_and(|s| s.starts_with("pin ")), format!("write: {:?}", self.nav.swallowed)),
+            "pinned_room_archive" => out(self.nav.swallowed.as_deref().is_some_and(|s| s.starts_with("room_archive ")), format!("write: {:?}", self.nav.swallowed)),
             "pins_unpin" => out(self.nav.swallowed.as_deref().is_some_and(|s| s.starts_with("unpin ")), format!("write: {:?}", self.nav.swallowed)),
             "files_panel" => {
                 let viewer = self.nav.viewer.big.is_some(); // the large viewer, as the web's
