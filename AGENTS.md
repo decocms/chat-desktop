@@ -1590,7 +1590,8 @@ In this repo:
     is installed; Ctrl+V of an image does nothing (egui-winit drops it; drag and drop works), and a second launch is a second process (with a menu core both run).
   - Windows: room apps in WebView2 (needs the Edge WebView2 runtime: Windows 11 has it; the .msi doesn't bundle it),
     but a doc's inline app stays its "▶ Abrir" button (no clipping view: `apps::Clip`), and screenshots have no webview
-    pixels. The core runs with CREATE_NO_WINDOW; release builds have no console (`windows_subsystem`). `src/win.rs` is
+    pixels. A webview that fails to build destroys the container wry leaves behind (`apps.rs` `build_child`: it
+    stayed over the pane, stale pixels and dead clicks, on every tab). The core runs with CREATE_NO_WINDOW; release builds have no console (`windows_subsystem`). `src/win.rs` is
     mac.rs's counterpart: the open dialog (GetOpenFileNameW), the Ctrl+V watch (GetKeyState, once a frame) and one app
     per person (the `Local\deco.chat-desktop` event: a second launch shows the first one's window and quits; scripted
     runs skip it). No autostart (as the Tauri tray), no "launch after install".
