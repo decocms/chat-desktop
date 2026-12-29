@@ -772,17 +772,18 @@ In this repo:
   {on, persona|agent|machine}` as the person (optimistic, then `/agents` read again). "Adicionar agent" (and "Adicionar
   outro", the foot's "Conectar" with no agent and no computer, and Equipe's "+ Adicionar agent") opens its dialog
   as an egui Modal (`add_wizard`, drawn from `overlays` so it opens with the sidebar closed too, probe
-  `team_connect_sidebar_closed`; 464 wide, ×; Pamela's v3): three ways, each one short line and its action
-  (`connect_way`). No seu computador: a 40 pt row per computer (`cards`, the web's wizardCards: no sandboxes, usable
-  first; laptop + online dot, name, its agents "Claude Code · Codex" or offline / nenhum agent instalado, faded and not
-  clickable; one agent: a click picks it, more: a click unfolds a row per agent), the setup command
-  (`curl -fsSL <origin>/setup.sh | sh`) with Copiar, and "Outro computador? Rode o comando nele." with the link
-  "Windows: baixar .msi" (the latest release's `deco.chat-windows-x86_64.msi`). Na nuvem: Configurar (opens
-  `/settings?room=<id>#cloud` in the browser). Numa sessão aberta: Copiar prompt (the connect prompt). An agent picked
-  → the name step: ‹, the chip (agent vN · computer), the name field with @ prefilled with the next free name
-  (selected), Voltar / Adicionar → `POST /api/books/<id>/room-agents {machine, kind, name}` as the person; success
-  closes it and reopens the popover, 409/400 show the web's words. `DECO_ADD_AGENT=1|2` holds it open at that step (2
-  picks the first usable agent; `other` is 1). The popover has no "Outras formas de conectar" and no tiles: the dialog
+  `team_connect_sidebar_closed`; 464 wide, ×; 1B, Pamela, deco.chat thread 0d4fa0f9). One box: this computer
+  (`local_agents::machine_name`) when it can open an agent, else the first computer that can (`cards`, the web's
+  wizardCards: no sandboxes, usable first), its agent's logo, the next free @name, "Claude Code · neste computador ·
+  online" and Trazer → `POST /api/books/<id>/room-agents {machine, kind, name}` as the person, at once (no name step:
+  the pencil renames it). Trazendo while it is in flight; a refusal turns the button into "Tentar de novo" with the
+  web's words under the box; success → "@nome está chegando" (the card, "Ver onde ele roda" folded, Fechar reopens the
+  popover). Under the box, "Usar o Codex" (the computer's other agent) and "Outro computador" (‹; the computers that
+  are on, each with Trazer or "sem agent"; the off ones folded under "N desligados"). With no computer that can: Falta
+  a IA (Verificar de novo), the app closed on it (waits), or Conecte este computador (the CLI's login). "Outras
+  formas": "Em outro computador" (‹; the onboarding's prompt with Copiar prompt, three steps, the wait, "Windows:
+  baixar .msi") and "Na nuvem" (‹; the cost, then Configurar a nuvem: `/settings?room=<id>#cloud` in the browser).
+  `DECO_ADD_AGENT=1|list|off|sheet|cloud|bringing|failed|arrived|edit` holds it open at that state. The popover has no "Outras formas de conectar" and no tiles: the dialog
   is the one way in. Computers are never listed in the
   popover (AgentFoot since chat #587; they are the wizard's step 1 cards): only your agents and the room's sandboxes, with
   their switches; no agent and no sandbox = the foot's "Conectar", which opens the wizard. The foot's line is AgentFoot's (ouvindo · N%, trabalhando only while one of your messages is `doing`,
@@ -1615,7 +1616,7 @@ DECO_DOC_APP=<name> DECO_ROOM=<id> DECO_EPIC=<epic> DECO_SCREENSHOT=/tmp/x.png c
 DECO_SIDE=people DECO_ROOM=<id> cargo run              # opens on the People pane
 DECO_CHAT_HOME=<test hub home> DECO_SIDE=browser DECO_SKELETON=1 DECO_ROOM=<room> <isolated env> DECO_SCREENSHOT=/tmp/x.png cargo run  # the agent browser's pane from a test hub
 DECO_AGENTS_OPEN=1 DECO_SCREENSHOT=/tmp/x.png cargo run  # the foot's agent picker held open
-DECO_ADD_AGENT=2 <bench env> DECO_SCREENSHOT=/tmp/x.png cargo run  # "Adicionar agent" held open on its ways (1) or the name (2)
+DECO_ADD_AGENT=list <bench env> DECO_SCREENSHOT=/tmp/x.png cargo run  # "Adicionar agent" held open on its box (1) or a state of 1B (list, sheet, cloud, arrived…)
 DECO_SWITCHER=1 DECO_SCREENSHOT=/tmp/x.png cargo run           # the Ctrl+Tab panel held open (DECO_PROBE=room_switcher checks keys)
 bench/onboarding.sh [light|dark] [case regex]           # the first run's chat and first-run states, the doctor's (fake core FAKE_DOCTOR=missing|loggedout|plugin|ok), the landing and who sees it (bench/session-mock.py firstrun, temp HOME,
 #   fake claude/codex on a temp PATH): login, the first run's chat in each state and its DM, the first-run agents card,
