@@ -3926,7 +3926,8 @@ mod under_block_tests {
     #[test]
     fn eight_px_under_a_block_with_no_row() {
         let ctx = egui::Context::default();
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+        // the frame's font atlas is never uploaded here: clear it, or dropping it panics (epaint TexturesDelta)
+        ctx.run_ui(egui::RawInput::default(), |ui| {
             for (block_last, row, gap) in [(true, false, 8.0), (true, true, 0.0), (false, false, 0.0), (false, true, 0.0)] {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(8.0, 4.0);
@@ -3935,7 +3936,9 @@ mod under_block_tests {
                     assert_eq!(ui.min_rect().bottom() - last.bottom(), gap, "block_last={block_last}, row={row}");
                 });
             }
-        });
+        })
+        .textures_delta
+        .clear();
     }
 }
 
