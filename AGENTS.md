@@ -493,7 +493,12 @@ In this repo:
   web #1514/#1522 (this app's #328) on the computer only. The rail's cube sends `POST /api/smart-inbox` as the person (saved session
   only) on every click, as the web's open does: it answers your Inbox room's id (`si` + 20 hex) and asks your agents for
   the day's review there (server side, at most once a day). With the id known (kept in the account's `cache`) the room
-  opens at once and the POST still goes, whatever it answers (see "No Inbox to open" below). In that room: the sidebar's pills are Pra você, DMs, Não lidas N, Esperando você N and Abertas
+  opens at once and the POST still goes, whatever it answers (see "No Inbox to open" below). The sidebar's top row names its
+  place (place.rs, web ListTopBar `place`, decocms/chat#1770, Gui's "C · topo"): the cube and "Inbox", or a room's tile and
+  name, with + at its end and the search in a row under it; the place's colour (the brand purple for the Inbox, else the
+  room's tint) is a 12% wash on that row, its hairline and the sidebar's whole outline (`place_edge`, drawn over the
+  card's); a room with no colour keeps the neutral hairlines. Not in the peek. Prints: screenshots.sh `place-room`,
+  `place-plain`, `smart`; `cargo test place::`. In that room: the sidebar's pills are Pra você, DMs, Não lidas N, Esperando você N and Abertas
   (`smart_nav`, also in a DM or group once the Inbox is known; version B, list_pills.rs). Each is main.rs `filter_chip`,
   the web's FilterChip at its desktop size: 26 high (`PILL_H`), 11 px, 8 either side, the chosen one inverted, 4 apart;
   the row scrolls sideways when they do not fit (trackpad or wheel), each edge with more pills past it fading into the

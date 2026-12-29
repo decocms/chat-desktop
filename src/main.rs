@@ -34,6 +34,7 @@ mod chart;
 mod chat_channel;
 mod company;
 mod cube;
+mod place;
 mod dayline;
 mod composer;
 mod convo_search;
@@ -963,6 +964,8 @@ struct App {
     contacts: Vec<(String, String)>,
     /// The rail cube's turn (while an agent works in one of your rooms).
     spin: cube::Spin,
+    /// The sidebar's outline in its place's colour this frame (place.rs `edge`): drawn over the card's outline.
+    place_edge: Option<(egui::Rect, Color32)>,
     /// The Inbox (smart_inbox.rs): its room, the sidebar's tab, "Seus agents".
     smart: smart_inbox::Smart,
     /// The Tema control's choice ("auto", "light", "dark"), kept in eframe storage.
@@ -1469,6 +1472,7 @@ impl App {
             wbar: Default::default(),
             contacts: vec![],
             spin: Default::default(),
+            place_edge: None,
             smart: smart_inbox::Smart {
                 id: cache.smart_id.clone().filter(|id| smart_inbox::is_id(id)),
                 // the tab last picked, this computer's (web AppShell `smartPick`)
@@ -4242,12 +4246,20 @@ impl App {
 
     /// A list's top bar (web list-pills/ListTopBar, version B): the search field (`sidebar_search_field`) the bar's
     /// whole width, then + (32, rounded-lg, muted until hover) when `plus`. `bar`: the bar's row (12 in from the
-    /// sidebar's edges). Answers whether the search has words, and +'s response.
-    pub(crate) fn list_top_bar(&mut self, ui: &mut egui::Ui, bar: egui::Rect, label: &str, plus: Option<(&str, &str)>, p: &Palette) -> (bool, Option<egui::Response>) {
+    /// sidebar's edges). With `place` (place.rs, Gui's "C · topo"): the bar's row names the place, with + at its end,
+    /// and the search goes in a row under it. Answers whether the search has words, +'s response and the bar's bottom.
+    pub(crate) fn list_top_bar(&mut self, ui: &mut egui::Ui, bar: egui::Rect, label: &str, plus: Option<(&str, &str)>, place: Option<&place::Place>, p: &Palette) -> (bool, Option<egui::Response>, f32) {
         let h = 32.0;
         let plus_r = egui::Rect::from_center_size(pos2(bar.right() - h / 2.0, bar.center().y), Vec2::splat(h));
         let right = if plus.is_some() { plus_r.left() - 6.0 } else { bar.right() };
-        let field = egui::Rect::from_min_max(pos2(bar.left(), bar.center().y - h / 2.0), pos2(right, bar.center().y + h / 2.0));
+        let (field, bottom) = if let Some(place) = place {
+            let name = place::paint_head(ui, bar.expand2(vec2(12.0, 0.0)), right, place, p);
+            self.hits.insert("sidebar_place".into(), name);
+            let field = egui::Rect::from_min_size(pos2(bar.left(), bar.bottom() + 8.0), vec2(bar.width(), h));
+            (field, field.bottom())
+        } else {
+            (egui::Rect::from_min_max(pos2(bar.left(), bar.center().y - h / 2.0), pos2(right, bar.center().y + h / 2.0)), bar.bottom())
+        };
         let searching = self.sidebar_search_field(ui, field, label, p);
         let resp = plus.map(|(hit, tip)| {
             let r = ui.interact(plus_r, egui::Id::new(("list_new", hit)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -4258,7 +4270,7 @@ impl App {
             self.hits.insert(hit.into(), plus_r);
             r.ds_tooltip(tip)
         });
-        (searching, resp)
+        (searching, resp, bottom)
     }
 }
 
@@ -6014,6 +6026,9 @@ impl App {
         // Square corners of the panels inside, covered by the chrome colour, then the card's outline.
         ui.painter().rect_stroke(surface, radius::SURFACE, Stroke::new(8.0, p.sidebar), egui::StrokeKind::Outside);
         ui.painter().rect_stroke(surface, radius::SURFACE, Stroke::new(1.0, p.edge), egui::StrokeKind::Inside);
+        if let Some((sidebar, color)) = self.place_edge.take() {
+            ui.painter().add(place::edge(sidebar, color));
+        }
         self.confirms(&ctx, &p);
         self.history_dialog(&ctx, &p);
         self.connection_remove_confirm(&ctx);
@@ -7120,7 +7135,14 @@ impl App {
         let (bl, br) = (full.left() + 12.0, full.right() - 12.0);
         let bar = egui::Rect::from_min_max(pos2(bl, full.top()), pos2(br, full.top() + 52.0));
         let member = is_member(&room.members, &me);
-        let (searching, plus) = self.list_top_bar(ui, bar, i18n::tr("Buscar na sala"), member.then_some(("room_new_thread", i18n::tr("Nova thread"))), p);
+        // the room's name on top, in its colour (place.rs); its outline is drawn over the card's
+        let listed = self.rooms.iter().find(|x| x.room_id == room.room_id);
+        let (tint, icon) = (listed.and_then(|x| x.tint.clone()), listed.and_then(|x| x.icon));
+        let place = place::Place { title: &room.title, color: place::color(tint.as_deref(), false), icon: place::Icon::Room { id: &room.room_id, icon } };
+        if let Some(c) = place.color.filter(|_| !self.peeking) {
+            self.place_edge = Some((full, c));
+        }
+        let (searching, plus, bar_end) = self.list_top_bar(ui, bar, i18n::tr("Buscar na sala"), member.then_some(("room_new_thread", i18n::tr("Nova thread"))), Some(&place), p);
         // the room's + opens Nova thread with the room fixed (web RoomNewThread → NewThreadLauncher)
         if plus.as_ref().is_some_and(|r| r.clicked()) {
             self.open_new_thread(new_thread::Target::Room { room: room.room_id.clone(), title: room.title.clone() });
@@ -7137,7 +7159,7 @@ impl App {
             self.convo_search_frame(ui.ctx());
         }
         self.inbox_search = searching;
-        let pills_row = egui::Rect::from_min_max(pos2(bl, bar.bottom()), pos2(br, bar.bottom() + PILL_H));
+        let pills_row = egui::Rect::from_min_max(pos2(bl, bar_end), pos2(br, bar_end + PILL_H));
         let pill_keys = list_pills::room_pills(true);
         if !pill_keys.contains(&self.filter) {
             self.filter = "all";
@@ -7179,7 +7201,7 @@ impl App {
             self.call_panel(ui, egui::Rect::from_min_max(pos2(l, foot.top() - call_h), pos2(r, foot.top() - 8.0)), p);
         }
         let foot_top = foot.top() - call_h;
-        let mut list_top = if searching { bar.bottom() + 4.0 } else { pills_row.bottom() + 8.0 };
+        let mut list_top = if searching { bar_end + 4.0 } else { pills_row.bottom() + 8.0 };
         if loading {
             // the rows the list will draw (web InboxList: InboxSkeleton, 7 rows of InboxRow's shape), not the
             // old thread tree's (decocms/chat 88c30e5a: the skeleton showed an older sidebar than the room's)

@@ -856,7 +856,12 @@ impl App {
         let was_searching = self.inbox_search;
         let bar = Rect::from_min_max(pos2(area.left() + 12.0, head.top()), pos2(area.right() - 12.0, head.bottom()));
         let label = if convo { tr("Buscar na conversa") } else { tr("Buscar no Inbox") };
-        let (searching, plus) = self.list_top_bar(ui, bar, label, Some(("smart_new_dm", tr("Nova mensagem"))), p);
+        // "Inbox" on top with the rail's cube, in the Inbox's colour (place.rs); its outline is drawn over the card's
+        let place = crate::place::Place { title: "Inbox", color: crate::place::color(None, true), icon: crate::place::Icon::Cube };
+        if let Some(c) = place.color.filter(|_| !self.peeking) {
+            self.place_edge = Some((Rect::from_min_max(area.min, pos2(area.right(), ui.max_rect().bottom())), c));
+        }
+        let (searching, plus, bar_end) = self.list_top_bar(ui, bar, label, Some(("smart_new_dm", tr("Nova mensagem"))), Some(&place), p);
         if plus.is_some_and(|r| r.clicked()) {
             self.nav.dialog = Some(crate::panels::Dialog::NewDm { query: String::new(), to: None, text: String::new(), picked: Default::default() });
         }
@@ -866,9 +871,8 @@ impl App {
             self.sidebar_search_sync(ui.ctx(), searching);
         }
         self.inbox_search = searching;
-        ui.painter().hline(area.x_range(), head.bottom() - 0.5, Stroke::new(1.0, p.border));
         let facts = self.pra_voce_facts();
-        let mut top = head.bottom() + 8.0;
+        let mut top = bar_end + 8.0;
         if !searching {
             let row = Rect::from_min_max(pos2(area.left() + 12.0, top), pos2(area.right() - 12.0, top + crate::PILL_H));
             let counts = list_pills::counts(facts.values());
