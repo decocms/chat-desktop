@@ -375,6 +375,7 @@ fn web_context() -> wry::WebContext {
 #[cfg(not(target_os = "linux"))]
 pub fn open(parent: &impl HasWindowHandle, html: String, r: Rect, ipc: Sender<String>, ctx: egui::Context) -> wry::Result<WebView> {
     let mut web = web_context();
+    let (links, wake) = (ipc.clone(), ctx.clone());
     WebViewBuilder::new_with_web_context(&mut web)
         .with_html(html)
         .with_bounds(r)
@@ -394,7 +395,15 @@ pub fn open(parent: &impl HasWindowHandle, html: String, r: Rect, ipc: Sender<St
             let first = std::cell::Cell::new(true);
             move |url| html_nav(&first, &url)
         })
-        .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+        // `<a target="_blank">` and window.open: no window here, the bridge's ui/open-link instead (asked, then the
+        // browser; http/https only), as the web's popup of a connection app opens a browser tab
+        .with_new_window_req_handler(move |url, _| {
+            let msg = serde_json::json!({"jsonrpc": "2.0", "id": "deco-new-window", "method": "ui/open-link", "params": {"url": url}});
+            if links.send(msg.to_string()).is_ok() {
+                wake.request_repaint();
+            }
+            NewWindowResponse::Deny
+        })
         .build_child(parent)
 }
 
