@@ -6,7 +6,8 @@
 //   (and a repository_dispatch from decocms/chat's publish, when it has a token for it) checks it.
 // What is new (Gui, Dec 2026: "every update should have like 1-3 bullet points, short, describing new features"): a release
 // by version needs release-notes/<version>.json, {"pt": [1-3 lines], "en": [the same in English]}, each line at most
-// NOTE_MAX characters; a pull request that bumps the version fails without it, so the merge can't. The release.json of
+// NOTE_MAX characters, and may add "pt_desc"/"en_desc" (one sentence per line, DESC_MAX characters at most; the "O que há
+// de novo" dialog shows it under its line); a pull request that bumps the version fails without it, so the merge can't. The release.json of
 // every release carries the notes of the newest NOTES_HISTORY versions up to it (`notes`, newest first): decocms/chat's
 // /api/tray/latest passes them on, and the app's update card shows those of every version above the installed one
 // (src/updater.rs `notes_between`). A CLI patch (automatic) writes no notes: it carries the earlier ones.
@@ -65,9 +66,11 @@ export const automatic = (event: string) => event === "schedule" || event === "r
 const nothing = (why: string, extra: Partial<Plan> = {}): Plan => ({ version: "", cli: "", build: false, publish: false, bump: false, notes: [], why, ...extra });
 
 /** One release's bullets: why to update, short, for people (not a changelog). */
-export type Note = { version: string; pt: string[]; en: string[] };
+export type Note = { version: string; pt: string[]; en: string[]; pt_desc?: string[]; en_desc?: string[] };
 /** Characters in a bullet at most (two lines of the app's update card). */
 export const NOTE_MAX = 56;
+/** Characters in a line's sentence at most ("O que há de novo" lists the line and one sentence under it). */
+export const DESC_MAX = 110;
 /** The versions whose notes a release.json carries (someone many versions behind sees the newest ones). */
 export const NOTES_HISTORY = 20;
 
@@ -96,7 +99,22 @@ export function checkNote(version: string, raw: string | undefined): Note | { er
   const en = o.en === undefined ? [] : lines(o.en, "en");
   if (typeof en === "string") return { error: en };
   if (en.length && en.length !== pt.length) return { error: `${file}: "en" must have the same lines as "pt" (${pt.length}).` };
-  return { version, pt, en };
+  // Optional (Pam, decocms/chat thread 1497d9bb): one sentence per line, by position, for the "O que há de novo" dialog.
+  const o2 = o as { pt_desc?: unknown; en_desc?: unknown };
+  const descs = (v: unknown, key: string, count: number): string[] | string | undefined => {
+    if (v === undefined) return undefined;
+    if (!Array.isArray(v) || v.some((l) => typeof l !== "string")) return `${file}: "${key}" must be a list of sentences.`;
+    const out = (v as string[]).map((l) => l.trim());
+    if (out.length !== count) return `${file}: "${key}" has ${out.length} sentences; write one per line (${count}).`;
+    const bad = out.find((l) => /[\n\r]/.test(l) || [...l].length > DESC_MAX);
+    if (bad !== undefined) return `${file}: "${bad}" is longer than ${DESC_MAX} characters or has a line break.`;
+    return out;
+  };
+  const ptDesc = descs(o2.pt_desc, "pt_desc", pt.length);
+  if (typeof ptDesc === "string") return { error: ptDesc };
+  const enDesc = descs(o2.en_desc, "en_desc", en.length);
+  if (typeof enDesc === "string") return { error: enDesc };
+  return { version, pt, en, ...(ptDesc ? { pt_desc: ptDesc } : {}), ...(enDesc ? { en_desc: enDesc } : {}) };
 }
 
 /** The notes up to `version`, newest first, at most NOTES_HISTORY versions; a file that does not read is left out. */

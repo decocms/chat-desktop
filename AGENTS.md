@@ -1245,11 +1245,16 @@ In this repo:
   Unit tests stage from a loopback release (progress, bad sum, Linux apply) and, on macOS, a real ad hoc signed tarball
   into a temp "installed" app, then run the helper (waits, swaps, fake open).
 - `src/update_ui.rs`: the update's card at the sidebar's foot (room, DM and home feet: `panels::home_foot`,
-  `update_space`) and the panel's bar under its update line: "Nova versão" (lime), the download (48 pt like the others: title and
-  %, a slim lime bar; size unknown: the empty track and the MB counting), "Pronto · Reiniciar agora" (a ✓ tile,
-  "Depois" on the right), "Reiniciando…", "Não deu para baixar · Tentar de novo". Calm: no sprite, nothing animates on
-  its own, no frames of its own (only the download's progress wakes the app; a test checks no state asks for a
-  repaint). The capybara that walked on the bar (1.11.32) was removed: "não ficou legal" (Thales). `DECO_UPDATE_DEMO=offer|downloading[:0.42]|verifying|ready|later|failed|applying|flow`
+  `update_space`) and the panel's bar under its update line. Pam, decocms/chat thread 1497d9bb (the web's UpdateRow,
+  decocms/chat#1762): one neutral 44 pt row (`card` + `shadow-edge`, a lime tile with the icon, the title, a line
+  under it, a Button xs on the right): "Nova versão" · "Atualizar"; "Baixando · 38%" with the slim lime bar at its foot
+  (51 pt; size unknown: the MB counting); "Pronto" · "Reiniciar"; "Reiniciando…"; "Não deu para baixar" · "Atualizar".
+  The line under the title is "O que há de novo" when the release has notes (updater.rs `notes_between`: line and
+  sentence, at most 12), else the version: the link opens the dialog (Dex's launch art
+  `assets/whats-new/dex-launch.webp` as its title, the items, only the list scrolls, "Depois" and "Atualizar agora" /
+  "Reiniciar agora"); `DECO_WHATS_NEW=1` opens it. "Depois" on the ready card is gone (the dialog's "Depois" only
+  closes it; the menu bar's line still has it). Calm: no sprite, nothing animates on its own, no frames of its own
+  (only the download's progress wakes the app; a test checks no state asks for a repaint). `DECO_UPDATE_DEMO=offer|downloading[:0.42]|verifying|ready|later|failed|applying|flow`
   draws a state with nothing downloaded (`flow`: a 10 s loop); `DECO_SCREENSHOTS=<n>` with `{n}` in DECO_SCREENSHOT
   takes n pictures 100 ms apart (frames of an animation).
 - `src/app_update.rs`: `fetch_release` (`GET <origin>/api/tray/latest` straight over HTTPS, 15 s, `{version, assets}`

@@ -63,13 +63,13 @@ pub enum Line {
 /// What the foot's card and the panel draw for the update (main.rs `update_card`), from the menu's state.
 #[derive(Clone, Debug, PartialEq)]
 pub enum View {
-    /// A newer version: "Nova versão · Clique pra atualizar" (`id`: the item a click sends), and what is new in it
-    /// (`notes`: up to 3 bullets, updater.rs `notes_between`; empty: the card as before).
-    Offer { id: String, notes: Vec<String> },
+    /// A newer version: "Nova versão" with "Atualizar" (`id`: the item it sends), and what is new in it (`notes`:
+    /// updater.rs `notes_between`, behind the card's "O que há de novo"; empty: the version in its place).
+    Offer { id: String, notes: Vec<crate::updater::Item> },
     /// Downloading: `frac` of it (None while the size is unknown), `verifying` once all of it is here.
     Downloading { version: String, frac: Option<f32>, got: u64, total: u64, verifying: bool },
     /// "Pronto · Reiniciar agora", `later` once "Depois" was clicked (the foot's card steps aside; the menu keeps it).
-    Ready { version: String, later: bool, notes: Vec<String> },
+    Ready { version: String, later: bool, notes: Vec<crate::updater::Item> },
     Applying,
     /// The download failed: "Tentar de novo".
     Failed,
@@ -461,7 +461,7 @@ impl Menu {
     }
 
     /// The bullets of an update from this app to `to` (every version skipped counts), in the UI's language.
-    fn notes_to(&self, to: &str) -> Vec<String> {
+    fn notes_to(&self, to: &str) -> Vec<crate::updater::Item> {
         crate::updater::notes_between(&self.notes, &self.app, to, crate::i18n::english())
     }
 

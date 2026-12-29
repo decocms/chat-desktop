@@ -40,45 +40,71 @@ pub struct Release {
     pub notes: Vec<Note>,
 }
 
-/// One release's bullets for the update card: 1-3 short lines that say why to update, in Portuguese and English.
+/// One release's bullets for the update card: 1-3 short lines that say why to update, in Portuguese and English, and,
+/// when the release has them, one sentence per line (`pt_desc`/`en_desc`, by position; "" for a line without one) for
+/// "O que há de novo" (Pam, decocms/chat thread 1497d9bb).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Note {
     pub version: String,
     pub pt: Vec<String>,
     pub en: Vec<String>,
+    pub pt_desc: Vec<String>,
+    pub en_desc: Vec<String>,
 }
 
-/// The most bullets the card shows, all the versions skipped included.
-pub const NOTES_MAX: usize = 3;
+/// One thing that is new: its line and its sentence ("" when the notes have none).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Item {
+    pub title: String,
+    pub desc: String,
+}
 
-/// The bullets for an update from `app` to `to`: those of every release above `app` up to `to`, newest first, in English
+/// The most items "O que há de novo" lists, all the versions skipped included (its list scrolls).
+pub const NOTES_MAX: usize = 12;
+/// Lines per release (release-notes/<version>.json has 1-3).
+const LINES_MAX: usize = 3;
+
+/// The items of an update from `app` to `to`: those of every release above `app` up to `to`, newest first, in English
 /// when `en` (a release without English gives its Portuguese), repeated lines once, at most `NOTES_MAX`.
-pub fn notes_between(notes: &[Note], app: &str, to: &str, en: bool) -> Vec<String> {
+pub fn notes_between(notes: &[Note], app: &str, to: &str, en: bool) -> Vec<Item> {
     let mut picked: Vec<&Note> = notes
         .iter()
         .filter(|n| crate::app_update::newer(&n.version, app) && !crate::app_update::newer(&n.version, to))
         .collect();
     let key = |v: &str| v.split('.').map(|x| x.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>();
     picked.sort_by_key(|n| std::cmp::Reverse(key(&n.version)));
-    let mut out: Vec<String> = Vec::new();
+    let mut out: Vec<Item> = Vec::new();
     for n in picked {
-        let lines = if en && !n.en.is_empty() { &n.en } else { &n.pt };
-        for l in lines {
-            if out.len() < NOTES_MAX && !out.contains(l) {
-                out.push(l.clone());
+        let (lines, descs) = if en && !n.en.is_empty() { (&n.en, &n.en_desc) } else { (&n.pt, &n.pt_desc) };
+        for (i, l) in lines.iter().enumerate() {
+            if out.len() < NOTES_MAX && !out.iter().any(|o| &o.title == l) {
+                out.push(Item { title: l.clone(), desc: descs.get(i).cloned().unwrap_or_default() });
             }
         }
     }
     out
 }
 
-/// The feed's `notes` (`[{version, pt: [..], en: [..]}]`), what can be read of it: a bad entry is skipped, never the
-/// release.
+/// The feed's `notes` (`[{version, pt: [..], en: [..], pt_desc?: [..], en_desc?: [..]}]`), what can be read of it: a bad
+/// entry is skipped, never the release. A line left out takes its sentence with it, so the two never shift.
 pub fn notes_of(v: &serde_json::Value) -> Vec<Note> {
-    let lines = |v: &serde_json::Value| -> Vec<String> {
-        v.as_array()
-            .map(|a| a.iter().filter_map(|l| l.as_str()).map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|l| !l.is_empty() && l.chars().count() <= 120).take(NOTES_MAX).collect())
-            .unwrap_or_default()
+    let clean = |l: Option<&str>| l.map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_default();
+    let lines = |v: &serde_json::Value, d: &serde_json::Value| -> (Vec<String>, Vec<String>) {
+        let ds = d.as_array().cloned().unwrap_or_default();
+        let pairs: Vec<(String, String)> = v
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .enumerate()
+                    .map(|(i, l)| (clean(l.as_str()), clean(ds.get(i).and_then(|d| d.as_str()))))
+                    .filter(|(l, _)| !l.is_empty() && l.chars().count() <= 120)
+                    .take(LINES_MAX)
+                    .map(|(l, d)| (l, if d.chars().count() <= 200 { d } else { String::new() }))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let descs = if pairs.iter().any(|(_, d)| !d.is_empty()) { pairs.iter().map(|(_, d)| d.clone()).collect() } else { Vec::new() };
+        (pairs.into_iter().map(|(l, _)| l).collect(), descs)
     };
     v.as_array()
         .map(|a| {
@@ -86,7 +112,9 @@ pub fn notes_of(v: &serde_json::Value) -> Vec<Note> {
                 .take(50)
                 .filter_map(|n| {
                     let version = n["version"].as_str()?.trim();
-                    let note = Note { version: version.to_string(), pt: lines(&n["pt"]), en: lines(&n["en"]) };
+                    let (pt, pt_desc) = lines(&n["pt"], &n["pt_desc"]);
+                    let (en, en_desc) = lines(&n["en"], &n["en_desc"]);
+                    let note = Note { version: version.to_string(), pt, en, pt_desc, en_desc };
                     (is_version(version) && !note.pt.is_empty()).then_some(note)
                 })
                 .collect()
@@ -817,6 +845,24 @@ pub fn run_helper(_args: &[String]) -> i32 {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn notes_keep_each_sentence_with_its_line() {
+        let v = serde_json::json!([
+            {"version": "1.2.3", "pt": ["", "Dois", "Três"], "pt_desc": ["zero", "frase dois", 3], "en": ["Two"]},
+            {"version": "1.2.2", "pt": ["Um"], "en": ["One"], "en_desc": ["about one"]},
+        ]);
+        let n = notes_of(&v);
+        assert_eq!(n[0].pt, vec!["Dois", "Três"]);
+        assert_eq!(n[0].pt_desc, vec!["frase dois", ""]);
+        assert!(n[0].en_desc.is_empty());
+        assert!(n[1].pt_desc.is_empty());
+        let pt = notes_between(&n, "1.2.1", "1.2.3", false);
+        assert_eq!(pt.iter().map(|i| i.title.as_str()).collect::<Vec<_>>(), vec!["Dois", "Três", "Um"]);
+        assert_eq!(pt[0].desc, "frase dois");
+        let en = notes_between(&n, "1.2.1", "1.2.3", true);
+        assert_eq!(en, vec![Item { title: "Two".into(), desc: "".into() }, Item { title: "One".into(), desc: "about one".into() }]);
+    }
 
     /// A loopback server for one release: `SHA256SUMS.txt` with `body`'s sum, then the file, cut after `send` bytes
     /// of it (its Content-Length still says all of it).
