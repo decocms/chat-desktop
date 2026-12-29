@@ -1191,7 +1191,7 @@ impl Tray {
     pub fn update_view(&self) -> Option<tray_menu::View> {
         match &self.own {
             Some(o) => o.menu.view(),
-            None => update_item(&self.menu).map(|i| tray_menu::View::Offer { id: i.id.clone(), notes: Vec::new() }),
+            None => update_item(&self.menu).map(|i| tray_menu::View::Offer { id: i.id.clone(), version: String::new(), notes: Vec::new() }),
         }
     }
 

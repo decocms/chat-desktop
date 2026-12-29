@@ -135,7 +135,7 @@ pub fn card(ui: &mut egui::Ui, rect: Rect, v: &View, salt: &str, p: &Palette) ->
     let id = egui::Id::new((salt, "update_card"));
     let out = match v {
         View::Ready { later: true, .. } => None,
-        View::Offer { id: item, notes } => {
+        View::Offer { id: item, notes, .. } => {
             // the whole card updates too (a bigger target; DECO_TRAY_CLICK's row); the link and the button are on top
             let card = ui.interact(rect, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             frame(&painter, rect, Icon::Refresh, &ctx, p);
@@ -224,7 +224,7 @@ fn whats_new(ctx: &egui::Context, v: &View, p: &Palette) -> Option<String> {
         return None;
     }
     let (version, main, send): (Option<&str>, &str, Option<String>) = match v {
-        View::Offer { id, .. } => (None, tr("Atualizar agora"), Some(id.clone())),
+        View::Offer { id, version, .. } => (Some(version.as_str()).filter(|v| !v.is_empty()), tr("Atualizar agora"), Some(id.clone())),
         View::Ready { version, .. } => (Some(version.as_str()), tr("Reiniciar agora"), Some("restart".into())),
         View::Downloading { version, .. } => (Some(version.as_str()), tr("Atualizar agora"), None),
         _ => (None, tr("Atualizar agora"), None),

@@ -65,7 +65,8 @@ pub enum Line {
 pub enum View {
     /// A newer version: "Nova versão" with "Atualizar" (`id`: the item it sends), and what is new in it (`notes`:
     /// updater.rs `notes_between`, behind the card's "O que há de novo"; empty: the version in its place).
-    Offer { id: String, notes: Vec<crate::updater::Item> },
+    /// `version`: the newer one ("" when not known: the core's menu), under the dialog's title.
+    Offer { id: String, version: String, notes: Vec<crate::updater::Item> },
     /// Downloading: `frac` of it (None while the size is unknown), `verifying` once all of it is here.
     /// `notes`: what is new in it, as `Offer`'s (the card keeps "O que há de novo").
     Downloading { version: String, frac: Option<f32>, got: u64, total: u64, verifying: bool, notes: Vec<crate::updater::Item> },
@@ -457,7 +458,7 @@ impl Menu {
             Line::Applying => Some(View::Applying),
             Line::Failed(Why::Download) => Some(View::Failed),
             _ => crate::tray::update_item(std::slice::from_ref(&self.update_line()))
-                .map(|i| View::Offer { id: i.id.clone(), notes: if self.behind() { self.notes_to(&self.latest) } else { Vec::new() } }),
+                .map(|i| View::Offer { id: i.id.clone(), version: self.latest.clone(), notes: if self.behind() { self.notes_to(&self.latest) } else { Vec::new() } }),
         }
     }
 
@@ -503,7 +504,7 @@ mod tests {
         // a newer one: offered
         let seen = m.quiet_start().expect("the quiet check runs after \"Depois\"");
         m.quiet(seen, Some("1.0.2".into()), now);
-        assert_eq!(m.view(), Some(View::Offer { id: "update".into(), notes: vec![] }));
+        assert_eq!(m.view(), Some(View::Offer { id: "update".into(), version: "1.0.2".into(), notes: vec![] }));
         assert_eq!(m.click_download().as_deref(), Some("1.0.2"));
         // once it is staged its card shows ("Depois" was for 1.0.1)
         m.ready("1.0.2");
