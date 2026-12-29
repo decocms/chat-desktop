@@ -1248,7 +1248,7 @@ In this repo:
   `update_space`) and the panel's bar under its update line. Pam, decocms/chat thread 1497d9bb (the web's UpdateRow,
   decocms/chat#1762): one neutral 44 pt row (`card` + `shadow-edge`, a lime tile with the icon, the title, a line
   under it, a Button xs on the right): "Nova versão" · "Atualizar"; "Baixando · 38%" with the slim lime bar at its foot
-  (51 pt; size unknown: the MB counting); "Pronto" · "Reiniciar"; "Reiniciando…"; "Não deu para baixar" · "Atualizar".
+  (54 pt; size unknown: the MB counting); "Pronto" · "Reiniciar"; "Reiniciando…"; "Não deu para baixar" · "Atualizar".
   The line under the title is "O que há de novo" when the release has notes (updater.rs `notes_between`: line and
   sentence, at most 12), else the version: the link opens the dialog (Dex's launch art
   `assets/whats-new/dex-launch.webp` as its title, the items, only the list scrolls, "Depois" and "Atualizar agora" /

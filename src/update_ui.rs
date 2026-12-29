@@ -27,8 +27,8 @@ pub fn shows(v: &View) -> bool {
 
 /// The row: 6 pt around a 28 pt tile and the two lines (the web's `py-1.5`).
 const ROW: f32 = 44.0;
-/// The download's bar under the two lines (mock: `padding-bottom: 13px`, a 3 pt bar 6 pt over the foot).
-const BAR_ROOM: f32 = 7.0;
+/// The download's bar under the two lines (a 3 pt bar 6 pt over the foot, clear of the link).
+const BAR_ROOM: f32 = 10.0;
 
 /// The card's height (the foot reserves it and 2 pt more); 0 when nothing shows.
 pub fn card_height(_ctx: &egui::Context, v: &View, _width: f32) -> f32 {
