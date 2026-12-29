@@ -3918,16 +3918,24 @@ mod account_copy_tests {
 
 #[cfg(test)]
 mod under_block_tests {
-    use super::under_block_pad;
+    use super::add_under_block_pad;
 
-    /// Pamela (deco.chat thread 0f346c0a): an agent's choices with no row under them keep 8 px (with the body's 4) to
-    /// its next message, which has no space of its own; with the row, or under text, nothing is added.
+    /// Pamela (deco.chat thread 0f346c0a): an agent's choices with no row under them keep 8 px to its next message,
+    /// which has no space of its own; with the row, or under text, the body's height does not change at all (not even
+    /// by its trailing 4 px item spacing, which any `add_space` would take in).
     #[test]
     fn eight_px_under_a_block_with_no_row() {
-        assert_eq!(under_block_pad(true, false) + 4.0, 8.0);
-        assert_eq!(under_block_pad(true, true), 0.0);
-        assert_eq!(under_block_pad(false, false), 0.0);
-        assert_eq!(under_block_pad(false, true), 0.0);
+        let ctx = egui::Context::default();
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            for (block_last, row, gap) in [(true, false, 8.0), (true, true, 0.0), (false, false, 0.0), (false, true, 0.0)] {
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(8.0, 4.0);
+                    let (_, last) = ui.allocate_space(egui::vec2(24.0, 12.0));
+                    add_under_block_pad(ui, block_last, row);
+                    assert_eq!(ui.min_rect().bottom() - last.bottom(), gap, "block_last={block_last}, row={row}");
+                });
+            }
+        });
     }
 }
 
@@ -10303,7 +10311,7 @@ impl App {
                             under = Under::ThreadCard;
                         }
                         let row = self.reaction_row(ui, m, foot, origin, under, body_w, p);
-                        ui.add_space(under_block_pad(block_last, row));
+                        add_under_block_pad(ui, block_last, row);
                     });
                 });
             });
@@ -11467,9 +11475,12 @@ fn under_row_gap(under: Under) -> f32 {
 /// The space under a message's body that ends in a card, choices or a poll (`block_last`) when no row is under it
 /// (`row`): pb-2 (web Message.svelte, deco.chat thread 0f346c0a). The same author's next message has no space of its
 /// own (pt-0), so without it its first line touched the buttons. With the row, the row's mt-2 is that space; under text
-/// nothing changes. 0 adds nothing (the body's item spacing under its last part is not in its size).
-fn under_block_pad(block_last: bool, row: bool) -> f32 {
-    if block_last && !row { ds::sp(2.0) - 4.0 } else { 0.0 } // the body's 4 px item spacing is in it
+/// nothing changes: no `add_space` at all there, since even `add_space(0.0)` takes the body's trailing 4 px item
+/// spacing into its height (egui `Layout::advance_cursor`).
+fn add_under_block_pad(ui: &mut egui::Ui, block_last: bool, row: bool) {
+    if block_last && !row {
+        ui.add_space(ds::sp(2.0) - 4.0); // the body's 4 px item spacing is already in the cursor
+    }
 }
 
 /// (space above the row, the row's own top padding): a group starts 24 px below the previous message (mt-5 + pt-1),
