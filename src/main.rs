@@ -817,6 +817,15 @@ fn gone_rooms(history: &history::Stack<Place>, inbox: Option<&str>, listed: impl
     history.places().flatten().map(|(r, _)| r).filter(|r| inbox != Some(r.as_str()) && !listed(r)).cloned().collect()
 }
 
+/// A step back (`back`) or forward that landed on `thread` of `room`; `fresh` once an answer for that room came after it.
+#[derive(Clone)]
+struct Stepped {
+    room: String,
+    thread: String,
+    back: bool,
+    fresh: bool,
+}
+
 #[derive(Clone, PartialEq, Debug, Default)]
 enum View {
     #[default]
@@ -1013,6 +1022,8 @@ struct App {
     /// two-finger swipe right.
     /// Forward: ⌘], the mouse forward button, a two-finger swipe left; a new navigation clears it, as a browser does.
     history: history::Stack<Place>,
+    /// The thread a step back or forward landed on, until its room says whether it still exists (stepped_frame).
+    stepped: Option<Stepped>,
     /// A `#f<id>` link's file, opened in the viewer once the room's messages show it (given up after 10 s).
     link_file: Option<(String, Instant)>,
     /// The web's `pre:<n>` open: a suggested thread's preview in the chat's place (suggestion.rs).
@@ -1481,6 +1492,7 @@ impl App {
             stash: HashMap::new(),
             doc_bench: (0, Duration::ZERO),
             history: Default::default(),
+            stepped: None,
             link_file: None,
             suggestion: None,
             profile_page: None,
@@ -2166,7 +2178,7 @@ impl App {
     fn back(&mut self) {
         self.forget_gone();
         match self.history.back(self.place()) {
-            Some(to) => self.jump(to),
+            Some(to) => self.step(to, true),
             None if !self.nav.home && self.view != View::Main => {
                 self.history.left(self.place());
                 self.view = View::Main;
@@ -2180,7 +2192,48 @@ impl App {
     fn forward(&mut self) {
         self.forget_gone();
         if let Some(to) = self.history.forward(self.place()) {
-            self.jump(to);
+            self.step(to, false);
+        }
+    }
+
+    /// Back's (`back`) or forward's move to `to`; a thread is checked once its room is read (stepped_frame).
+    fn step(&mut self, to: Place, back: bool) {
+        self.stepped = match &to {
+            Some((room, View::Epic(t))) => Some(Stepped { room: room.clone(), thread: t.clone(), back, fresh: false }),
+            _ => None,
+        };
+        // a thread of the open room: the worker answers with its live copy at once (another room's open does already)
+        if let Some(s) = self.stepped.as_ref().filter(|s| !self.nav.home && self.room_id.as_deref() == Some(s.room.as_str())) {
+            self.tx.send(Cmd::Room(s.room.clone())).ok();
+        }
+        self.jump(to);
+    }
+
+    /// The top bar's ← has somewhere to go (a thread with nothing behind goes up to its room, as `back` does).
+    fn can_back(&self) -> bool {
+        self.history.can_back(&self.place()) || (!self.nav.home && self.view != View::Main)
+    }
+
+    /// Once a frame after a step back or forward landed on a thread: when an answer for its room came after the step
+    /// (`fresh`: a saved copy can predate the thread) with its threads known and it is not among them (deleted), it
+    /// leaves both ways and the step goes on past it.
+    // ponytail: a thread made here a moment ago is judged by the room's next answer; skipped only if that answer still lacks it.
+    pub(crate) fn stepped_frame(&mut self) {
+        let Some(Stepped { room, thread, back, fresh }) = self.stepped.clone() else { return };
+        let gone = Some((room.clone(), View::Epic(thread.clone())));
+        if self.place() != gone {
+            self.stepped = None;
+            return;
+        }
+        let Some(r) = self.room.as_ref().filter(|r| fresh && r.room_id == room && r.live.as_ref().is_some_and(|l| l.threads_known)) else { return };
+        self.stepped = None;
+        if r.epics.iter().any(|e| e.id == thread) {
+            return;
+        }
+        if back { self.back() } else { self.forward() }
+        self.history.retain(|p| p != &gone);
+        if self.place() == gone {
+            self.view = View::Main; // nothing past it: its room's main chat
         }
     }
 
@@ -2210,28 +2263,42 @@ impl App {
         self.to_bottom = true;
     }
 
-    /// Back: ⌘[ , the mouse back button, or a two-finger swipe right (natural scrolling) of 120 pt or more. Forward:
-    /// ⌘], the mouse forward button, a swipe left.
+    /// Back: ⌘[ (Ctrl+[ and Alt+← on Windows and Linux), the mouse back button, or a two-finger swipe right (natural
+    /// scrolling) of 120 pt or more. Forward: ⌘] (Ctrl+] and Alt+→), the mouse forward button, a swipe left. Runs before
+    /// any widget: Alt+←/→ is taken from the frame's events, so a text field doesn't also jump a word with it (egui's
+    /// macOS habit; on macOS ⌥←/→ stays the field's).
     fn back_input(&mut self, ctx: &egui::Context) {
         let (mut back, mut fwd) = (false, false);
-        ctx.input(|i| {
+        let alt_arrows = !cfg!(target_os = "macos");
+        ctx.input_mut(|i| {
             back |= i.pointer.button_pressed(egui::PointerButton::Extra1);
             fwd |= i.pointer.button_pressed(egui::PointerButton::Extra2);
-            for e in &i.events {
+            let now = i.time;
+            i.events.retain(|e| {
                 match e {
                     egui::Event::Key { key: Key::OpenBracket, pressed: true, modifiers, .. }
                         if modifiers.command && !modifiers.shift => back = true,
                     egui::Event::Key { key: Key::CloseBracket, pressed: true, modifiers, .. }
                         if modifiers.command && !modifiers.shift => fwd = true,
+                    egui::Event::Key { key: key @ (Key::ArrowLeft | Key::ArrowRight), pressed, modifiers, .. }
+                        if alt_arrows && modifiers.alt && !modifiers.shift && !modifiers.command =>
+                    {
+                        if *pressed {
+                            back |= *key == Key::ArrowLeft;
+                            fwd |= *key == Key::ArrowRight;
+                        }
+                        return false;
+                    }
                     // ponytail: any horizontal swipe counts, even over a horizontally scrolling block; scope it when one exists.
-                    egui::Event::MouseWheel { delta, phase, .. } => match self.swipe.feed(*phase, *delta, i.time) {
+                    egui::Event::MouseWheel { delta, phase, .. } => match self.swipe.feed(*phase, *delta, now) {
                         Some(true) => back = true,
                         Some(false) => fwd = true,
                         None => {}
                     },
                     _ => {}
                 }
-            }
+                true
+            });
         });
         if back {
             self.back();
@@ -2517,6 +2584,9 @@ impl App {
                         for cmd in self.outbox.live_again(&r.room_id) {
                             self.post(r.room_id.clone(), cmd);
                         }
+                    }
+                    if let Some(s) = self.stepped.as_mut().filter(|s| s.room == r.room_id) {
+                        s.fresh = true;
                     }
                     self.room = Some(r);
                     self.error = None;
@@ -5144,6 +5214,22 @@ fn header_icon_button(ui: &mut egui::Ui, icon: Icon, p: &Palette, tip: &str) -> 
 fn sidebar_toggle(ui: &mut egui::Ui, open: bool, p: &Palette) -> egui::Response {
     let label = i18n::tr(if open { "Fechar barra lateral" } else { "Abrir barra lateral" });
     ui.add(ds::button::Button::icon(Icon::LayoutLeft, label).size(ds::button::Size::Icon).tip(Tip::new(label).keys(sidebar_keys())).color(p.muted_fg).hover(p.accent, p.foreground))
+}
+
+/// The top bar's ← and → after ◧: their width with the bar's gaps.
+const HISTORY_W: f32 = 2.0 * (32.0 + 4.0);
+
+/// The top bar's ← (`back`) or →: the bar's quiet IconButton, greyed out with nowhere to go; the tooltip names its keys
+/// (⌘[ ⌘] on macOS, Alt+← → elsewhere; Ctrl+[ ] and the mouse's buttons work too).
+fn history_button(ui: &mut egui::Ui, back: bool, can: bool, p: &Palette) -> egui::Response {
+    let (icon, label) = if back { (Icon::ArrowLeft, i18n::tr("Voltar")) } else { (Icon::ArrowRight, i18n::tr("Avançar")) };
+    let keys = match (cfg!(target_os = "macos"), back) {
+        (true, true) => ["⌘", "["],
+        (true, false) => ["⌘", "]"],
+        (false, true) => ["Alt", "←"],
+        (false, false) => ["Alt", "→"],
+    };
+    ui.add(ds::button::Button::icon(icon, label).size(ds::button::Size::Icon).tip(Tip::new(label).keys(keys)).enabled(can).color(p.muted_fg).hover(p.accent, p.foreground))
 }
 
 /// How a thread state looks (web room-sidebar/model.ts epicStatusLooks): its icon, ink and the pill's tint.
@@ -8276,6 +8362,7 @@ impl App {
                 // (room_crumb), then the room's actions go into "…" (room_actions), so the title is never squeezed
                 // to a few letters under the status (Pamela, deco.chat 56a6e498 m5863).
                 let left_min = 36.0
+                    + HISTORY_W
                     + match &epic {
                         Some(e) => (20.0 + 4.0) + (14.0 + 4.0) + (24.0 + 4.0 + 4.0) + title_min_w(ui, &e.title) + after_title + 8.0,
                         None => 20.0 + 4.0 + title_min_w(ui, &room_title) + 4.0 + 28.0,
@@ -8372,6 +8459,14 @@ impl App {
                         self.hits.insert("sidebar_toggle".into(), toggle.rect);
                         if toggle.clicked() {
                             self.sidebar_open = !self.sidebar_open;
+                        }
+                        // ← → after it: back and forward (as ⌘[ ⌘] / Alt+← →, the mouse's buttons)
+                        let (can_back, can_fwd) = (self.can_back(), self.history.can_forward(&self.place()));
+                        if history_button(ui, true, can_back, p).clicked() {
+                            self.back();
+                        }
+                        if history_button(ui, false, can_fwd, p).clicked() {
+                            self.forward();
                         }
                         match &epic {
                             Some(e) => {

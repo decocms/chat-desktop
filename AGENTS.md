@@ -463,8 +463,10 @@ In this repo:
   `#app:<conn>[/<tool>]`; `/` and `/?inbox` the Inbox room (`home_route`); `/settings`, `/archived` (a link's, not the app's own pages) and other servers in the browser. A bare
   hash in a message is the open room's and keeps its thread. `DECO_LINK=<link>` opens at one on launch. A link to this app
   (its chip, or the plain URL on chat.decocms.com or this server) is `src/applinks.rs`'s first, as is `decochat://`.
-  `src/history.rs`: back/forward (⌘[ ⌘], the mouse's buttons, a two-finger swipe) over rooms, threads and the home,
-  like the browser's; a room + thread opened together is one step.
+  `src/history.rs`: back/forward (⌘[ ⌘]; Ctrl+[ ] and Alt+← → on Windows and Linux, taken before a text field sees
+  them; the mouse's buttons, a two-finger swipe, the top bar's ← → after ◧) over rooms, threads and the home, like the
+  browser's; a room + thread opened together is one step. Back keeps 50 places; a thread a step lands on that its room
+  no longer has (deleted) is skipped once the room's threads are known (main.rs `stepped_frame`).
 - `src/company.rs`: the rail's grid is "Salas da empresa" (web CompanyRooms.svelte), not the home (the cube is): for a
   company email only (shared/dm.ts corporateDomain), a popover beside it with the rooms open to your domain that you
   did not join (`GET /api/org/rooms`), new ones first with a "Nova" pill and a red dot on the button, Entrar
