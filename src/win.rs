@@ -26,6 +26,38 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     MB_ICONASTERISK, SM_CXSMICON, SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW,
 };
 
+/// Resolve the tray rectangle against the monitor containing it, in that monitor's logical points.
+pub fn taskbar_anchor([x, y, w, h]: [f32; 4]) -> Option<crate::panel::TaskbarAnchor> {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+    use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+
+    let point = POINT { x: (x + w / 2.0) as i32, y: (y + h / 2.0) as i32 };
+    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    let (mut dpi_x, mut dpi_y) = (0, 0);
+    // SAFETY: Win32 writes to the initialized monitor info and DPI outputs.
+    unsafe {
+        let monitor = MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST);
+        if monitor.is_null()
+            || GetMonitorInfoW(monitor, &mut info) == 0
+            || GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) < 0
+            || dpi_x == 0
+        {
+            return None;
+        }
+    }
+    let scale = dpi_x as f32 / 96.0;
+    let work = info.rcWork;
+    Some(crate::panel::TaskbarAnchor {
+        scale,
+        icon: egui::Rect::from_min_size(egui::pos2(x, y) / scale, egui::vec2(w, h) / scale),
+        work: egui::Rect::from_min_max(
+            egui::pos2(work.left as f32, work.top as f32) / scale,
+            egui::pos2(work.right as f32, work.bottom as f32) / scale,
+        ),
+    })
+}
+
 /// egui-winit enables the native shadow on frameless Windows viewports even with
 /// has_shadow(false). The panel paints its own shadow, so keep its entire window client-side.
 pub fn install_panel_frame_handler() {
@@ -38,6 +70,7 @@ pub fn install_panel_frame_handler() {
 
     // One panel per UI thread, hidden between clicks. A recreated window needs its own handler.
     thread_local! { static INSTALLED: Cell<bool> = const { Cell::new(false) }; }
+    thread_local! { static FAILED: Cell<HWND> = const { Cell::new(std::ptr::null_mut()) }; }
     if INSTALLED.get() {
         return;
     }
@@ -73,20 +106,19 @@ pub fn install_panel_frame_handler() {
     // SAFETY: enumeration is synchronous and the panel belongs to this UI thread.
     unsafe {
         EnumThreadWindows(GetCurrentThreadId(), Some(visit), (&raw mut w) as isize);
-        if w.is_null() {
-            eprintln!("panel: window not found on the UI thread");
+        if w.is_null() || FAILED.replace(w) == w {
             return;
         }
         if SetWindowSubclass(w, Some(frame), 0, 0) == 0 {
             eprintln!("panel: SetWindowSubclass failed");
             return;
         }
+        FAILED.set(std::ptr::null_mut());
         INSTALLED.set(true);
         let flags = SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER;
         if SetWindowPos(w, std::ptr::null_mut(), 0, 0, 0, 0, flags) == 0 {
             eprintln!("panel: SetWindowPos failed: {}", std::io::Error::last_os_error());
-            INSTALLED.set(false); // Retry on the next panel frame.
-            RemoveWindowSubclass(w, Some(frame), 0);
+            // Keep the subclass so destruction still clears the installed state.
         }
     }
 }

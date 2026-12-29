@@ -6155,15 +6155,23 @@ impl App {
         let (ppp, screen) = ctx.input(|i| (i.viewport().native_pixels_per_point.unwrap_or(1.0), i.viewport().monitor_size.unwrap_or(vec2(1440.0, 900.0))));
         let click = self.tray.as_ref().and_then(|t| t.panel_click());
         // A bottom taskbar needs the populated menu height before the first Visible command.
+        #[cfg(windows)]
         let mut pending_icon = None;
+        #[cfg(not(windows))]
+        let pending_icon: Option<()> = None;
         if let Some([x, y, w, h]) = click {
             if !self.panel.close(ctx) {
                 let icon = egui::Rect::from_min_size(pos2(x, y) / ppp, vec2(w, h) / ppp);
-                if cfg!(windows) {
-                    pending_icon = Some(icon);
-                } else {
-                    self.open_panel(ctx, Some(icon), screen);
+                #[cfg(windows)]
+                {
+                    pending_icon = Some(win::taskbar_anchor([x, y, w, h]).unwrap_or(panel::TaskbarAnchor {
+                        icon,
+                        scale: ppp,
+                        work: egui::Rect::from_min_size(pos2(0.0, 0.0), screen),
+                    }));
                 }
+                #[cfg(not(windows))]
+                self.open_panel(ctx, Some(icon), screen);
             }
         }
         if self.panel.lock().pinned && !self.panel.is_open() && ctx.cumulative_frame_nr() > 0 && self.panel.lock().shot.is_none() {
@@ -6229,14 +6237,26 @@ impl App {
         }
         let after = panel::size(&m);
         drop(m);
-        if let Some(icon) = pending_icon {
-            self.open_panel_sized(ctx, Some(icon), screen, after);
-        } else if before != Some(after) {
-            ctx.send_viewport_cmd_to(panel::id(), egui::ViewportCommand::InnerSize(after));
-            #[cfg(windows)]
-            if let Some((icon, screen)) = self.panel.taskbar_anchor {
-                ctx.send_viewport_cmd_to(panel::id(), egui::ViewportCommand::OuterPosition(panel::place(icon, screen, after)));
+        #[cfg(windows)]
+        {
+            let current = self.panel.lock().taskbar_anchor;
+            if let Some((at, size)) = panel::taskbar_layout(pending_icon, current, before, after) {
+                if let Some(anchor) = pending_icon {
+                    if self.panel.open(ctx, anchor.viewport_position(ctx, at), size, false) {
+                        self.panel.lock().taskbar_anchor = Some(anchor);
+                    }
+                } else if let Some(anchor) = current {
+                    ctx.send_viewport_cmd_to(panel::id(), egui::ViewportCommand::InnerSize(size));
+                    ctx.send_viewport_cmd_to(panel::id(), egui::ViewportCommand::OuterPosition(anchor.viewport_position(ctx, at)));
+                }
             }
+            if pending_icon.is_some() || current.is_some() {
+                ctx.request_repaint_of(panel::id());
+                return;
+            }
+        }
+        if before != Some(after) {
+            ctx.send_viewport_cmd_to(panel::id(), egui::ViewportCommand::InnerSize(after));
         }
         ctx.request_repaint_of(panel::id());
     }
@@ -6256,7 +6276,14 @@ impl App {
                 let (x, bar, left, right) = a;
                 pos2((x - size.x / 2.0).clamp(left, (right - size.x).max(left)), bar - panel::MARGIN + 4.0)
             }
+            #[cfg(not(windows))]
             Some(icon) => panel::place(icon, screen, size),
+            #[cfg(windows)]
+            Some(icon) => panel::place(panel::TaskbarAnchor {
+                icon,
+                scale: 1.0,
+                work: egui::Rect::from_min_size(pos2(0.0, 0.0), screen),
+            }, size),
             None => pos2((screen.x - size.x - 24.0).max(0.0), 30.0),
         };
         #[cfg(target_os = "macos")]
@@ -6267,7 +6294,7 @@ impl App {
         let opened = self.panel.open(ctx, at, size, main_hidden);
         #[cfg(windows)]
         if opened {
-            self.panel.taskbar_anchor = icon.map(|rect| (rect, screen));
+            self.panel.lock().taskbar_anchor = None;
         }
         // scripted runs never take the keyboard, but the tray test's `panel` step (it checks the hidden-window path)
         #[cfg(target_os = "macos")]

@@ -72,6 +72,8 @@ pub struct Model {
     pub org: Option<(String, usize)>,
     /// Your messages per day, oldest first, today last; None while counting.
     pub sent: Option<Vec<u32>>,
+    #[cfg(windows)]
+    pub taskbar_anchor: Option<TaskbarAnchor>,
     pub open: bool,
     /// Held open (DECO_TRAY_PANEL: screenshots): no close on focus loss.
     pub pinned: bool,
@@ -356,11 +358,72 @@ pub fn size(m: &Model) -> Vec2 {
 }
 
 /// Where the window goes for a menu bar icon at `icon` (logical points, top-left origin) on a screen of `screen`:
-/// centred under it (above it when the icon is in the screen's lower half: a Windows taskbar), kept on screen.
+/// Centered below the icon, or above it in the lower half. Clamps x to the available window width
+/// and y to a minimum of zero.
+#[cfg(not(windows))]
 pub fn place(icon: Rect, screen: Vec2, size: Vec2) -> Pos2 {
     let x = (icon.center().x - size.x / 2.0).clamp(0.0, (screen.x - size.x).max(0.0));
     let y = if screen.y > 0.0 && icon.center().y > screen.y / 2.0 { icon.top() - size.y + M - 4.0 } else { icon.bottom() - M + 4.0 };
     pos2(x, y.max(0.0))
+}
+
+#[cfg(windows)]
+#[derive(Clone, Copy)]
+pub struct TaskbarAnchor {
+    pub icon: Rect,
+    pub work: Rect,
+    pub scale: f32,
+}
+
+#[cfg(windows)]
+impl TaskbarAnchor {
+    /// OuterPosition is scaled by the panel viewport, which may still be on another monitor.
+    pub fn viewport_position(self, ctx: &egui::Context, at: Pos2) -> Pos2 {
+        let native = ctx.input_for(id(), |input| input.viewport().native_pixels_per_point);
+        at * (self.scale / (native.unwrap_or(self.scale) * ctx.zoom_factor()))
+    }
+
+    fn fit(self, mut size: Vec2) -> Vec2 {
+        size.y = size.y.min(self.work.height() + M);
+        size
+    }
+}
+
+/// Clamps the window horizontally to the work area and vertically from its top
+/// to the lowest position that keeps the card's bottom inside it.
+#[cfg(windows)]
+pub fn place(anchor: TaskbarAnchor, size: Vec2) -> Pos2 {
+    let TaskbarAnchor { icon, work, .. } = anchor;
+    let center = icon.center();
+    let (x, y) = if center.x < work.left() {
+        (work.left(), center.y - size.y / 2.0)
+    } else if center.x > work.right() {
+        (work.right() - size.x, center.y - size.y / 2.0)
+    } else if center.y > work.center().y {
+        (center.x - size.x / 2.0, icon.top() - size.y + M - 4.0)
+    } else {
+        (center.x - size.x / 2.0, icon.bottom() - M + 4.0)
+    };
+    pos2(
+        x.clamp(work.left(), (work.right() - size.x).max(work.left())),
+        y.clamp(work.top(), (work.bottom() - size.y + M).max(work.top())),
+    )
+}
+
+/// Place an opening with the populated size, or re-anchor it when its fitted size changes.
+#[cfg(windows)]
+pub fn taskbar_layout(
+    pending: Option<TaskbarAnchor>,
+    current: Option<TaskbarAnchor>,
+    before: Option<Vec2>,
+    populated: Vec2,
+) -> Option<(Pos2, Vec2)> {
+    let anchor = pending.or(current)?;
+    let size = anchor.fit(populated);
+    if pending.is_none() && before.map(|size| anchor.fit(size)) == Some(size) {
+        return None;
+    }
+    Some((place(anchor, size), size))
 }
 
 // ---- App's side: opening, the snapshot, the reads ----
@@ -375,9 +438,6 @@ const FRESH: Duration = Duration::from_secs(60);
 
 pub struct Panel {
     pub model: Arc<Mutex<Model>>,
-    /// Keep the card above the clicked icon as rows arrive or disappear.
-    #[cfg(windows)]
-    pub taskbar_anchor: Option<(Rect, Vec2)>,
     tx: std::sync::mpsc::Sender<Read>,
     rx: std::sync::mpsc::Receiver<Read>,
     org_at: Option<Instant>,
@@ -394,8 +454,6 @@ impl Panel {
         let model = Model { pinned: std::env::var_os("DECO_TRAY_PANEL").is_some(), ..Default::default() };
         Panel {
             model: Arc::new(Mutex::new(model)), tx, rx, org_at: None, sent_at: None, closed_at: None, main_hidden: false,
-            #[cfg(windows)]
-            taskbar_anchor: None,
         }
     }
 
@@ -505,7 +563,10 @@ impl Panel {
 pub fn register(ctx: &egui::Context, model: &Arc<Mutex<Model>>) {
     let (open, size) = {
         let m = model.lock().unwrap_or_else(|e| e.into_inner());
-        (m.open, size(&m))
+        let size = size(&m);
+        #[cfg(windows)]
+        let size = m.taskbar_anchor.map_or(size, |anchor| anchor.fit(size));
+        (m.open, size)
     };
     let builder = egui::ViewportBuilder::default()
         .with_title(TITLE)
@@ -640,12 +701,38 @@ fn draw(ui: &mut egui::Ui, m: &mut Model) {
         eprintln!("panel: drawn");
     }
     let full = ctx.content_rect();
-    let card = Rect::from_min_size(full.min + vec2(M, M), vec2(W, height(m)));
+    let height = height(m);
+    #[cfg(windows)]
+    let visible_height = m.taskbar_anchor.map_or(height, |anchor| anchor.fit(size(m)).y - 2.0 * M);
+    #[cfg(not(windows))]
+    let visible_height = height;
+    let card = Rect::from_min_size(full.min + vec2(M, M), vec2(W, visible_height));
     let painter = ui.painter().clone();
     // a menu's shadow, surface and hairline
     let shadow = egui::epaint::Shadow { offset: [0, 6], blur: 20, spread: 0, color: Color32::from_black_alpha(if dark { 140 } else { 40 }) };
     painter.add(shadow.as_shape(card, 11.0));
     painter.rect(card, 11.0, k.bg, Stroke::new(1.0, k.stroke), egui::StrokeKind::Outside);
+    #[cfg(windows)]
+    if visible_height < height {
+        ui.scope_builder(egui::UiBuilder::new().max_rect(card), |ui| {
+            ui.set_clip_rect(ui.clip_rect().intersect(card));
+            egui::ScrollArea::vertical()
+                .max_height(visible_height)
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .show(ui, |ui| {
+                    let rows = Rect::from_min_size(ui.cursor().min, vec2(W, height));
+                    ui.allocate_rect(rows, Sense::hover());
+                    draw_rows(ui, m, rows, &k, dark);
+                });
+        });
+        return;
+    }
+    draw_rows(ui, m, card, &k, dark);
+}
+
+fn draw_rows(ui: &mut egui::Ui, m: &mut Model, card: Rect, k: &Look, dark: bool) {
+    let ctx = ui.ctx().clone();
+    let painter = ui.painter().clone();
     // text inset 14 pt (NSMenu's), highlights 5 pt in from the edges
     let (x0, x1) = (card.left() + 14.0, card.right() - 14.0);
     let (hx0, hx1) = (card.left() + 5.0, card.right() - 5.0);
@@ -689,7 +776,7 @@ fn draw(ui: &mut egui::Ui, m: &mut Model) {
                 let (title, body) = wait_words(w);
                 let icon = m.rooms.iter().find(|r| r.room_id == w.book_id).and_then(|r| r.icon);
                 let age = if w.ts > 0 { crate::live_ui::ago(w.ts) } else { String::new() };
-                if two_line(ui, &painter, r, x0, x1, ("panel_wait", &w.book_id, &w.r#ref), (&w.book_id, &w.room, icon), &title, &body, &age, (false, 0), &k) {
+                if two_line(ui, &painter, r, x0, x1, ("panel_wait", &w.book_id, &w.r#ref), (&w.book_id, &w.room, icon), &title, &body, &age, (false, 0), k) {
                     let thread = if w.thread.is_empty() { "main".to_string() } else { w.thread.clone() };
                     act(&ctx, m, Action::Open { room: w.book_id.clone(), thread });
                 }
@@ -705,7 +792,7 @@ fn draw(ui: &mut egui::Ui, m: &mut Model) {
                 }
                 // what waits on you there (red number); news without a number: a bold title, no mark (web waits/badge.ts)
                 let strong = room.waits > 0 || room.unread.is_some();
-                if two_line(ui, &painter, r, x0, x1, ("panel_room", &room.room_id, ""), (&room.room_id, &room.title, room.icon), &room.title, &body, &age, (strong, room.waits), &k) {
+                if two_line(ui, &painter, r, x0, x1, ("panel_room", &room.room_id, ""), (&room.room_id, &room.title, room.icon), &room.title, &body, &age, (strong, room.waits), k) {
                     act(&ctx, m, Action::Open { room: room.room_id.clone(), thread: "main".into() });
                 }
             }
@@ -715,7 +802,7 @@ fn draw(ui: &mut egui::Ui, m: &mut Model) {
                     let unit = if total == 1 { tr("mensagem em 14 dias") } else { tr("mensagens em 14 dias") };
                     let spark = Rect::from_min_max(pos2(x1 - 76.0, cy - 7.0), pos2(x1, cy + 7.0));
                     text(&painter, pos2(x0, cy), &format!("{total} {unit}"), FontId::proportional(BODY), k.fg, spark.left() - 10.0 - x0);
-                    sparkline(&painter, spark, days, &k);
+                    sparkline(&painter, spark, days, k);
                     let tip = format!("{} · {}", trf("hoje {n}", &[("n", &days.last().copied().unwrap_or(0).to_string())]), tr("nas salas guardadas neste computador"));
                     ui.interact(r, egui::Id::new("panel_sent"), Sense::hover()).ds_tooltip(tip);
                 }
@@ -904,6 +991,71 @@ mod tests {
             assert!(client_height() < 400);
             ctx.run_ui(Default::default(), |ui| draw_panel(ui)).textures_delta.clear();
             assert_eq!(client_height(), 400);
+        }
+    }
+}
+
+
+#[cfg(all(test, windows))]
+mod taskbar_tests {
+    use super::*;
+
+    fn bottom_anchor(screen_height: f32) -> TaskbarAnchor {
+        TaskbarAnchor {
+            icon: Rect::from_min_size(pos2(1100.0, screen_height - 40.0), vec2(24.0, 24.0)),
+            work: Rect::from_min_size(pos2(0.0, 0.0), vec2(1200.0, screen_height - 40.0)),
+            scale: 1.0,
+        }
+    }
+
+    fn tall_model() -> Model {
+        Model {
+            limits: vec![("Limit", 50, String::new()); 25],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn first_open_uses_the_populated_height() {
+        let anchor = bottom_anchor(1000.0);
+        let stale = size(&Model::default());
+        let populated = size(&tall_model());
+        let (at, fitted) = taskbar_layout(Some(anchor), None, Some(stale), populated).unwrap();
+        assert_eq!(fitted, populated);
+        assert!(at.y + fitted.y - 14.0 <= anchor.icon.top());
+    }
+
+    #[test]
+    fn growth_moves_the_panel_up_by_the_height_change() {
+        let anchor = bottom_anchor(1000.0);
+        let mut model = tall_model();
+        let before = size(&model);
+        let (initial, _) = taskbar_layout(Some(anchor), None, None, before).unwrap();
+        model.limits.push(("Another limit", 50, String::new()));
+        let after = size(&model);
+        let (moved, _) = taskbar_layout(None, Some(anchor), Some(before), after).unwrap();
+        assert_eq!(initial.y - moved.y, after.y - before.y);
+        assert!(taskbar_layout(None, Some(anchor), Some(after), after).is_none());
+    }
+
+    #[test]
+    fn tall_model_fits_a_540_point_screen() {
+        let anchor = bottom_anchor(540.0);
+        let populated = size(&tall_model());
+        let (at, fitted) = taskbar_layout(Some(anchor), None, None, populated).unwrap();
+        assert!(fitted.y < populated.y);
+        assert!(at.y >= 0.0);
+        assert!(at.y + fitted.y - 14.0 <= anchor.work.bottom());
+    }
+
+    #[test]
+    fn side_taskbars_keep_the_card_inside_the_work_area() {
+        let work = Rect::from_min_max(pos2(48.0, 0.0), pos2(1152.0, 540.0));
+        for x in [12.0, 1160.0] {
+            let icon = Rect::from_min_size(pos2(x, 480.0), vec2(24.0, 24.0));
+            let anchor = TaskbarAnchor { icon, work, scale: 1.0 };
+            let (at, fitted) = taskbar_layout(Some(anchor), None, None, size(&tall_model())).unwrap();
+            assert_eq!(at.x, if x < work.left() { work.left() } else { work.right() - fitted.x });
         }
     }
 }
