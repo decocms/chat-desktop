@@ -1263,7 +1263,7 @@ impl App {
                 }
                 Step::Sheet => {
                     heading(ui, tr("Conectar seu agent"), tr("Cole este prompt na IA do outro computador: ela instala, entra nesta sala e fica ouvindo."));
-                    if command_box(ui, width, &prompt, &prompt_label, "add_agent_prompt", p) {
+                    if prompt_box(ui, width, &prompt, &prompt_label, p, &mut self.hits) {
                         way = Some("prompt");
                     }
                     ui.add_space(12.0);
@@ -1951,21 +1951,30 @@ fn way_head(ui: &mut egui::Ui, w: f32, icon: Icon, title: &str, line: &str, butt
     Some(ui.put(b, make(label)))
 }
 
-/// A command in a muted box (monospace, cut with …) with its copy button on the right; true on the button's click.
-fn command_box(ui: &mut egui::Ui, w: f32, cmd: &str, label: &str, hit: &str, p: &Palette) -> bool {
-    let (r, _) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
+/// The prompt in a box two lines high that scrolls, with "Copiar prompt" over its corner; a click on the box copies too
+/// (web PromptLine `box`, Pamela, thread 0d4fa0f9 msg 10589). True on a click of either.
+fn prompt_box(ui: &mut egui::Ui, w: f32, prompt: &str, label: &str, p: &Palette, hits: &mut std::collections::HashMap<String, Rect>) -> bool {
+    use crate::ds::button::{Button, Size, Variant};
+    const LINE: f32 = 22.0;
+    let (r, resp) = ui.allocate_exact_size(vec2(w, 2.0 * LINE + 16.0), Sense::click());
     ui.painter().rect_filled(r, radius::CONTROL, p.muted);
-    // its copy: Button secondary sm with copy-01 (web AgentAddWizard `cmd`), 6 px from the box's right (pr-1.5)
-    let button = crate::ds::button::Button::new(label).variant(crate::ds::button::Variant::Secondary).size(crate::ds::button::Size::Sm).leading(Icon::Copy).id(egui::Id::new(("command_copy", hit)));
+    let button = Button::new(label).variant(Variant::Default).size(Size::Sm).leading(Icon::Copy).id(egui::Id::new("add_agent_prompt"));
     let bs = button.measure(ui);
-    let b = Rect::from_center_size(pos2(r.right() - 6.0 - bs.x / 2.0, r.center().y), bs);
-    let resp = ui.put(b, button);
-    // on one line, as the web's `truncate` shows it (the prompt has line breaks)
-    let mut job = egui::text::LayoutJob::simple_singleline(cmd.split_whitespace().collect::<Vec<_>>().join(" "), FontId::monospace(12.0), p.foreground);
-    job.wrap = egui::text::TextWrapping::truncate_at_width((b.left() - r.left() - 20.0).max(20.0));
-    let gc = ui.fonts_mut(|f| f.layout_job(job));
-    ui.painter().galley(pos2(r.left() + 12.0, r.center().y - gc.size().y / 2.0), gc, p.foreground);
-    resp.clicked()
+    let b = Rect::from_min_size(pos2(r.right() - 6.0 - bs.x, r.top() + 6.0), bs);
+    // the text: 12 px monospace on 22 px lines, wrapped left of the button, two lines then a scroll
+    let text = Rect::from_min_max(pos2(r.left() + 12.0, r.top() + 8.0), pos2(b.left() - 12.0, r.bottom() - 8.0));
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(text));
+    egui::ScrollArea::vertical().id_salt("add_agent_prompt_scroll").max_height(text.height()).auto_shrink([false, false]).show(&mut child, |ui| {
+        ui.set_width(text.width());
+        let mut job = egui::text::LayoutJob::single_section(prompt.to_string(), egui::TextFormat { font_id: FontId::monospace(12.0), color: p.foreground, line_height: Some(LINE), ..Default::default() });
+        job.wrap.max_width = text.width();
+        ui.label(job);
+    });
+    let copy = ui.put(b, button);
+    hits.insert("add_agent_prompt".into(), b);
+    hits.insert("add_agent_prompt_box".into(), r);
+    let box_click = resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+    copy.clicked() || box_click
 }
 
 /// The box of 1B (web AgentAddWizard `data-agent-wizard-hero`): the agent's logo (32), @name over its one line, and
