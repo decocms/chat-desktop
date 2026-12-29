@@ -132,7 +132,8 @@ mode broadcast: the person's token is good: Ana got two broadcasts ("Comunicados
               scripts/screenshots.sh `broadcast*`.
 mode acoes  : the person's token is good: room.get of r-reacoes answers a conversation with reactions (in the order they
               were given), an agent's Markdown to answer and an edited message; r-votacao three polls (one to vote in,
-              one of Ana's, one closed); r-escolhas a question of Bia's Claude. room.command `react` and `vote` answer
+              one of Ana's, one closed); r-escolhas a question of Bia's Claude; r-escolhas-seguidas three questions of Bia's
+              Claude in a row, one with a reaction, then a card, each followed by its next line. room.command `react` and `vote` answer
               the room's event, `msg.edit` and `msg.delete` are refused (the box and the dialog stay), the rest is
               logged. For scripts/screenshots.sh `actions-*`.
 mode midia  : the person's token is good: room.get of r-texto answers rich text (an agent's and a person's, read by Bia and
@@ -1380,6 +1381,19 @@ def actions_room(room):
         choices = json.dumps({"options": ["Sim, pode publicar", "Não, espera a revisão"]}, ensure_ascii=False)
         said = [{**at(1), **agent, "author": bia, "text": "Qual caminho seguimos?", "choices": choices},
                 {**at(2), "author": ana, "text": "Qualquer um dos dois serve."}]
+    elif room == "r-escolhas-seguidas":
+        # an agent's questions in a row (deco.chat thread 0f346c0a): 8 px between each one's buttons and its next line,
+        # with no reaction row under them; with one, the row's own 8 px above it
+        ask = lambda options: json.dumps({"options": options}, ensure_ascii=False)
+        card = json.dumps({"root": "c", "elements": {"c": {"type": "Card", "props": {"title": "Página de preços"}, "children": ["f"]},
+                                                     "f": {"type": "Fields", "children": ["x"]},
+                                                     "x": {"type": "Field", "props": {"label": "Plano", "value": "Pro"}}}}, ensure_ascii=False)
+        said = [{**at(1), **agent, "author": bia, "text": "Qual plano fica em destaque?", "choices": ask(["Pro", "Time", "Empresa"])},
+                {**at(1), "id": 2, **agent, "author": bia, "text": "E o período padrão?", "choices": ask(["Mensal", "Anual"])},
+                {**at(1), "id": 3, **agent, "author": bia, "text": "Mostro o preço com imposto?", "choices": ask(["Sim", "Não"]),
+                 "reactions": {"👍": [ana]}},
+                {**at(1), "id": 4, **agent, "author": bia, "text": "Resumo da página", "card": card},
+                {**at(1), "id": 5, **agent, "author": bia, "text": "Depois disso eu publico a página."}]
     else:
         said = [{**at(1), **agent, "author": ana, "text": "# Resumo da semana\n\nFechei o **login** e o `envio` do código. Falta a leitura."},
                 {**at(2), "author": bia, "text": "Ficou ótimo, podemos publicar hoje?", "reactions": {"👍": [ana, bia], "❤️": [caio], "🎉": [bia]}},
