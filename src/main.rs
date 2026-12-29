@@ -817,6 +817,15 @@ fn gone_rooms(history: &history::Stack<Place>, inbox: Option<&str>, listed: impl
     history.places().flatten().map(|(r, _)| r).filter(|r| inbox != Some(r.as_str()) && !listed(r)).cloned().collect()
 }
 
+/// A step back (`back`) or forward that landed on `thread` of `room`; `fresh` once an answer for that room came after it.
+#[derive(Clone)]
+struct Stepped {
+    room: String,
+    thread: String,
+    back: bool,
+    fresh: bool,
+}
+
 #[derive(Clone, PartialEq, Debug, Default)]
 enum View {
     #[default]
@@ -1013,8 +1022,8 @@ struct App {
     /// two-finger swipe right.
     /// Forward: ⌘], the mouse forward button, a two-finger swipe left; a new navigation clears it, as a browser does.
     history: history::Stack<Place>,
-    /// The thread a step back (true) or forward landed on, until its room says whether it still exists (stepped_frame).
-    stepped: Option<(String, String, bool)>,
+    /// The thread a step back or forward landed on, until its room says whether it still exists (stepped_frame).
+    stepped: Option<Stepped>,
     /// A `#f<id>` link's file, opened in the viewer once the room's messages show it (given up after 10 s).
     link_file: Option<(String, Instant)>,
     /// The web's `pre:<n>` open: a suggested thread's preview in the chat's place (suggestion.rs).
@@ -2190,9 +2199,13 @@ impl App {
     /// Back's (`back`) or forward's move to `to`; a thread is checked once its room is read (stepped_frame).
     fn step(&mut self, to: Place, back: bool) {
         self.stepped = match &to {
-            Some((room, View::Epic(t))) => Some((room.clone(), t.clone(), back)),
+            Some((room, View::Epic(t))) => Some(Stepped { room: room.clone(), thread: t.clone(), back, fresh: false }),
             _ => None,
         };
+        // a thread of the open room: the worker answers with its live copy at once (another room's open does already)
+        if let Some(s) = self.stepped.as_ref().filter(|s| !self.nav.home && self.room_id.as_deref() == Some(s.room.as_str())) {
+            self.tx.send(Cmd::Room(s.room.clone())).ok();
+        }
         self.jump(to);
     }
 
@@ -2201,16 +2214,18 @@ impl App {
         self.history.can_back(&self.place()) || (!self.nav.home && self.view != View::Main)
     }
 
-    /// Once a frame after a step back or forward landed on a thread: when its room's threads are known and it is not
-    /// among them (deleted), it leaves both ways and the step goes on past it.
+    /// Once a frame after a step back or forward landed on a thread: when an answer for its room came after the step
+    /// (`fresh`: a saved copy can predate the thread) with its threads known and it is not among them (deleted), it
+    /// leaves both ways and the step goes on past it.
+    // ponytail: a thread made here a moment ago is judged by the room's next answer; skipped only if that answer still lacks it.
     pub(crate) fn stepped_frame(&mut self) {
-        let Some((room, thread, back)) = self.stepped.clone() else { return };
+        let Some(Stepped { room, thread, back, fresh }) = self.stepped.clone() else { return };
         let gone = Some((room.clone(), View::Epic(thread.clone())));
         if self.place() != gone {
             self.stepped = None;
             return;
         }
-        let Some(r) = self.room.as_ref().filter(|r| r.room_id == room && r.live.as_ref().is_some_and(|l| l.threads_known)) else { return };
+        let Some(r) = self.room.as_ref().filter(|r| fresh && r.room_id == room && r.live.as_ref().is_some_and(|l| l.threads_known)) else { return };
         self.stepped = None;
         if r.epics.iter().any(|e| e.id == thread) {
             return;
@@ -2569,6 +2584,9 @@ impl App {
                         for cmd in self.outbox.live_again(&r.room_id) {
                             self.post(r.room_id.clone(), cmd);
                         }
+                    }
+                    if let Some(s) = self.stepped.as_mut().filter(|s| s.room == r.room_id) {
+                        s.fresh = true;
                     }
                     self.room = Some(r);
                     self.error = None;
