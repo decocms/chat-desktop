@@ -20,6 +20,7 @@ use crate::ds::{self, radius};
 use crate::inbox::InboxThread;
 use crate::theme::Palette;
 use crate::{Cmd, i18n, live_ui, palette};
+use crate::ds::menu::{ContextMenu, Kind};
 use crate::ds::tooltip::{DsTooltip, Side, Tip};
 use egui::{Rect, Sense, Vec2, pos2, vec2};
 use std::time::{Duration, Instant};
@@ -216,6 +217,8 @@ impl App {
         }
         let mut hot = None;
         let mut go = None;
+        // a tile's room menu is open: no hover list over it or beside it
+        let mut menu = false;
         let still = ds::motion::reduce_motion();
         let star = if still { 0.0 } else { (ui.input(|i| i.time) % 1.0) as f32 };
         for (i, r) in tiles.iter().enumerate() {
@@ -241,12 +244,20 @@ impl App {
                 live_ui::rail_mark(ui.painter(), Rect::from_min_size(pos2(edge, tile.center().y - 4.0), vec2(4.0, 8.0)), p.muted_fg);
             }
             self.hits.insert(format!("convos_slot_{i}"), tile);
-            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+            if resp.clicked() {
                 go = Some((r.room_id.clone(), "main".to_string()));
             }
+            // right click: the room's menu, the same as its tile in the rail's list (folders.rs `rail_room`; web
+            // PinnedRooms → RailRoom `onmenu`)
+            menu |= ContextMenu::new(&resp).kind(Kind::Dropdown).width(crate::room_menu::WIDTH).show(|m| self.room_menu_items(m, r, false, false, p)).is_some();
+        }
+        if menu {
+            hot = None;
+            self.convos.room = None;
         }
         self.hits.insert("convos_section".into(), Rect::from_min_max(pos2(block.left(), cube.y + 24.0), block.max));
-        if std::env::var("DECO_ACTIVE_CONVOS").is_ok_and(|v| v == "hover") && hot.is_none() {
+        if std::env::var("DECO_ACTIVE_CONVOS").is_ok_and(|v| v == "hover") && hot.is_none() && !menu {
             hot = Some((tiles[0].room_id.clone(), center(0).y - 18.0));
         }
         let titles: Vec<(String, String)> = tiles.iter().map(|r| (r.room_id.clone(), r.title.clone())).collect();

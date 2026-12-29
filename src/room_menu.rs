@@ -328,15 +328,21 @@ impl App {
             m.separator();
         }
         if let Some(a) = s.archive {
-            if m.item(MenuItem::new(tr(a)).icon(Icon::Archive).destructive().solid()).clicked() {
+            let item = m.item(MenuItem::new(tr(a)).icon(Icon::Archive).destructive().solid());
+            self.hits.insert("room_menu_archive".into(), item.rect);
+            if item.clicked() {
                 self.room_menu.dialog = Some(RoomDialog::Archive { id: id.clone(), dm, busy: false, error: None });
             }
         }
         if s.leave && m.item(MenuItem::new(tr("Sair da sala")).icon(Icon::LogOut).destructive().solid()).clicked() {
             self.room_menu.dialog = Some(RoomDialog::Leave { id: id.clone(), busy: false, error: None });
         }
-        if s.delete && m.item(MenuItem::new(tr("Apagar sala")).icon(Icon::Trash).destructive().solid()).clicked() {
-            self.room_menu.dialog = Some(RoomDialog::Delete { id, busy: false, error: None });
+        if s.delete {
+            let item = m.item(MenuItem::new(tr("Apagar sala")).icon(Icon::Trash).destructive().solid());
+            self.hits.insert("room_menu_delete".into(), item.rect);
+            if item.clicked() {
+                self.room_menu.dialog = Some(RoomDialog::Delete { id, busy: false, error: None });
+            }
         }
     }
 
