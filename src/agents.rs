@@ -1972,6 +1972,8 @@ fn prompt_box(ui: &mut egui::Ui, w: f32, prompt: &str, label: &str, p: &Palette,
         ui.label(job);
     });
     let copy = ui.put(b, button);
+    // `put` moved the cursor to the button's foot: back under the whole box
+    ui.advance_cursor_after_rect(r);
     hits.insert("add_agent_prompt".into(), b);
     hits.insert("add_agent_prompt_box".into(), r);
     let box_click = resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
@@ -1986,7 +1988,9 @@ fn bring_head(ui: &mut egui::Ui, w: f32, kind: &str, title: &str, line: &str, bu
     let bw = make().measure(ui).x;
     let r = agent_head(ui, w - bw - 10.0, kind, title, line, p);
     let b = Rect::from_center_size(pos2(r.left() + w - bw / 2.0, r.center().y), vec2(bw, Size::Sm.height()));
-    ui.put(b, make())
+    let resp = ui.put(b, make());
+    ui.advance_cursor_after_rect(r);
+    resp
 }
 
 /// An agent's head: its logo (32), @name on one line, its line under it (cut with …); the rect it took.
@@ -2064,6 +2068,7 @@ fn machine_row(ui: &mut egui::Ui, c: &Card, w: f32, button: Option<&str>, enable
         let bw = make.measure(ui).x;
         let b = Rect::from_center_size(pos2(r.right() - 8.0 - bw / 2.0, r.center().y), vec2(bw, Size::Xs.height()));
         out = Some(ui.put(b, make));
+        ui.advance_cursor_after_rect(r);
         right = b.left() - 10.0;
     } else {
         let meta = match c.state {
