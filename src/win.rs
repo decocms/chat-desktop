@@ -26,13 +26,14 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     MB_ICONASTERISK, SM_CXSMICON, SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW,
 };
 
-/// Resolve the tray rectangle against the monitor containing it, in that monitor's logical points.
-pub fn taskbar_anchor([x, y, w, h]: [f32; 4]) -> Option<crate::panel::TaskbarAnchor> {
+/// The tray icon at `icon` (physical pixels) with the work area and the scale of the monitor it is on.
+pub fn taskbar_anchor(icon: egui::Rect) -> Option<crate::panel::TaskbarAnchor> {
     use windows_sys::Win32::Foundation::POINT;
     use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST};
     use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+    use windows_sys::Win32::UI::WindowsAndMessaging::USER_DEFAULT_SCREEN_DPI;
 
-    let point = POINT { x: (x + w / 2.0) as i32, y: (y + h / 2.0) as i32 };
+    let point = POINT { x: icon.center().x as i32, y: icon.center().y as i32 };
     let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
     let (mut dpi_x, mut dpi_y) = (0, 0);
     // SAFETY: Win32 writes to the initialized monitor info and DPI outputs.
@@ -46,31 +47,71 @@ pub fn taskbar_anchor([x, y, w, h]: [f32; 4]) -> Option<crate::panel::TaskbarAnc
             return None;
         }
     }
-    let scale = dpi_x as f32 / 96.0;
     let work = info.rcWork;
     Some(crate::panel::TaskbarAnchor {
-        scale,
-        icon: egui::Rect::from_min_size(egui::pos2(x, y) / scale, egui::vec2(w, h) / scale),
+        icon,
         work: egui::Rect::from_min_max(
-            egui::pos2(work.left as f32, work.top as f32) / scale,
-            egui::pos2(work.right as f32, work.bottom as f32) / scale,
+            egui::pos2(work.left as f32, work.top as f32),
+            egui::pos2(work.right as f32, work.bottom as f32),
         ),
+        scale: dpi_x as f32 / USER_DEFAULT_SCREEN_DPI as f32,
     })
+}
+
+/// The panel's window, by its title, among those of the calling (UI) thread; hidden or not. None before it is made.
+fn panel_window() -> Option<HWND> {
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumThreadWindows, GetWindowTextW};
+
+    unsafe extern "system" fn visit(w: HWND, out: isize) -> BOOL {
+        let mut title = [0u16; 64];
+        // SAFETY: `title` is writable, and `out` points to the caller's local HWND.
+        unsafe {
+            let n = GetWindowTextW(w, title.as_mut_ptr(), title.len() as i32);
+            if !title[..n as usize].iter().copied().eq(crate::panel::TITLE.encode_utf16()) {
+                return 1;
+            }
+            *(out as *mut HWND) = w;
+        }
+        0
+    }
+    let mut w: HWND = std::ptr::null_mut();
+    // SAFETY: the enumeration is synchronous, so `w` outlives it.
+    unsafe { EnumThreadWindows(GetCurrentThreadId(), Some(visit), (&raw mut w) as isize) };
+    (!w.is_null()).then_some(w)
+}
+
+/// Puts the panel's window at `to` (physical pixels), unless it is there. Not egui's OuterPosition and InnerSize: those
+/// are in points of the monitor the window is still on, wrong on the way to one with another scale.
+pub fn place_panel(to: egui::Rect) {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER};
+
+    let Some(w) = panel_window() else { return };
+    let [x, y, width, height] = [to.left(), to.top(), to.width(), to.height()].map(|v| v.round() as i32);
+    let mut now = RECT::default();
+    // SAFETY: the window belongs to this thread and `now` is writable.
+    unsafe {
+        let known = GetWindowRect(w, &mut now) != 0;
+        if !known || [now.left, now.top, now.right - now.left, now.bottom - now.top] != [x, y, width, height] {
+            SetWindowPos(w, std::ptr::null_mut(), x, y, width, height, SWP_NOACTIVATE | SWP_NOZORDER);
+        }
+    }
 }
 
 /// egui-winit enables the native shadow on frameless Windows viewports even with
 /// has_shadow(false). The panel paints its own shadow, so keep its entire window client-side.
 pub fn install_panel_frame_handler() {
-    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
     use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumThreadWindows, GetWindowTextW, SetWindowPos, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-        SWP_NOSIZE, SWP_NOZORDER, WM_NCCALCSIZE, WM_NCDESTROY,
+        SetWindowPos, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WM_NCCALCSIZE,
+        WM_NCDESTROY,
     };
 
     // One panel per UI thread, hidden between clicks. A recreated window needs its own handler.
     thread_local! { static INSTALLED: Cell<bool> = const { Cell::new(false) }; }
-    thread_local! { static FAILED: Cell<HWND> = const { Cell::new(std::ptr::null_mut()) }; }
+    // Every draw retries until it works; this only keeps the log to one line per window.
+    thread_local! { static LOGGED: Cell<HWND> = const { Cell::new(std::ptr::null_mut()) }; }
     if INSTALLED.get() {
         return;
     }
@@ -89,38 +130,52 @@ pub fn install_panel_frame_handler() {
         }
     }
 
-    unsafe extern "system" fn visit(w: HWND, out: isize) -> BOOL {
-        let mut title = [0u16; 64];
-        // SAFETY: only windows owned by our UI thread, including the hidden panel.
-        unsafe {
-            let n = GetWindowTextW(w, title.as_mut_ptr(), title.len() as i32);
-            if !title[..n as usize].iter().copied().eq(crate::panel::TITLE.encode_utf16()) {
-                return 1;
-            }
-            // EnumThreadWindows receives a pointer to the caller's local HWND.
-            *(out as *mut HWND) = w;
-        }
-        0
-    }
-    let mut w: HWND = std::ptr::null_mut();
-    // SAFETY: enumeration is synchronous and the panel belongs to this UI thread.
+    let Some(w) = panel_window() else { return };
+    // SAFETY: the window belongs to this thread, and `frame` lives as long as the program.
     unsafe {
-        EnumThreadWindows(GetCurrentThreadId(), Some(visit), (&raw mut w) as isize);
-        if w.is_null() || FAILED.replace(w) == w {
-            return;
-        }
-        if SetWindowSubclass(w, Some(frame), 0, 0) == 0 {
-            eprintln!("panel: SetWindowSubclass failed");
-            return;
-        }
-        FAILED.set(std::ptr::null_mut());
-        INSTALLED.set(true);
         let flags = SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER;
-        if SetWindowPos(w, std::ptr::null_mut(), 0, 0, 0, 0, flags) == 0 {
-            eprintln!("panel: SetWindowPos failed: {}", std::io::Error::last_os_error());
-            // Keep the subclass so destruction still clears the installed state.
+        let tried = LOGGED.with(|logged| {
+            attach_frame(
+                w,
+                logged,
+                || SetWindowSubclass(w, Some(frame), 0, 0) != 0,
+                || match SetWindowPos(w, std::ptr::null_mut(), 0, 0, 0, 0, flags) {
+                    0 => Err(std::io::Error::last_os_error()),
+                    _ => Ok(()),
+                },
+                || {
+                    RemoveWindowSubclass(w, Some(frame), 0);
+                },
+            )
+        });
+        match tried {
+            Ok(()) => INSTALLED.set(true),
+            Err(Some(why)) => eprintln!("panel: {why}"),
+            Err(None) => {}
         }
     }
+}
+
+/// One try at the panel's frame handler. The subclass goes on first (SWP_FRAMECHANGED sends the WM_NCCALCSIZE it
+/// answers) and comes off when the frame change fails, so the next draw starts over. `Err` carries what to log: the
+/// first failure of a window only (`logged`).
+fn attach_frame(
+    w: HWND,
+    logged: &Cell<HWND>,
+    subclass: impl FnOnce() -> bool,
+    reframe: impl FnOnce() -> std::io::Result<()>,
+    remove: impl FnOnce(),
+) -> Result<(), Option<String>> {
+    let why = if !subclass() {
+        "SetWindowSubclass failed".to_string()
+    } else if let Err(error) = reframe() {
+        remove();
+        format!("SetWindowPos failed: {error}")
+    } else {
+        logged.set(std::ptr::null_mut());
+        return Ok(());
+    };
+    Err((logged.replace(w) != w).then_some(why))
 }
 
 /// The open dialog, many files. Modal on the main thread (egui's frame is there).
@@ -363,5 +418,67 @@ fn overlay_icon(label: &str) -> HICON {
         DeleteObject(color);
         DeleteObject(mask);
         icon
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A window handle to compare, never dereferenced.
+    fn window(n: usize) -> HWND {
+        std::ptr::without_provenance_mut(n)
+    }
+
+    fn refused() -> std::io::Result<()> {
+        Err(std::io::Error::other("refused"))
+    }
+
+    #[test]
+    fn the_anchor_has_the_icons_monitor() {
+        let icon = egui::Rect::from_min_size(egui::pos2(100.0, 100.0), egui::vec2(24.0, 24.0));
+        let anchor = taskbar_anchor(icon).expect("a monitor");
+        assert_eq!(anchor.icon, icon);
+        assert!(anchor.scale >= 1.0, "{}", anchor.scale);
+        assert!(anchor.work.is_positive());
+    }
+
+    #[test]
+    fn a_failed_subclass_is_tried_again_and_logged_once() {
+        let logged = Cell::new(std::ptr::null_mut());
+        let reframe = || -> std::io::Result<()> { panic!("no frame change without the subclass") };
+        let remove = || panic!("nothing to remove");
+        let first = attach_frame(window(1), &logged, || false, reframe, remove);
+        assert_eq!(first, Err(Some("SetWindowSubclass failed".to_string())));
+
+        let mut tried = false;
+        let second = attach_frame(window(1), &logged, || { tried = true; false }, reframe, remove);
+        assert!(tried);
+        assert_eq!(second, Err(None));
+
+        assert_eq!(attach_frame(window(1), &logged, || true, || Ok(()), remove), Ok(()));
+    }
+
+    #[test]
+    fn a_failed_frame_change_takes_the_subclass_off_and_is_tried_again() {
+        let logged = Cell::new(std::ptr::null_mut());
+        let mut removed = 0;
+        let first = attach_frame(window(1), &logged, || true, refused, || removed += 1);
+        assert_eq!(first, Err(Some("SetWindowPos failed: refused".to_string())));
+        assert_eq!(attach_frame(window(1), &logged, || true, refused, || removed += 1), Err(None));
+        assert_eq!(removed, 2);
+
+        assert_eq!(attach_frame(window(1), &logged, || true, || Ok(()), || removed += 1), Ok(()));
+        assert_eq!(removed, 2);
+    }
+
+    #[test]
+    fn another_window_or_a_failure_after_success_is_logged_again() {
+        let logged = Cell::new(std::ptr::null_mut());
+        let fail = |w| attach_frame(window(w), &logged, || false, || Ok(()), || {});
+        assert!(matches!(fail(1), Err(Some(_))));
+        assert!(matches!(fail(2), Err(Some(_))));
+        assert_eq!(attach_frame(window(2), &logged, || true, || Ok(()), || {}), Ok(()));
+        assert!(matches!(fail(2), Err(Some(_))));
     }
 }

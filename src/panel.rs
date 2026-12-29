@@ -34,6 +34,8 @@ const M: f32 = 14.0;
 /// The shadow's room around the card (the window is this much bigger on each side).
 #[cfg(target_os = "macos")]
 pub const MARGIN: f32 = M;
+/// Between the icon and the card.
+pub const GAP: f32 = 4.0;
 /// Days in the chart.
 pub const DAYS: usize = 14;
 
@@ -72,8 +74,12 @@ pub struct Model {
     pub org: Option<(String, usize)>,
     /// Your messages per day, oldest first, today last; None while counting.
     pub sent: Option<Vec<u32>>,
+    /// The tray icon it was opened from: it stays there when its height changes. None: opened without a click.
     #[cfg(windows)]
     pub taskbar_anchor: Option<TaskbarAnchor>,
+    /// Just opened: rows that scroll start at the top (egui keeps where the last opening left them).
+    #[cfg(windows)]
+    pub to_top: bool,
     pub open: bool,
     /// Held open (DECO_TRAY_PANEL: screenshots): no close on focus loss.
     pub pinned: bool,
@@ -357,73 +363,77 @@ pub fn size(m: &Model) -> Vec2 {
     vec2(W + 2.0 * M, height(m) + 2.0 * M)
 }
 
+/// `size`, or on Windows the part of it that fits the screen of the icon it was opened from (`draw` scrolls the rows).
+#[cfg_attr(not(windows), allow(unused_variables))]
+pub fn window_size(m: &Model, zoom: f32) -> Vec2 {
+    #[cfg(windows)]
+    if let Some(anchor) = m.taskbar_anchor {
+        return anchor.fit(size(m), zoom);
+    }
+    size(m)
+}
+
 /// Where the window goes for a menu bar icon at `icon` (logical points, top-left origin) on a screen of `screen`:
 /// Centered below the icon, or above it in the lower half. Clamps x to the available window width
 /// and y to a minimum of zero.
 #[cfg(not(windows))]
 pub fn place(icon: Rect, screen: Vec2, size: Vec2) -> Pos2 {
     let x = (icon.center().x - size.x / 2.0).clamp(0.0, (screen.x - size.x).max(0.0));
-    let y = if screen.y > 0.0 && icon.center().y > screen.y / 2.0 { icon.top() - size.y + M - 4.0 } else { icon.bottom() - M + 4.0 };
+    let y = if screen.y > 0.0 && icon.center().y > screen.y / 2.0 { icon.top() - size.y + M - GAP } else { icon.bottom() - M + GAP };
     pos2(x, y.max(0.0))
 }
 
-#[cfg(windows)]
+/// The tray icon and the work area of its monitor (the screen without the taskbar), in physical pixels.
+#[cfg(any(windows, test))]
 #[derive(Clone, Copy)]
 pub struct TaskbarAnchor {
     pub icon: Rect,
     pub work: Rect,
+    /// The monitor's display scale (1.5 at 150%).
     pub scale: f32,
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 impl TaskbarAnchor {
-    /// OuterPosition is scaled by the panel viewport, which may still be on another monitor.
-    pub fn viewport_position(self, ctx: &egui::Context, at: Pos2) -> Pos2 {
-        let native = ctx.input_for(id(), |input| input.viewport().native_pixels_per_point);
-        at * (self.scale / (native.unwrap_or(self.scale) * ctx.zoom_factor()))
+    /// A window of `size` points cut to the work area; only the shadow's room at the bottom may go past it.
+    fn fit(self, size: Vec2, zoom: f32) -> Vec2 {
+        vec2(size.x, size.y.min(self.work.height() / (self.scale * zoom) + M))
     }
 
-    fn fit(self, mut size: Vec2) -> Vec2 {
-        size.y = size.y.min(self.work.height() + M);
-        size
+    /// Where the window of a panel of `size` points goes at the app's `zoom`, in physical pixels.
+    fn window(self, size: Vec2, zoom: f32) -> Rect {
+        let scale = self.scale * zoom;
+        let size = self.fit(size, zoom);
+        Rect::from_min_size(Self::place(self.icon / scale, self.work / scale, size), size) * scale
+    }
+
+    /// Clamps the window horizontally to the work area and vertically from its top
+    /// to the lowest position that keeps the card's bottom inside it.
+    fn place(icon: Rect, work: Rect, size: Vec2) -> Pos2 {
+        let center = icon.center();
+        let (x, y) = if center.x < work.left() {
+            (work.left(), center.y - size.y / 2.0)
+        } else if center.x > work.right() {
+            (work.right() - size.x, center.y - size.y / 2.0)
+        } else if center.y > work.center().y {
+            (center.x - size.x / 2.0, icon.top() - size.y + M - GAP)
+        } else {
+            (center.x - size.x / 2.0, icon.bottom() - M + GAP)
+        };
+        pos2(
+            x.clamp(work.left(), (work.right() - size.x).max(work.left())),
+            y.clamp(work.top(), (work.bottom() - size.y + M).max(work.top())),
+        )
     }
 }
 
-/// Clamps the window horizontally to the work area and vertically from its top
-/// to the lowest position that keeps the card's bottom inside it.
+/// Keeps the window at the tray icon it was opened from, whatever changed since: its rows, the zoom, or the scale of
+/// the monitor it came from. Nothing to do when it is already there.
 #[cfg(windows)]
-pub fn place(anchor: TaskbarAnchor, size: Vec2) -> Pos2 {
-    let TaskbarAnchor { icon, work, .. } = anchor;
-    let center = icon.center();
-    let (x, y) = if center.x < work.left() {
-        (work.left(), center.y - size.y / 2.0)
-    } else if center.x > work.right() {
-        (work.right() - size.x, center.y - size.y / 2.0)
-    } else if center.y > work.center().y {
-        (center.x - size.x / 2.0, icon.top() - size.y + M - 4.0)
-    } else {
-        (center.x - size.x / 2.0, icon.bottom() - M + 4.0)
-    };
-    pos2(
-        x.clamp(work.left(), (work.right() - size.x).max(work.left())),
-        y.clamp(work.top(), (work.bottom() - size.y + M).max(work.top())),
-    )
-}
-
-/// Place an opening with the populated size, or re-anchor it when its fitted size changes.
-#[cfg(windows)]
-pub fn taskbar_layout(
-    pending: Option<TaskbarAnchor>,
-    current: Option<TaskbarAnchor>,
-    before: Option<Vec2>,
-    populated: Vec2,
-) -> Option<(Pos2, Vec2)> {
-    let anchor = pending.or(current)?;
-    let size = anchor.fit(populated);
-    if pending.is_none() && before.map(|size| anchor.fit(size)) == Some(size) {
-        return None;
+pub fn follow_icon(ctx: &egui::Context, m: &Model) {
+    if let Some(anchor) = m.taskbar_anchor {
+        crate::win::place_panel(anchor.window(size(m), ctx.zoom_factor()));
     }
-    Some((place(anchor, size), size))
 }
 
 // ---- App's side: opening, the snapshot, the reads ----
@@ -452,9 +462,7 @@ impl Panel {
     pub fn new() -> Self {
         let (tx, rx) = std::sync::mpsc::channel();
         let model = Model { pinned: std::env::var_os("DECO_TRAY_PANEL").is_some(), ..Default::default() };
-        Panel {
-            model: Arc::new(Mutex::new(model)), tx, rx, org_at: None, sent_at: None, closed_at: None, main_hidden: false,
-        }
+        Panel { model: Arc::new(Mutex::new(model)), tx, rx, org_at: None, sent_at: None, closed_at: None, main_hidden: false }
     }
 
     pub fn lock(&self) -> std::sync::MutexGuard<'_, Model> {
@@ -465,25 +473,34 @@ impl Panel {
         self.lock().open
     }
 
-    /// Shows it at `at` (logical points); `main_hidden`: the main window is in the menu bar. False: it just closed
-    /// (the click that took its focus away).
-    pub fn open(&mut self, ctx: &egui::Context, at: Pos2, size: Vec2, main_hidden: bool) -> bool {
-        if self.closed_at.is_some_and(|t| t.elapsed() < Duration::from_millis(300)) {
+    /// It closed a moment ago: a click on the icon takes its focus away before it arrives, and must not open it again.
+    pub fn just_closed(&self) -> bool {
+        self.closed_at.is_some_and(|t| t.elapsed() < Duration::from_millis(300))
+    }
+
+    /// Shows it at `at` (logical points; None: `follow_icon` places it); `main_hidden`: the main window is in the menu
+    /// bar. False: it just closed (the click that took its focus away).
+    pub fn open(&mut self, ctx: &egui::Context, at: Option<Pos2>, main_hidden: bool) -> bool {
+        if self.just_closed() {
             return false;
         }
         self.main_hidden = main_hidden;
         eprintln!("panel: open (main window {})", if main_hidden { "hidden" } else { "shown" });
-        let anchored = {
+        let size = {
             let mut m = self.lock();
             m.open = true;
             m.drawn = false;
-            m.anchor.is_some()
+            #[cfg(windows)]
+            {
+                m.to_top = true;
+            }
+            window_size(&m, ctx.zoom_factor())
         };
         let id = id();
         ctx.send_viewport_cmd_to(id, egui::ViewportCommand::InnerSize(size));
         // macOS with a click anchor: placed by mac::place_panel when it draws (OuterPosition's scale is wrong across
         // screens of different densities)
-        if !anchored || cfg!(not(target_os = "macos")) {
+        if let Some(at) = at.filter(|_| self.lock().anchor.is_none() || cfg!(not(target_os = "macos"))) {
             ctx.send_viewport_cmd_to(id, egui::ViewportCommand::OuterPosition(at));
         }
         ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Visible(true));
@@ -563,10 +580,7 @@ impl Panel {
 pub fn register(ctx: &egui::Context, model: &Arc<Mutex<Model>>) {
     let (open, size) = {
         let m = model.lock().unwrap_or_else(|e| e.into_inner());
-        let size = size(&m);
-        #[cfg(windows)]
-        let size = m.taskbar_anchor.map_or(size, |anchor| anchor.fit(size));
-        (m.open, size)
+        (m.open, window_size(&m, ctx.zoom_factor()))
     };
     let builder = egui::ViewportBuilder::default()
         .with_title(TITLE)
@@ -585,6 +599,11 @@ pub fn register(ctx: &egui::Context, model: &Arc<Mutex<Model>>) {
         crate::win::install_panel_frame_handler();
 
         let mut m = model.lock().unwrap_or_else(|e| e.into_inner());
+        // every draw while open: a move to a monitor with another scale resizes the window after it was placed
+        #[cfg(windows)]
+        if m.open {
+            follow_icon(ui.ctx(), &m);
+        }
         draw(ui, &mut m);
     });
 }
@@ -702,10 +721,7 @@ fn draw(ui: &mut egui::Ui, m: &mut Model) {
     }
     let full = ctx.content_rect();
     let height = height(m);
-    #[cfg(windows)]
-    let visible_height = m.taskbar_anchor.map_or(height, |anchor| anchor.fit(size(m)).y - 2.0 * M);
-    #[cfg(not(windows))]
-    let visible_height = height;
+    let visible_height = window_size(m, ctx.zoom_factor()).y - 2.0 * M;
     let card = Rect::from_min_size(full.min + vec2(M, M), vec2(W, visible_height));
     let painter = ui.painter().clone();
     // a menu's shadow, surface and hairline
@@ -716,20 +732,29 @@ fn draw(ui: &mut egui::Ui, m: &mut Model) {
     if visible_height < height {
         ui.scope_builder(egui::UiBuilder::new().max_rect(card), |ui| {
             ui.set_clip_rect(ui.clip_rect().intersect(card));
-            egui::ScrollArea::vertical()
-                .max_height(visible_height)
-                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-                .show(ui, |ui| {
-                    let rows = Rect::from_min_size(ui.cursor().min, vec2(W, height));
-                    ui.allocate_rect(rows, Sense::hover());
-                    draw_rows(ui, m, rows, &k, dark);
-                });
+            // always shown (the rows cut are the menu's last ones), over the rows' right inset, clear of the round corners
+            ui.spacing_mut().scroll = egui::style::ScrollStyle {
+                floating_allocated_width: 0.0,
+                foreground_color: true,
+                bar_outer_margin: 4.0,
+                ..egui::style::ScrollStyle::thin()
+            };
+            let mut scroll = egui::ScrollArea::vertical().max_height(visible_height).scroll_bar_rect(card.shrink2(vec2(0.0, 11.0)));
+            if std::mem::take(&mut m.to_top) {
+                scroll = scroll.vertical_scroll_offset(0.0);
+            }
+            scroll.show(ui, |ui| {
+                let rows = Rect::from_min_size(ui.cursor().min, vec2(W, height));
+                ui.allocate_rect(rows, Sense::hover());
+                draw_rows(ui, m, rows, &k, dark);
+            });
         });
         return;
     }
     draw_rows(ui, m, card, &k, dark);
 }
 
+/// The rows on `card`, which is as tall as all of them (`draw` scrolls it when the screen is shorter).
 fn draw_rows(ui: &mut egui::Ui, m: &mut Model, card: Rect, k: &Look, dark: bool) {
     let ctx = ui.ctx().clone();
     let painter = ui.painter().clone();
@@ -948,22 +973,127 @@ fn shot(ctx: &egui::Context, m: &mut Model) {
     ctx.request_repaint_after(Duration::from_millis(250));
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
+    /// A bottom taskbar 40 px high on a screen of 1200 x `screen_height` at 100%.
+    pub fn bottom_anchor(screen_height: f32) -> TaskbarAnchor {
+        TaskbarAnchor {
+            icon: Rect::from_min_size(pos2(1100.0, screen_height - 40.0), vec2(24.0, 24.0)),
+            work: Rect::from_min_size(Pos2::ZERO, vec2(1200.0, screen_height - 40.0)),
+            scale: 1.0,
+        }
+    }
+
+    pub fn tall_model() -> Model {
+        Model {
+            limits: vec![("Limit", 50, String::new()); 25],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_panel_ends_above_the_icon_and_grows_upwards() {
+        let anchor = bottom_anchor(1000.0);
+        let mut model = tall_model();
+        let before = anchor.window(size(&model), 1.0);
+        assert_eq!(before.size(), size(&model));
+        assert_eq!(before.bottom() - M + GAP, anchor.icon.top());
+
+        model.limits.push(("Another limit", 50, String::new()));
+        let after = anchor.window(size(&model), 1.0);
+        assert!(after.top() < before.top());
+        assert_eq!(after.bottom(), before.bottom());
+    }
+
+    #[test]
+    fn a_tall_panel_is_cut_to_a_short_screen() {
+        let anchor = bottom_anchor(540.0);
+        let window = anchor.window(size(&tall_model()), 1.0);
+        assert!(window.height() < size(&tall_model()).y);
+        assert_eq!(window.top(), 0.0);
+        assert_eq!(window.bottom() - M, anchor.work.bottom());
+    }
+
+    #[test]
+    fn the_window_is_in_physical_pixels_at_the_display_scale_and_the_zoom() {
+        // 150% display scale and 125% app zoom, on a monitor left of the primary one
+        let (display, zoom) = (1.5, 1.25);
+        let scale = display * zoom;
+        let anchor = TaskbarAnchor {
+            icon: Rect::from_min_size(pos2(-300.0, 1044.0), vec2(24.0, 24.0)),
+            work: Rect::from_min_max(pos2(-1920.0, 0.0), pos2(0.0, 1032.0)),
+            scale: display,
+        };
+        let short = size(&Model::default());
+        let window = anchor.window(short, zoom);
+        assert!((window.size() - short * scale).length() < 0.01);
+        assert!(window.bottom() - M * scale <= anchor.work.bottom() + 0.01);
+        assert!(window.right() <= anchor.work.right() + 0.01, "kept on its monitor");
+        assert!(window.left() >= anchor.work.left());
+    }
+
+    #[test]
+    fn a_short_panel_sits_beside_a_side_taskbar_and_below_a_top_icon() {
+        let work = Rect::from_min_max(pos2(48.0, 0.0), pos2(1152.0, 540.0));
+        let short = size(&Model::default());
+        let at = |x, y| {
+            let anchor = TaskbarAnchor { icon: Rect::from_min_size(pos2(x, y), vec2(24.0, 24.0)), work, scale: 1.0 };
+            anchor.window(short, 1.0).min
+        };
+        for x in [12.0, 1160.0] {
+            assert_eq!(at(x, 300.0).y, 312.0 - short.y / 2.0, "level with the icon");
+        }
+        assert_eq!(at(600.0, 8.0).y + M, 32.0 + GAP, "under the icon");
+    }
+
+    #[test]
+    fn side_taskbars_keep_the_card_inside_the_work_area() {
+        let work = Rect::from_min_max(pos2(48.0, 0.0), pos2(1152.0, 540.0));
+        for x in [12.0, 1160.0] {
+            let icon = Rect::from_min_size(pos2(x, 480.0), vec2(24.0, 24.0));
+            let anchor = TaskbarAnchor { icon, work, scale: 1.0 };
+            let window = anchor.window(size(&tall_model()), 1.0);
+            assert_eq!(window.left(), if x < work.left() { work.left() } else { work.right() - window.width() });
+        }
+    }
+}
+
+/// With a real window, or the parts only Windows has.
+#[cfg(all(test, windows))]
+mod window_tests {
+    use super::tests::{bottom_anchor, tall_model};
+    use super::*;
+
+    /// A hidden window with the panel's title, as the panel's own. Its caption makes a missed frame handler measurable.
+    struct Window(windows_sys::Win32::Foundation::HWND);
+
+    impl Window {
+        fn panel() -> Self {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, WS_CAPTION, WS_POPUP};
+            let title: Vec<u16> = TITLE.encode_utf16().chain([0]).collect();
+            // SAFETY: built-in class, terminated title, no parent or borrowed creation data.
+            let w = unsafe {
+                CreateWindowExW(0, windows_sys::core::w!("STATIC"), title.as_ptr(), WS_POPUP | WS_CAPTION,
+                    0, 0, 348, 400, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null())
+            };
+            assert!(!w.is_null());
+            Window(w)
+        }
+    }
+
+    impl Drop for Window {
+        fn drop(&mut self) {
+            // SAFETY: the test owns this window on the creating thread.
+            unsafe { windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(self.0) };
+        }
+    }
+
     #[test]
     fn deferred_panel_removes_the_frame_on_first_draw_and_after_recreation() {
-        use windows_sys::Win32::Foundation::{HWND, RECT};
-        use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, GetClientRect, WS_CAPTION, WS_POPUP};
-
-        struct Window(HWND);
-        impl Drop for Window {
-            fn drop(&mut self) {
-                // SAFETY: the test owns this hidden window on the creating thread.
-                unsafe { DestroyWindow(self.0); }
-            }
-        }
+        use windows_sys::Win32::Foundation::RECT;
+        use windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect;
 
         let ctx = egui::Context::default();
         ctx.set_embed_viewports(false);
@@ -972,16 +1102,10 @@ mod tests {
         let mut output = ctx.run_ui(Default::default(), |ui| register(ui.ctx(), &model));
         output.textures_delta.clear();
         let draw_panel = output.viewport_output[&id()].viewport_ui_cb.as_ref().unwrap();
-        let title: Vec<u16> = TITLE.encode_utf16().chain([0]).collect();
 
-        // The HWND only exists after registration. A caption makes a missed hook measurable.
+        // The HWND only exists after registration.
         for _ in 0..2 {
-            // SAFETY: built-in class, terminated title, no parent or borrowed creation data.
-            let window = Window(unsafe {
-                CreateWindowExW(0, windows_sys::core::w!("STATIC"), title.as_ptr(), WS_POPUP | WS_CAPTION,
-                    0, 0, 348, 400, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null())
-            });
-            assert!(!window.0.is_null());
+            let window = Window::panel();
             let client_height = || {
                 let mut rect = RECT::default();
                 // SAFETY: the window is alive and rect is writable.
@@ -993,69 +1117,84 @@ mod tests {
             assert_eq!(client_height(), 400);
         }
     }
-}
 
-
-#[cfg(all(test, windows))]
-mod taskbar_tests {
-    use super::*;
-
-    fn bottom_anchor(screen_height: f32) -> TaskbarAnchor {
-        TaskbarAnchor {
-            icon: Rect::from_min_size(pos2(1100.0, screen_height - 40.0), vec2(24.0, 24.0)),
-            work: Rect::from_min_size(pos2(0.0, 0.0), vec2(1200.0, screen_height - 40.0)),
-            scale: 1.0,
+    #[test]
+    fn a_scrolled_panel_opens_again_at_its_top() {
+        let ctx = egui::Context::default();
+        crate::install_fonts(&ctx);
+        let mut model = Model { open: true, taskbar_anchor: Some(bottom_anchor(540.0)), ..tall_model() };
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(W + 2.0 * M, 540.0));
+        // draws a frame; where the first section's title is
+        let title_y = |model: &mut Model, events: Vec<egui::Event>| {
+            let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+            let mut output = ctx.run_ui(input, |ui| draw(ui, model));
+            output.textures_delta.clear();
+            output.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == tr("Esperando você") => Some(t.pos.y),
+                _ => None,
+            })
+        };
+        let top = title_y(&mut model, vec![egui::Event::PointerMoved(screen.center())]).unwrap();
+        let wheel = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, -40.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: Default::default(),
+        };
+        title_y(&mut model, vec![wheel]);
+        for _ in 0..30 {
+            title_y(&mut model, vec![]);
         }
-    }
+        assert_ne!(title_y(&mut model, vec![]), Some(top), "the wheel scrolls it");
 
-    fn tall_model() -> Model {
-        Model {
-            limits: vec![("Limit", 50, String::new()); 25],
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn first_open_uses_the_populated_height() {
-        let anchor = bottom_anchor(1000.0);
-        let stale = size(&Model::default());
-        let populated = size(&tall_model());
-        let (at, fitted) = taskbar_layout(Some(anchor), None, Some(stale), populated).unwrap();
-        assert_eq!(fitted, populated);
-        assert!(at.y + fitted.y - 14.0 <= anchor.icon.top());
+        // opened again with few rows, that all fit; the others come while it is open
+        model.to_top = true; // what Panel::open does
+        let rows = std::mem::take(&mut model.limits);
+        title_y(&mut model, vec![]);
+        model.limits = rows;
+        assert_eq!(title_y(&mut model, vec![]), Some(top));
     }
 
     #[test]
-    fn growth_moves_the_panel_up_by_the_height_change() {
-        let anchor = bottom_anchor(1000.0);
-        let mut model = tall_model();
-        let before = size(&model);
-        let (initial, _) = taskbar_layout(Some(anchor), None, None, before).unwrap();
-        model.limits.push(("Another limit", 50, String::new()));
-        let after = size(&model);
-        let (moved, _) = taskbar_layout(None, Some(anchor), Some(before), after).unwrap();
-        assert_eq!(initial.y - moved.y, after.y - before.y);
-        assert!(taskbar_layout(None, Some(anchor), Some(after), after).is_none());
-    }
+    fn each_draw_puts_the_window_back_at_the_icon() {
+        use windows_sys::Win32::Foundation::RECT;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER};
 
-    #[test]
-    fn tall_model_fits_a_540_point_screen() {
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(false);
+        crate::install_fonts(&ctx);
         let anchor = bottom_anchor(540.0);
-        let populated = size(&tall_model());
-        let (at, fitted) = taskbar_layout(Some(anchor), None, None, populated).unwrap();
-        assert!(fitted.y < populated.y);
-        assert!(at.y >= 0.0);
-        assert!(at.y + fitted.y - 14.0 <= anchor.work.bottom());
+        let model = Arc::new(Mutex::new(Model { open: true, taskbar_anchor: Some(anchor), ..Default::default() }));
+        let mut output = ctx.run_ui(Default::default(), |ui| register(ui.ctx(), &model));
+        output.textures_delta.clear();
+        let draw_panel = output.viewport_output[&id()].viewport_ui_cb.as_ref().unwrap();
+        let window = Window::panel();
+        let drawn_at = || {
+            ctx.run_ui(Default::default(), |ui| draw_panel(ui)).textures_delta.clear();
+            let mut r = RECT::default();
+            // SAFETY: the window is alive and `r` is writable.
+            assert_ne!(unsafe { GetWindowRect(window.0, &mut r) }, 0);
+            Rect::from_min_max(pos2(r.left as f32, r.top as f32), pos2(r.right as f32, r.bottom as f32))
+        };
+        assert_eq!(drawn_at(), anchor.window(size(&Model::default()), 1.0));
+
+        // as a move to a monitor with another scale does: another size after it was placed
+        // SAFETY: the window belongs to this test.
+        unsafe { SetWindowPos(window.0, std::ptr::null_mut(), 5, 5, 900, 900, SWP_NOACTIVATE | SWP_NOZORDER) };
+        assert_eq!(drawn_at(), anchor.window(size(&Model::default()), 1.0));
+
+        model.lock().unwrap().limits = tall_model().limits;
+        assert_eq!(drawn_at(), anchor.window(size(&tall_model()), 1.0));
     }
 
     #[test]
-    fn side_taskbars_keep_the_card_inside_the_work_area() {
-        let work = Rect::from_min_max(pos2(48.0, 0.0), pos2(1152.0, 540.0));
-        for x in [12.0, 1160.0] {
-            let icon = Rect::from_min_size(pos2(x, 480.0), vec2(24.0, 24.0));
-            let anchor = TaskbarAnchor { icon, work, scale: 1.0 };
-            let (at, fitted) = taskbar_layout(Some(anchor), None, None, size(&tall_model())).unwrap();
-            assert_eq!(at.x, if x < work.left() { work.left() } else { work.right() - fitted.x });
-        }
+    fn the_window_is_registered_with_the_fitted_height() {
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(false);
+        let anchor = bottom_anchor(540.0);
+        let model = Arc::new(Mutex::new(Model { taskbar_anchor: Some(anchor), ..tall_model() }));
+        let mut output = ctx.run_ui(Default::default(), |ui| register(ui.ctx(), &model));
+        output.textures_delta.clear();
+        assert_eq!(output.viewport_output[&id()].builder.inner_size, Some(anchor.fit(size(&tall_model()), 1.0)));
     }
 }

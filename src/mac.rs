@@ -488,7 +488,7 @@ pub fn place_panel(anchor: (f32, f32, f32, f32), margin: f32) {
     for w in NSApplication::sharedApplication(mtm).windows().iter().filter(|w| w.title().to_string() == crate::panel::TITLE) {
         let width = w.frame().size.width as f32;
         let left_x = (x - width / 2.0).clamp(left, (right - width).max(left));
-        w.setFrameTopLeftPoint(NSPoint::new(left_x as f64, primary_h - (bar - margin + 4.0) as f64));
+        w.setFrameTopLeftPoint(NSPoint::new(left_x as f64, primary_h - (bar - margin + crate::panel::GAP) as f64));
     }
 }
 

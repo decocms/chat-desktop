@@ -1310,9 +1310,10 @@ In this repo:
   shown layout or theme and never touches settings.json/keys.json. Not on Windows or without the bundle (`cargo run`).
 - `src/panel.rs`: the menu bar panel, the icon's one click surface: a left or a right click (tray.rs `panel_click`, on
   release; macOS, Windows; Linux keeps the core's text menu) opens it under the icon; there is no separate text menu
-  (`with_menu_on_right_click(false)`). Windows populates the model before placing the panel beside the taskbar,
-  re-anchors it when its height changes, and scrolls rows that exceed the monitor work area. A deferred egui viewport
-  (borderless, transparent, always on top, no taskbar; `clear_color` is transparent for its rounded corners), registered on every root pass while there is an icon, hidden
+  (`with_menu_on_right_click(false)`). Windows opens it once the model is filled in and
+  keeps it at the icon, beside the taskbar, in physical pixels (`TaskbarAnchor`, `follow_icon` on each draw: the icon
+  monitor's scale times the app's zoom); rows that exceed the monitor's work area scroll, from the top at each opening. A deferred egui viewport (borderless, transparent,
+  always on top, no taskbar; `clear_color` is transparent for its rounded corners), registered on every root pass while there is an icon, hidden
   until opened: it draws on its own, so it works while the main window is hidden in the menu bar (mac.rs `reveal_panel`
   orders the main window out before unhiding the app and activates it, so the panel takes the keyboard; closing it then
   hides the app again). Closes on focus loss, Esc, a row's click, a second click on the icon (300 ms guard); the icon
@@ -1632,7 +1633,8 @@ In this repo:
     mac.rs's counterpart: the open dialog (GetOpenFileNameW), the Ctrl+V watch (GetKeyState, once a frame) and one app
     per person (the `Local\deco.chat-desktop` event: a second launch shows the first one's window and quits; scripted
     runs skip it). The panel draw callback installs a WM_NCCALCSIZE subclass that removes the native frame.
-    WM_NCDESTROY removes the subclass. No autostart (as the Tauri tray), no "launch after install".
+    When that fails, the next draw tries again (logged once a window); WM_NCDESTROY removes the subclass. No autostart
+    (as the Tauri tray), no "launch after install".
   - Linux: no HTML room apps (no wry/WebKitGTK: `apps::nowebview`, the pane says so); the tray is D-Bus
     StatusNotifierItem (tray-icon's ksni: GNOME needs the AppIndicator extension; setup.sh runs `deco-chat watch`
     without a menu when no StatusNotifierWatcher is on the bus; started by hand on a desktop with no watcher, the icon
