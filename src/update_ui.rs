@@ -145,15 +145,14 @@ pub fn card(ui: &mut egui::Ui, rect: Rect, v: &View, salt: &str, p: &Palette) ->
             }
             (b.clicked() || card.clicked()).then(|| item.clone())
         }
-        View::Downloading { frac, got, total, verifying, .. } => {
+        View::Downloading { frac, got, total, verifying, notes, .. } => {
             frame(&painter, rect, Icon::Refresh, &ctx, p);
             let title = match frac {
                 _ if *verifying => format!("{}…", tr("Verificando")),
                 Some(f) => format!("{} · {}%", tr("Baixando"), (f * 100.0).floor() as u32),
                 None => format!("{} · {}", tr("Baixando"), megabytes(*got, *total)),
             };
-            let notes = ctx.data(|d| d.get_temp::<bool>(wn_key().with("has_notes"))).unwrap_or(false);
-            if lines(ui, rect, id, &title, None, notes, rect.right() - 8.0, p) {
+            if lines(ui, rect, id, &title, None, !notes.is_empty(), rect.right() - 8.0, p) {
                 set_wn_open(&ctx, true);
             }
             let bar = Rect::from_min_max(pos2(rect.left() + 8.0, rect.bottom() - 9.0), pos2(rect.right() - 8.0, rect.bottom() - 6.0));
@@ -184,14 +183,6 @@ pub fn card(ui: &mut egui::Ui, rect: Rect, v: &View, salt: &str, p: &Palette) ->
             (b.clicked() || card.clicked()).then(|| "update".into())
         }
     };
-    // the download keeps the link of the offer it came from
-    match v {
-        View::Offer { notes, .. } | View::Ready { notes, .. } => ctx.data_mut(|d| {
-            d.insert_temp(wn_key().with("has_notes"), !notes.is_empty());
-            d.insert_temp(wn_key().with("items"), notes.clone());
-        }),
-        _ => {}
-    }
     out.or_else(|| whats_new(&ctx, v, p))
 }
 
@@ -225,8 +216,8 @@ fn whats_new(ctx: &egui::Context, v: &View, p: &Palette) -> Option<String> {
     }
     ctx.data_mut(|d| d.insert_temp(wn_key().with("frame"), frame_nr));
     let items: Vec<Item> = match v {
-        View::Offer { notes, .. } | View::Ready { notes, .. } => notes.clone(),
-        _ => ctx.data(|d| d.get_temp::<Vec<Item>>(wn_key().with("items"))).unwrap_or_default(),
+        View::Offer { notes, .. } | View::Ready { notes, .. } | View::Downloading { notes, .. } => notes.clone(),
+        _ => Vec::new(),
     };
     if items.is_empty() {
         set_wn_open(ctx, false);
@@ -235,6 +226,7 @@ fn whats_new(ctx: &egui::Context, v: &View, p: &Palette) -> Option<String> {
     let (version, main, send): (Option<&str>, &str, Option<String>) = match v {
         View::Offer { id, .. } => (None, tr("Atualizar agora"), Some(id.clone())),
         View::Ready { version, .. } => (Some(version.as_str()), tr("Reiniciar agora"), Some("restart".into())),
+        View::Downloading { version, .. } => (Some(version.as_str()), tr("Atualizar agora"), None),
         _ => (None, tr("Atualizar agora"), None),
     };
     let screen = ctx.content_rect();
@@ -253,6 +245,9 @@ fn whats_new(ctx: &egui::Context, v: &View, p: &Palette) -> Option<String> {
         let painter = ui.painter().with_clip_rect(strip);
         let top = egui::CornerRadius { nw: ds::dialog::RADIUS as u8, ne: ds::dialog::RADIUS as u8, sw: 0, se: 0 };
         painter.add(egui::epaint::RectShape::filled(strip, top, Color32::WHITE).with_texture(tex.id(), Rect::from_min_max(pos2(uv_left, 0.0), pos2(1.0, 1.0))));
+        // the ✕ (the dialog's own, drawn over this) on a light disc, so it reads over the art (web: `bg-card/70`)
+        let x = pos2(strip.right() - ds::dialog::CLOSE_INSET - ds::dialog::CLOSE / 2.0, strip.top() + ds::dialog::CLOSE_INSET + ds::dialog::CLOSE / 2.0);
+        painter.circle_filled(x, ds::dialog::CLOSE / 2.0, p.card.gamma_multiply(0.75));
         let title = painter.layout_no_wrap(tr("O que há de novo").into(), ds::font(20.0, ds::weight::BOLD), brand_fg);
         let sub = version.map(|v| painter.layout_no_wrap(format!("{} {v}", tr("Versão")), ds::body(ds::weight::REGULAR), brand_fg.gamma_multiply(0.8)));
         let total = title.size().y + sub.as_ref().map_or(0.0, |g| g.size().y + 2.0);
@@ -290,7 +285,7 @@ fn whats_new(ctx: &egui::Context, v: &View, p: &Palette) -> Option<String> {
         ui.painter().hline(foot.x_range(), foot.top(), Stroke::new(1.0, p.border));
         let mut row = ui.new_child(egui::UiBuilder::new().max_rect(foot.shrink2(vec2(16.0, 12.0))).layout(egui::Layout::right_to_left(egui::Align::Center)));
         row.spacing_mut().item_spacing.x = 8.0;
-        if row.add(Button::new(main).id(egui::Id::new("whats_new_main"))).clicked() {
+        if row.add(Button::new(main).enabled(send.is_some()).id(egui::Id::new("whats_new_main"))).clicked() {
             clicked = send.clone();
         }
         if row.add(Button::new(tr("Depois")).variant(Variant::Secondary).id(egui::Id::new("whats_new_later"))).clicked() {

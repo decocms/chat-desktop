@@ -67,7 +67,8 @@ pub enum View {
     /// updater.rs `notes_between`, behind the card's "O que há de novo"; empty: the version in its place).
     Offer { id: String, notes: Vec<crate::updater::Item> },
     /// Downloading: `frac` of it (None while the size is unknown), `verifying` once all of it is here.
-    Downloading { version: String, frac: Option<f32>, got: u64, total: u64, verifying: bool },
+    /// `notes`: what is new in it, as `Offer`'s (the card keeps "O que há de novo").
+    Downloading { version: String, frac: Option<f32>, got: u64, total: u64, verifying: bool, notes: Vec<crate::updater::Item> },
     /// "Pronto · Reiniciar agora", `later` once "Depois" was clicked (the foot's card steps aside; the menu keeps it).
     Ready { version: String, later: bool, notes: Vec<crate::updater::Item> },
     Applying,
@@ -451,7 +452,7 @@ impl Menu {
     /// What the foot's card and the panel draw for the update now, or None (nothing a click acts on, nothing going on).
     pub fn view(&self) -> Option<View> {
         match self.line {
-            Line::Downloading => Some(View::Downloading { version: self.latest.clone(), frac: self.frac(), got: self.got, total: self.total, verifying: self.verifying }),
+            Line::Downloading => Some(View::Downloading { version: self.latest.clone(), frac: self.frac(), got: self.got, total: self.total, verifying: self.verifying, notes: self.notes_to(&self.latest) }),
             Line::Staged => Some(View::Ready { version: self.staged.clone(), later: self.later, notes: self.notes_to(&self.staged) }),
             Line::Applying => Some(View::Applying),
             Line::Failed(Why::Download) => Some(View::Failed),
