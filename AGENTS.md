@@ -1828,6 +1828,19 @@ DECO_BENCH_WEB=<decocms/chat checkout with node_modules> DECO_BIN=<a release bui
   room on a 60 Hz screen at 30 fps; bench/session-mock.py `heavy`, focused: 25–34 % (53 frames/s) at "30 fps" → 3.5–4.9 %
   (6 frames/s) in steps.
 
+## Big rooms
+```bash
+cargo build --release && BIG_LONG=1 BIG_ACKS=1 BIG_THREADS=2000 BIG_BUDGET_MS=12 bench/big-room.sh   # exits 1 over budget
+```
+- A room of ~2,000 threads (the code review room, 27bb021889d1) repaints for every live event, so what a frame costs is
+  what the window costs idle. Nothing on the frame's path may work over the whole room: `App::room` is an
+  `Arc<Room>` (a frame's `self.room.clone()` is a count, not a copy of every message; a change goes through
+  `Arc::make_mut`), and what is derived from the whole room (the sidebar's `inbox_lines`, live_ui `works`/`footers`)
+  goes through `room_memo::get`, kept while the room is the same `Arc` and its other inputs are equal. A lookup per
+  row goes through a map built once (`works`' threads by `from_message_id`), never a scan of the room per item.
+  1.11.226 on the real room, release build, 1360×860: 10.4 ms → 4.4 ms a frame (before: three deep copies of the room a frame,
+  acks × threads in `works`, acks × messages for the mentions' threads, every thread line rebuilt).
+
 ## Pictures freed with their room
 ```bash
 DECO_BENCH_WEB=<decocms/chat checkout with node_modules> DECO_BIN=<a release build> bun bench/images.ts
