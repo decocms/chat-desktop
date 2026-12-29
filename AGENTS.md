@@ -938,8 +938,8 @@ In this repo:
   servidor ainda não apaga salas." in the confirm and nothing changes); leaving or deleting the open room goes home, a
   deleted room also leaves the room cache on disk and the switcher). A DM row: Marcar como lida, Copiar
   link da conversa, Arquivar conversa (not "Você"). Editar sala (on another room it opens that room first, as the
-  web): the icon (click → file picker, fitted into a 128×128 transparent PNG like roomIconPng, `POST /icon` raw;
-  Tirar ícone = `{}`), Cor (Sem cor + six, applied on click: `POST /tint`), Nome da sala (≤ 120) and Salvar over the
+  web): the icon's row (the icon, "Ícone" and a line, then "Trocar ícone" / "Escolher ícone", which opens "Ícone da sala",
+  room_icon.rs, in the edit dialog's place until it closes), Cor (Sem cor + six, applied on click: `POST /tint`), Nome da sala (≤ 120) and Salvar over the
   room socket (`title`). Right after the room's name in the sidebar, the web's RoomActions (room-sidebar/RoomActions):
   the star (web app-navigation/FavoriteStar, untitled-ui star-01, `warning` and filled when on;
   "Favoritar sala" / "Tirar dos favoritos"; probe hit `room_favorite`): `POST /api/books/<id>/favorite {favorite}`,
@@ -949,9 +949,34 @@ In this repo:
   web's HooksDialog: no dialog here; hit `room_hooks`). The desktop has no Favoritos list of its own
   yet: the star is the only place it shows. A click shows at once (`RoomMenuUi::stars`, until /api/me agrees; a
   refusal puts it back).
-  `DECO_NAV=menu|edit|archive|leave|delete|copied:<room>` holds a state for screenshots;
+  `DECO_NAV=menu|edit|icon|archive|leave|delete|copied:<room>` holds a state for screenshots;
   `bun bench/nav.ts [--only …] [--theme light,dark]` captures web | desktop pairs into `shots/` (`DECO_BIN`: a copy of
   this branch's binary, since a shared CARGO_TARGET_DIR's may be another branch's).
+- `src/room_icon.rs`: "Ícone da sala" as the web's (decocms/chat#1759: rooms/RoomIconDialog.svelte, RoomIconHint.svelte,
+  iconIdeas.ts, images.ts; Pamela's mock 4, thread 13af137f; chat-ux navigation.room-icon-picker, room-shell.icon-hint,
+  home.new-room-icon, room-shell.title-menu). The dialog (448 wide): the icon now or the one picked (64, a click picks a
+  file) with the room's name and "Prévia · salve para usar" / "Todos da sala veem este ícone" / "Sem ícone por enquanto";
+  "Criar com o seu agent" (a row like AppOffer: stars-01, one line, "Pedir opções", or "Ligar agent" outline when
+  /api/me `agent_on` is off; `GET /api/books/<id>/agents`, then a message of yours in the main thread that @mentions
+  your agent that is on, a listening one first, by the roster's `handle` (`request_agent_tag`, `request_text`: 3 square
+  256 px options drawn on your machine, then `set_room_icon` with `file_id`); sent: "Pedido enviado ao seu agent" and it
+  closes); "Ideias pra esta sala": three ideas (emoji, initials, emoji on the room colours, `icon_ideas`, word for word
+  the web's: `src/fixtures/room_icon_ideas.json` is what the web's function answered) and "Gerar outras"; "Enviar
+  imagem" (fitted as roomIconPng, room_menu.rs `icon_png`) and "Tirar ícone" (`{}`, at once); Cancelar / Salvar. A pick
+  is a preview until Salvar, which uploads it (`POST /api/books/<id>/icon`, an idea as its 256 px PNG: `idea_png`,
+  Inter 600 through resvg, the emoji Apple's or Twemoji's) and closes once saved. Text on a room colour is dark but on
+  purple (`tint_ink`, the web's `tintInk`, decocms/chat#1769; its two colours are constants there until tokens.rs has
+  them). "Nova sala" has "Escolher ícone · opcional" (panels.rs, a 40 pt row: a dashed tile or the picked image), which
+  opens the dialog with no room (no agent row, no "Tirar ícone", "Usar este ícone"); the image uploads right after
+  `/api/books/start` answers (`room_made_icon`; a failure says "A sala foi criada sem ícone. Escolha um em Editar
+  sala."). "Dê uma cara pra esta sala" (`room_icon_hint`, `shows_hint`): over the main conversation of a rail room you
+  made (/api/me `owner`, `created_at`) less than 7 days ago with no icon, not archived, not beside the Inbox's list;
+  three tiles, "Ver opções", ✕ (hidden for you in that room on this computer: eframe storage `room_icon_hint`, the newest
+  200; a room made with a picked icon never shows it). The top bar's room name (main.rs `room_crumb`, the heading and a
+  thread's crumb): a right click (Shift+F10 with the focus) opens the rail's room menu, not for a DM, a group or the room
+  beside the Inbox's list; the sidebar's name keeps none (decocms/chat#1065). No `track()` event (the web has none).
+  Screenshots: `new-room`, `new-room-icon`, `new-room-icon-picked`, `room-icon`, `room-icon-picked`, `room-icon-hint`,
+  `room-icon-edit`, `room-title-menu` (session-mock modes `menus` and `menus-new`).
 - `src/skeleton.rs`: a room never seen draws the web's RoomSkeleton (room-shell/RoomSkeleton.svelte) while its socket
   connects: thread rows, the room's mark and name over "Carregando…", three message rows, doc lines; bars pulse (2 s).
 - Closing the room sidebar (main.rs `sidebar_toggle`, `sidebar_open`; web room-sidebar's layout-left IconButton): the

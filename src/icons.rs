@@ -190,6 +190,8 @@ icons! {
     Home,
     Stars,
     Device,
+    /// untitled-ui image-01: "Enviar imagem" and "Escolher ícone" (room_icon.rs, web RoomIconDialog).
+    Image,
     /// untitled-ui corner-down-right and chevron-up: the Inbox summary's "respondendo" receipt and its "Mostrar menos"
     /// (brief.rs).
     CornerDownRight,
@@ -347,6 +349,7 @@ impl Icon {
             Icon::Home => svg!("home-02"),
             Icon::Stars => svg!("stars-01"),
             Icon::Device => svg!("phone-01"),
+            Icon::Image => svg!("image-01"),
             Icon::CornerDownRight => svg!("corner-down-right"),
             Icon::ChevronUp => svg!("chevron-up"),
             Icon::InfoCircle => svg!("info-circle"),

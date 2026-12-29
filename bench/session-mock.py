@@ -83,6 +83,8 @@ mode threads-doing: mode threads where Ana's Claude is on e1's second task ("Faz
 mode menus  : like rail, some rooms with a colour (neighbours of one colour, one alone), one starred, the folder with a
               colour; every POST /api/… is logged with its body and taken (MENUS_REFUSE=1: 403 forbidden), for
               scripts/screenshots.sh `room-menu`, `folder-menu`, `new-room` and `folder-settings`.
+mode menus-new: mode menus where Ana made room-expiry an hour ago (/api/me `created_at`), with no icon, and her agent
+              is on there (`agent_on`), for scripts/screenshots.sh `room-icon*` ("Dê uma cara pra esta sala", "Ícone da sala").
 mode asks   : the person's token is good: room.get of r-ask-<what> answers a room where Ana's Claude waits on her (bash:
               one command; site: a URL, with "Aprovar sempre"; many: three at once; question: several picks; card: a ⏸ message
               that is not the hooks'; done: answered and closed ones, and her rules), and /api/me counts them in the foot, /api/inbox has the first.
@@ -186,6 +188,11 @@ if BOARDS_SAY:
 REVIEW = mode == "review"
 if REVIEW:
     mode = "asks"
+# mode menus-new: mode menus where Ana made "Sala de teste" (room-expiry) an hour ago, with no icon, and her agent is on
+# there: "Dê uma cara pra esta sala" over its chat and "Ícone da sala" with "Pedir opções" (src/room_icon.rs)
+NEW_ROOM = mode == "menus-new"
+if NEW_ROOM:
+    mode = "menus"
 TEAM = mode == "team"
 STATUS = mode == "status"
 if TEAM or STATUS:
@@ -1593,6 +1600,9 @@ def menus_me():
         b["favorite_at"] = 1765000000000 if b["id"] == "r-design" else None
         if b["id"] == "r-vendas":
             b["owner"] = "bia@example.test"
+        if NEW_ROOM and b["id"] == "room-expiry":
+            b["created_at"] = int(time.time() * 1000) - 3600000
+            b["agent_on"] = 1
     me["folders"][0]["tint"] = "orange"
     return me
 
