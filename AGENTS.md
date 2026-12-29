@@ -1372,8 +1372,10 @@ In this repo:
   cards and pins) and a room connection's MCP apps (pins `<cid>/<tool>`) open in a WKWebView over the doc pane (crate
   `wry`, child of eframe's window). Their files load as the person over HTTP like the web (`files.get` by
   `room.command`, then `GET /api/books/<id>/files/<fid>`; a connection app's `GET …/connections/<cid>/ui?tool=`), the CLI's /mcp
-  only as fallback; native `apps/*.json` and `data/*.json` the same way. Untrusted: null origin, no token, no
-  navigation or new windows. The only way out is the MCP Apps host (SEP-1865, as web/features/apps): an init script
+  only as fallback; native `apps/*.json` and `data/*.json` the same way. Untrusted: an origin of its own per opening
+  (`decoapp://<random>.localhost/`, `http://decoapp.<random>.localhost/` on WebView2; the scheme serves that page and
+  nothing else, so two apps never share storage; not an HTML string, which WebView2 refuses over 2 MB), no token, no
+  navigation off its page or new windows, IPC only from its origin. The only way out is the MCP Apps host (SEP-1865, as web/features/apps): an init script
   sends the page's `parent.postMessage` JSON-RPC over wry IPC and answers come back as `message` events from `parent`.
   ui/initialize (host context: theme, locale, time zone, user, room, toolInfo, compose; changes as
   host-context-changed), tool-input/tool-result after `initialized`, tools/list + tools/call (`deco_chat_*` and old
