@@ -633,6 +633,7 @@ impl Own {
         let (tx, rx) = channel();
         let exe = std::env::current_exe().unwrap_or_default();
         let mut menu = tray_menu::Menu::new(app);
+        let just_updated = updated.is_some();
         if let Some((to, at)) = updated {
             menu.updated(&to, at, crate::live_ui::now_ms() as u64, Instant::now());
         }
@@ -675,7 +676,7 @@ impl Own {
             tx,
             rx,
             wake: ctx.clone(),
-            next_quiet: Instant::now(),
+            next_quiet: if just_updated { Instant::now() + tray_menu::QUIET_EVERY } else { Instant::now() },
             next_read: Instant::now(),
             logging_in: false,
             probed: None,
@@ -1190,7 +1191,7 @@ impl Tray {
     pub fn update_view(&self) -> Option<tray_menu::View> {
         match &self.own {
             Some(o) => o.menu.view(),
-            None => update_item(&self.menu).map(|i| tray_menu::View::Offer { id: i.id.clone(), notes: Vec::new() }),
+            None => update_item(&self.menu).map(|i| tray_menu::View::Offer { id: i.id.clone(), version: String::new(), notes: Vec::new() }),
         }
     }
 

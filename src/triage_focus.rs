@@ -1038,7 +1038,7 @@ impl App {
         let error = self.error.take();
         let focus = std::mem::take(&mut self.focus_composer);
         let room_id = std::mem::replace(&mut self.room_id, Some(book.to_string()));
-        let open = picked.map(|r| std::mem::replace(&mut self.room, r));
+        let open = picked.map(|r| std::mem::replace(&mut self.room, r.map(std::sync::Arc::new)));
         let top = ui.cursor().top();
         (self.launching, self.triage_composing) = (true, true);
         self.composer(ui, p);

@@ -45,7 +45,7 @@ on:
       - scripts/notarize-mac.sh
       - scripts/macos/**
   schedule:
-    - cron: "7,22,37,52 * * * *" # a new CLI on npm: scripts/plan.ts (off the hour, when GitHub drops scheduled runs)
+    - cron: "7 */4 * * *" # a new CLI on npm: scripts/plan.ts (every 4h, batches intermediate CLI bumps into one release)
   repository_dispatch:
     types: [deco-chat-cli]
   workflow_dispatch:
