@@ -1754,6 +1754,8 @@ impl App {
         // 2026-12-21, resume.rs; web #1514 and #1522 opened main); the room on screen goes to its main thread (a step
         // back can undo). A DM, a group and the Inbox open on main, as a link to a room does (open_at).
         let shown = !self.nav.home && self.room_id.as_deref() == Some(id);
+        // its own sidebar, the room open beside the Inbox's list too (a DM, a group and the Inbox keep the Inbox's)
+        self.smart.room_picked();
         // the room under the home keeps the thread it showed (enter_room keeps the others' as they leave)
         if let Some(r) = self.room_id.clone() {
             self.room_views.insert(r, view_key(&self.view));
