@@ -224,7 +224,12 @@ impl App {
             .configure(|p| p.align(Align::End).side(Side::Bottom, 6.0).width(Some(288.0)))
             .show(|ui| {
                 let muted = crate::ds::colors(ui.ctx()).muted_foreground;
-                ui.label(egui::RichText::new(tr("Compartilhar")).font(crate::ds::body(crate::ds::weight::SEMIBOLD)));
+                // web ShareButton: a section's title is `text-xs font-semibold text-muted-foreground`, each row holds its
+                // icon, its label over its hint and its trailing icon (Button::description)
+                let title = |ui: &mut Ui, text: &'static str| {
+                    ui.label(egui::RichText::new(tr(text)).font(crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::SEMIBOLD)).color(muted));
+                };
+                title(ui, "Compartilhar");
                 let public = state.as_ref().and_then(Status::link).map(|l| l.url.as_str());
                 if let Some((in_room, alone)) = share_links(&crate::jobs::origin(), &target.room, &target.tool, public) {
                     let alone_hint = if public.is_some() { "Só o app, para qualquer pessoa com o link" } else { "Só o app, para quem está na sala" };
@@ -232,9 +237,8 @@ impl App {
                         ("app_share_room", Icon::LayoutRight, "Link do app na sala", "Abre a sala com o app ao lado", in_room),
                         ("app_share_direct", Icon::LinkExternal, "Link direto do app", alone_hint, alone),
                     ] {
-                        let row = ui.add(Button::new(tr(label)).leading(icon).trailing(Icon::Copy).variant(Variant::Menu).full_width().tooltip(url.clone()));
+                        let row = ui.add(Button::new(tr(label)).description(tr(hint)).leading(icon).trailing(Icon::Copy).variant(Variant::Menu).full_width().tooltip(url.clone()));
                         self.hits.insert(hit.into(), row.rect);
-                        ui.label(egui::RichText::new(tr(hint)).font(crate::ds::meta()).color(muted));
                         if row.clicked() {
                             copy = Some(url);
                         }
@@ -250,19 +254,18 @@ impl App {
                     });
                     self.hits.insert("app_share_private_room".into(), line.response.rect);
                 } else {
-                    ui.label(egui::RichText::new(tr("Quem vê este app")).font(crate::ds::body(crate::ds::weight::SEMIBOLD)));
+                    title(ui, "Quem vê este app");
                 }
                 let ready = if let Some(Status::Ready(link)) = &state { Some(link.as_ref()) } else { None };
                 let link = ready.flatten();
                 for &(is_public, icon, label, hint) in visibility_choices(private_room) {
                     let active = ready.is_some() && is_public == link.is_some();
-                    let choice = Button::new(tr(label)).leading(icon).variant(Variant::Menu).full_width().selected(active)
-                        .enabled(ready.is_some() && !active).tooltip(tr(hint));
+                    let choice = Button::new(tr(label)).description(tr(hint)).leading(icon).variant(Variant::Menu).full_width().selected(active)
+                        .enabled(ready.is_some());
                     let choice = if active { choice.trailing(Icon::Check) } else { choice };
                     let hit = ui.add(choice);
                     self.hits.insert(if is_public { "app_share_public" } else { "app_share_private" }.into(), hit.rect);
-                    ui.label(egui::RichText::new(tr(hint)).font(crate::ds::meta()).color(crate::ds::colors(ui.ctx()).muted_foreground));
-                    if hit.clicked() {
+                    if hit.clicked() && !active {
                         change = if is_public { Some(Request::Publish) } else { link.map(|l| Request::Revoke(l.token.clone())) };
                     }
                 }
