@@ -1313,7 +1313,7 @@ In this repo:
   (`with_menu_on_right_click(false)`). On Windows a click opens it once the
   model is filled in and keeps it at the icon, beside the taskbar, in physical pixels (`TaskbarAnchor`, `follow_icon` on
   each draw: the icon monitor's scale times the app's zoom); what exceeds the monitor's work area scrolls, from the start
-  at each opening (`DECO_TRAY_PANEL` has no icon: it opens at the top right, before the model is filled in). A deferred egui viewport (borderless, transparent,
+  at each opening (`DECO_TRAY_PANEL` opens it without a click: at the top right, before the model is filled in). A deferred egui viewport (borderless, transparent,
   always on top, no taskbar; `clear_color` is transparent for its rounded corners), registered on every root pass while there is an icon, hidden
   until opened: it draws on its own, so it works while the main window is hidden in the menu bar (mac.rs `reveal_panel`
   orders the main window out before unhiding the app and activates it, so the panel takes the keyboard; closing it then
