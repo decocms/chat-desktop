@@ -519,6 +519,10 @@ pub fn register(ctx: &egui::Context, model: &Arc<Mutex<Model>>) {
         .with_visible(open);
     let model = model.clone();
     ctx.show_viewport_deferred(id(), builder, move |ui, _| {
+        // The native panel window may not exist yet when the tray click is handled.
+        #[cfg(windows)]
+        crate::win::install_panel_frame_handler();
+
         let mut m = model.lock().unwrap_or_else(|e| e.into_inner());
         draw(ui, &mut m);
     });
@@ -855,4 +859,51 @@ fn shot(ctx: &egui::Context, m: &mut Model) {
         ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
     }
     ctx.request_repaint_after(Duration::from_millis(250));
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deferred_panel_removes_the_frame_on_first_draw_and_after_recreation() {
+        use windows_sys::Win32::Foundation::{HWND, RECT};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, GetClientRect, WS_CAPTION, WS_POPUP};
+
+        struct Window(HWND);
+        impl Drop for Window {
+            fn drop(&mut self) {
+                // SAFETY: the test owns this hidden window on the creating thread.
+                unsafe { DestroyWindow(self.0); }
+            }
+        }
+
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(false);
+        crate::install_fonts(&ctx);
+        let model = Arc::new(Mutex::new(Model { open: true, ..Default::default() }));
+        let mut output = ctx.run_ui(Default::default(), |ui| register(ui.ctx(), &model));
+        output.textures_delta.clear();
+        let draw_panel = output.viewport_output[&id()].viewport_ui_cb.as_ref().unwrap();
+        let title: Vec<u16> = TITLE.encode_utf16().chain([0]).collect();
+
+        // The HWND only exists after registration. A caption makes a missed hook measurable.
+        for _ in 0..2 {
+            // SAFETY: built-in class, terminated title, no parent or borrowed creation data.
+            let window = Window(unsafe {
+                CreateWindowExW(0, windows_sys::core::w!("STATIC"), title.as_ptr(), WS_POPUP | WS_CAPTION,
+                    0, 0, 348, 400, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null())
+            });
+            assert!(!window.0.is_null());
+            let client_height = || {
+                let mut rect = RECT::default();
+                // SAFETY: the window is alive and rect is writable.
+                assert_ne!(unsafe { GetClientRect(window.0, &mut rect) }, 0);
+                rect.bottom - rect.top
+            };
+            assert!(client_height() < 400);
+            ctx.run_ui(Default::default(), |ui| draw_panel(ui)).textures_delta.clear();
+            assert_eq!(client_height(), 400);
+        }
+    }
 }

@@ -85,7 +85,7 @@ pub fn install_panel_frame_handler() {
         let flags = SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER;
         if SetWindowPos(w, std::ptr::null_mut(), 0, 0, 0, 0, flags) == 0 {
             eprintln!("panel: SetWindowPos failed: {}", std::io::Error::last_os_error());
-            INSTALLED.set(false); // Retry on the next opening.
+            INSTALLED.set(false); // Retry on the next panel frame.
             RemoveWindowSubclass(w, Some(frame), 0);
         }
     }

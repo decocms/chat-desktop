@@ -6267,7 +6267,6 @@ impl App {
         let opened = self.panel.open(ctx, at, size, main_hidden);
         #[cfg(windows)]
         if opened {
-            win::install_panel_frame_handler();
             self.panel.taskbar_anchor = icon.map(|rect| (rect, screen));
         }
         // scripted runs never take the keyboard, but the tray test's `panel` step (it checks the hidden-window path)
