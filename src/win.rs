@@ -26,6 +26,71 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     MB_ICONASTERISK, SM_CXSMICON, SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW,
 };
 
+/// egui-winit enables the native shadow on frameless Windows viewports even with
+/// has_shadow(false). The panel paints its own shadow, so keep its entire window client-side.
+pub fn install_panel_frame_handler() {
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+    use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumThreadWindows, GetWindowTextW, SetWindowPos, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+        SWP_NOSIZE, SWP_NOZORDER, WM_NCCALCSIZE, WM_NCDESTROY,
+    };
+
+    // One panel per UI thread, hidden between clicks. A recreated window needs its own handler.
+    thread_local! { static INSTALLED: Cell<bool> = const { Cell::new(false) }; }
+    if INSTALLED.get() {
+        return;
+    }
+
+    unsafe extern "system" fn frame(w: HWND, msg: u32, wp: usize, lp: isize, id: usize, _: usize) -> isize {
+        if msg == WM_NCCALCSIZE && wp != 0 {
+            return 0;
+        }
+        // SAFETY: the subclass is attached to this HWND until its destruction.
+        unsafe {
+            if msg == WM_NCDESTROY {
+                INSTALLED.set(false);
+                RemoveWindowSubclass(w, Some(frame), id);
+            }
+            DefSubclassProc(w, msg, wp, lp)
+        }
+    }
+
+    unsafe extern "system" fn visit(w: HWND, out: isize) -> BOOL {
+        let mut title = [0u16; 64];
+        // SAFETY: only windows owned by our UI thread, including the hidden panel.
+        unsafe {
+            let n = GetWindowTextW(w, title.as_mut_ptr(), title.len() as i32);
+            if !title[..n as usize].iter().copied().eq(crate::panel::TITLE.encode_utf16()) {
+                return 1;
+            }
+            // EnumThreadWindows receives a pointer to the caller's local HWND.
+            *(out as *mut HWND) = w;
+        }
+        0
+    }
+    let mut w: HWND = std::ptr::null_mut();
+    // SAFETY: enumeration is synchronous and the panel belongs to this UI thread.
+    unsafe {
+        EnumThreadWindows(GetCurrentThreadId(), Some(visit), (&raw mut w) as isize);
+        if w.is_null() {
+            eprintln!("panel: window not found on the UI thread");
+            return;
+        }
+        if SetWindowSubclass(w, Some(frame), 0, 0) == 0 {
+            eprintln!("panel: SetWindowSubclass failed");
+            return;
+        }
+        INSTALLED.set(true);
+        let flags = SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER;
+        if SetWindowPos(w, std::ptr::null_mut(), 0, 0, 0, 0, flags) == 0 {
+            eprintln!("panel: SetWindowPos failed: {}", std::io::Error::last_os_error());
+            INSTALLED.set(false); // Retry on the next opening.
+            RemoveWindowSubclass(w, Some(frame), 0);
+        }
+    }
+}
+
 /// The open dialog, many files. Modal on the main thread (egui's frame is there).
 pub fn pick_files() -> Vec<PathBuf> {
     let mut buf = vec![0u16; 32 * 1024];

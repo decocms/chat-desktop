@@ -6152,18 +6152,26 @@ impl App {
     /// The menu bar panel (panel.rs): a left click on the icon opens or closes it; while open it gets a snapshot of
     /// the rail, the waits and you; its clicks come back here. `DECO_TRAY_PANEL=1` opens it at start (screenshots).
     fn panel_frame(&mut self, ctx: &egui::Context) {
-        let click = self.tray.as_ref().and_then(|t| t.panel_click());
         let (ppp, screen) = ctx.input(|i| (i.viewport().native_pixels_per_point.unwrap_or(1.0), i.viewport().monitor_size.unwrap_or(vec2(1440.0, 900.0))));
+        let click = self.tray.as_ref().and_then(|t| t.panel_click());
+        // A bottom taskbar needs the populated menu height before the first Visible command.
+        let mut pending_icon = None;
         if let Some([x, y, w, h]) = click {
             if !self.panel.close(ctx) {
                 let icon = egui::Rect::from_min_size(pos2(x, y) / ppp, vec2(w, h) / ppp);
-                self.open_panel(ctx, Some(icon), screen);
+                if cfg!(windows) {
+                    pending_icon = Some(icon);
+                } else {
+                    self.open_panel(ctx, Some(icon), screen);
+                }
             }
         }
         if self.panel.lock().pinned && !self.panel.is_open() && ctx.cumulative_frame_nr() > 0 && self.panel.lock().shot.is_none() {
             self.panel.lock().shot = std::env::var("DECO_SCREENSHOT").ok().map(|p| (p, Instant::now()));
             self.open_panel(ctx, None, screen);
         }
+        // take() can also change the height when the activity counts arrive.
+        let before = self.panel.is_open().then(|| panel::size(&self.panel.lock()));
         let (actions, hide) = self.panel.take();
         for a in actions {
             match a {
@@ -6188,7 +6196,7 @@ impl App {
         if hide && cache_on() {
             tray::hide(ctx); // it opened over another app with the window in the menu bar: back to that app
         }
-        if !self.panel.is_open() {
+        if pending_icon.is_none() && !self.panel.is_open() {
             return;
         }
         let me = self.me.clone();
@@ -6202,7 +6210,6 @@ impl App {
         let now = live_ui::now_ms();
         let menu = self.tray.as_ref().map(|t| t.menu.clone()).unwrap_or_default();
         let mut m = self.panel.lock();
-        let before = panel::size(&m);
         m.me = me.clone();
         m.name = self.my_name.clone();
         m.offline = self.offline;
@@ -6222,8 +6229,14 @@ impl App {
         }
         let after = panel::size(&m);
         drop(m);
-        if after != before {
+        if let Some(icon) = pending_icon {
+            self.open_panel_sized(ctx, Some(icon), screen, after);
+        } else if before != Some(after) {
             ctx.send_viewport_cmd_to(panel::id(), egui::ViewportCommand::InnerSize(after));
+            #[cfg(windows)]
+            if let Some((icon, screen)) = self.panel.taskbar_anchor {
+                ctx.send_viewport_cmd_to(panel::id(), egui::ViewportCommand::OuterPosition(panel::place(icon, screen, after)));
+            }
         }
         ctx.request_repaint_of(panel::id());
     }
@@ -6231,6 +6244,10 @@ impl App {
     /// Opens the panel under the menu bar icon at `icon` (logical points), else at the screen's top right.
     fn open_panel(&mut self, ctx: &egui::Context, icon: Option<egui::Rect>, screen: Vec2) {
         let size = panel::size(&self.panel.lock());
+        self.open_panel_sized(ctx, icon, screen, size);
+    }
+
+    fn open_panel_sized(&mut self, ctx: &egui::Context, icon: Option<egui::Rect>, screen: Vec2, size: Vec2) {
         let at = match icon {
             #[cfg(target_os = "macos")]
             Some(_) if mac::panel_anchor().is_some() => {
@@ -6246,8 +6263,13 @@ impl App {
         let main_hidden = !mac::main_visible();
         #[cfg(not(target_os = "macos"))]
         let main_hidden = false;
-        #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
-        let opened = self.panel.open(ctx, at, main_hidden);
+        #[cfg_attr(not(any(windows, target_os = "macos")), allow(unused_variables))]
+        let opened = self.panel.open(ctx, at, size, main_hidden);
+        #[cfg(windows)]
+        if opened {
+            win::install_panel_frame_handler();
+            self.panel.taskbar_anchor = icon.map(|rect| (rect, screen));
+        }
         // scripted runs never take the keyboard, but the tray test's `panel` step (it checks the hidden-window path)
         #[cfg(target_os = "macos")]
         if opened && (cache_on() || std::env::var("DECO_TRAY_CLICK").is_ok_and(|s| s.contains("panel"))) {

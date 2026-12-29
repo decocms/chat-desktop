@@ -375,6 +375,9 @@ const FRESH: Duration = Duration::from_secs(60);
 
 pub struct Panel {
     pub model: Arc<Mutex<Model>>,
+    /// Keep the card above the clicked icon as rows arrive or disappear.
+    #[cfg(windows)]
+    pub taskbar_anchor: Option<(Rect, Vec2)>,
     tx: std::sync::mpsc::Sender<Read>,
     rx: std::sync::mpsc::Receiver<Read>,
     org_at: Option<Instant>,
@@ -389,7 +392,11 @@ impl Panel {
     pub fn new() -> Self {
         let (tx, rx) = std::sync::mpsc::channel();
         let model = Model { pinned: std::env::var_os("DECO_TRAY_PANEL").is_some(), ..Default::default() };
-        Panel { model: Arc::new(Mutex::new(model)), tx, rx, org_at: None, sent_at: None, closed_at: None, main_hidden: false }
+        Panel {
+            model: Arc::new(Mutex::new(model)), tx, rx, org_at: None, sent_at: None, closed_at: None, main_hidden: false,
+            #[cfg(windows)]
+            taskbar_anchor: None,
+        }
     }
 
     pub fn lock(&self) -> std::sync::MutexGuard<'_, Model> {
@@ -402,23 +409,23 @@ impl Panel {
 
     /// Shows it at `at` (logical points); `main_hidden`: the main window is in the menu bar. False: it just closed
     /// (the click that took its focus away).
-    pub fn open(&mut self, ctx: &egui::Context, at: Pos2, main_hidden: bool) -> bool {
+    pub fn open(&mut self, ctx: &egui::Context, at: Pos2, size: Vec2, main_hidden: bool) -> bool {
         if self.closed_at.is_some_and(|t| t.elapsed() < Duration::from_millis(300)) {
             return false;
         }
         self.main_hidden = main_hidden;
         eprintln!("panel: open (main window {})", if main_hidden { "hidden" } else { "shown" });
-        let size = {
+        let anchored = {
             let mut m = self.lock();
             m.open = true;
             m.drawn = false;
-            size(&m)
+            m.anchor.is_some()
         };
         let id = id();
         ctx.send_viewport_cmd_to(id, egui::ViewportCommand::InnerSize(size));
         // macOS with a click anchor: placed by mac::place_panel when it draws (OuterPosition's scale is wrong across
         // screens of different densities)
-        if self.lock().anchor.is_none() || cfg!(not(target_os = "macos")) {
+        if !anchored || cfg!(not(target_os = "macos")) {
             ctx.send_viewport_cmd_to(id, egui::ViewportCommand::OuterPosition(at));
         }
         ctx.send_viewport_cmd_to(id, egui::ViewportCommand::Visible(true));
