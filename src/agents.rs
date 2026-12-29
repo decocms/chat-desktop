@@ -1292,7 +1292,7 @@ impl App {
                         }
                     });
                     ui.add_space(16.0);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.allocate_ui_with_layout(vec2(width, 32.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let b = crate::panels::button(ui, tr("Configurar a nuvem"), true, p);
                         self.hits.insert("add_agent_sandbox".into(), b.rect);
                         if b.clicked() {
@@ -1319,7 +1319,7 @@ impl App {
                         note(ui, &crate::i18n::trf("O app deco.chat abriu o agent num terminal em {machine}.", &[("machine", &machine)]), p.muted_fg, width);
                     }
                     ui.add_space(16.0);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.allocate_ui_with_layout(vec2(width, 32.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let b = crate::panels::button(ui, tr("Fechar"), true, p);
                         self.hits.insert("add_agent_done".into(), b.rect);
                         if b.clicked() {
@@ -1964,6 +1964,7 @@ fn prompt_box(ui: &mut egui::Ui, w: f32, prompt: &str, label: &str, p: &Palette,
     // the text: 12 px monospace on 22 px lines, wrapped left of the button, two lines then a scroll
     let text = Rect::from_min_max(pos2(r.left() + 12.0, r.top() + 8.0), pos2(b.left() - 12.0, r.bottom() - 8.0));
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(text));
+    child.set_clip_rect(text.intersect(ui.clip_rect()));
     egui::ScrollArea::vertical().id_salt("add_agent_prompt_scroll").max_height(text.height()).auto_shrink([false, false]).show(&mut child, |ui| {
         ui.set_width(text.width());
         let mut job = egui::text::LayoutJob::single_section(prompt.to_string(), egui::TextFormat { font_id: FontId::monospace(12.0), color: p.foreground, line_height: Some(LINE), ..Default::default() });
