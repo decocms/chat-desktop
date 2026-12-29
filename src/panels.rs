@@ -53,7 +53,9 @@ pub enum Side {
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Dialog {
-    NewRoom { text: String },
+    /// "Nova sala": what it is and with whom, and the icon picked in "Escolher ícone · opcional" (room_icon.rs), which
+    /// uploads once the room is made.
+    NewRoom { text: String, icon: Option<crate::room_icon::Pick> },
     /// "Nova mensagem": who (from your rooms, or an email), then the first message; or the people picked for a
     /// group conversation (groups.rs, a chip each).
     NewDm { query: String, to: Option<String>, text: String, picked: crate::groups::Pick },
@@ -496,7 +498,14 @@ impl App {
                                     }
                                 }
                                 "room" | "dm" => {
-                                    self.nav.dialog = None;
+                                    // the icon picked in "Nova sala" goes up right after the room is made
+                                    let icon = match self.nav.dialog.take() {
+                                        Some(Dialog::NewRoom { icon, .. }) if kind == "room" => icon,
+                                        _ => None,
+                                    };
+                                    if let (Some(pick), Some(id)) = (icon, v["id"].as_str()) {
+                                        self.upload_new_room_icon(id, pick);
+                                    }
                                     self.tx.send(Cmd::Inbox).ok();
                                     match v["id"].as_str() {
                                         Some(id) => {
@@ -1497,6 +1506,10 @@ impl App {
     // ---- dialogs ----
 
     fn dialogs(&mut self, ctx: &egui::Context, p: &Palette) {
+        // "Ícone da sala" opened from "Nova sala" takes its place until it closes (one dialog, one Esc)
+        if self.room_menu.icon.as_ref().is_some_and(|i| i.room.is_none()) {
+            return;
+        }
         let Some(mut d) = self.nav.dialog.take() else { return };
         let mut close = false;
         let (title, about) = match &d {
@@ -1510,7 +1523,7 @@ impl App {
             ui.spacing_mut().item_spacing.y = 0.0;
             match &mut d {
                 // web AppNavigationDialogs "create": Nova sala, its help, "O que é e com quem?", Cancelar / Criar
-                Dialog::NewRoom { text } => {
+                Dialog::NewRoom { text, icon } => {
                     ui.label(RichText::new(tr("O que é e com quem?")).font(semibold(crate::ds::text::SM.size)).color(p.foreground));
                     ui.add_space(8.0);
                     // Enter creates, Shift+Enter breaks the line (the web's onkeydown): taken before the field sees it
@@ -1522,8 +1535,13 @@ impl App {
                             i.events.len() != n
                         });
                     let r = field(ui, text, tr("Ex.: Lançamento do site, com a bia@empresa.com"), "new_room", 4);
-                    if !r.has_focus() && text.is_empty() {
+                    if !r.has_focus() && text.is_empty() && self.room_menu.icon.is_none() {
                         r.request_focus();
+                    }
+                    // "Escolher ícone · opcional" (mock 4): one low row; it opens "Ícone da sala" with no room yet
+                    ui.add_space(12.0);
+                    if self.new_room_icon_row(ui, icon.as_ref(), p) {
+                        self.room_menu.icon = Some(crate::room_icon::IconDialog::draft(text));
                     }
                     let mut create = enter;
                     dialog::actions(ui, |ui| {

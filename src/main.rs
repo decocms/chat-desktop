@@ -127,6 +127,7 @@ mod recent;
 mod room_archived;
 mod resume;
 mod room_menu;
+mod room_icon;
 mod rooms;
 mod rows;
 mod settings;
@@ -1063,6 +1064,9 @@ struct App {
     resumed: Option<(String, String)>,
     /// The deploy cards at a thread's end dismissed on this device, oldest first (live_ui.rs `prod_dismiss_key`).
     prod_dismissed: Vec<String>,
+    /// The "Dê uma cara pra esta sala" banners closed on this computer (room_icon.rs `hide_hint`; outlives a sign-out,
+    /// as the web's localStorage `vb.roomIconHint`).
+    icon_hints: Vec<String>,
     /// chat's summaries of the day in the smart Inbox: their triage, receipts and actions held for "Desfazer" (brief.rs).
     brief: brief::Briefs,
     /// The tracking cards of your broadcasts in the smart Inbox (broadcast_track.rs).
@@ -1516,6 +1520,7 @@ impl App {
             older_armed: false,
             msg_offset: None,
             prod_dismissed: kept().and_then(|s| eframe::get_value(s, PROD_DISMISSED_KEY)).unwrap_or_default(),
+            icon_hints: cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, room_icon::HINT_KEY)).unwrap_or_default(),
             room_views: kept().and_then(|s| eframe::get_value(s, ROOM_VIEWS_KEY)).unwrap_or_default(),
             last_convo: kept().and_then(|s| eframe::get_value(s, resume::CONVO_KEY)).unwrap_or_default(),
             resumed: None,
@@ -5420,6 +5425,7 @@ impl eframe::App for App {
             eframe::set_value(storage, onboarding::KEY, &self.onb.seen);
             eframe::set_value(storage, welcome::DM_KEY, &self.onb.dm);
             eframe::set_value(storage, room_start::KEY, &self.room_start.seen);
+            eframe::set_value(storage, room_icon::HINT_KEY, &self.icon_hints);
             // the device's, not the account's (a sign-out keeps it, as the theme)
             storage.set_string(folders::WIDE_KEY, if self.rail_ui.wide { "1" } else { "0" }.into());
             storage.set_string(LANG_KEY, i18n::chosen().into());
@@ -6852,7 +6858,7 @@ impl App {
                     if resp.clicked() {
                         match key {
                             "names" => self.toggle_rail_names(ui.ctx()),
-                            "new" => self.nav.dialog = Some(panels::Dialog::NewRoom { text: String::new() }),
+                            "new" => self.nav.dialog = Some(panels::Dialog::NewRoom { text: String::new(), icon: None }),
                             "search" => self.nav.search.open(),
                             // its menu above
                             _ => {}
@@ -8627,8 +8633,20 @@ impl App {
         let g = ui.fonts_mut(|f| f.layout_job(job));
         // the tile, px-1 around the name, the pencil
         let w = if tile_only { 20.0 + if draft { 4.0 + 14.0 } else { 0.0 } } else { 20.0 + 4.0 + g.size().x + 4.0 + if draft { 14.0 } else { 0.0 } };
-        let sense = if main { Sense::hover() } else { Sense::click() };
-        let (r, resp) = ui.allocate_exact_size(vec2(w, 24.0), sense);
+        let (r, resp) = if main {
+            // the heading: a drag still moves the window (as the bar around it), a right click opens the room's menu
+            let (r, _) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
+            (r, window_drag(ui, r, "room_heading"))
+        } else {
+            ui.allocate_exact_size(vec2(w, 24.0), Sense::click())
+        };
+        // a right click (Shift+F10 when it has the focus) on the room's name opens the rail's room menu (web
+        // RoomBarTitle `onmenu`, Pamela's mock 4, msg 10221): a room of your rail, not a DM, a group or the room beside
+        // the Inbox's list
+        let beside = self.smart.beside.as_deref() == Some(id.as_str());
+        if let Some(listed) = self.rooms.iter().find(|x| x.room_id == id).filter(|_| !beside).cloned() {
+            ds::menu::ContextMenu::new(&resp).kind(ds::menu::Kind::Dropdown).width(room_menu::WIDTH).keys(false).show(|m| self.room_menu_items(m, &listed, false, false, p));
+        }
         let tile = egui::Rect::from_min_size(pos2(r.left(), r.center().y - 10.0), Vec2::splat(20.0));
         avatar::paint_room(ui.ctx(), ui.painter(), tile, &self.room_title(), radius::MD, icon.map(|v| (id.as_str(), v)));
         let name_at = pos2(tile.right() + 4.0, r.center().y - g.size().y / 2.0);
@@ -9337,6 +9355,8 @@ impl App {
         // the welcome's end (landing.rs): "Sua sala está pronta"
         // archived for everyone (room_archived.rs, web RoomScene): who and when on top, with Restaurar
         self.archived_banner(ui, p);
+        // a room you made a moment ago with no icon (room_icon.rs, web RoomIconHint): "Dê uma cara pra esta sala"
+        self.room_icon_hint(ui, &room.room_id, view_epic == "main", p);
         self.room_start_card(ui, &room, view_epic == "main", p);
         self.room_welcome(ui.ctx(), &room, p);
         self.landing_dialog(ui.ctx(), &room, p);

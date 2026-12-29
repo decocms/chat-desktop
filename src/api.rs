@@ -201,6 +201,10 @@ pub struct RoomRef {
     /// Live (/api/me `rail_folder`): the folder of yours on the rail this room is in (rail.rs).
     #[serde(default)]
     pub rail_folder: Option<String>,
+    /// Live (/api/me `created_at`, ms since the epoch): when the room was made ("Dê uma cara pra esta sala" shows for 7
+    /// days, room_icon.rs).
+    #[serde(default)]
+    pub created_at: Option<i64>,
     /// Live (/api/me `owner`): who made the room (they can't leave it: no "Sair da sala" in its menu).
     #[serde(default)]
     pub owner: String,
