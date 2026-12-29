@@ -1310,9 +1310,10 @@ In this repo:
   shown layout or theme and never touches settings.json/keys.json. Not on Windows or without the bundle (`cargo run`).
 - `src/panel.rs`: the menu bar panel, the icon's one click surface: a left or a right click (tray.rs `panel_click`, on
   release; macOS, Windows; Linux keeps the core's text menu) opens it under the icon; there is no separate text menu
-  (`with_menu_on_right_click(false)`). Windows opens it once the model is filled in and
-  keeps it at the icon, beside the taskbar, in physical pixels (`TaskbarAnchor`, `follow_icon` on each draw: the icon
-  monitor's scale times the app's zoom); rows that exceed the monitor's work area scroll, from the top at each opening. A deferred egui viewport (borderless, transparent,
+  (`with_menu_on_right_click(false)`). On Windows a click opens it once the
+  model is filled in and keeps it at the icon, beside the taskbar, in physical pixels (`TaskbarAnchor`, `follow_icon` on
+  each draw: the icon monitor's scale times the app's zoom); what exceeds the monitor's work area scrolls, from the start
+  at each opening (`DECO_TRAY_PANEL` has no icon: it opens at the top right, before the model is filled in). A deferred egui viewport (borderless, transparent,
   always on top, no taskbar; `clear_color` is transparent for its rounded corners), registered on every root pass while there is an icon, hidden
   until opened: it draws on its own, so it works while the main window is hidden in the menu bar (mac.rs `reveal_panel`
   orders the main window out before unhiding the app and activates it, so the panel takes the keyboard; closing it then

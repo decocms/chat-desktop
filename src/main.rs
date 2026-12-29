@@ -6166,6 +6166,7 @@ impl App {
                     let icon = egui::Rect::from_min_size(pos2(x, y), vec2(w, h));
                     self.panel.lock().taskbar_anchor = Some(win::taskbar_anchor(icon).unwrap_or_else(|| panel::TaskbarAnchor {
                         icon,
+                        // egui's monitor size is the physical one divided by both
                         work: egui::Rect::from_min_size(egui::Pos2::ZERO, screen * ppp * ctx.zoom_factor()),
                         scale: ppp,
                     }));

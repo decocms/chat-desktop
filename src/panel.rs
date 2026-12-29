@@ -397,7 +397,7 @@ pub struct TaskbarAnchor {
 impl TaskbarAnchor {
     /// A window of `size` points cut to the work area; only the shadow's room at the bottom may go past it.
     fn fit(self, size: Vec2, zoom: f32) -> Vec2 {
-        vec2(size.x, size.y.min(self.work.height() / (self.scale * zoom) + M))
+        size.min(self.work.size() / (self.scale * zoom) + vec2(0.0, M))
     }
 
     /// Where the window of a panel of `size` points goes at the app's `zoom`, in physical pixels.
@@ -721,15 +721,14 @@ fn draw(ui: &mut egui::Ui, m: &mut Model) {
     }
     let full = ctx.content_rect();
     let height = height(m);
-    let visible_height = window_size(m, ctx.zoom_factor()).y - 2.0 * M;
-    let card = Rect::from_min_size(full.min + vec2(M, M), vec2(W, visible_height));
+    let card = Rect::from_min_size(full.min + vec2(M, M), window_size(m, ctx.zoom_factor()) - vec2(2.0 * M, 2.0 * M));
     let painter = ui.painter().clone();
     // a menu's shadow, surface and hairline
     let shadow = egui::epaint::Shadow { offset: [0, 6], blur: 20, spread: 0, color: Color32::from_black_alpha(if dark { 140 } else { 40 }) };
     painter.add(shadow.as_shape(card, 11.0));
     painter.rect(card, 11.0, k.bg, Stroke::new(1.0, k.stroke), egui::StrokeKind::Outside);
     #[cfg(windows)]
-    if visible_height < height {
+    if card.width() < W || card.height() < height {
         ui.scope_builder(egui::UiBuilder::new().max_rect(card), |ui| {
             ui.set_clip_rect(ui.clip_rect().intersect(card));
             // always shown (the rows cut are the menu's last ones), over the rows' right inset, clear of the round corners
@@ -739,9 +738,9 @@ fn draw(ui: &mut egui::Ui, m: &mut Model) {
                 bar_outer_margin: 4.0,
                 ..egui::style::ScrollStyle::thin()
             };
-            let mut scroll = egui::ScrollArea::vertical().max_height(visible_height).scroll_bar_rect(card.shrink2(vec2(0.0, 11.0)));
+            let mut scroll = egui::ScrollArea::both().scroll_bar_rect(card.shrink(11.0));
             if std::mem::take(&mut m.to_top) {
-                scroll = scroll.vertical_scroll_offset(0.0);
+                scroll = scroll.scroll_offset(Vec2::ZERO);
             }
             scroll.show(ui, |ui| {
                 let rows = Rect::from_min_size(ui.cursor().min, vec2(W, height));
@@ -754,7 +753,7 @@ fn draw(ui: &mut egui::Ui, m: &mut Model) {
     draw_rows(ui, m, card, &k, dark);
 }
 
-/// The rows on `card`, which is as tall as all of them (`draw` scrolls it when the screen is shorter).
+/// The rows on `card`, which has room for all of them (`draw` scrolls it when the screen is smaller).
 fn draw_rows(ui: &mut egui::Ui, m: &mut Model, card: Rect, k: &Look, dark: bool) {
     let ctx = ui.ctx().clone();
     let painter = ui.painter().clone();
@@ -1017,6 +1016,18 @@ mod tests {
     }
 
     #[test]
+    fn a_panel_wider_than_the_screen_is_cut_to_it() {
+        // a 1080 px wide screen at 150%, with the app's zoom at 3
+        let anchor = TaskbarAnchor {
+            icon: Rect::from_min_size(pos2(900.0, 1880.0), vec2(24.0, 24.0)),
+            work: Rect::from_min_size(Pos2::ZERO, vec2(1080.0, 1872.0)),
+            scale: 1.5,
+        };
+        let window = anchor.window(size(&Model::default()), 3.0);
+        assert_eq!(window.x_range(), anchor.work.x_range());
+    }
+
+    #[test]
     fn the_window_is_in_physical_pixels_at_the_display_scale_and_the_zoom() {
         // 150% display scale and 125% app zoom, on a monitor left of the primary one
         let (display, zoom) = (1.5, 1.25);
@@ -1119,40 +1130,45 @@ mod window_tests {
     }
 
     #[test]
-    fn a_scrolled_panel_opens_again_at_its_top() {
+    fn a_scrolled_panel_opens_again_at_its_start() {
         let ctx = egui::Context::default();
         crate::install_fonts(&ctx);
-        let mut model = Model { open: true, taskbar_anchor: Some(bottom_anchor(540.0)), ..tall_model() };
-        let screen = Rect::from_min_size(Pos2::ZERO, vec2(W + 2.0 * M, 540.0));
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(280.0, 540.0));
+        let anchor = TaskbarAnchor { work: screen, ..bottom_anchor(540.0) };
+        let mut model = Model { open: true, taskbar_anchor: Some(anchor), ..tall_model() };
         // draws a frame; where the first section's title is
-        let title_y = |model: &mut Model, events: Vec<egui::Event>| {
+        let title_at = |model: &mut Model, events: Vec<egui::Event>| {
             let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
             let mut output = ctx.run_ui(input, |ui| draw(ui, model));
             output.textures_delta.clear();
             output.shapes.iter().find_map(|s| match &s.shape {
-                egui::Shape::Text(t) if t.galley.text() == tr("Esperando você") => Some(t.pos.y),
+                egui::Shape::Text(t) if t.galley.text() == tr("Esperando você") => Some(t.pos),
                 _ => None,
             })
         };
-        let top = title_y(&mut model, vec![egui::Event::PointerMoved(screen.center())]).unwrap();
-        let wheel = egui::Event::MouseWheel {
-            unit: egui::MouseWheelUnit::Point,
-            delta: vec2(0.0, -40.0),
-            phase: egui::TouchPhase::Move,
-            modifiers: Default::default(),
-        };
-        title_y(&mut model, vec![wheel]);
-        for _ in 0..30 {
-            title_y(&mut model, vec![]);
+        let start = title_at(&mut model, vec![egui::Event::PointerMoved(screen.center())]).unwrap();
+        for delta in [vec2(0.0, -40.0), vec2(-40.0, 0.0)] {
+            let wheel = egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta,
+                phase: egui::TouchPhase::Move,
+                modifiers: Default::default(),
+            };
+            title_at(&mut model, vec![wheel]);
+            for _ in 0..30 {
+                title_at(&mut model, vec![]);
+            }
         }
-        assert_ne!(title_y(&mut model, vec![]), Some(top), "the wheel scrolls it");
+        let scrolled = title_at(&mut model, vec![]).unwrap();
+        assert!(scrolled.x < start.x && scrolled.y < start.y, "the wheel scrolls it both ways: {start} {scrolled}");
 
         // opened again with few rows, that all fit; the others come while it is open
         model.to_top = true; // what Panel::open does
         let rows = std::mem::take(&mut model.limits);
-        title_y(&mut model, vec![]);
-        model.limits = rows;
-        assert_eq!(title_y(&mut model, vec![]), Some(top));
+        model.taskbar_anchor = Some(bottom_anchor(540.0));
+        title_at(&mut model, vec![]);
+        (model.limits, model.taskbar_anchor) = (rows, Some(anchor));
+        assert_eq!(title_at(&mut model, vec![]), Some(start));
     }
 
     #[test]
