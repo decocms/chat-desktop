@@ -1,6 +1,7 @@
 // Windows release builds open no console window (the Tauri tray did the same); debug builds keep it for the logs.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod access;
+mod room_memo;
 mod welcome_prompt;
 mod agent_queue;
 mod runner;
@@ -913,7 +914,12 @@ struct App {
     /// Picking messages to copy or forward, and a forward on its way to a composer (forward.rs).
     forward: forward::Forward,
     room_id: Option<String>,
-    room: Option<Room>,
+    room: Option<std::sync::Arc<Room>>,
+    /// The sidebar's thread lines, the acks' work and a thread's footers, kept while the room and their inputs stay
+    /// the same (room_memo.rs): worked out on every frame they took most of it in a room of ~2,000 threads.
+    lines_memo: Option<room_memo::RoomMemo<LinesKey, Vec<InboxLine>>>,
+    works_memo: Option<room_memo::RoomMemo<i64, Vec<(live::Ack, live_ui::Work, Vec<String>)>>>,
+    footers_memo: Option<room_memo::RoomMemo<(String, i64), HashMap<i64, live_ui::Footer>>>,
     /// Whether each room's live connection was up when last seen (outbox.live_again fires on false → true).
     room_connected: HashMap<String, bool>,
     /// Every visited room (memory LRU + disk), drawn on the click's frame while the socket refreshes it (rooms.rs).
@@ -1377,7 +1383,7 @@ impl App {
         let room_id = std::env::var("DECO_ROOM").ok().or(cache.room_id);
         let mut rooms_cache = rooms::Rooms::new(&cache.me, cache_on());
         let me_before = cache.me.clone();
-        let room = room_id.as_deref().and_then(|id| rooms_cache.take(id));
+        let room = room_id.as_deref().and_then(|id| rooms_cache.take(id)).map(Arc::new);
         // its copy from disk first: the first read resumes from it (only what changed comes)
         if let Some(r) = &room {
             send_saved(&tx, r);
@@ -1439,6 +1445,9 @@ impl App {
             room_id,
             room,
             room_connected: HashMap::new(),
+            lines_memo: None,
+            works_memo: None,
+            footers_memo: None,
             cache: rooms_cache,
             offline: false,
             unreachable: false,
@@ -1830,7 +1839,7 @@ impl App {
         self.focus_composer = true;
         // your DM with @chat (welcome.rs) lives here: no request goes out with its id
         if id == welcome::DM_ID {
-            self.room = self.welcome_dm_room();
+            self.room = self.welcome_dm_room().map(Arc::new);
             return;
         }
         self.tx.send(Cmd::Room(id.to_string())).ok();
@@ -1914,15 +1923,15 @@ impl App {
         // and a jump or its highlight: ids restart in each room, so either would land on another message there
         (self.jump, self.flash, self.landing, self.anchor) = (None, None, None, None);
         if let Some(old) = self.room.take() {
-            self.cache.put(old, true);
+            self.cache.put(Arc::unwrap_or_clone(old), true);
         }
-        self.room = self.cache.take(id);
+        self.room = self.cache.take(id).map(Arc::new);
         // its copy from memory or disk goes first (open_room sends the `Room` after): the first read resumes from it
         if let Some(r) = &self.room {
             send_saved(&self.tx, r);
         }
         // a snapshot, not a connection: nothing is sent on it until the room's socket hands the room back
-        if let Some(l) = self.room.as_mut().and_then(|r| r.live.as_mut()) {
+        if let Some(l) = self.room.as_mut().map(Arc::make_mut).and_then(|r| r.live.as_mut()) {
             l.connected = false;
         }
     }
@@ -2435,7 +2444,7 @@ impl App {
                         }
                         self.cache = rooms::Rooms::new(&e, cache_on());
                         if self.room.is_none() {
-                            self.room = self.room_id.as_deref().and_then(|id| self.cache.take(id)); // the account is known now
+                            self.room = self.room_id.as_deref().and_then(|id| self.cache.take(id)).map(Arc::new); // the account is known now
                             if let Some(r) = &self.room {
                                 send_saved(&self.tx, r);
                             }
@@ -2588,7 +2597,7 @@ impl App {
                     if let Some(s) = self.stepped.as_mut().filter(|s| s.room == r.room_id) {
                         s.fresh = true;
                     }
-                    self.room = Some(r);
+                    self.room = Some(Arc::new(r));
                     self.error = None;
                     self.reload_changed_apps();
                     self.composer_demo();
@@ -2626,7 +2635,7 @@ impl App {
                         self.room_for_you.dismissed(&room, failed.is_none(), Instant::now());
                         self.inbox_dismiss_answered(&room, &id, if failed.is_none() { Ok(revision) } else { Err(()) });
                     }
-                    let open = self.room.as_mut();
+                    let open = self.room.as_mut().map(Arc::make_mut);
                     if let Some(text) = self.thread_acts.answered(&room, &method, &id, failed, &error, open, Instant::now()) {
                         self.say(i18n::tr(text));
                     }
@@ -3824,6 +3833,7 @@ fn pin_target(pin: &serde_json::Value, room: &Room) -> PinTarget {
 }
 
 /// One thread's row in the room's inbox (web room-sidebar/inbox.ts `inboxRows`), worked out from the loaded messages.
+#[derive(Clone)]
 struct InboxLine {
     id: String,
     title: String,
@@ -3858,6 +3868,7 @@ impl InboxLine {
     }
 }
 
+#[derive(Clone)]
 enum LastWho {
     You,
     Name(String),
@@ -4483,6 +4494,9 @@ thread_local! {
     /// How many times `line_mentions` and `line_preview` parsed a text (the regression test of their memo).
     static PARSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
+
+/// What `inbox_lines` reads besides the room: you, your handles, the threads waiting on you, the ones you are sending to.
+type LinesKey = (String, Vec<String>, Vec<String>, Vec<(String, i64)>);
 
 fn inbox_lines(room: &Room, me: &str, handles: &[String], waiting: &std::collections::HashSet<&str>, sending: &HashMap<String, i64>) -> Vec<InboxLine> {
     let unread = room.live.as_ref().map(|l| &l.unread);
@@ -5455,7 +5469,7 @@ impl eframe::App for App {
             storage.set_string(SIDEBAR_KEY, if self.sidebar_open { "0" } else { "1" }.into());
             save_pane(self, storage);
         }
-        self.cache.save(self.room.as_ref());
+        self.cache.save(self.room.as_deref());
         self.comp.save(storage, &self.draft, self.acts.reply);
         if cache_on() {
             eframe::set_value(storage, OUTBOX_KEY, &self.outbox);
@@ -6158,9 +6172,9 @@ impl App {
         }
         let me = self.me.clone();
         let (room, cache) = (&self.room, &self.cache);
-        self.panel.refresh(ctx, self.live, &me, || (room.iter().chain(cache.list()).cloned().collect(), cache.dir()));
+        self.panel.refresh(ctx, self.live, &me, || (room.as_deref().into_iter().chain(cache.list()).cloned().collect(), cache.dir()));
         let mut online: std::collections::HashSet<&str> = Default::default();
-        for l in self.room.iter().chain(self.cache.list()).filter_map(|r| r.live.as_ref()).filter(|l| l.connected) {
+        for l in self.room.as_deref().into_iter().chain(self.cache.list()).filter_map(|r| r.live.as_ref()).filter(|l| l.connected) {
             online.extend(l.online.iter().map(String::as_str));
         }
         online.retain(|e| !e.eq_ignore_ascii_case(&me));
@@ -6328,7 +6342,7 @@ impl App {
                     "messages_scroll" | "messages_scroll_left" | "messages_scroll_right" => self.msg_scroll,
                     "older_keeps_place" => self.room.as_ref().map_or(0, |r| r.messages.iter().filter(|m| m.epic_id.as_deref().unwrap_or("main") == thread).count()) as f32,
                     "task_toggle" => task_done as u8 as f32,
-                    name => live_ui::probe_before(name, self.room.as_ref(), &thread).unwrap_or(self.doc_w),
+                    name => live_ui::probe_before(name, self.room.as_deref(), &thread).unwrap_or(self.doc_w),
                 };
                 if p.name == "thread_back_button" {
                     // a thread of another room before this one (the bug: ← went there, not to this room's main chat)
@@ -6614,7 +6628,7 @@ impl App {
                 None => return,
                 Some(v) => v,
             },
-            other => match live_ui::probe_verdict(other, self.room.as_ref(), &thread, p.before, &self.hits, self.frames_loaded > 1500) {
+            other => match live_ui::probe_verdict(other, self.room.as_deref(), &thread, p.before, &self.hits, self.frames_loaded > 1500) {
                 None => return, // waiting on the socket
                 Some(Some(v)) => v,
                 // not a live check: the composer and navigation checks (panels.rs)
@@ -6655,7 +6669,7 @@ impl App {
         self.hits.insert("rail_me".into(), r);
         let name = if self.my_name.is_empty() { self.me.clone() } else { self.my_name.clone() };
         // an expired session is not online either, and says why (not the network)
-        let online = live_ui::you_online(self.room.as_ref(), &self.me, self.offline || self.expired);
+        let online = live_ui::you_online(self.room.as_deref(), &self.me, self.offline || self.expired);
         let status = i18n::tr(if self.expired && !self.offline {
             "Sessão expirada"
         } else if online {
@@ -6975,7 +6989,7 @@ impl App {
         let Some(room) = self.room.clone().or_else(|| {
             let id = self.room_id.clone()?;
             let title = self.rooms.iter().find(|r| r.room_id == id).map(|r| r.title.clone()).unwrap_or_default();
-            Some(Room { room_id: id, title, ..Default::default() })
+            Some(Arc::new(Room { room_id: id, title, ..Default::default() }))
         }) else {
             // no room open: the home's foot with the update card and the invites when they are up, where a
             // room's foot has them
@@ -7029,7 +7043,14 @@ impl App {
             .collect();
         let waiting: std::collections::HashSet<&str> = self.waits.iter().filter(|w| w.book_id == room.room_id).map(|w| w.thread.as_str()).collect();
         let hidden = self.hidden_threads();
-        let mut lines = inbox_lines(&room, &me, &handles, &waiting, &sending_at(&self.outbox, &room.room_id));
+        let sending = sending_at(&self.outbox, &room.room_id);
+        let key = {
+            let mut waits: Vec<String> = waiting.iter().map(|w| w.to_string()).collect();
+            let mut sent: Vec<(String, i64)> = sending.iter().map(|(t, at)| (t.clone(), *at)).collect();
+            (waits.sort(), sent.sort());
+            (me.clone(), handles.clone(), waits, sent)
+        };
+        let mut lines = room_memo::get(&mut self.lines_memo, &room, key, || inbox_lines(&room, &me, &handles, &waiting, &sending)).clone();
         if let Some(counts) = self.thread_counts.get(&room.room_id) {
             for l in lines.iter_mut() {
                 l.needs_you = counts.get(&l.id).copied().filter(|_| live::counted(&room.room_id, &l.id, &hidden)).unwrap_or(0);
@@ -7444,7 +7465,7 @@ impl App {
     /// only knows DM contacts, a room's list only who looks at that room.
     pub(crate) fn online_now(&self) -> HashSet<String> {
         let mut on: HashSet<String> = self.online.iter().map(|e| e.to_lowercase()).collect();
-        for l in self.room.iter().chain(self.cache.list()).filter_map(|r| r.live.as_ref()).filter(|l| l.connected) {
+        for l in self.room.as_deref().into_iter().chain(self.cache.list()).filter_map(|r| r.live.as_ref()).filter(|l| l.connected) {
             on.extend(l.online.iter().map(|e| e.to_lowercase()));
         }
         on
@@ -9218,7 +9239,9 @@ impl App {
             .as_ref()
             .map(|l| l.acks.iter().map(|a| mention::AckSeen { email: a.email.clone(), name: a.name.clone().or_else(|| a.agent.clone()).unwrap_or_default(), status: a.status.clone(), msg_id: a.msg_id, note: a.note.clone(), ts: a.ts }).collect())
             .unwrap_or_default();
-        let threads = acks.iter().filter_map(|a| room.messages.iter().find(|m| m.id == a.msg_id).map(|m| (m.id, m.epic_id.clone().unwrap_or_else(|| "main".into())))).collect();
+        // one pass over the messages, not one per ack (acks × messages every frame in a big room)
+        let acked: HashSet<i64> = acks.iter().map(|a| a.msg_id).collect();
+        let threads = room.messages.iter().filter(|m| acked.contains(&m.id)).map(|m| (m.id, m.epic_id.clone().unwrap_or_else(|| "main".into()))).collect();
         mention::set_room_agents(self.nav.agents.as_ref().filter(|(r, _)| *r == room.room_id).map(|(_, v)| v), &self.me_email(), acks, threads);
         md::set_epics(&room.room_id, room.epics.iter().map(|e| (e.id.clone(), e.title.clone()))); // `#e<id>` links
         // a link to one of the room's files is its chip with the file's name (web rich-text/links.ts `fileTarget`, over
@@ -9444,7 +9467,9 @@ impl App {
                         let me = self.me.clone();
                         let seen_at = msgs.iter().rev().find(|m| !(m.by_agent && person(&m.from).1 == me)).map(|m| m.id);
                         // Live: every agent's acks and receipts (web messageFooters) instead of your own agent's face.
-                        let mut footers = live_ui::footers(&room, &view_epic);
+                        // worked out again when the room changes, or a second later (an agent's "doing" goes stale)
+                        let sec = live_ui::now_ms() / 1000;
+                        let mut footers = room_memo::get(&mut self.footers_memo, &room, (view_epic.clone(), sec), || live_ui::footers(&room, &view_epic)).clone();
                         // "Pedir de novo" on its way waits; an agent of yours that is off here gets "Ligar <agent>"
                         let agents = self.nav.agents.as_ref().filter(|(r, _)| *r == room.room_id).map(|(_, v)| v);
                         live_ui::mark_resume(
@@ -9452,7 +9477,7 @@ impl App {
                             |id| self.answers.values().any(|(r, c)| *r == room.room_id && c["reply_to"].as_i64() == Some(id)),
                             |ack| agents.and_then(|v| agents::own_row(v, &me, ack)).is_some_and(|(_, _, on)| !on),
                         );
-                        let works = live_ui::works(&room, live_ui::now_ms());
+                        let works = room_memo::get(&mut self.works_memo, &room, sec, || live_ui::works(&room, live_ui::now_ms())).clone();
                         // a jump's message: the row that holds it (a hidden notice's is the row it sits under)
                         let target = reveal.and_then(|id| rows.iter().position(|r| r.holds(id)));
                         // the rows that pop in (arrive.rs): yours by client_id, so the room's copy goes on from the unsent row
@@ -10583,7 +10608,7 @@ impl App {
         if let Some(thread) = mark_done {
             // a broadcast's Marcar como feito / Ciente from its card in the DM (web ThreadCards, decocms/chat#1449): the
             // same command as the thread's card, the card done at once; the room's copy confirms it or brings it back
-            if let Some(e) = self.room.as_mut().and_then(|r| r.epics.iter_mut().find(|e| e.id == thread)) {
+            if let Some(e) = self.room.as_mut().map(Arc::make_mut).and_then(|r| r.epics.iter_mut().find(|e| e.id == thread)) {
                 e.status = "done".into();
             }
             self.act("epic.status", json!({"id": thread, "status": "done", "via": "broadcast"}), None);
@@ -10701,7 +10726,7 @@ impl App {
         if mark_done {
             // the recipient's Feito/Ciente: the thread done, as a person (the server refuses it from their agent, so no
             // /mcp fallback); the card turns to Feito at once
-            if let Some(e) = self.room.as_mut().and_then(|r| r.epics.iter_mut().find(|e| e.id == thread)) {
+            if let Some(e) = self.room.as_mut().map(Arc::make_mut).and_then(|r| r.epics.iter_mut().find(|e| e.id == thread)) {
                 e.status = "done".into();
             }
             self.act("epic.status", json!({"id": thread, "status": "done", "via": "broadcast"}), None);

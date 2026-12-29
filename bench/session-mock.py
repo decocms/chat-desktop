@@ -65,6 +65,8 @@ mode big    : the person's token is good: room.get answers a code review room th
               review room, Dec 2026): BIG_THREADS threads (default 1400; 44% in review, 34% todo, 22% done), each with a short
               doc and the hook's line in main, the open ones with three lines each (as a room open sends them), for bench/big-room.sh (DECO_FRAMES).
               BIG_LONG=1 makes each thread line a ~800-character review; BIG_MAIN=<n> keeps n lines in main (60).
+              BIG_ACKS=1 adds the reviewers' acks, as the real room has: one on each PR line in main and one on each
+              thread line (an agent at work on every 7th), for live_ui `works`/`footers`.
 mode heavy  : the person's token is good: a large account as Gui's (bench/cpu.ts --heavy): /api/me lists HEAVY_ROOMS rooms
               (default 40, a third with an agent at work), and room.get of any room answers 30 threads, the open one
               (h-open) with 200 markdown messages and a task in doing by Claude, 250 lines in main.
@@ -1279,10 +1281,16 @@ def big_room():
             for k, who in enumerate((bia, hook, ana)):
                 msgs.append({"id": 10 * i + 2 + k, "thread": f"t{i:05d}", "author": who, "ts": now - (n - i) * 600000 + k + 1,
                              "text": ("Revisando.", "CI passou.", "Aprovado, pode mergear.")[k] + long})
+    acks = []
+    if os.environ.get("BIG_ACKS"):
+        for m in msgs:
+            i = m["id"] // 10
+            acks.append({"msg_id": m["id"], "agent": f"p{i % 7}", "email": bia, "who": "claude-opus-5-5", "name": "claude", "kind": "claude",
+                         "agent_id": f"a_bia_{i % 7}", "status": "doing" if i % 7 == 0 else "done", "ts": m["ts"] + 1000})
     msgs = [m for m in msgs if m["thread"] != "main"] + [m for m in msgs if m["thread"] == "main"][-int(os.environ.get("BIG_MAIN", "60")):]
     msgs.sort(key=lambda m: m["id"])
     return {"t": "state", "me": ana, "book": {"title": "decentralized code review", "owner": ana}, "messages": msgs,
-            "epics": epics, "members": [ana, bia], "names": NAMES, "online": [ana], "doc": "# Code review"}
+            "epics": epics, "members": [ana, bia], "names": NAMES, "online": [ana], "doc": "# Code review", "acks": acks, "receipts": []}
 
 
 def heavy_me():

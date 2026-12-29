@@ -204,7 +204,7 @@ impl App {
     /// The selection's room as it is on screen.
     fn forward_room(&self) -> Option<&Room> {
         let id = &self.forward.selection.as_ref()?.room;
-        self.room.as_ref().filter(|r| &r.room_id == id)
+        self.room.as_deref().filter(|r| &r.room_id == id)
     }
 
     /// The picked messages and their package: "Encaminhado de <room> › <thread>", then each one as a quote.

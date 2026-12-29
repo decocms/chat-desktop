@@ -1374,7 +1374,7 @@ impl App {
         use crate::TaskAct::*;
         match act {
             Toggle(id, done) => {
-                if let Some(t) = self.room.as_mut().and_then(|r| r.epics.iter_mut().find(|e| e.id == epic)).and_then(|e| e.tasks.iter_mut().find(|t| t.id == id)) {
+                if let Some(t) = self.room.as_mut().map(std::sync::Arc::make_mut).and_then(|r| r.epics.iter_mut().find(|e| e.id == epic)).and_then(|e| e.tasks.iter_mut().find(|t| t.id == id)) {
                     t.done = done;
                 }
                 let mcp = ("set_task_status", json!({"task_id": id, "status": if done { "done" } else { "todo" }}));
@@ -1388,13 +1388,13 @@ impl App {
                 self.act("task.assign", json!({"id": id, "owner": owner}), None);
             }
             Due(id, due) => {
-                if let Some(t) = self.room.as_mut().and_then(|r| r.epics.iter_mut().find(|e| e.id == epic)).and_then(|e| e.tasks.iter_mut().find(|t| t.id == id)) {
+                if let Some(t) = self.room.as_mut().map(std::sync::Arc::make_mut).and_then(|r| r.epics.iter_mut().find(|e| e.id == epic)).and_then(|e| e.tasks.iter_mut().find(|t| t.id == id)) {
                     t.due = (!due.is_empty()).then(|| due.clone());
                 }
                 self.act("task.assign", json!({"id": id, "due": due}), None);
             }
             Del(id) => {
-                if let Some(e) = self.room.as_mut().and_then(|r| r.epics.iter_mut().find(|e| e.id == epic)) {
+                if let Some(e) = self.room.as_mut().map(std::sync::Arc::make_mut).and_then(|r| r.epics.iter_mut().find(|e| e.id == epic)) {
                     e.tasks.retain(|t| t.id != id);
                 }
                 self.act("task.del", json!({"id": id}), None);

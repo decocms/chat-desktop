@@ -280,7 +280,7 @@ impl App {
         let reply = self.acts.reply.take();
         let error = self.error.take();
         let room_id = std::mem::replace(&mut self.room_id, Some(room));
-        let open = picked.map(|r| std::mem::replace(&mut self.room, r));
+        let open = picked.map(|r| std::mem::replace(&mut self.room, r.map(std::sync::Arc::new)));
         self.launching = true;
         self.composer(ui, p);
         self.launching = false;
