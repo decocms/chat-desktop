@@ -13,7 +13,7 @@ the emoji picker's categories, from `aa58c69e`). `code-01`, `code-square-01` and
 formatting bar) are not in the web's set: they come from the same package, `@untitledui/icons@0.0.23`
 `dist/<PascalName>.mjs`.
 `mail-01` (the welcome's end, landing.rs) is from decocms/chat `53f7f3dc`. `image-01` ("Ícone da sala", room_icon.rs) is
-from decocms/chat `12f69e12`.
+from decocms/chat `12f69e12`. `eye-off` (the Inbox summary's "N dispensadas · ver", brief.rs) is from decocms/chat `b9997464`.
 `app-laptop` is the web's own (icons.ts `appIcons`). Untitled UI has no double tick, quote or pause: `Icon::CheckCheck`,
 `TextQuote` and `Pause` are still drawn in `src/icons.rs`.
 
