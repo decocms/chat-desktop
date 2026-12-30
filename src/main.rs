@@ -5431,6 +5431,8 @@ impl eframe::App for App {
         {
             eprintln!("call: TIMEOUT: quit before the hang-up was sent");
         }
+        #[cfg(target_os = "macos")]
+        mac::before_close();
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {

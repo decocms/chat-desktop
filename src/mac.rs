@@ -384,6 +384,30 @@ pub fn hide_window() {
     set_accessory();
 }
 
+/// The app's windows, right before eframe drops them (a real quit: "Reiniciar" of an update, "Sair"). winit closes a
+/// window with its view still the first responder, and AppKit can then throw an NSRangeException ("Cannot remove an
+/// observer … nextResponder") in the next display cycle, which ends the app with a crash report: emilk/egui#8717
+/// (macOS 27.0), rust-windowing/winit#4764 (Macs with a Touch Bar; these are its steps). Remove it once our winit has
+/// that fix.
+pub fn before_close() {
+    use objc2::runtime::AnyClass;
+    use objc2::{MainThreadMarker, msg_send};
+    use objc2_app_kit::NSApplication;
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    for w in NSApplication::sharedApplication(mtm).windows().iter() {
+        // only winit's windows (this one, the menu bar panel): the menu bar icon's window is AppKit's
+        if !w.class().name().to_string_lossy().starts_with("Winit") {
+            continue;
+        }
+        w.makeFirstResponder(None);
+        w.orderOut(None);
+    }
+    if let Some(transaction) = AnyClass::get(c"CATransaction") {
+        // SAFETY: `+[CATransaction flush]` takes nothing and returns nothing; this is the main thread.
+        let () = unsafe { msg_send![transaction, flush] };
+    }
+}
+
 /// Started hidden: eframe shows its window once the first frame is painted, before the app can hide; at alpha 0 that
 /// one frame shows nothing. `show_window` sets it back to 1.
 pub fn window_alpha(alpha: f64) {
