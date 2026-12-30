@@ -3,11 +3,12 @@
 # tray/icons/icon.icns, copied to assets/AppIcon.icns). No bun, no cargo-bundle.
 # Signs ad hoc only; release.yml then signs with Developer ID and notarizes (scripts/sign-mac.sh, notarize-mac.sh).
 # The only app is deco.chat, which this repo's .github/workflows/release.yml builds with this script (AGENTS.md,
-# "Release / deploy"): the same binary as the app's executable, with the deco-chat CLI and herdr-core (hc) beside it in
-# Contents/MacOS (tray.rs runs that deco-chat as the menu bar core; scripts/bins.ts makes both), named deco.chat.app,
+# "Release / deploy"): the same binary as the app's executable, with the deco-chat CLI beside it in
+# Contents/MacOS (tray.rs runs it as the menu bar core; scripts/bins.ts makes it; no hc: it hosts the agents' terminals
+# itself), named deco.chat.app,
 # versioned as the release (Cargo.toml's version; the core compares it):
-#   APP_NAME=deco.chat APP_VERSION=1.11.0 APP_TARGET=aarch64-apple-darwin APP_CLI=<deco-chat> APP_HC=<hc> \
-#     APP_LICENSES=<dir with herdr-core's LICENSE, THIRD-PARTY-NOTICES> scripts/bundle.sh   → target/deco.chat.app
+#   APP_NAME=deco.chat APP_VERSION=1.11.0 APP_TARGET=aarch64-apple-darwin APP_CLI=<deco-chat> \
+#     scripts/bundle.sh   → target/deco.chat.app
 # Locally, without APP_*: target/deco.chat.app too, versioned as Cargo.toml, with no CLI inside (so no menu bar icon):
 #   scripts/bundle.sh && open target/deco.chat.app
 # (scripts/dev-install.sh puts a local build into the installed deco.chat.app instead.)
@@ -30,11 +31,6 @@ rm -rf "${APP:?}"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$EXE" "$APP/Contents/MacOS/deco-chat-desktop"
 [ -z "${APP_CLI:-}" ] || install -m 755 "$APP_CLI" "$APP/Contents/MacOS/deco-chat"
-[ -z "${APP_HC:-}" ] || install -m 755 "$APP_HC" "$APP/Contents/MacOS/hc"
-if [ -n "${APP_LICENSES:-}" ]; then
-  mkdir -p "$APP/Contents/Resources/licenses"
-  cp -R "$APP_LICENSES" "$APP/Contents/Resources/licenses/herdr-core"
-fi
 cp assets/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 # the deco look for the Herdr app (herdr/README.md): tray.rs install_herdr_look runs its install.sh at launch, which
 # takes Inter from ../assets

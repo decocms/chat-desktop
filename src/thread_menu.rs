@@ -51,10 +51,17 @@ pub fn done_keys() -> &'static str {
     if cfg!(target_os = "macos") { "⌘⇧E" } else { "Ctrl+Shift+E" }
 }
 
+/// The same keys one by one, for a tooltip's gray `kbd`s after its label (`ds::tooltip::Tip::keys`; Gui, msg 8844:
+/// the done's hover says its shortcut, so it is learnt the first time).
+pub fn done_key_list() -> [&'static str; 3] {
+    if cfg!(target_os = "macos") { ["⌘", "⇧", "E"] } else { ["Ctrl", "Shift", "E"] }
+}
+
 /// ⌘⇧E (Ctrl+Shift+E elsewhere), as the web's RoomHeader: taken only in an open thread (the main thread has none),
-/// and never from the composer, whose code block it is (mdkeys.rs).
-pub fn take_done_key(i: &mut egui::InputState, in_thread: bool, in_composer: bool) -> bool {
-    in_thread && !in_composer && i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::E)
+/// the composer's focus or not (Gui, thread 000df478: it used to be the composer's code block there; the block is the
+/// format bar's button now).
+pub fn take_done_key(i: &mut egui::InputState, in_thread: bool) -> bool {
+    in_thread && i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::E)
 }
 
 /// `link` (a room page, thread_link) opened in the browser on purpose: `?web` keeps the web from handing it back to this
@@ -164,7 +171,7 @@ impl App {
             crate::live::unread_now(&mut self.thread_counts, room, epic);
             self.thread_reads.remove(&key);
         }
-        if let Some(l) = self.room.as_mut().filter(|r| r.room_id == room).and_then(|r| r.live.as_mut()) {
+        if let Some(l) = self.room.as_mut().map(std::sync::Arc::make_mut).filter(|r| r.room_id == room).and_then(|r| r.live.as_mut()) {
             if read {
                 l.unread.remove(epic);
             } else {
@@ -191,7 +198,7 @@ impl App {
     /// "Deletar thread" (web threadActions.ts killThread): no confirmation; the row leaves at once, `epic.kill` goes,
     /// the open thread goes back to the room's main conversation, and the notice offers "Desfazer" for 5 s.
     pub(crate) fn kill_thread(&mut self, room: &str, id: &str, via: Via) {
-        let Some(r) = self.room.as_mut().filter(|r| r.room_id == room) else { return };
+        let Some(r) = self.room.as_mut().map(std::sync::Arc::make_mut).filter(|r| r.room_id == room) else { return };
         let Some(c) = self.thread_acts.kill(r, id, via, Instant::now()) else { return };
         self.thread_cmd(room, c);
         if self.room_id.as_deref() == Some(room) && self.view == View::Epic(id.to_string()) {
@@ -212,10 +219,22 @@ impl App {
     /// is drawn at once and a refusal puts it back with the sidebar's MutationStatus line (thread_actions.rs
     /// `set_status`); `refused`: the notice then. Without a live session, the old /mcp tool as before.
     pub(crate) fn thread_status(&mut self, epic: &str, status: &'static str, refused: Option<&'static str>) {
-        // the open thread marked done here (⌘⇧E, its menu, its row's ✓, the status pill): the list's next one opens
-        let next = if status == "done" { self.next_after_done(epic) } else { None };
+        // the open thread marked done here (⌘⇧E, its menu, its row's ✓, the status pill): it leaves the list on screen
+        // (the room's, Todas too, or the Inbox's beside it) while it stays done, and the list's next one opens (Gui,
+        // thread 000df478)
+        let done = status == "done";
+        let key = format!("{}/{epic}", self.room_id.as_deref().unwrap_or_default());
+        let beside = self.smart.beside.is_some() && self.smart.beside == self.room_id && self.view == View::Epic(epic.into());
+        let next = if done && !beside { self.next_after_done(epic) } else { None };
+        if done {
+            self.smart.gone.insert(key.clone());
+        } else {
+            self.smart.gone.remove(&key);
+        }
         self.write_thread_status(epic, status, refused);
-        if let Some(view) = next {
+        if beside && done {
+            self.smart_after_done(&key);
+        } else if let Some(view) = next {
             self.go(view);
         }
     }
@@ -239,13 +258,13 @@ impl App {
         let room = self.room_id.clone().unwrap_or_default();
         let live = self.room.as_ref().is_some_and(|r| r.live.is_some() && r.room_id == room);
         if !live || !crate::chat_channel::allows_command(&room, thread_actions::STATUS) {
-            if let Some(e) = self.room.as_mut().and_then(|r| r.epics.iter_mut().find(|e| e.id == epic)) {
+            if let Some(e) = self.room.as_mut().map(std::sync::Arc::make_mut).and_then(|r| r.epics.iter_mut().find(|e| e.id == epic)) {
                 e.status = status.into();
             }
             self.act(thread_actions::STATUS, serde_json::json!({"id": epic, "status": status}), Some(("update_thread", serde_json::json!({"epic_id": epic, "status": status}))));
             return;
         }
-        let Some(r) = self.room.as_mut() else { return };
+        let Some(r) = self.room.as_mut().map(std::sync::Arc::make_mut) else { return };
         if let Some(c) = self.thread_acts.set_status(r, epic, status, refused) {
             self.thread_cmd(&room, c);
         }
@@ -294,7 +313,7 @@ impl App {
             return;
         }
         if resp.lost_focus() {
-            let Some(room) = self.room.as_mut() else { return };
+            let Some(room) = self.room.as_mut().map(std::sync::Arc::make_mut) else { return };
             if let Some(c) = self.thread_acts.stop_edit(!esc, room) {
                 let room = room.room_id.clone();
                 self.thread_cmd(&room, c);

@@ -49,9 +49,14 @@ fn window_visible() -> bool {
 
 /// `DECO_UPDATE_DEMO=offer|downloading[:<0..1>]|verifying|ready|later|failed|applying|flow`: the update card in that
 /// state, nothing downloaded or applied (screenshots, the visual check). `flow` walks through a download in 8 s and
-/// back, again and again.
+/// back, again and again. `DECO_UPDATE_NOTES=<file>`: the feed's `notes` for it (`[{version, pt, en}]`, versions
+/// `{next}` = the demo's version), the card's bullets.
 fn demo(menu: &mut tray_menu::Menu) {
     let Ok(v) = std::env::var("DECO_UPDATE_DEMO") else { return };
+    if let Some(raw) = std::env::var_os("DECO_UPDATE_NOTES").and_then(|f| std::fs::read_to_string(f).ok()) {
+        let raw = raw.replace("{next}", &demo_version()).replace("{app}", &menu.app);
+        menu.notes = serde_json::from_str(&raw).map(|v| crate::updater::notes_of(&v)).unwrap_or_default();
+    }
     let (state, arg) = v.split_once(':').unwrap_or((&v, ""));
     menu.latest = demo_version();
     menu.line = tray_menu::Line::Checked;
@@ -168,7 +173,7 @@ fn cli() -> Option<Cli> {
 
 /// The core's command (tray/src/main.rs `core_command`): DECO_CHAT_TRAY_CORE's words as they are; else the bundled CLI
 /// as `watch --app` (the menu built here, `own`, and a CLI that has it: `supports_app`) or `watch --menu`, with
-/// DECO_CHAT_HERDR_DIR=<its dir> (its `hc`) and DECO_CHAT_TRAY_VERSION (`app_version`). Unlike the Tauri tray, never
+/// DECO_CHAT_HERDR_DIR (`old_hc::dir`) and DECO_CHAT_TRAY_VERSION (`app_version`). Unlike the Tauri tray, never
 /// `deco-chat tray` from PATH: the app has its own CLI, and a build without one (`cargo run`, a local
 /// `scripts/bundle.sh` without `APP_CLI`) beside the installed app would be a second icon.
 fn core_command(own: bool) -> Option<Command> {
@@ -186,11 +191,12 @@ fn core_command(own: bool) -> Option<Command> {
     }))
 }
 
-/// The bundled CLI as `watch <mode>`, with DECO_CHAT_HERDR_DIR (its folder: its `hc`) and DECO_CHAT_TRAY_VERSION.
+/// The bundled CLI as `watch <mode>`, with DECO_CHAT_HERDR_DIR (`old_hc::dir`: on Windows its folder, with its `hc`) and
+/// DECO_CHAT_TRAY_VERSION.
 fn bundled_command(bin: &std::path::Path, mode: &str) -> Option<Command> {
     let dir = bin.parent()?.to_path_buf();
     let mut cmd = Command::new(bin);
-    cmd.args(["watch", mode]).env("DECO_CHAT_HERDR_DIR", &dir).env("DECO_CHAT_TRAY_VERSION", app_version(&dir));
+    cmd.args(["watch", mode]).env("DECO_CHAT_HERDR_DIR", crate::old_hc::dir(&dir)).env("DECO_CHAT_TRAY_VERSION", app_version(&dir));
     Some(cmd)
 }
 
@@ -436,9 +442,15 @@ fn herdr_look(src: &std::path::Path, dest: &std::path::Path, version: &str) -> O
 /// Set before a close that must really quit (the update's reopen, a timed run): otherwise closing hides.
 static QUIT: AtomicBool = AtomicBool::new(false);
 
-/// Closes the window and quits, even with the menu bar icon.
+/// Quits the normal way (eframe saves), even with the menu bar icon. macOS: as ⌘Q, never by closing the window
+/// (mac.rs `terminate_later`).
 pub fn quit(ctx: &egui::Context) {
     QUIT.store(true, Ordering::Relaxed);
+    #[cfg(target_os = "macos")]
+    let _ = ctx;
+    #[cfg(target_os = "macos")]
+    crate::mac::terminate_later();
+    #[cfg(not(target_os = "macos"))]
     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
 }
 
@@ -628,6 +640,7 @@ impl Own {
         let (tx, rx) = channel();
         let exe = std::env::current_exe().unwrap_or_default();
         let mut menu = tray_menu::Menu::new(app);
+        let just_updated = updated.is_some();
         if let Some((to, at)) = updated {
             menu.updated(&to, at, crate::live_ui::now_ms() as u64, Instant::now());
         }
@@ -670,7 +683,7 @@ impl Own {
             tx,
             rx,
             wake: ctx.clone(),
-            next_quiet: Instant::now(),
+            next_quiet: if just_updated { Instant::now() + tray_menu::QUIET_EVERY } else { Instant::now() },
             next_read: Instant::now(),
             logging_in: false,
             probed: None,
@@ -699,6 +712,9 @@ impl Own {
         std::thread::spawn(move || {
             let latest = crate::app_update::fetch_release(&origin);
             eprintln!("update: newest deco.chat {}", latest.as_ref().map_or("not read", |r| r.version.as_str()));
+            if let Some(r) = latest.as_ref().filter(|r| !r.notes.is_empty()) {
+                eprintln!("update: notes of {}", r.notes.iter().map(|n| n.version.as_str()).collect::<Vec<_>>().join(", "));
+            }
             tx.send(Event::Latest { loud, seen, latest }).ok();
             wake.request_repaint();
         });
@@ -711,6 +727,9 @@ impl Own {
             match e {
                 Event::Latest { loud, seen, latest } => {
                     let version = latest.as_ref().map(|r| r.version.clone());
+                    if let Some(r) = &latest {
+                        self.menu.notes = r.notes.clone();
+                    }
                     if latest.is_some() {
                         self.release = latest;
                     }
@@ -1179,7 +1198,7 @@ impl Tray {
     pub fn update_view(&self) -> Option<tray_menu::View> {
         match &self.own {
             Some(o) => o.menu.view(),
-            None => update_item(&self.menu).map(|i| tray_menu::View::Offer { id: i.id.clone() }),
+            None => update_item(&self.menu).map(|i| tray_menu::View::Offer { id: i.id.clone(), version: String::new(), notes: Vec::new() }),
         }
     }
 

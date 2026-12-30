@@ -63,12 +63,15 @@ pub enum Line {
 /// What the foot's card and the panel draw for the update (main.rs `update_card`), from the menu's state.
 #[derive(Clone, Debug, PartialEq)]
 pub enum View {
-    /// A newer version: "Nova versão · Clique pra atualizar" (`id`: the item a click sends).
-    Offer { id: String },
+    /// A newer version: "Nova versão" with "Atualizar" (`id`: the item it sends), and what is new in it (`notes`:
+    /// updater.rs `notes_between`, behind the card's "O que há de novo"; empty: the version in its place).
+    /// `version`: the newer one ("" when not known: the core's menu), under the dialog's title.
+    Offer { id: String, version: String, notes: Vec<crate::updater::Item> },
     /// Downloading: `frac` of it (None while the size is unknown), `verifying` once all of it is here.
-    Downloading { version: String, frac: Option<f32>, got: u64, total: u64, verifying: bool },
+    /// `notes`: what is new in it, as `Offer`'s (the card keeps "O que há de novo").
+    Downloading { version: String, frac: Option<f32>, got: u64, total: u64, verifying: bool, notes: Vec<crate::updater::Item> },
     /// "Pronto · Reiniciar agora", `later` once "Depois" was clicked (the foot's card steps aside; the menu keeps it).
-    Ready { version: String, later: bool },
+    Ready { version: String, later: bool, notes: Vec<crate::updater::Item> },
     Applying,
     /// The download failed: "Tentar de novo".
     Failed,
@@ -142,6 +145,8 @@ pub struct Menu {
     pub staged: String,
     /// "Depois" was clicked on the ready card.
     pub later: bool,
+    /// What is new, release by release (the feed's `notes`, updater.rs), for the card's bullets.
+    pub notes: Vec<crate::updater::Note>,
 }
 
 fn item(id: &str, label: impl Into<String>) -> Item {
@@ -170,6 +175,7 @@ impl Menu {
             verifying: false,
             staged: String::new(),
             later: false,
+            notes: Vec::new(),
         }
     }
 
@@ -447,12 +453,18 @@ impl Menu {
     /// What the foot's card and the panel draw for the update now, or None (nothing a click acts on, nothing going on).
     pub fn view(&self) -> Option<View> {
         match self.line {
-            Line::Downloading => Some(View::Downloading { version: self.latest.clone(), frac: self.frac(), got: self.got, total: self.total, verifying: self.verifying }),
-            Line::Staged => Some(View::Ready { version: self.staged.clone(), later: self.later }),
+            Line::Downloading => Some(View::Downloading { version: self.latest.clone(), frac: self.frac(), got: self.got, total: self.total, verifying: self.verifying, notes: self.notes_to(&self.latest) }),
+            Line::Staged => Some(View::Ready { version: self.staged.clone(), later: self.later, notes: self.notes_to(&self.staged) }),
             Line::Applying => Some(View::Applying),
             Line::Failed(Why::Download) => Some(View::Failed),
-            _ => crate::tray::update_item(std::slice::from_ref(&self.update_line())).map(|i| View::Offer { id: i.id.clone() }),
+            _ => crate::tray::update_item(std::slice::from_ref(&self.update_line()))
+                .map(|i| View::Offer { id: i.id.clone(), version: self.latest.clone(), notes: if self.behind() { self.notes_to(&self.latest) } else { Vec::new() } }),
         }
+    }
+
+    /// The bullets of an update from this app to `to` (every version skipped counts), in the UI's language.
+    fn notes_to(&self, to: &str) -> Vec<crate::updater::Item> {
+        crate::updater::notes_between(&self.notes, &self.app, to, crate::i18n::english())
     }
 
     /// Time passes: "Atualizado" goes back to "Procurar atualizações".
@@ -476,7 +488,7 @@ mod tests {
         assert_eq!(m.click_download().as_deref(), Some("1.0.1"));
         m.ready("1.0.1");
         m.click_later();
-        assert_eq!(m.view(), Some(View::Ready { version: "1.0.1".into(), later: true }));
+        assert_eq!(m.view(), Some(View::Ready { version: "1.0.1".into(), later: true, notes: vec![] }));
         m
     }
 
@@ -488,15 +500,15 @@ mod tests {
         let seen = m.quiet_start().expect("the quiet check runs after \"Depois\"");
         // the same version again: still put off
         m.quiet(seen, Some("1.0.1".into()), now);
-        assert_eq!(m.view(), Some(View::Ready { version: "1.0.1".into(), later: true }));
+        assert_eq!(m.view(), Some(View::Ready { version: "1.0.1".into(), later: true, notes: vec![] }));
         // a newer one: offered
         let seen = m.quiet_start().expect("the quiet check runs after \"Depois\"");
         m.quiet(seen, Some("1.0.2".into()), now);
-        assert_eq!(m.view(), Some(View::Offer { id: "update".into() }));
+        assert_eq!(m.view(), Some(View::Offer { id: "update".into(), version: "1.0.2".into(), notes: vec![] }));
         assert_eq!(m.click_download().as_deref(), Some("1.0.2"));
         // once it is staged its card shows ("Depois" was for 1.0.1)
         m.ready("1.0.2");
-        assert_eq!(m.view(), Some(View::Ready { version: "1.0.2".into(), later: false }));
+        assert_eq!(m.view(), Some(View::Ready { version: "1.0.2".into(), later: false, notes: vec![] }));
     }
 
     #[test]
@@ -504,7 +516,7 @@ mod tests {
         let mut m = put_off();
         let seen = m.quiet_start().unwrap();
         m.quiet(seen, None, Instant::now());
-        assert_eq!(m.view(), Some(View::Ready { version: "1.0.1".into(), later: true }));
+        assert_eq!(m.view(), Some(View::Ready { version: "1.0.1".into(), later: true, notes: vec![] }));
     }
 
     #[test]
@@ -542,7 +554,7 @@ mod tests {
     fn a_newer_download_that_fails_leaves_the_staged_version_appliable() {
         let mut m = newer_downloading();
         m.download_failed();
-        assert_eq!(m.view(), Some(View::Ready { version: "1.0.1".into(), later: false }));
+        assert_eq!(m.view(), Some(View::Ready { version: "1.0.1".into(), later: false, notes: vec![] }));
         assert!(m.apply_on_quit());
         assert_eq!(m.click_restart().as_deref(), Some("1.0.1"));
     }

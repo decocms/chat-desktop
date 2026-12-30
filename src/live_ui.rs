@@ -122,7 +122,7 @@ pub fn take_resume(ctx: &egui::Context) -> Option<ResumeAct> {
     })
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Footer {
     /// "Pedir de novo" went and the room has not answered it yet: its button waits (main.rs, the `answers` in flight).
     pub asking: bool,
@@ -149,10 +149,18 @@ pub fn works(room: &Room, now: i64) -> Vec<(Ack, Work, Vec<String>)> {
     acks.sort_by_key(|a| -a.ts);
     let mut latest = HashSet::new();
     acks.retain(|a| latest.insert((a.msg_id, agent_of(&a.name, &a.who), a.email.clone())) && a.status != "dismissed");
+    // the threads each message started, indexed once: a scan of every thread per ack took 17 % of a frame in a room
+    // with ~2,000 threads (27bb021889d1, 1.11.223), and this runs every frame
+    let mut started: HashMap<i64, Vec<&crate::api::Epic>> = HashMap::new();
+    for e in room.epics.iter().filter(|e| !e.archived) {
+        if let Some(id) = e.from_message_id {
+            started.entry(id).or_default().push(e);
+        }
+    }
     let owners = |id: i64| {
         // dedup in task order: a HashSet's order is random per instance, and this runs every frame, so the names shuffled
         let mut uniq = HashSet::new();
-        let tasks = room.epics.iter().filter(|e| e.from_message_id == Some(id) && !e.archived).flat_map(|e| &e.tasks);
+        let tasks = started.get(&id).into_iter().flatten().flat_map(|e| &e.tasks);
         tasks.filter(|t| !t.done).filter_map(|t| t.owner.as_deref().map(|o| crate::person(o).0)).filter(|o| uniq.insert(o.clone())).collect::<Vec<_>>()
     };
     let state = |a: Ack| {
@@ -407,7 +415,7 @@ pub fn spin_mark(painter: &egui::Painter, c: egui::Pos2, size: f32, glyph: &str,
         return false;
     }
     let still = crate::ds::motion::reduce_motion();
-    let a0 = (if still { 0.0 } else { t.fract() } as f32) * std::f32::consts::TAU;
+    let a0 = if still { 0.0 } else { crate::ds::motion::star_turn(t) } * std::f32::consts::TAU;
     for k in 0..4 {
         let d = Vec2::angled(a0 + k as f32 * std::f32::consts::FRAC_PI_4) * (size * 0.36);
         painter.line_segment([c - d, c + d], egui::Stroke::new(size / 8.0, color));
@@ -570,7 +578,7 @@ pub fn footer(ui: &mut egui::Ui, rect: Rect, key: i64, f: &Footer, live: &Extra,
             x -= 16.0;
             let glyph = theme::agent_mark(a.kind.as_deref().unwrap_or(&a.who));
             if spin_mark(painter, pos2(x + 6.0, y), 12.0, glyph, color, t) {
-                ui.ctx().request_repaint();
+                crate::ds::motion::loop_frame(ui.ctx());
             }
             r.min.x = x;
         }

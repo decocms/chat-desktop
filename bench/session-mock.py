@@ -29,7 +29,10 @@ mode pills  : the person's token is good: room.get answers a room where Ana's Cl
               bench/pills.sh (every button in a message is the same DS pill).
 mode agents : the person's token is good: room.get answers a room where one agent of each kind posts (Claude, Codex, Gemini,
               Cursor, Copilot, OpenCode), one of them with a code block, for scripts/screenshots.sh `agents`.
-mode app-share / app-share-public: a room with a chat-authored app attachment and a private/public share state.
+mode app-share / app-share-public: a room with a chat-authored app attachment and a private/public share state;
+              files.get lists the app and GET serves it, so the app opens in the panel (app-share-open*).
+mode doc-apps: the person's token is good: room r-docapps's doc embeds two room apps (apps/alto.html at its top,
+              apps/baixo.html below the fold), for bench/doc-apps.sh (an embed first laid out off screen still opens).
 mode chat-channel: one official receive-only channel with an attached room app and a normal DM in the sidebar.
 mode smart  : the person's token is good: the new Inbox (src/smart_inbox.rs). POST /api/smart-inbox logs and answers the
               Inbox room's id (SMART_ID; SMART_SLOW=1 after 30 s, SMART_FAIL=1 a 500, SMART_DOWN=1 drops the connection);
@@ -61,6 +64,12 @@ mode foryou : the person's token is good: room.get of r-foryou-<n> answers a roo
 mode big    : the person's token is good: room.get answers a code review room the PR feed filled (the decentralized code
               review room, Dec 2026): BIG_THREADS threads (default 1400; 44% in review, 34% todo, 22% done), each with a short
               doc and the hook's line in main, the open ones with three lines each (as a room open sends them), for bench/big-room.sh (DECO_FRAMES).
+              BIG_LONG=1 makes each thread line a ~800-character review; BIG_MAIN=<n> keeps n lines in main (60).
+              BIG_ACKS=1 adds the reviewers' acks, as the real room has: one on each PR line in main and one on each
+              thread line (an agent at work on every 7th), for live_ui `works`/`footers`.
+mode heavy  : the person's token is good: a large account as Gui's (bench/cpu.ts --heavy): /api/me lists HEAVY_ROOMS rooms
+              (default 40, a third with an agent at work), and room.get of any room answers 30 threads, the open one
+              (h-open) with 200 markdown messages and a task in doing by Claude, 250 lines in main.
 mode threads: like groups (the same /api/me), and room.get of r-produto answers a room with threads: two of Ana's, one
               of Bia's and one whose `can_kill` lets Ana and Caio delete it, the first open with two lines; room.command
               answers ok (THREADS_REFUSE=kill|rename refuses those, as a room without the right would; dismiss answers
@@ -74,6 +83,8 @@ mode threads-doing: mode threads where Ana's Claude is on e1's second task ("Faz
 mode menus  : like rail, some rooms with a colour (neighbours of one colour, one alone), one starred, the folder with a
               colour; every POST /api/… is logged with its body and taken (MENUS_REFUSE=1: 403 forbidden), for
               scripts/screenshots.sh `room-menu`, `folder-menu`, `new-room` and `folder-settings`.
+mode menus-new: mode menus where Ana made room-expiry an hour ago (/api/me `created_at`), with no icon, and her agent
+              is on there (`agent_on`), for scripts/screenshots.sh `room-icon*` ("Dê uma cara pra esta sala", "Ícone da sala").
 mode asks   : the person's token is good: room.get of r-ask-<what> answers a room where Ana's Claude waits on her (bash:
               one command; site: a URL, with "Aprovar sempre"; many: three at once; question: several picks; card: a ⏸ message
               that is not the hooks'; done: answered and closed ones, and her rules), and /api/me counts them in the foot, /api/inbox has the first.
@@ -125,7 +136,8 @@ mode broadcast: the person's token is good: Ana got two broadcasts ("Comunicados
               scripts/screenshots.sh `broadcast*`.
 mode acoes  : the person's token is good: room.get of r-reacoes answers a conversation with reactions (in the order they
               were given), an agent's Markdown to answer and an edited message; r-votacao three polls (one to vote in,
-              one of Ana's, one closed); r-escolhas a question of Bia's Claude. room.command `react` and `vote` answer
+              one of Ana's, one closed); r-escolhas a question of Bia's Claude; r-escolhas-seguidas three questions of Bia's
+              Claude in a row, one with a reaction, then a card, each followed by its next line. room.command `react` and `vote` answer
               the room's event, `msg.edit` and `msg.delete` are refused (the box and the dialog stay), the rest is
               logged. For scripts/screenshots.sh `actions-*`.
 mode midia  : the person's token is good: room.get of r-texto answers rich text (an agent's and a person's, read by Bia and
@@ -145,6 +157,10 @@ port_file, log_file, mode = sys.argv[1], sys.argv[2], sys.argv[3]
 FORWARD_FAIL = "f-plano" if mode == "forward-fail" else os.environ.get("FORWARD_FAIL")
 if mode == "forward-fail":
     mode = "forward"
+# mode app-share-room-private: mode app-share where r-share is a Sala privada (/api/me `private: 1`, decocms/chat#1735)
+SHARE_PRIVATE = mode == "app-share-room-private"
+if SHARE_PRIVATE:
+    mode = "app-share"
 # mode inbox-dismissed: mode inbox where Ana dismissed the thread e4 ("Dispensar notificações", decocms/chat #1363)
 DISMISSED = "e4" if mode == "inbox-dismissed" else None
 if DISMISSED:
@@ -172,6 +188,11 @@ if BOARDS_SAY:
 REVIEW = mode == "review"
 if REVIEW:
     mode = "asks"
+# mode menus-new: mode menus where Ana made "Sala de teste" (room-expiry) an hour ago, with no icon, and her agent is on
+# there: "Dê uma cara pra esta sala" over its chat and "Ícone da sala" with "Pedir opções" (src/room_icon.rs)
+NEW_ROOM = mode == "menus-new"
+if NEW_ROOM:
+    mode = "menus"
 TEAM = mode == "team"
 STATUS = mode == "status"
 if TEAM or STATUS:
@@ -558,6 +579,8 @@ class H(BaseHTTPRequestHandler):
                 result = asks_room((call.get("params") or {}).get("room", ""))
             elif method == "room.get" and mode in ("app-share", "app-share-public"):
                 result = share_room()
+            elif method == "room.get" and mode == "doc-apps":
+                result = docapps_room()
             elif method == "room.get" and mode == "quote":
                 result = quote_room()
             elif method == "room.get" and mode == "linhas":
@@ -565,6 +588,8 @@ class H(BaseHTTPRequestHandler):
                 result = notices_room() if room == "r-avisos" else news_room() if room == "r-novas" else rows_room()
             elif method == "room.get" and mode == "broadcast":
                 result = broadcast_room((call.get("params") or {}).get("room", ""))
+            elif method == "room.get" and mode == "heavy":
+                result = heavy_room()
             elif method == "room.get" and mode == "big":
                 result = big_room()
             elif method == "room.get" and mode == "foryou":
@@ -580,6 +605,14 @@ class H(BaseHTTPRequestHandler):
                           "epics": [], "members": ["ana@example.test", "bia@example.test"],
                           "names": {"ana@example.test": "Ana Teste", "bia@example.test": "Bia Teste"},
                           "online": ["ana@example.test"], "doc": "# Sala de teste\n\nDe volta, ao vivo."}
+                # mode smart: the room's Pra você threads (SMART_THREADS) are its threads, each with its line, so one
+                # opened beside the Inbox is a thread (⌘⇧E, bench/inbox-done.sh)
+                if mode == "smart":
+                    mine = [t for t in SMART_THREADS if t["book_id"] == (call.get("params") or {}).get("room")]
+                    result["epics"] = [{"id": t["thread"], "title": t["title"], "owner": t["creator"], "status": "doing",
+                                        "created": t["ts"], "last": t["ts"], "from_msg": 1, "tasks": []} for t in mine]
+                    result["messages"] += [{"id": 10 + i, "thread": t["thread"], "author": t["last"]["author"], "ts": t["ts"],
+                                            "text": t["last"]["text"]} for i, t in enumerate(mine)]
                 # a room archived for everyone (shared/roomArchive.ts): the banner and the read-only composer
                 if (call.get("params") or {}).get("room") == "room-archived":
                     result["book"]["archived"] = {"at": now - 2 * 86400000, "by": "bia@example.test"}
@@ -591,7 +624,11 @@ class H(BaseHTTPRequestHandler):
                     log("command " + json.dumps(cmd, ensure_ascii=False, sort_keys=True))
                     if (call["params"].get("room"), cmd.get("t")) in (("r-ask-norule", "approveRule.add"), ("r-ask-nomsg", "msg")):
                         return self.send(200, {"jsonrpc": "2.0", "id": call.get("id"), "error": {"code": -32000, "message": "refused"}})
-                if mode == "chat-channel" and (call.get("params") or {}).get("room") == CHAT_CHANNEL_ID and cmd.get("t") == "files.get":
+                if mode == "doc-apps" and cmd.get("t") == "files.get":
+                    result = {"events": [{"t": "files", "files": DOCAPPS_FILES}]}
+                elif mode in ("app-share", "app-share-public") and cmd.get("t") == "files.get":
+                    result = {"events": [{"t": "files", "files": share_room()["files"]}]}
+                elif mode == "chat-channel" and (call.get("params") or {}).get("room") == CHAT_CHANNEL_ID and cmd.get("t") == "files.get":
                     result = {"events": [{"t": "files", "files": [CHANNEL_FILE]}]}
                 else:
                     result = {"events": []}
@@ -673,6 +710,27 @@ class H(BaseHTTPRequestHandler):
             token = "a" * 43
             link = {"url": f"http://{self.headers['host']}/s/{token}", "token": token}
             return self.send(200, {"link": link if mode == "app-share-public" else None})
+        if mode in ("app-share", "app-share-public") and self.path == "/api/books/r-share/files/f-report":
+            raw = b"<!doctype html><title>Retrospectiva</title><h1>Retrospectiva</h1>"
+            self.send_response(200)
+            self.send_header("content-type", "text/html; charset=utf-8")
+            self.send_header("content-length", str(len(raw)))
+            self.send_header("connection", "close")
+            self.end_headers()
+            self.wfile.write(raw)
+            return
+        if mode == "doc-apps" and self.path.startswith("/api/books/r-docapps/files/"):
+            html = DOCAPPS_HTML.get(self.path.rsplit("/", 1)[1])
+            if html is None:
+                return self.send(404, {"error": "not found"})
+            raw = html.encode()
+            self.send_response(200)
+            self.send_header("content-type", "text/html; charset=utf-8")
+            self.send_header("content-length", str(len(raw)))
+            self.send_header("connection", "close")
+            self.end_headers()
+            self.wfile.write(raw)
+            return
         if mode == "chat-channel" and self.path == f"/api/books/{CHAT_CHANNEL_ID}/files/{CHANNEL_FILE['id']}":
             self.send_response(200)
             self.send_header("content-type", "text/html")
@@ -844,6 +902,9 @@ class H(BaseHTTPRequestHandler):
                                    "limits": {"five_hour": {"p": 42, "r": int(now / 1000) + 7200}, "seven_day": {"p": 86, "r": int(now / 1000) + 3 * 86400}},
                                    "hits": [{"kind": "five_hour", "at": now - 5 * day}]})
         if self.path.startswith("/api/me"):
+            if SHARE_PRIVATE:
+                return self.send(200, {"email": "ana@example.test", "name": "Ana Teste", "waits": [], "books": [
+                    {"id": "r-share", "title": "Produto", "owner": "ana@example.test", "private": 1, "updated_at": now}]})
             if mode == "chat-channel":
                 return self.send(200, channel_me())
             if mode == "inbox":
@@ -858,8 +919,35 @@ class H(BaseHTTPRequestHandler):
                      "last_agent_id": 0, "read_id": 9, "owner": "ana@example.test"}], "waits": [
                     {"book_id": "r-linhas", "room": "Sala de teste", "ref": "m14", "thread": "main", "author": "bia@example.test",
                      "author_name": "Bia Teste", "text": "Posso fechar com o fornecedor hoje?", "ts": now}]})
+            if mode == "heavy":
+                return self.send(200, heavy_me())
             return self.send(200, RAIL_ME if mode == "rail" else {"email": "ana@example.test", "name": "Ana Teste", "books": [], "waits": []})
         self.send(404, {"error": "not found"})
+
+
+DOCAPPS_HTML = {
+    f"f-{n}": f"<!doctype html><meta name=color-scheme content='light dark'><style>body{{margin:0;font:600 28px system-ui;"
+              f"display:grid;place-items:center;height:100vh;background:{bg};color:#fff}}</style><body>{n}: carregou"
+    for n, bg in (("alto", "#257de0"), ("baixo", "#00a888"))
+}
+DOCAPPS_FILES = [{"id": f"f-{n}", "name": f"apps/{n}.html", "type": "text/html", "author": "ai", "size": len(DOCAPPS_HTML[f"f-{n}"])}
+                 for n in ("baixo", "alto")]
+
+
+def docapps_room():
+    ana = "ana@example.test"
+    filler = "\n\n".join(f"Parágrafo {i} do doc, para empurrar o segundo app para baixo da dobra." for i in range(1, 31))
+    return {"t": "state", "me": ana, "book": {"title": "Benchmarks", "owner": ana}, "members": [ana],
+            "names": {ana: "Ana Teste"}, "online": [ana], "files": DOCAPPS_FILES, "epics": [],
+            "messages": [{"id": 1, "thread": "main", "author": ana, "ts": int(time.time() * 1000), "text": "Os dois apps estão no doc."}],
+            "doc": f"# Benchmarks\n\n[[app:room/alto]]\n\n```card\n{json.dumps(DOCAPPS_CARD)}\n```\n\n{filler}\n\n[[app:room/baixo]]\n\nFim."}
+
+
+# a doc card's "Abrir ao lado" LinkButton: `#app:room/<name>` opens that room app beside the doc (probe tap card_link)
+DOCAPPS_CARD = {"root": "c", "elements": {
+    "c": {"type": "Card", "props": {"title": "Abrir ao lado"}, "children": ["a"]},
+    "a": {"type": "Actions", "props": {}, "children": ["l"]},
+    "l": {"type": "LinkButton", "props": {"label": "Baixo", "url": "#app:room/baixo"}, "children": []}}}
 
 
 def share_room():
@@ -1186,6 +1274,8 @@ def big_room():
     now, n = int(time.time() * 1000), int(os.environ.get("BIG_THREADS", "1400"))
     ana, bia, hook = "ana@example.test", "bia@example.test", "PR feed <hook@example.test>"
     epics, msgs = [], []
+    # BIG_LONG=1: each thread line a review as long as the real room's (~800 characters of Markdown)
+    long = "" if not os.environ.get("BIG_LONG") else "\n\n## Review\n\n" + "- **src/main.rs:120** `fn frame` reads the whole room each pass; @bia veja se faz sentido.\n" * 8
     for i in range(n):
         title = f"decocms/repo{i % 9}#{1000 + i} fix(part{i % 13}): a change the feed opened a thread for, number {i}"
         status = "done" if i % 9 < 2 else "review" if i % 9 < 6 else "todo"
@@ -1197,11 +1287,54 @@ def big_room():
             # a room open sends the newest 5 lines of every open thread (decocms/chat Book.roomWindow): ~3 here
             for k, who in enumerate((bia, hook, ana)):
                 msgs.append({"id": 10 * i + 2 + k, "thread": f"t{i:05d}", "author": who, "ts": now - (n - i) * 600000 + k + 1,
-                             "text": ("Revisando.", "CI passou.", "Aprovado, pode mergear.")[k]})
-    msgs = [m for m in msgs if m["thread"] != "main"] + [m for m in msgs if m["thread"] == "main"][-60:]
+                             "text": ("Revisando.", "CI passou.", "Aprovado, pode mergear.")[k] + long})
+    acks = []
+    if os.environ.get("BIG_ACKS"):
+        for m in msgs:
+            i = m["id"] // 10
+            acks.append({"msg_id": m["id"], "agent": f"p{i % 7}", "email": bia, "who": "claude-opus-5-5", "name": "claude", "kind": "claude",
+                         "agent_id": f"a_bia_{i % 7}", "status": "doing" if i % 7 == 0 else "done", "ts": m["ts"] + 1000})
+    msgs = [m for m in msgs if m["thread"] != "main"] + [m for m in msgs if m["thread"] == "main"][-int(os.environ.get("BIG_MAIN", "60")):]
     msgs.sort(key=lambda m: m["id"])
     return {"t": "state", "me": ana, "book": {"title": "decentralized code review", "owner": ana}, "messages": msgs,
-            "epics": epics, "members": [ana, bia], "names": NAMES, "online": [ana], "doc": "# Code review"}
+            "epics": epics, "members": [ana, bia], "names": NAMES, "online": [ana], "doc": "# Code review", "acks": acks, "receipts": []}
+
+
+def heavy_me():
+    """mode heavy: HEAVY_ROOMS rooms with news, a third with an agent at work (busy_until ahead)."""
+    now, n = int(time.time() * 1000), int(os.environ.get("HEAVY_ROOMS", "40"))
+    books = [{"id": f"r-heavy-{i}", "title": f"Sala {i} do time", "position": i + 1, "created_at": 1, "updated_at": now - i * 60000,
+              "last_human_id": 250, "last_agent_id": 251, "read_id": 240 if i % 2 else 250, "owner": "ana@example.test",
+              "busy_until": now + 3600000 if i % 3 == 0 else 0, "last_by": "bia@example.test", "last_by_name": "Bia Souza",
+              "last_text": "Subi a revisão, dá uma olhada quando puder."} for i in range(n)]
+    return {"email": "ana@example.test", "name": "Ana Teste", "books": books, "waits": []}
+
+
+def heavy_room():
+    """mode heavy: a busy room: 30 threads (h-open has 200 markdown messages and Claude's task in doing), 250 lines in main."""
+    now = int(time.time() * 1000)
+    ana, bia, caio = "ana@example.test", "bia@example.test", "caio@example.test"
+    epics, msgs, mid = [], [], 0
+    for i in range(30):
+        tid = "h-open" if i == 0 else f"h{i:03d}"
+        tasks = [{"id": f"{tid}-k{k}", "title": f"Passo {k + 1} da entrega", "status": "doing" if (i == 0 and k == 1) else "todo",
+                  "done": False, "owner": ana, **({"doing": {"at": now / 1000 - 300, "kind": "claude", "by": ana}} if i == 0 and k == 1 else {})}
+                 for k in range(4)]
+        epics.append({"id": tid, "title": f"Entrega {i}: medir e corrigir o app", "status": "doing" if i < 10 else "todo", "owner": ana,
+                      "created": now - (30 - i) * 3600000, "tasks": tasks,
+                      "doc": "# Entrega\n\n**Objetivo:** medir e corrigir.\n\n" + RICH_TEXT})
+    for k in range(200):
+        mid += 1
+        who = (ana, bia, caio)[k % 3]
+        text = RICH_TEXT if k % 4 == 0 else f"Linha {k}: **revisei** o `src/main.rs`, a [doc](https://example.test/{k}) e mais um parágrafo com texto suficiente para quebrar em duas ou três linhas na coluna do chat, como nas conversas reais."
+        msgs.append({"id": mid, "thread": "h-open", "author": who, "ts": now - (200 - k) * 60000, "text": text,
+                     **({"kind": "agent", "agent_name": "claude"} if who == caio else {})})
+    for k in range(250):
+        mid += 1
+        msgs.append({"id": mid, "thread": "main", "author": (bia, ana)[k % 2], "ts": now - (250 - k) * 30000,
+                     "text": f"Mensagem {k} no main, com **negrito**, `código` e um link https://example.test/m/{k}."})
+    return {"t": "state", "me": ana, "book": {"title": "Sala pesada", "owner": ana}, "messages": msgs, "epics": epics,
+            "members": [ana, bia, caio], "names": NAMES, "online": [ana, bia], "doc": "# Sala\n\n" + RICH_TEXT}
 
 
 def foryou_room(room):
@@ -1263,6 +1396,19 @@ def actions_room(room):
         choices = json.dumps({"options": ["Sim, pode publicar", "Não, espera a revisão"]}, ensure_ascii=False)
         said = [{**at(1), **agent, "author": bia, "text": "Qual caminho seguimos?", "choices": choices},
                 {**at(2), "author": ana, "text": "Qualquer um dos dois serve."}]
+    elif room == "r-escolhas-seguidas":
+        # an agent's questions in a row (deco.chat thread 0f346c0a): 8 px between each one's buttons and its next line,
+        # with no reaction row under them; with one, the row's own 8 px above it
+        ask = lambda options: json.dumps({"options": options}, ensure_ascii=False)
+        card = json.dumps({"root": "c", "elements": {"c": {"type": "Card", "props": {"title": "Página de preços"}, "children": ["f"]},
+                                                     "f": {"type": "Fields", "children": ["x"]},
+                                                     "x": {"type": "Field", "props": {"label": "Plano", "value": "Pro"}}}}, ensure_ascii=False)
+        said = [{**at(1), **agent, "author": bia, "text": "Qual plano fica em destaque?", "choices": ask(["Pro", "Time", "Empresa"])},
+                {**at(1), "id": 2, **agent, "author": bia, "text": "E o período padrão?", "choices": ask(["Mensal", "Anual"])},
+                {**at(1), "id": 3, **agent, "author": bia, "text": "Mostro o preço com imposto?", "choices": ask(["Sim", "Não"]),
+                 "reactions": {"👍": [ana]}},
+                {**at(1), "id": 4, **agent, "author": bia, "text": "Resumo da página", "card": card},
+                {**at(1), "id": 5, **agent, "author": bia, "text": "Depois disso eu publico a página."}]
     else:
         said = [{**at(1), **agent, "author": ana, "text": "# Resumo da semana\n\nFechei o **login** e o `envio` do código. Falta a leitura."},
                 {**at(2), "author": bia, "text": "Ficou ótimo, podemos publicar hoje?", "reactions": {"👍": [ana, bia], "❤️": [caio], "🎉": [bia]}},
@@ -1454,6 +1600,9 @@ def menus_me():
         b["favorite_at"] = 1765000000000 if b["id"] == "r-design" else None
         if b["id"] == "r-vendas":
             b["owner"] = "bia@example.test"
+        if NEW_ROOM and b["id"] == "room-expiry":
+            b["created_at"] = int(time.time() * 1000) - 3600000
+            b["agent_on"] = 1
     me["folders"][0]["tint"] = "orange"
     return me
 
@@ -2060,7 +2209,7 @@ def brief_card(now):
     """chat's summary of the day (decocms/chat shared/inboxBrief.ts), as the server posts it in the Inbox: a plain card
     for other clients, the summary in its state (`inbox_brief`), drawn by src/brief.rs. The web's screens' rows (mock
     v5: six that need you, one back after a dismissal, three that look done, three stuck, three offered to "Dispensar N
-    paradas…")."""
+    paradas…"), two dismissed today ("N dispensadas · ver")."""
     def need(book, room, thread, title, verb, ago, who, line, refs, back=None):
         row = {"key": f"{book}/{thread}", "book": book, "room": room, "thread": thread, "title": title, "since": now - ago * 60000,
                "verb": verb, "who": who, "line": line, "refs": refs, "msg": 31}
@@ -2089,8 +2238,11 @@ def brief_card(now):
     sweep = [sweep_row(needs[4], "moved"), sweep_row(needs[5], "read"),
              {"key": "r-infra/e14", "book": "r-infra", "room": "Infra", "thread": "e14", "title": "Atualizar a documentação do deploy antigo da Infra",
               "since": now - 6 * 86400000, "verb": "reply", "why": "resolved", "refs": []}]
+    # "N dispensadas · ver" (decocms/chat#1763): what Ana dismissed privately today, newest first
+    dismissed = [{"key": "r-vendas/e15", "book": "r-vendas", "room": "Vendas", "thread": "e15", "title": "Planilha de metas do Q4", "since": now - 40 * 60000},
+                 {"key": "r-infra/e16", "book": "r-infra", "room": "Infra", "thread": "e16", "title": "Alerta de disco no staging", "since": now - 3 * 3600000}]
     brief = {"v": 1, "day": time.strftime("%Y-%m-%d"), "at": now, "name": "Ana", "needs": needs, "done": done, "stuck": stuck,
-             "total": {"needs": 7, "done": 3, "stuck": 3}, "sweep": sweep}
+             "total": {"needs": 7, "done": 3, "stuck": 3}, "sweep": sweep, "dismissed": dismissed}
     links = {"n": {"type": "Section", "props": {"title": "Precisa de você"}, "children": ["n0"]},
              "n0": {"type": "LinkButton", "props": {"label": "Plano do Q1 · decidir", "url": "/b/r-produto?t=e1"}, "children": []},
              "card": {"type": "Card", "props": {"title": "Resumo do dia"}, "children": ["n"]}}
@@ -2151,7 +2303,10 @@ def smart_threads():
                 "ts": now - ago * 60000, "done": False, "status": "doing", "tasks": {"done": 0, "total": 0}}
     return [t("r-produto", "Produto", "e1", "Onboarding novo", "bia@example.test", "bia@example.test", "@ana sobe hoje?", 12),
             t("r-design", "Design", "e2", "Ícones do menu", "caio@example.test", "caio@example.test", "Subi os ícones novos no Figma", 50),
-            t("r-vendas", "Vendas", "e3", "Proposta Acme", me, "duda@example.test", "Proposta enviada pra Acme", 300)]
+            t("r-vendas", "Vendas", "e3", "Proposta Acme", me, "duda@example.test", "Proposta enviada pra Acme", 300)] + (
+        # SMART_MORE=1: a fourth, so three dones in a row leave one (bench/inbox-done.sh)
+        [t("r-design", "Design", "e4", "Paleta do site", "caio@example.test", "caio@example.test", "Paleta nova no ar", 600)]
+        if os.environ.get("SMART_MORE") else [])
 
 
 def smart_agents():

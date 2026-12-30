@@ -201,6 +201,10 @@ pub struct RoomRef {
     /// Live (/api/me `rail_folder`): the folder of yours on the rail this room is in (rail.rs).
     #[serde(default)]
     pub rail_folder: Option<String>,
+    /// Live (/api/me `created_at`, ms since the epoch): when the room was made ("Dê uma cara pra esta sala" shows for 7
+    /// days, room_icon.rs).
+    #[serde(default)]
+    pub created_at: Option<i64>,
     /// Live (/api/me `owner`): who made the room (they can't leave it: no "Sair da sala" in its menu).
     #[serde(default)]
     pub owner: String,
@@ -217,6 +221,10 @@ pub struct RoomRef {
     /// `dm` is 0). Listed with the DMs in "Conversas", never with the rooms (groups.rs). Read leniently: 1 or true.
     #[serde(default, deserialize_with = "flag")]
     pub group: bool,
+    /// Live (/api/me `private`, decocms/chat#1735): a "Sala privada" (`1` on its row, absent elsewhere). Its apps never get
+    /// a public link (app_share.rs: no "Privado / Público"). Read leniently: 1 or true.
+    #[serde(default, deserialize_with = "flag")]
+    pub private: bool,
     /// Live (/api/me `agent_on`, decocms/chat room_agents.on_): one of your agents has a live seat switched on here
     /// (`1`; absent or 0 from an older server = no). The rail keeps such a room in sight (rail.rs `is_active_room`).
     #[serde(default, deserialize_with = "flag")]

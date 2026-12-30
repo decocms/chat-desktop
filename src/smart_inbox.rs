@@ -379,6 +379,16 @@ pub fn hold_dm<T>(rows: &mut Vec<T>, key: impl Fn(&T) -> String, current: Option
     hold_open(rows, key, anchor.as_ref());
 }
 
+/// The row to open once `key` left the list drawn as `rows` (`thread_menu::thread_after_done`: the next thread under
+/// it, else above, so ⌘⇧E again marks that one done: DMs are skipped, they have no done; `here`: still in the list) and
+/// its place there once `key` is out: the one under it takes the place of the one that left (as the room's list,
+/// main.rs `hold_place`).
+pub fn next_in_place<'a>(rows: &[&'a str], key: &str, here: impl Fn(&str) -> bool) -> Option<Option<(&'a str, usize)>> {
+    let thread = |k: &str| here(k) && !k.starts_with("dm:") && !k.ends_with("/main");
+    let next = crate::thread_menu::thread_after_done(rows, key, thread)?;
+    Some(next.map(|n| (n, rows.iter().take_while(|r| **r != n).filter(|r| **r != key && here(r)).count())))
+}
+
 /// The modal's tabs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
@@ -565,6 +575,30 @@ pub struct Smart {
     pub holding: bool,
     /// Todas' rows in the order drawn last ("key" → place), for `hold_order`.
     pub drawn: HashMap<String, usize>,
+}
+
+impl Smart {
+    /// The sidebar is the Inbox's (Pra você | DMs) with `room` open: in the Inbox room; once the Inbox is known, in a DM
+    /// or group (`conversation`) and beside a thread opened from its list (`beside`); never over the home.
+    pub fn sidebar_here(&self, room: Option<&str>, conversation: bool, home: bool) -> bool {
+        room.is_some_and(is_id) || (self.id.is_some() && !home && room.is_some_and(|id| conversation || self.beside.as_deref() == Some(id)))
+    }
+
+    /// A room picked by itself (the rail, a list, the switcher, ⌘K; main.rs `open_room`): its own sidebar, its threads,
+    /// the room open beside the list too. The web's rail link carries no `?inbox=1` and router.ts `keepListFlag` drops
+    /// it, so the list goes. `smart_frame` only let it go when the open room changed: picking the room already beside
+    /// the list kept the Inbox's sidebar over it.
+    pub fn room_picked(&mut self) {
+        self.beside = None;
+    }
+
+    /// Once a frame (`smart_frame`), with `room` open: a thread opened beside the list, then another room (a link, Back)
+    /// takes the room's own sidebar back.
+    pub fn frame(&mut self, room: Option<&str>) {
+        if self.beside.is_some() && self.beside.as_deref() != room {
+            self.beside = None;
+        }
+    }
 }
 
 /// A usage bar (web PaceMeter): a grey track, the used part in ink, a warning mark taller than the track where the
@@ -791,10 +825,7 @@ impl App {
 
     /// Once a frame (panels.rs inbox_frame): `DECO_SMART` on launch, and the home's Inbox read while Todas shows.
     pub(crate) fn smart_frame(&mut self) {
-        // a thread opened beside the list: another room (the rail, a link) takes the room's own sidebar back
-        if self.smart.beside.is_some() && self.smart.beside != self.room_id {
-            self.smart.beside = None;
-        }
+        self.smart.frame(self.room_id.as_deref());
         if !self.smart.started && self.live {
             if let Ok(v) = std::env::var("DECO_SMART") {
                 self.smart.started = true;
@@ -831,8 +862,8 @@ impl App {
     /// The sidebar is the Inbox's (Pra você | DMs): in the Inbox, in a DM or group once the Inbox is known, and beside a
     /// thread opened from Todas.
     pub(crate) fn smart_sidebar_here(&self) -> bool {
-        self.in_smart()
-            || (self.smart.id.is_some() && self.room_id.as_deref().is_some_and(|id| self.is_conversation(id) || self.smart.beside.as_deref() == Some(id)) && !self.nav.home)
+        let room = self.room_id.as_deref();
+        self.smart.sidebar_here(room, room.is_some_and(|id| self.is_conversation(id)), self.nav.home)
     }
 
     /// The sidebar's list part (web SmartSidebar, version B, decocms/chat#1564): the top bar (`list_top_bar`: the search,
@@ -846,7 +877,12 @@ impl App {
         let was_searching = self.inbox_search;
         let bar = Rect::from_min_max(pos2(area.left() + 12.0, head.top()), pos2(area.right() - 12.0, head.bottom()));
         let label = if convo { tr("Buscar na conversa") } else { tr("Buscar no Inbox") };
-        let (searching, plus) = self.list_top_bar(ui, bar, label, Some(("smart_new_dm", tr("Nova mensagem"))), p);
+        // "Inbox" on top with the rail's cube, in the Inbox's colour (place.rs); its outline is drawn over the card's
+        let place = crate::place::Place { title: "Inbox", color: crate::place::color(None, true), icon: crate::place::Icon::Cube };
+        if let Some(c) = place.color.filter(|_| !self.peeking) {
+            self.place_edge = Some((Rect::from_min_max(area.min, pos2(area.right(), ui.max_rect().bottom())), c));
+        }
+        let (searching, plus, bar_end) = self.list_top_bar(ui, bar, label, Some(("smart_new_dm", tr("Nova mensagem"))), Some(&place), p);
         if plus.is_some_and(|r| r.clicked()) {
             self.nav.dialog = Some(crate::panels::Dialog::NewDm { query: String::new(), to: None, text: String::new(), picked: Default::default() });
         }
@@ -856,9 +892,8 @@ impl App {
             self.sidebar_search_sync(ui.ctx(), searching);
         }
         self.inbox_search = searching;
-        ui.painter().hline(area.x_range(), head.bottom() - 0.5, Stroke::new(1.0, p.border));
         let facts = self.pra_voce_facts();
-        let mut top = head.bottom() + 8.0;
+        let mut top = bar_end + 8.0;
         if !searching {
             let row = Rect::from_min_max(pos2(area.left() + 12.0, top), pos2(area.right() - 12.0, top + crate::PILL_H));
             let counts = list_pills::counts(facts.values());
@@ -1177,10 +1212,13 @@ impl App {
                         let selected = it.selected;
                         crate::ds::menu::ContextMenu::new(&resp).kind(crate::ds::menu::Kind::Dropdown).width(crate::thread_menu::WIDTH).keys(selected).show(|m| {
                             use crate::ds::menu::Item as MItem;
+                            // the open row's done: ⌘⇧E does it (Gui, msg 8844)
+                            let done = MItem::new(tr("Marcar como feita")).icon(Icon::CircleCheck);
+                            let done = if selected { done.shortcut(crate::thread_menu::done_keys()) } else { done };
                             let picks = [
                                 (MenuPick::Link, MItem::new(tr("Copiar link da thread")).icon(Icon::Link), "inbox_menu_link"),
                                 (MenuPick::Dismiss, MItem::new(tr("Não tenho interesse")).icon(Icon::BellOff), "inbox_menu_dismiss"),
-                                (MenuPick::Done, MItem::new(tr("Marcar como feita")).icon(Icon::CircleCheck), "inbox_menu_status"),
+                                (MenuPick::Done, done, "inbox_menu_status"),
                             ];
                             for (pick, item, hit) in picks {
                                 let r = m.item(item);
@@ -1312,6 +1350,31 @@ impl App {
         }
     }
 
+    /// The row `key` ("room/thread") open beside the list was marked done and left it: the row under it opens in its
+    /// place, else the one above, else the Inbox's chat (Gui, thread 000df478: done moves on, as in a room's list).
+    pub(crate) fn smart_after_done(&mut self, key: &str) {
+        let mut drawn: Vec<(&String, usize)> = self.smart.drawn.iter().map(|(k, i)| (k, *i)).collect();
+        drawn.sort_by_key(|d| d.1);
+        let rows: Vec<&str> = drawn.iter().map(|d| d.0.as_str()).collect();
+        let here = |k: &str| !self.smart.gone.contains(k) && !self.smart.dismissals.hides(k);
+        match next_in_place(&rows, key, here) {
+            Some(Some((next, place))) => {
+                let (room, thread) = match next.strip_prefix("dm:") {
+                    Some(room) => (room.to_string(), "main".to_string()),
+                    None => next.split_once('/').map(|(r, t)| (r.to_string(), t.to_string())).unwrap_or_default(),
+                };
+                self.smart.beside = (thread != "main").then(|| room.clone());
+                self.smart.hold = Some((next.to_string(), place));
+                self.open_room_at(&room, &thread);
+            }
+            Some(None) | None => {
+                if let Some(id) = self.smart.id.clone() {
+                    self.open_smart(&id);
+                }
+            }
+        }
+    }
+
     /// "Marcar como feita" answered: done, the row leaves the list and the thread open beside it closes with it (the
     /// Inbox again, web `navigate("/?inbox")`); else the web's words to try again.
     pub(crate) fn inbox_done_answered(&mut self, r: Result<Value, String>) {
@@ -1323,9 +1386,7 @@ impl App {
                 self.recount();
                 let open_here = self.room_id.as_deref() == Some(room) && self.view == View::Epic(thread.to_string());
                 if open_here && self.smart.beside.as_deref() == Some(room) {
-                    if let Some(id) = self.smart.id.clone() {
-                        self.open_smart(&id);
-                    }
+                    self.smart_after_done(&format!("{room}/{thread}"));
                 }
                 self.say(tr("Thread marcada como feita"));
             }
@@ -1598,6 +1659,47 @@ mod hold_tests {
         hold_order(&mut rows, |r| r.to_string(), &HashMap::new());
         assert_eq!(rows, ["5", "6"]);
     }
+
+    /// Gui, thread 000df478 and msg 8844: a thread open beside the list archived (⌘⇧E, Marcar como feita) leaves the
+    /// list and the next thread under it opens in its place (a DM between is skipped: it has no done); the last one:
+    /// the thread above; no thread left: none.
+    #[test]
+    fn archive_removes_the_open_row_and_opens_the_next_in_its_place() {
+        let drawn = ["r/a", "r/b", "dm:x", "r/d", "r/main"];
+        let gone = |g: &'static [&'static str]| move |k: &str| !g.contains(&k);
+        let next = next_in_place(&drawn, "r/b", gone(&["r/b"]));
+        assert_eq!(next, Some(Some(("r/d", 2))));
+        // the list drawn next frame: b out, d held where it is drawn under x
+        let mut rows: Vec<&str> = drawn.into_iter().filter(|k| *k != "r/b").collect();
+        hold_open(&mut rows, |r| r.to_string(), Some(&("r/d".to_string(), 2)));
+        assert_eq!(rows, ["r/a", "dm:x", "r/d", "r/main"]);
+        // a row already archived is skipped; the last thread archived: the one above
+        assert_eq!(next_in_place(&drawn, "r/a", gone(&["r/a", "r/b"])), Some(Some(("r/d", 1))));
+        assert_eq!(next_in_place(&drawn, "r/d", gone(&["r/d"])), Some(Some(("r/b", 1))));
+        assert_eq!(next_in_place(&["r/a", "dm:x"], "r/a", gone(&["r/a"])), Some(None));
+        assert_eq!(next_in_place(&drawn, "r/z", gone(&[])), None);
+    }
+
+    /// Gui, msg 8844: ⌘⇧E three times in a row beside the Inbox, one done after another, each the open thread: the
+    /// list as each frame draws it (the done ones out), the next thread opens each time and the DM stays.
+    #[test]
+    fn cmd_shift_e_three_times_in_a_row() {
+        let drawn = ["dm:voce", "r1/e1", "dm:duda", "r2/e2", "r3/e3", "r2/e4"];
+        let mut gone: Vec<&str> = vec![];
+        let mut open = "r1/e1";
+        let mut opened = vec![];
+        for _ in 0..3 {
+            gone.push(open);
+            let rows: Vec<&str> = drawn.iter().copied().filter(|k| !gone.contains(k) || *k == open).collect();
+            let (next, place) = next_in_place(&rows, open, |k| !gone.contains(&k)).unwrap().unwrap();
+            let mut shown: Vec<&str> = rows.iter().copied().filter(|k| !gone.contains(k)).collect();
+            hold_open(&mut shown, |r| r.to_string(), Some(&(next.to_string(), place)));
+            assert_eq!(shown.iter().position(|k| *k == next), Some(place));
+            opened.push(next);
+            open = next;
+        }
+        assert_eq!(opened, ["r2/e2", "r3/e3", "r2/e4"]);
+    }
 }
 
 #[cfg(test)]
@@ -1710,5 +1812,65 @@ mod landing_tests {
             }
         }
         assert!(callers.is_empty(), "go_home called outside smart_inbox.rs (home is home_route, the Inbox): {callers:?}");
+    }
+}
+
+#[cfg(test)]
+mod pick_tests {
+    use super::*;
+
+    const INBOX: &str = "si0123456789abcdef0123";
+
+    /// The sidebar with `room` open (a room, not a DM or group), as `smart_sidebar_here` reads it.
+    fn inbox_sidebar(s: &Smart, room: &str) -> bool {
+        s.sidebar_here(Some(room), false, false)
+    }
+
+    /// A thread opened from the Inbox's list, as its rows do (`smart_nav`, brief.rs, triage_focus.rs…): beside the list.
+    fn open_beside(s: &mut Smart, room: &str) {
+        s.beside = Some(room.into());
+        s.frame(Some(room));
+    }
+
+    /// A room picked on the rail or in a list (main.rs `open_room`), then the next frame.
+    fn pick(s: &mut Smart, room: &str) {
+        s.room_picked();
+        s.frame(Some(room));
+    }
+
+    /// Dex, Dec 29 2026: a room picked on the rail, then picked again, kept the Inbox in the sidebar. It was the room a
+    /// thread had been opened in from the Inbox's list; `smart_frame` only dropped the list when the room changed.
+    #[test]
+    fn a_room_picked_shows_its_threads_not_the_inbox() {
+        let mut s = Smart { id: Some(INBOX.into()), ..Default::default() };
+        assert!(inbox_sidebar(&s, INBOX), "the Inbox room: its own sidebar is the Inbox's");
+        open_beside(&mut s, "r1");
+        assert!(inbox_sidebar(&s, "r1"), "a thread opened from the list stays beside it (web ?inbox=1)");
+        pick(&mut s, "r1");
+        assert!(!inbox_sidebar(&s, "r1"), "the room beside the list picked on the rail: its threads");
+        pick(&mut s, "r1");
+        assert!(!inbox_sidebar(&s, "r1"), "picked again: still its threads");
+        // another room picked from beside the list (this one already worked)
+        open_beside(&mut s, "r2");
+        pick(&mut s, "r3");
+        assert!(!inbox_sidebar(&s, "r3") && !inbox_sidebar(&s, "r2"));
+        // a DM or a group keeps the Inbox's sidebar, and so does the Inbox room picked
+        pick(&mut s, "dm0123456789abcdef0123");
+        assert!(s.sidebar_here(Some("dm0123456789abcdef0123"), true, false));
+        pick(&mut s, INBOX);
+        assert!(inbox_sidebar(&s, INBOX));
+        // over the home, no room's sidebar is the Inbox's
+        open_beside(&mut s, "r1");
+        assert!(!s.sidebar_here(Some("r1"), false, true));
+    }
+
+    /// Every pick of a room by itself goes through `open_room`, and it lets the list go: no App in a test, so its body
+    /// is read (as `only_home_route_opens_the_inbox_frame` reads the callers of go_home).
+    #[test]
+    fn open_room_lets_the_list_go() {
+        let src = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/main.rs")).unwrap();
+        let start = src.find("    fn open_room(&mut self, id: &str) {").expect("main.rs open_room");
+        let body = &src[start..start + src[start..].find("\n    }\n").expect("its end")];
+        assert!(body.contains("self.smart.room_picked();"), "open_room must call smart.room_picked (the room's own sidebar)");
     }
 }

@@ -657,7 +657,7 @@ impl App {
             }
             // the foot: who · when (· n de m), the size
             let author = f["author"].as_str().unwrap_or("");
-            let who = self.room.as_ref().map(crate::panels::names).and_then(|n| n.get(author).cloned()).unwrap_or_else(|| author.split('@').next().unwrap_or(author).to_string());
+            let who = self.room.as_deref().map(crate::panels::names).and_then(|n| n.get(author).cloned()).unwrap_or_else(|| author.split('@').next().unwrap_or(author).to_string());
             let when = f["ts"].as_i64().and_then(|ms| chrono::DateTime::from_timestamp_millis(ms)).map(|t| t.with_timezone(&chrono::Local).format("%d/%m/%Y, %H:%M").to_string()).unwrap_or_default();
             let mut line = [who, when].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
             if let (Some(i), true) = (at, siblings.len() > 1) {
