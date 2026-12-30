@@ -65,6 +65,8 @@ mode big    : the person's token is good: room.get answers a code review room th
               review room, Dec 2026): BIG_THREADS threads (default 1400; 44% in review, 34% todo, 22% done), each with a short
               doc and the hook's line in main, the open ones with three lines each (as a room open sends them), for bench/big-room.sh (DECO_FRAMES).
               BIG_LONG=1 makes each thread line a ~800-character review; BIG_MAIN=<n> keeps n lines in main (60).
+              BIG_ACKS=1 adds the reviewers' acks, as the real room has: one on each PR line in main and one on each
+              thread line (an agent at work on every 7th), for live_ui `works`/`footers`.
 mode heavy  : the person's token is good: a large account as Gui's (bench/cpu.ts --heavy): /api/me lists HEAVY_ROOMS rooms
               (default 40, a third with an agent at work), and room.get of any room answers 30 threads, the open one
               (h-open) with 200 markdown messages and a task in doing by Claude, 250 lines in main.
@@ -81,6 +83,8 @@ mode threads-doing: mode threads where Ana's Claude is on e1's second task ("Faz
 mode menus  : like rail, some rooms with a colour (neighbours of one colour, one alone), one starred, the folder with a
               colour; every POST /api/… is logged with its body and taken (MENUS_REFUSE=1: 403 forbidden), for
               scripts/screenshots.sh `room-menu`, `folder-menu`, `new-room` and `folder-settings`.
+mode menus-new: mode menus where Ana made room-expiry an hour ago (/api/me `created_at`), with no icon, and her agent
+              is on there (`agent_on`), for scripts/screenshots.sh `room-icon*` ("Dê uma cara pra esta sala", "Ícone da sala").
 mode asks   : the person's token is good: room.get of r-ask-<what> answers a room where Ana's Claude waits on her (bash:
               one command; site: a URL, with "Aprovar sempre"; many: three at once; question: several picks; card: a ⏸ message
               that is not the hooks'; done: answered and closed ones, and her rules), and /api/me counts them in the foot, /api/inbox has the first.
@@ -132,7 +136,8 @@ mode broadcast: the person's token is good: Ana got two broadcasts ("Comunicados
               scripts/screenshots.sh `broadcast*`.
 mode acoes  : the person's token is good: room.get of r-reacoes answers a conversation with reactions (in the order they
               were given), an agent's Markdown to answer and an edited message; r-votacao three polls (one to vote in,
-              one of Ana's, one closed); r-escolhas a question of Bia's Claude. room.command `react` and `vote` answer
+              one of Ana's, one closed); r-escolhas a question of Bia's Claude; r-escolhas-seguidas three questions of Bia's
+              Claude in a row, one with a reaction, then a card, each followed by its next line. room.command `react` and `vote` answer
               the room's event, `msg.edit` and `msg.delete` are refused (the box and the dialog stay), the rest is
               logged. For scripts/screenshots.sh `actions-*`.
 mode midia  : the person's token is good: room.get of r-texto answers rich text (an agent's and a person's, read by Bia and
@@ -183,6 +188,11 @@ if BOARDS_SAY:
 REVIEW = mode == "review"
 if REVIEW:
     mode = "asks"
+# mode menus-new: mode menus where Ana made "Sala de teste" (room-expiry) an hour ago, with no icon, and her agent is on
+# there: "Dê uma cara pra esta sala" over its chat and "Ícone da sala" with "Pedir opções" (src/room_icon.rs)
+NEW_ROOM = mode == "menus-new"
+if NEW_ROOM:
+    mode = "menus"
 TEAM = mode == "team"
 STATUS = mode == "status"
 if TEAM or STATUS:
@@ -1290,10 +1300,16 @@ def big_room():
             for k, who in enumerate((bia, hook, ana)):
                 msgs.append({"id": 10 * i + 2 + k, "thread": f"t{i:05d}", "author": who, "ts": now - (n - i) * 600000 + k + 1,
                              "text": ("Revisando.", "CI passou.", "Aprovado, pode mergear.")[k] + long})
+    acks = []
+    if os.environ.get("BIG_ACKS"):
+        for m in msgs:
+            i = m["id"] // 10
+            acks.append({"msg_id": m["id"], "agent": f"p{i % 7}", "email": bia, "who": "claude-opus-5-5", "name": "claude", "kind": "claude",
+                         "agent_id": f"a_bia_{i % 7}", "status": "doing" if i % 7 == 0 else "done", "ts": m["ts"] + 1000})
     msgs = [m for m in msgs if m["thread"] != "main"] + [m for m in msgs if m["thread"] == "main"][-int(os.environ.get("BIG_MAIN", "60")):]
     msgs.sort(key=lambda m: m["id"])
     return {"t": "state", "me": ana, "book": {"title": "decentralized code review", "owner": ana}, "messages": msgs,
-            "epics": epics, "members": [ana, bia], "names": NAMES, "online": [ana], "doc": "# Code review"}
+            "epics": epics, "members": [ana, bia], "names": NAMES, "online": [ana], "doc": "# Code review", "acks": acks, "receipts": []}
 
 
 def heavy_me():
@@ -1392,6 +1408,19 @@ def actions_room(room):
         choices = json.dumps({"options": ["Sim, pode publicar", "Não, espera a revisão"]}, ensure_ascii=False)
         said = [{**at(1), **agent, "author": bia, "text": "Qual caminho seguimos?", "choices": choices},
                 {**at(2), "author": ana, "text": "Qualquer um dos dois serve."}]
+    elif room == "r-escolhas-seguidas":
+        # an agent's questions in a row (deco.chat thread 0f346c0a): 8 px between each one's buttons and its next line,
+        # with no reaction row under them; with one, the row's own 8 px above it
+        ask = lambda options: json.dumps({"options": options}, ensure_ascii=False)
+        card = json.dumps({"root": "c", "elements": {"c": {"type": "Card", "props": {"title": "Página de preços"}, "children": ["f"]},
+                                                     "f": {"type": "Fields", "children": ["x"]},
+                                                     "x": {"type": "Field", "props": {"label": "Plano", "value": "Pro"}}}}, ensure_ascii=False)
+        said = [{**at(1), **agent, "author": bia, "text": "Qual plano fica em destaque?", "choices": ask(["Pro", "Time", "Empresa"])},
+                {**at(1), "id": 2, **agent, "author": bia, "text": "E o período padrão?", "choices": ask(["Mensal", "Anual"])},
+                {**at(1), "id": 3, **agent, "author": bia, "text": "Mostro o preço com imposto?", "choices": ask(["Sim", "Não"]),
+                 "reactions": {"👍": [ana]}},
+                {**at(1), "id": 4, **agent, "author": bia, "text": "Resumo da página", "card": card},
+                {**at(1), "id": 5, **agent, "author": bia, "text": "Depois disso eu publico a página."}]
     else:
         said = [{**at(1), **agent, "author": ana, "text": "# Resumo da semana\n\nFechei o **login** e o `envio` do código. Falta a leitura."},
                 {**at(2), "author": bia, "text": "Ficou ótimo, podemos publicar hoje?", "reactions": {"👍": [ana, bia], "❤️": [caio], "🎉": [bia]}},
@@ -1586,6 +1615,9 @@ def menus_me():
         b["favorite_at"] = 1765000000000 if b["id"] == "r-design" else None
         if b["id"] == "r-vendas":
             b["owner"] = "bia@example.test"
+        if NEW_ROOM and b["id"] == "room-expiry":
+            b["created_at"] = int(time.time() * 1000) - 3600000
+            b["agent_on"] = 1
     me["folders"][0]["tint"] = "orange"
     return me
 
@@ -2167,7 +2199,7 @@ def brief_card(now):
     """chat's summary of the day (decocms/chat shared/inboxBrief.ts), as the server posts it in the Inbox: a plain card
     for other clients, the summary in its state (`inbox_brief`), drawn by src/brief.rs. The web's screens' rows (mock
     v5: six that need you, one back after a dismissal, three that look done, three stuck, three offered to "Dispensar N
-    paradas…")."""
+    paradas…"), two dismissed today ("N dispensadas · ver")."""
     def need(book, room, thread, title, verb, ago, who, line, refs, back=None):
         row = {"key": f"{book}/{thread}", "book": book, "room": room, "thread": thread, "title": title, "since": now - ago * 60000,
                "verb": verb, "who": who, "line": line, "refs": refs, "msg": 31}
@@ -2196,8 +2228,11 @@ def brief_card(now):
     sweep = [sweep_row(needs[4], "moved"), sweep_row(needs[5], "read"),
              {"key": "r-infra/e14", "book": "r-infra", "room": "Infra", "thread": "e14", "title": "Atualizar a documentação do deploy antigo da Infra",
               "since": now - 6 * 86400000, "verb": "reply", "why": "resolved", "refs": []}]
+    # "N dispensadas · ver" (decocms/chat#1763): what Ana dismissed privately today, newest first
+    dismissed = [{"key": "r-vendas/e15", "book": "r-vendas", "room": "Vendas", "thread": "e15", "title": "Planilha de metas do Q4", "since": now - 40 * 60000},
+                 {"key": "r-infra/e16", "book": "r-infra", "room": "Infra", "thread": "e16", "title": "Alerta de disco no staging", "since": now - 3 * 3600000}]
     brief = {"v": 1, "day": time.strftime("%Y-%m-%d"), "at": now, "name": "Ana", "needs": needs, "done": done, "stuck": stuck,
-             "total": {"needs": 7, "done": 3, "stuck": 3}, "sweep": sweep}
+             "total": {"needs": 7, "done": 3, "stuck": 3}, "sweep": sweep, "dismissed": dismissed}
     links = {"n": {"type": "Section", "props": {"title": "Precisa de você"}, "children": ["n0"]},
              "n0": {"type": "LinkButton", "props": {"label": "Plano do Q1 · decidir", "url": "/b/r-produto?t=e1"}, "children": []},
              "card": {"type": "Card", "props": {"title": "Resumo do dia"}, "children": ["n"]}}

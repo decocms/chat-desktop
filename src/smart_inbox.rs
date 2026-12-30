@@ -577,6 +577,30 @@ pub struct Smart {
     pub drawn: HashMap<String, usize>,
 }
 
+impl Smart {
+    /// The sidebar is the Inbox's (Pra você | DMs) with `room` open: in the Inbox room; once the Inbox is known, in a DM
+    /// or group (`conversation`) and beside a thread opened from its list (`beside`); never over the home.
+    pub fn sidebar_here(&self, room: Option<&str>, conversation: bool, home: bool) -> bool {
+        room.is_some_and(is_id) || (self.id.is_some() && !home && room.is_some_and(|id| conversation || self.beside.as_deref() == Some(id)))
+    }
+
+    /// A room picked by itself (the rail, a list, the switcher, ⌘K; main.rs `open_room`): its own sidebar, its threads,
+    /// the room open beside the list too. The web's rail link carries no `?inbox=1` and router.ts `keepListFlag` drops
+    /// it, so the list goes. `smart_frame` only let it go when the open room changed: picking the room already beside
+    /// the list kept the Inbox's sidebar over it.
+    pub fn room_picked(&mut self) {
+        self.beside = None;
+    }
+
+    /// Once a frame (`smart_frame`), with `room` open: a thread opened beside the list, then another room (a link, Back)
+    /// takes the room's own sidebar back.
+    pub fn frame(&mut self, room: Option<&str>) {
+        if self.beside.is_some() && self.beside.as_deref() != room {
+            self.beside = None;
+        }
+    }
+}
+
 /// A usage bar (web PaceMeter): a grey track, the used part in ink, a warning mark taller than the track where the
 /// same pace each day would be by now.
 fn meter(painter: &egui::Painter, r: Rect, value: f64, expected: Option<f64>, p: &Palette) {
@@ -801,10 +825,7 @@ impl App {
 
     /// Once a frame (panels.rs inbox_frame): `DECO_SMART` on launch, and the home's Inbox read while Todas shows.
     pub(crate) fn smart_frame(&mut self) {
-        // a thread opened beside the list: another room (the rail, a link) takes the room's own sidebar back
-        if self.smart.beside.is_some() && self.smart.beside != self.room_id {
-            self.smart.beside = None;
-        }
+        self.smart.frame(self.room_id.as_deref());
         if !self.smart.started && self.live {
             if let Ok(v) = std::env::var("DECO_SMART") {
                 self.smart.started = true;
@@ -841,8 +862,8 @@ impl App {
     /// The sidebar is the Inbox's (Pra você | DMs): in the Inbox, in a DM or group once the Inbox is known, and beside a
     /// thread opened from Todas.
     pub(crate) fn smart_sidebar_here(&self) -> bool {
-        self.in_smart()
-            || (self.smart.id.is_some() && self.room_id.as_deref().is_some_and(|id| self.is_conversation(id) || self.smart.beside.as_deref() == Some(id)) && !self.nav.home)
+        let room = self.room_id.as_deref();
+        self.smart.sidebar_here(room, room.is_some_and(|id| self.is_conversation(id)), self.nav.home)
     }
 
     /// The sidebar's list part (web SmartSidebar, version B, decocms/chat#1564): the top bar (`list_top_bar`: the search,
@@ -856,7 +877,12 @@ impl App {
         let was_searching = self.inbox_search;
         let bar = Rect::from_min_max(pos2(area.left() + 12.0, head.top()), pos2(area.right() - 12.0, head.bottom()));
         let label = if convo { tr("Buscar na conversa") } else { tr("Buscar no Inbox") };
-        let (searching, plus) = self.list_top_bar(ui, bar, label, Some(("smart_new_dm", tr("Nova mensagem"))), p);
+        // "Inbox" on top with the rail's cube, in the Inbox's colour (place.rs); its outline is drawn over the card's
+        let place = crate::place::Place { title: "Inbox", color: crate::place::color(None, true), icon: crate::place::Icon::Cube };
+        if let Some(c) = place.color.filter(|_| !self.peeking) {
+            self.place_edge = Some((Rect::from_min_max(area.min, pos2(area.right(), ui.max_rect().bottom())), c));
+        }
+        let (searching, plus, bar_end) = self.list_top_bar(ui, bar, label, Some(("smart_new_dm", tr("Nova mensagem"))), Some(&place), p);
         if plus.is_some_and(|r| r.clicked()) {
             self.nav.dialog = Some(crate::panels::Dialog::NewDm { query: String::new(), to: None, text: String::new(), picked: Default::default() });
         }
@@ -866,9 +892,8 @@ impl App {
             self.sidebar_search_sync(ui.ctx(), searching);
         }
         self.inbox_search = searching;
-        ui.painter().hline(area.x_range(), head.bottom() - 0.5, Stroke::new(1.0, p.border));
         let facts = self.pra_voce_facts();
-        let mut top = head.bottom() + 8.0;
+        let mut top = bar_end + 8.0;
         if !searching {
             let row = Rect::from_min_max(pos2(area.left() + 12.0, top), pos2(area.right() - 12.0, top + crate::PILL_H));
             let counts = list_pills::counts(facts.values());
@@ -1787,5 +1812,65 @@ mod landing_tests {
             }
         }
         assert!(callers.is_empty(), "go_home called outside smart_inbox.rs (home is home_route, the Inbox): {callers:?}");
+    }
+}
+
+#[cfg(test)]
+mod pick_tests {
+    use super::*;
+
+    const INBOX: &str = "si0123456789abcdef0123";
+
+    /// The sidebar with `room` open (a room, not a DM or group), as `smart_sidebar_here` reads it.
+    fn inbox_sidebar(s: &Smart, room: &str) -> bool {
+        s.sidebar_here(Some(room), false, false)
+    }
+
+    /// A thread opened from the Inbox's list, as its rows do (`smart_nav`, brief.rs, triage_focus.rs…): beside the list.
+    fn open_beside(s: &mut Smart, room: &str) {
+        s.beside = Some(room.into());
+        s.frame(Some(room));
+    }
+
+    /// A room picked on the rail or in a list (main.rs `open_room`), then the next frame.
+    fn pick(s: &mut Smart, room: &str) {
+        s.room_picked();
+        s.frame(Some(room));
+    }
+
+    /// Dex, Dec 29 2026: a room picked on the rail, then picked again, kept the Inbox in the sidebar. It was the room a
+    /// thread had been opened in from the Inbox's list; `smart_frame` only dropped the list when the room changed.
+    #[test]
+    fn a_room_picked_shows_its_threads_not_the_inbox() {
+        let mut s = Smart { id: Some(INBOX.into()), ..Default::default() };
+        assert!(inbox_sidebar(&s, INBOX), "the Inbox room: its own sidebar is the Inbox's");
+        open_beside(&mut s, "r1");
+        assert!(inbox_sidebar(&s, "r1"), "a thread opened from the list stays beside it (web ?inbox=1)");
+        pick(&mut s, "r1");
+        assert!(!inbox_sidebar(&s, "r1"), "the room beside the list picked on the rail: its threads");
+        pick(&mut s, "r1");
+        assert!(!inbox_sidebar(&s, "r1"), "picked again: still its threads");
+        // another room picked from beside the list (this one already worked)
+        open_beside(&mut s, "r2");
+        pick(&mut s, "r3");
+        assert!(!inbox_sidebar(&s, "r3") && !inbox_sidebar(&s, "r2"));
+        // a DM or a group keeps the Inbox's sidebar, and so does the Inbox room picked
+        pick(&mut s, "dm0123456789abcdef0123");
+        assert!(s.sidebar_here(Some("dm0123456789abcdef0123"), true, false));
+        pick(&mut s, INBOX);
+        assert!(inbox_sidebar(&s, INBOX));
+        // over the home, no room's sidebar is the Inbox's
+        open_beside(&mut s, "r1");
+        assert!(!s.sidebar_here(Some("r1"), false, true));
+    }
+
+    /// Every pick of a room by itself goes through `open_room`, and it lets the list go: no App in a test, so its body
+    /// is read (as `only_home_route_opens_the_inbox_frame` reads the callers of go_home).
+    #[test]
+    fn open_room_lets_the_list_go() {
+        let src = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/main.rs")).unwrap();
+        let start = src.find("    fn open_room(&mut self, id: &str) {").expect("main.rs open_room");
+        let body = &src[start..start + src[start..].find("\n    }\n").expect("its end")];
+        assert!(body.contains("self.smart.room_picked();"), "open_room must call smart.room_picked (the room's own sidebar)");
     }
 }

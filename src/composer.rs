@@ -1441,7 +1441,8 @@ impl App {
         // the open room's threads first, then the other rooms the app has read (warm, cached): not DMs
         let threads: Vec<PlaceThread> = self
             .room
-            .iter()
+            .as_deref()
+            .into_iter()
             .chain(self.cache.list().iter().filter(|r| self.room.as_ref().is_none_or(|o| o.room_id != r.room_id)))
             .filter_map(|r| rooms.iter().find(|x| x.id == r.room_id).map(|x| (r, x.title.clone())))
             .flat_map(|(r, title)| {

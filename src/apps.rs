@@ -375,6 +375,7 @@ fn web_context() -> wry::WebContext {
 #[cfg(not(target_os = "linux"))]
 pub fn open(parent: &impl HasWindowHandle, html: String, r: Rect, ipc: Sender<String>, ctx: egui::Context) -> wry::Result<WebView> {
     let mut web = web_context();
+    let (links, wake) = (ipc.clone(), ctx.clone());
     WebViewBuilder::new_with_web_context(&mut web)
         .with_html(html)
         .with_bounds(r)
@@ -394,8 +395,63 @@ pub fn open(parent: &impl HasWindowHandle, html: String, r: Rect, ipc: Sender<St
             let first = std::cell::Cell::new(true);
             move |url| html_nav(&first, &url)
         })
-        .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
-        .build_as_child(parent)
+        // `<a target="_blank">` and window.open: no window here, the bridge's ui/open-link instead (asked, then the
+        // browser; http/https only), as the web's popup of a connection app opens a browser tab
+        .with_new_window_req_handler(move |url, _| {
+            let msg = serde_json::json!({"jsonrpc": "2.0", "id": "deco-new-window", "method": "ui/open-link", "params": {"url": url}});
+            if links.send(msg.to_string()).is_ok() {
+                wake.request_repaint();
+            }
+            NewWindowResponse::Deny
+        })
+        .build_child(parent)
+}
+
+/// `build_as_child`, without the leak of a failed build. wry 0.58's WebView2 (`new_in_hwnd`) makes its container first,
+/// a visible child window at the webview's bounds, and a later failure (the controller, `NavigateToString` refusing the
+/// HTML…) returns the error without destroying it: on Windows it stayed over the pane after "Não deu para abrir o
+/// app.", showing that spot's last pixels ("Carregando app…") on every tab and eating the clicks there. A failed build
+/// destroys the containers it left.
+#[cfg(not(target_os = "linux"))]
+trait BuildChild {
+    fn build_child(self, parent: &impl HasWindowHandle) -> wry::Result<WebView>;
+}
+#[cfg(not(target_os = "linux"))]
+impl BuildChild for WebViewBuilder<'_> {
+    #[cfg(not(windows))]
+    fn build_child(self, parent: &impl HasWindowHandle) -> wry::Result<WebView> {
+        self.build_as_child(parent)
+    }
+    #[cfg(windows)]
+    fn build_child(self, parent: &impl HasWindowHandle) -> wry::Result<WebView> {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyWindow, FindWindowExW};
+        use winit::raw_window_handle::RawWindowHandle;
+        let Ok(RawWindowHandle::Win32(h)) = parent.window_handle().map(|w| w.as_raw()) else { return self.build_as_child(parent) };
+        let parent_hwnd = h.hwnd.get() as windows_sys::Win32::Foundation::HWND;
+        let class: Vec<u16> = "WRY_WEBVIEW\0".encode_utf16().collect();
+        // wry's containers among the window's children (one per open webview)
+        let containers = || {
+            let mut out = vec![];
+            let mut after = std::ptr::null_mut();
+            loop {
+                // SAFETY: plain Win32 lookups on our own window; `class` is NUL-terminated and outlives the call
+                after = unsafe { FindWindowExW(parent_hwnd, after, class.as_ptr(), std::ptr::null()) };
+                if after.is_null() {
+                    return out;
+                }
+                out.push(after);
+            }
+        };
+        let before = containers();
+        let r = self.build_as_child(parent);
+        if r.is_err() {
+            for w in containers().into_iter().filter(|w| !before.contains(w)) {
+                // SAFETY: a child window of ours that no WebView owns (the failed build's)
+                unsafe { DestroyWindow(w) };
+            }
+        }
+        r
+    }
 }
 
 /// `open`'s navigations: the first is the HTML string itself, then only about: (srcdoc frames); links and redirects
@@ -425,7 +481,7 @@ pub fn open_site(parent: &impl HasWindowHandle, url: &str, r: Rect) -> wry::Resu
             }
             NewWindowResponse::Deny
         })
-        .build_as_child(parent)
+        .build_child(parent)
 }
 
 /// A video file's page in its webview: the player on black, filling it (web `<video controls preload=metadata>`).
@@ -518,7 +574,7 @@ pub fn open_file(parent: &impl HasWindowHandle, bytes: Arc<Vec<u8>>, mime: &str,
         // its own URL, or an anchor in it (a report's table of contents)
         .with_navigation_handler(|url| url.strip_prefix(&file_url()).is_some_and(|rest| rest.is_empty() || rest.starts_with('#')))
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
-        .build_as_child(parent)
+        .build_child(parent)
 }
 
 #[cfg(target_os = "linux")]

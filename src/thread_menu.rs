@@ -171,7 +171,7 @@ impl App {
             crate::live::unread_now(&mut self.thread_counts, room, epic);
             self.thread_reads.remove(&key);
         }
-        if let Some(l) = self.room.as_mut().filter(|r| r.room_id == room).and_then(|r| r.live.as_mut()) {
+        if let Some(l) = self.room.as_mut().map(std::sync::Arc::make_mut).filter(|r| r.room_id == room).and_then(|r| r.live.as_mut()) {
             if read {
                 l.unread.remove(epic);
             } else {
@@ -198,7 +198,7 @@ impl App {
     /// "Deletar thread" (web threadActions.ts killThread): no confirmation; the row leaves at once, `epic.kill` goes,
     /// the open thread goes back to the room's main conversation, and the notice offers "Desfazer" for 5 s.
     pub(crate) fn kill_thread(&mut self, room: &str, id: &str, via: Via) {
-        let Some(r) = self.room.as_mut().filter(|r| r.room_id == room) else { return };
+        let Some(r) = self.room.as_mut().map(std::sync::Arc::make_mut).filter(|r| r.room_id == room) else { return };
         let Some(c) = self.thread_acts.kill(r, id, via, Instant::now()) else { return };
         self.thread_cmd(room, c);
         if self.room_id.as_deref() == Some(room) && self.view == View::Epic(id.to_string()) {
@@ -258,13 +258,13 @@ impl App {
         let room = self.room_id.clone().unwrap_or_default();
         let live = self.room.as_ref().is_some_and(|r| r.live.is_some() && r.room_id == room);
         if !live || !crate::chat_channel::allows_command(&room, thread_actions::STATUS) {
-            if let Some(e) = self.room.as_mut().and_then(|r| r.epics.iter_mut().find(|e| e.id == epic)) {
+            if let Some(e) = self.room.as_mut().map(std::sync::Arc::make_mut).and_then(|r| r.epics.iter_mut().find(|e| e.id == epic)) {
                 e.status = status.into();
             }
             self.act(thread_actions::STATUS, serde_json::json!({"id": epic, "status": status}), Some(("update_thread", serde_json::json!({"epic_id": epic, "status": status}))));
             return;
         }
-        let Some(r) = self.room.as_mut() else { return };
+        let Some(r) = self.room.as_mut().map(std::sync::Arc::make_mut) else { return };
         if let Some(c) = self.thread_acts.set_status(r, epic, status, refused) {
             self.thread_cmd(&room, c);
         }
@@ -313,7 +313,7 @@ impl App {
             return;
         }
         if resp.lost_focus() {
-            let Some(room) = self.room.as_mut() else { return };
+            let Some(room) = self.room.as_mut().map(std::sync::Arc::make_mut) else { return };
             if let Some(c) = self.thread_acts.stop_edit(!esc, room) {
                 let room = room.room_id.clone();
                 self.thread_cmd(&room, c);

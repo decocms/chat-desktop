@@ -13,10 +13,26 @@ impl<P> Default for Stack<P> {
 }
 
 impl<P: PartialEq> Stack<P> {
+    /// How many places back keeps; the oldest go first.
+    const CAP: usize = 50;
+
     /// A new navigation away from `from`: back returns there; forward is gone, as in a browser.
     pub fn visit(&mut self, from: P) {
+        if self.back.len() == Self::CAP {
+            self.back.remove(0);
+        }
         self.back.push(from);
         self.forward.clear();
+    }
+
+    /// Back has somewhere to go from `here` (the top bar's ←).
+    pub fn can_back(&self, here: &P) -> bool {
+        self.back.iter().any(|p| p != here)
+    }
+
+    /// Forward has somewhere to go from `here` (the top bar's →).
+    pub fn can_forward(&self, here: &P) -> bool {
+        self.forward.iter().any(|p| p != here)
     }
 
     /// Where back goes from `here` (None: nowhere; `here` is left untouched).
@@ -103,5 +119,36 @@ impl Swipe {
             }
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn back_forward_and_a_new_visit_clears_forward() {
+        let mut h = Stack::default();
+        h.visit("a"); // a → b
+        h.visit("b"); // b → c
+        assert!(h.can_back(&"c") && !h.can_forward(&"c"));
+        assert_eq!(h.back("c"), Some("b"));
+        assert_eq!(h.back("b"), Some("a"));
+        assert_eq!(h.back("a"), None);
+        assert_eq!(h.forward("a"), Some("b"));
+        assert!(h.can_forward(&"b"));
+        h.visit("b"); // b → d: forward (c) is gone
+        assert!(!h.can_forward(&"d"));
+        assert_eq!(h.back("d"), Some("b"));
+    }
+
+    #[test]
+    fn back_keeps_the_newest_fifty() {
+        let mut h = Stack::default();
+        for n in 0..60 {
+            h.visit(n);
+        }
+        assert_eq!(h.places().count(), 50);
+        assert_eq!(h.oldest(), Some(&10));
     }
 }

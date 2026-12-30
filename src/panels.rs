@@ -53,7 +53,9 @@ pub enum Side {
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Dialog {
-    NewRoom { text: String },
+    /// "Nova sala": what it is and with whom, and the icon picked in "Escolher ícone · opcional" (room_icon.rs), which
+    /// uploads once the room is made.
+    NewRoom { text: String, icon: Option<crate::room_icon::Pick> },
     /// "Nova mensagem": who (from your rooms, or an email), then the first message; or the people picked for a
     /// group conversation (groups.rs, a chip each).
     NewDm { query: String, to: Option<String>, text: String, picked: crate::groups::Pick },
@@ -496,7 +498,14 @@ impl App {
                                     }
                                 }
                                 "room" | "dm" => {
-                                    self.nav.dialog = None;
+                                    // the icon picked in "Nova sala" goes up right after the room is made
+                                    let icon = match self.nav.dialog.take() {
+                                        Some(Dialog::NewRoom { icon, .. }) if kind == "room" => icon,
+                                        _ => None,
+                                    };
+                                    if let (Some(pick), Some(id)) = (icon, v["id"].as_str()) {
+                                        self.upload_new_room_icon(id, pick);
+                                    }
                                     self.tx.send(Cmd::Inbox).ok();
                                     match v["id"].as_str() {
                                         Some(id) => {
@@ -563,7 +572,7 @@ impl App {
         self.snackbar(ctx, p);
     }
 
-    /// The core (the bundled CLI's `watch` and its herdr-core `hc`) ended right after it started (tray.rs `core_end`):
+    /// The core (the bundled CLI's `watch`) ended right after it started (tray.rs `core_end`):
     /// the app used to quit without a word. Now the window stays with why, "Tentar de novo" (the core starts again) and
     /// "Sair" (paper cut 16). `DECO_CORE_FAIL_DEMO=<why>` draws it.
     pub(crate) fn core_failed_dialog(&mut self, ctx: &egui::Context, p: &Palette) {
@@ -800,6 +809,7 @@ impl App {
     pub(crate) fn inbox_frame(&mut self, _ctx: &egui::Context) {
         self.smart_frame();
         self.resume_frame();
+        self.stepped_frame();
         if self.nav.home != self.home_told {
             self.home_told = self.nav.home;
             self.tx.send(Cmd::Home(self.nav.home || self.smart_reads())).ok();
@@ -863,6 +873,11 @@ impl App {
     /// each connection with its apps (its screens when it has any). A row opens the app in the pane, as a pin does.
     fn apps_pane(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let (Some(room), Some(id)) = (self.room.clone(), self.room_id.clone()) else { return };
+        // back from a new connection's sign-in (connections.rs): its apps are there now
+        if self.nav.connect.signin_sent && ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::WindowFocused(true)))) {
+            self.nav.connect.signin_sent = false;
+            self.nav.apps_for = None;
+        }
         // once per room: the whole file list (the state has the newest 12) and the connections, as the person
         // (asked once the room is live: a pane open as the room loads asks when its state comes, not never)
         if self.nav.apps_for.as_deref() != Some(id.as_str()) && room.live.is_some() && self.nav.read_after.is_none_or(|t| std::time::Instant::now() >= t) {
@@ -1491,6 +1506,10 @@ impl App {
     // ---- dialogs ----
 
     fn dialogs(&mut self, ctx: &egui::Context, p: &Palette) {
+        // "Ícone da sala" opened from "Nova sala" takes its place until it closes (one dialog, one Esc)
+        if self.room_menu.icon.as_ref().is_some_and(|i| i.room.is_none()) {
+            return;
+        }
         let Some(mut d) = self.nav.dialog.take() else { return };
         let mut close = false;
         let (title, about) = match &d {
@@ -1504,7 +1523,7 @@ impl App {
             ui.spacing_mut().item_spacing.y = 0.0;
             match &mut d {
                 // web AppNavigationDialogs "create": Nova sala, its help, "O que é e com quem?", Cancelar / Criar
-                Dialog::NewRoom { text } => {
+                Dialog::NewRoom { text, icon } => {
                     ui.label(RichText::new(tr("O que é e com quem?")).font(semibold(crate::ds::text::SM.size)).color(p.foreground));
                     ui.add_space(8.0);
                     // Enter creates, Shift+Enter breaks the line (the web's onkeydown): taken before the field sees it
@@ -1516,8 +1535,13 @@ impl App {
                             i.events.len() != n
                         });
                     let r = field(ui, text, tr("Ex.: Lançamento do site, com a bia@empresa.com"), "new_room", 4);
-                    if !r.has_focus() && text.is_empty() {
+                    if !r.has_focus() && text.is_empty() && self.room_menu.icon.is_none() {
                         r.request_focus();
+                    }
+                    // "Escolher ícone · opcional" (mock 4): one low row; it opens "Ícone da sala" with no room yet
+                    ui.add_space(12.0);
+                    if self.new_room_icon_row(ui, icon.as_ref(), p) {
+                        self.room_menu.icon = Some(crate::room_icon::IconDialog::draft(text));
                     }
                     let mut create = enter;
                     dialog::actions(ui, |ui| {

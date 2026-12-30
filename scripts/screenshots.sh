@@ -4,17 +4,18 @@
 # server. Each state is drawn light and dark at DECO_SIZE; the app saves its own frame (DECO_SCREENSHOT) and exits.
 #   scripts/screenshots.sh [out dir] [state,…]     (default bench/out/screenshots; every state; the build in target/debug, or DECO_APP)
 #   Linux without a display: xvfb-run -a -s "-screen 0 1600x1000x24" scripts/screenshots.sh
-# States: room (a room: rail with badges, chat, doc), snack-conn, snack-offline, snack-back (that room with the connection chip: "Reconectando…", "Sem conexão · Tentar de novo", "Conectado"), snack-rate, snack-generic and snack-undo (with the snackbar: "Muitas tentativas…", "Não deu para mover a sala.", "Thread deletada · Desfazer"; snackbar.rs), agents (a room where an agent of each kind posts, with a code block; Ana's claude has its own picture), agents-search (its search for "testes": the claude's hit with that picture), cards (agent cards, links, buttons and choices), inbox (the home's
+# States: room (a room: rail with badges, chat, doc), place-room and place-plain (the sidebar's place, place.rs: a pink
+# room's name on top in its colour with the pink outline, and a room with no colour: its name, the neutral hairline), snack-conn, snack-offline, snack-back (that room with the connection chip: "Reconectando…", "Sem conexão · Tentar de novo", "Conectado"), snack-rate, snack-generic and snack-undo (with the snackbar: "Muitas tentativas…", "Não deu para mover a sala.", "Thread deletada · Desfazer"; snackbar.rs), agents (a room where an agent of each kind posts, with a code block; Ana's claude has its own picture), agents-search (its search for "testes": the claude's hit with that picture), cards (agent cards, links, buttons and choices), inbox (the home's
 # Inbox, on Pendentes), inbox-dismissed (the same Inbox after "Dispensar notificações" on the thread e4: not in Pra você), inbox-filter (its filter open), inbox-done (on Concluídas), pins (the star under the cube, its folder open with the starred rooms, the first one's hover list open), pins-closed (the folder closed: only the star), group (a group conversation), dm-sent (Nova mensagem with a request of yours under Enviados: "esperando resposta", Cancelar), notifications (a room's Notificações menu), folder-menu, folder-color, folder-rename, folder-move, folder-move-none, folder-new, folder-drag-combine, folder-drag-into, folder-drag-out, folder-deleted (the rail's folders: the folder's menu, its Cor submenu, its name field, a room's "Mover para pasta", the same with no folder yet, a folder a drop just made, the drag labels, Excluir's notice),
 # wide-rail-<w>, wide-pins-<w>, icons-rail-<w> and icons-pins-<w>, <w> 1440 or 1280, asked by name only (the rail with names, ⌘⇧D, and with
 # only icons: the folders and "Outras salas", then the starred rooms' block; the names' foot as one row with ◧, thread ed209af5),
 # threads-closed, threads-peek, rail-me and cube-tip (the cube's tooltip, "Inbox", m7359), asked by name only (decocms/chat#1632/#1645, thread 1cc52090: the room's sidebar
 # closed with ◧; closed with the pointer on ◧, the sidebar over the chat; your face at the rail's foot with its tooltip),
-# rail-more, rail-more-open and rail-others (the rail's active rooms, decocms/chat#1592: the quiet rooms behind an open folder's "+N" and in "Outras salas (N)"; the folder's open with the chevron-up; "Outras salas (N)" open in ⌘K with "Ligar agent"), panel (the menu bar panel), update-ready (the foot's "Pronto · Reiniciar agora" with
-# what is new: bench/update-notes.json), update-ready-en (the same in English), update-offer ("Nova versão" with it), update-ready-plain (no notes: as before), update-ready-hover and update-offer-hover (the pointer on the card: it grows and shows each bullet whole; at rest one line each, cut with …),
+# rail-more, rail-more-open and rail-others (the rail's active rooms, decocms/chat#1592: the quiet rooms behind an open folder's "+N" and in "Outras salas (N)"; the folder's open with the chevron-up; "Outras salas (N)" open in ⌘K with "Ligar agent"), panel (the menu bar panel), update-ready (the foot's "Pronto" · "Reiniciar" with
+# "O que há de novo": bench/update-notes.json), update-ready-en (the same in English), update-offer ("Nova versão" · "Atualizar" with it), update-ready-plain and update-offer-plain (no notes: the version, or the title alone), update-downloading ("Baixando · 38%" and the bar), update-whats-new and update-whats-new-ready (the dialog open, DECO_WHATS_NEW=1),
 # settings (Configurações, your row's page), settings-home (its Início clicked: the Inbox room, not the old Caixa de
 # entrada; Pamela m7168), settings-home-back (then ⌘[: back where you were, not the old Caixa de entrada), smart (the new Inbox the cube opens: Pra você, the doc Hoje), smart-dms (its
-# DMs tab), smart-dms-search (that tab with "bia" in the search: only Bia's DM, found by name), home-inbox (the home's Caixa de entrada with rooms: the Inbox room), home-landing and home-landing-failed (the same "Abrindo o Inbox…", and "Não foi possível abrir o Inbox." with Tentar de novo), brief, brief-hover (the hover actions of a row that needs you, Dispensar's tooltip; on the row at the top of the window), brief-hover-done (Não fechar's), brief-gap (the summary with nothing stuck), brief-sweep, brief-remind, brief-triage, brief-triage-top, brief-triage-done, brief-triage-back, brief-triage-dismiss, brief-triage-snooze, brief-triage-reply, brief-end, brief-end-all and brief-end-line (chat's summary of the day in the
+# DMs tab), smart-dms-search (that tab with "bia" in the search: only Bia's DM, found by name), home-inbox (the home's Caixa de entrada with rooms: the Inbox room), home-landing and home-landing-failed (the same "Abrindo o Inbox…", and "Não foi possível abrir o Inbox." with Tentar de novo), brief, brief-hover (the hover actions of a row that needs you, Dispensar's tooltip; on the row at the top of the window), brief-hover-done (Não fechar's), brief-gap (the summary with nothing stuck), brief-sweep, brief-remind, brief-triage, brief-triage-top, brief-triage-done, brief-triage-back, brief-triage-dismiss, brief-triage-snooze, brief-triage-reply, brief-end, brief-end-all and brief-end-line, brief-undo and brief-undo-fail (the 5 s "Desfazer" after Concluir, and its "Não deu para desfazer."), brief-triage-undo (over the triage), brief-triage-answered ("voltou: nova resposta"), brief-dismissed ("Dispensadas hoje") (chat's summary of the day in the
 # Inbox, v5, with no agent of yours on: "Triar agora" on top and its boxes of 3/2/2 rows with "+N mais", a row's
 # Concluir/Adiar/Dispensar on hover with its key's tooltip, "Dispensar N paradas…"'s list, Lembrar's confirm, the triage's
 # focus mode on its third item, two handled (its Resumo, Arquivos and the thread at the right; triage-top: the thread
@@ -37,6 +38,8 @@
 # open with one agent per status: one line under each name, at most one button, the foot's counts),
 # task-doing (the thread "Corrigir login no Android" while Ana's Claude is on its second task: the task's row and the chat's "está fazendo: … · 2 de 3"),
 # thread-link, room-link and inbox-thread-link (the bar's 🔗 under the pointer, the last on a thread the Inbox opened: no ☆; "Copiar link da thread" in a thread, "Copiar link da sala" in main),
+# inbox-room-beside, inbox-room-picked and inbox-room-picked-again (a thread Pra você opened beside the Inbox's list; its room
+# then picked on the rail, and picked again: the room's own sidebar each time, not the Inbox's),
 # focus-ring (Tab onto a hand-drawn row: the DS ring), thread-card-menu (the menu of a thread's card under its message), thread-menu (a thread row's menu with "Deletar thread"), thread-title-hover (the open thread's title under the pointer:
 # accent and the pencil), thread-rename (the title as a field, all selected) and thread-deleted ("Thread deletada · Desfazer" after deleting a row; nothing is sent: a probe's steps), invite (its access card's "Convidar pessoas":
 # card-person, card-agent and card-agent-owner (a message author's card: a person's, an agent's own with what the room knows, its person's over it),
@@ -65,7 +68,11 @@
 # dispensadas" after the row's menu; the mock takes it), for-you-dismiss and for-you-dismissed (the room on Pra você with
 # Ana's thread e1 and its menu on "Dispensar notificações"; then after the click: e1 has left Pra você, as on the web),
 # for-you-paused (the same room opened with e1 already dismissed on another device: not in Pra você), room-menu (a right click on a hovered room of the rail: its menu
-# and no tooltip over it; rooms with a colour on their blocks), new-room (the simple dialog, its buttons at the left), settings-account (Configurações at its end: Conta), settings-cloud (Agents na nuvem: the credentials and a room's sandboxes), doc-mermaid (a doc's ```mermaid block drawn as its diagram), profile (a person's profile page, the web's /u/<who>), agent-page and agent-page-missing (an agent's /a/<id> page: its card in large; not found), suggestion and suggestion-asked (as a `?t=pre:0` link opens it: the chat's suggested thread, then after Pedir pro meu agent: back on the chat), archived (the
+# and no tooltip over it; rooms with a colour on their blocks), new-room (the simple dialog, its buttons at the left, its
+# "Escolher ícone · opcional" row), new-room-icon and new-room-icon-picked ("Ícone da sala" from Nova sala; an idea used), room-icon,
+# room-icon-picked, room-icon-hint and room-icon-edit ("Ícone da sala" of a room Ana made an hour ago, an idea picked as a
+# preview, its banner "Dê uma cara pra esta sala", "Editar sala…"'s icon row), room-title-menu (a right click on the room's
+# name in the top bar: the rail's room menu), settings-account (Configurações at its end: Conta), settings-cloud (Agents na nuvem: the credentials and a room's sandboxes), doc-mermaid (a doc's ```mermaid block drawn as its diagram), profile (a person's profile page, the web's /u/<who>), agent-page and agent-page-missing (an agent's /a/<id> page: its card in large; not found), suggestion and suggestion-asked (as a `?t=pre:0` link opens it: the chat's suggested thread, then after Pedir pro meu agent: back on the chat), archived (the
 # Archive: two rooms and a DM) and archived-restored (one restored: it leaves with the list that no longer has it).
 # notices (r-avisos: @vibe's reminders folded, the smart Inbox's daily review with its thread card) and notices-open
 # (a click on that review: its thread opens),
@@ -78,7 +85,7 @@
 # (that 🙂's emojis), actions-menu and actions-menu-agent (the ⋯ of someone else's message and of your agent's),
 # actions-reply (the preview of an agent's Markdown over the composer), actions-poll (one to vote in, one of yours, one
 # closed with its trophy), actions-poll-voters (who voted, over the faces), actions-choices (a question of someone else's
-# agent), actions-edit and actions-edit-failed (the box; the room refused it: the text and why), actions-delete-failed
+# agent), actions-choices-run (that agent's questions in a row, then a card: 8 px under each one's buttons), actions-edit and actions-edit-failed (the box; the room refused it: the text and why), actions-delete-failed
 # (the dialog, the same) and actions-keyboard (Tab from the last message's 🙂 into its bar).
 # composer-lines (four lines typed: the buttons on the last one), composer-mention and composer-rooms (the @ and #
 # lists; # with the groups), composer-emoji (the picker with its categories), composer-emoji-recent (opened again
@@ -110,7 +117,7 @@ set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 APP=${DECO_APP:-$ROOT/target/debug/deco-chat-desktop}
 OUT=$(mkdir -p "${1:-$ROOT/bench/out/screenshots}" && cd "${1:-$ROOT/bench/out/screenshots}" && pwd)
-ONLY=${2:-room,thread-card-news,thread-card-news-open,thread-card-news-read,snack-conn,snack-offline,snack-back,snack-rate,snack-generic,snack-undo,room-archived,agents,agents-search,cards,for-you-dismiss,for-you-dismissed,for-you-paused,pins,pins-closed,group,dm-sent,notifications,panel,update-ready,settings,settings-home,settings-home-back,smart,focus-ring,smart-dms,smart-dms-search,inbox-opening,inbox-failed,inbox-offline,inbox-offline-cache,chat,chat-dms,brief,brief-gap,brief-remind,brief-triage,brief-triage-top,brief-triage-done,brief-triage-back,brief-triage-snooze,brief-triage-reply,brief-triage-dismiss,brief-end,brief-end-all,brief-end-line,brief-sweep,brief-hover,brief-hover-done,brief-triage-reply-mention,brief-triage-reply-sending,brief-triage-reply-sent,brief-triage-reply-failed,smart-agents,smart-usage,smart-search,smart-search-loading,smart-search-error,search-empty,search-empty-person,search-empty-only-person,search-empty-long,for-you-landing,for-you-3,for-you-1,for-you-0,for-you-hover,team,card-person,card-agent,card-agent-owner,team-hover,team-chip,team-chip-mine,team-remove,team-you-hover,team-mine,team-wizard,agent-queue,team-edit,team-folder,team-folder-refused,team-folder-running,room-start,landing,landing-email,landing-skipped,welcome,welcome-connect,agents-status,thread-menu,thread-title-hover,thread-link,task-doing,room-link,inbox-thread-link,thread-rename,thread-deleted,invite,invite-chips,invite-sent,ask-permission,ask-always,ask-many,ask-review,ask-other,ask-refused,ask-card,wait-open,wait-done,review-chip,review-chip-two,review-jump,review-inbox,review-chip-min,review-chip-min-en,review-jump-min-en,review-inbox-min-en,ask-done,ask-rules,palette-recents,palette-link,palette-link-other-room,digits-hover,forward-hover,forward-one,forward-range,forward-picker,forward-search,forward-error,forward-composer,forward-copied,forward-over-ask,thread-dismissed,room-menu,folder-menu,folder-color,folder-rename,folder-move,folder-move-none,folder-new,folder-drag-combine,folder-drag-into,folder-drag-out,folder-deleted,rail-more,rail-more-open,rail-others,new-room,settings-account,settings-cloud,archived,archived-restored,actions-reactions,actions-chip-picker,actions-menu,actions-menu-agent,actions-reply,actions-poll,actions-poll-voters,actions-choices,actions-edit,actions-edit-failed,actions-delete-failed,actions-keyboard,rows,notices,notices-open,rows-system,thread-files,thread-card-menu,composer-lines,composer-mention,composer-rooms,composer-emoji,composer-emoji-recent,composer-attach,files,files-folder,files-versions,files-empty,reminders,reminders-form,reminders-refused,reminders-delete,reminders-empty,decisions,doc-mermaid,profile,agent-page,agent-page-missing,suggestion,suggestion-asked,decisions-empty,doc-versions,doc-version,doc-edit,doc-hover,doc-click,doc-esc,doc-quote,doc-quoted,chat-card,app-share-private,app-share-public,app-share-open,app-share-open-public,app-share-room-private,app-share-open-room-private,chat-channel,chat-channel-reactions,rich-text,message-fold,tweet-card,receipts,resume,media,bot-card,bot-manage,bot-add,media-video,media-video-play,card-form,card-select,card-table-full,card-numbers,broadcast-dm,broadcast-thread,broadcast-done,broadcast-new,broadcast-new-write}
+ONLY=${2:-room,place-room,place-plain,thread-card-news,thread-card-news-open,thread-card-news-read,snack-conn,snack-offline,snack-back,snack-rate,snack-generic,snack-undo,room-archived,agents,agents-search,cards,for-you-dismiss,for-you-dismissed,for-you-paused,pins,pins-closed,group,dm-sent,notifications,panel,update-ready,settings,settings-home,settings-home-back,smart,focus-ring,smart-dms,smart-dms-search,inbox-opening,inbox-failed,inbox-offline,inbox-offline-cache,chat,chat-dms,brief,brief-gap,brief-remind,brief-triage,brief-triage-top,brief-triage-done,brief-triage-back,brief-triage-snooze,brief-triage-reply,brief-triage-dismiss,brief-end,brief-end-all,brief-end-line,brief-sweep,brief-undo,brief-undo-fail,brief-triage-undo,brief-triage-answered,brief-dismissed,brief-hover,brief-hover-done,brief-triage-reply-mention,brief-triage-reply-sending,brief-triage-reply-sent,brief-triage-reply-failed,smart-agents,smart-usage,smart-search,smart-search-loading,smart-search-error,search-empty,search-empty-person,search-empty-only-person,search-empty-long,for-you-landing,for-you-3,for-you-1,for-you-0,for-you-hover,team,card-person,card-agent,card-agent-owner,team-hover,team-chip,team-chip-mine,team-remove,team-you-hover,team-mine,team-wizard,wiz-codex,wiz-list,wiz-off,wiz-sheet,wiz-cloud,wiz-bringing,wiz-failed,wiz-arrived,agent-queue,team-edit,team-folder,team-folder-refused,team-folder-running,room-start,landing,landing-email,landing-skipped,welcome,welcome-connect,agents-status,thread-menu,thread-title-hover,thread-link,task-doing,room-link,inbox-thread-link,inbox-room-picked,thread-rename,thread-deleted,invite,invite-chips,invite-sent,ask-permission,ask-always,ask-many,ask-review,ask-other,ask-refused,ask-card,wait-open,wait-done,review-chip,review-chip-two,review-jump,review-inbox,review-chip-min,review-chip-min-en,review-jump-min-en,review-inbox-min-en,ask-done,ask-rules,palette-recents,palette-link,palette-link-other-room,digits-hover,forward-hover,forward-one,forward-range,forward-picker,forward-search,forward-error,forward-composer,forward-copied,forward-over-ask,thread-dismissed,room-menu,folder-menu,folder-color,folder-rename,folder-move,folder-move-none,folder-new,folder-drag-combine,folder-drag-into,folder-drag-out,folder-deleted,rail-more,rail-more-open,rail-others,new-room,new-room-icon,new-room-icon-picked,room-icon,room-icon-picked,room-icon-hint,room-icon-edit,room-title-menu,settings-account,settings-cloud,archived,archived-restored,actions-reactions,actions-chip-picker,actions-menu,actions-menu-agent,actions-reply,actions-poll,actions-poll-voters,actions-choices,actions-choices-run,actions-edit,actions-edit-failed,actions-delete-failed,actions-keyboard,rows,notices,notices-open,rows-system,thread-files,thread-card-menu,composer-lines,composer-mention,composer-rooms,composer-emoji,composer-emoji-recent,composer-attach,files,files-folder,files-versions,files-empty,reminders,reminders-form,reminders-refused,reminders-delete,reminders-empty,decisions,doc-mermaid,profile,agent-page,agent-page-missing,suggestion,suggestion-asked,decisions-empty,doc-versions,doc-version,doc-edit,doc-hover,doc-click,doc-esc,doc-quote,doc-quoted,chat-card,app-share-private,app-share-public,app-share-open,app-share-open-public,app-share-room-private,app-share-open-room-private,chat-channel,chat-channel-reactions,rich-text,message-fold,tweet-card,receipts,resume,media,bot-card,bot-manage,bot-add,media-video,media-video-play,card-form,card-select,card-table-full,card-numbers,broadcast-dm,broadcast-thread,broadcast-done,broadcast-new,broadcast-new-write}
 SIZE=${DECO_SIZE:-1360x860}
 THEMES=${THEMES:-light dark}
 BUDGET=${SHOTS_BUDGET:-$([ "${GITHUB_ACTIONS:-}" = true ] && echo 780 || echo 0)}
@@ -184,6 +191,8 @@ for theme in $THEMES; do
   for state in ${ONLY//,/ }; do
     case $state in
       room) shot room "$theme" rail DECO_ROOM=room-expiry ;;
+      place-room) shot place-room "$theme" menus DECO_ROOM=r-infra ;;
+      place-plain) shot place-plain "$theme" menus DECO_ROOM=room-expiry ;;
       wide-rail-1440) shot wide-rail-1440 "$theme" rail DECO_ROOM=room-expiry DECO_RAIL_OPEN=all DECO_RAIL_END=1 DECO_SIZE=1440x900 DECO_PROBE=steps DECO_PROBE_STEPS=wait:60,tap:rail_names,wait:30,hover:rail_names,wait:40 ;;
       wide-pins-1440) shot wide-pins-1440 "$theme" inbox DECO_SMART=1 DECO_PINS=open DECO_ACTIVE_CONVOS=1 DECO_SIZE=1440x900 DECO_PROBE=steps DECO_PROBE_STEPS=wait:60,tap:rail_names,wait:30,hover:rail_names,wait:40 ;;
       icons-pins-1440) shot icons-pins-1440 "$theme" inbox DECO_SMART=1 DECO_PINS=open DECO_ACTIVE_CONVOS=1 DECO_SIZE=1440x900 ;;
@@ -304,8 +313,10 @@ for theme in $THEMES; do
       update-ready) shot update-ready "$theme" rail DECO_ROOM=room-expiry DECO_CHAT_TRAY_CORE="sh $ROOT/bench/fake-core.sh" FAKE_CORE_UPDATE=0 DECO_UPDATE_DEMO=ready DECO_UPDATE_NOTES="$ROOT/bench/update-notes.json" ;;
       update-ready-en) shot update-ready-en "$theme" rail DECO_ROOM=room-expiry DECO_CHAT_TRAY_CORE="sh $ROOT/bench/fake-core.sh" FAKE_CORE_UPDATE=0 DECO_UPDATE_DEMO=ready DECO_UPDATE_NOTES="$ROOT/bench/update-notes.json" LC_ALL=en_US.UTF-8 ;;
       update-ready-plain) shot update-ready-plain "$theme" rail DECO_ROOM=room-expiry DECO_CHAT_TRAY_CORE="sh $ROOT/bench/fake-core.sh" FAKE_CORE_UPDATE=0 DECO_UPDATE_DEMO=ready ;;
-      update-ready-hover) shot update-ready-hover "$theme" rail DECO_ROOM=room-expiry DECO_CHAT_TRAY_CORE="sh $ROOT/bench/fake-core.sh" FAKE_CORE_UPDATE=0 DECO_UPDATE_DEMO=ready DECO_UPDATE_NOTES="$ROOT/bench/update-notes.json" DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,hover:update_row,wait:30 ;;
-      update-offer-hover) shot update-offer-hover "$theme" rail DECO_ROOM=room-expiry DECO_CHAT_TRAY_CORE="sh $ROOT/bench/fake-core.sh" FAKE_CORE_UPDATE=0 DECO_UPDATE_DEMO=offer DECO_UPDATE_NOTES="$ROOT/bench/update-notes.json" DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,hover:update_row,wait:30 ;;
+      update-downloading) shot update-downloading "$theme" rail DECO_ROOM=room-expiry DECO_CHAT_TRAY_CORE="sh $ROOT/bench/fake-core.sh" FAKE_CORE_UPDATE=0 DECO_UPDATE_DEMO=downloading:0.38 DECO_UPDATE_NOTES="$ROOT/bench/update-notes.json" ;;
+      update-offer-plain) shot update-offer-plain "$theme" rail DECO_ROOM=room-expiry DECO_CHAT_TRAY_CORE="sh $ROOT/bench/fake-core.sh" FAKE_CORE_UPDATE=0 DECO_UPDATE_DEMO=offer ;;
+      update-whats-new) shot update-whats-new "$theme" rail DECO_ROOM=room-expiry DECO_CHAT_TRAY_CORE="sh $ROOT/bench/fake-core.sh" FAKE_CORE_UPDATE=0 DECO_UPDATE_DEMO=offer DECO_UPDATE_NOTES="$ROOT/bench/update-notes.json" DECO_WHATS_NEW=1 ;;
+      update-whats-new-ready) shot update-whats-new-ready "$theme" rail DECO_ROOM=room-expiry DECO_CHAT_TRAY_CORE="sh $ROOT/bench/fake-core.sh" FAKE_CORE_UPDATE=0 DECO_UPDATE_DEMO=ready DECO_UPDATE_NOTES="$ROOT/bench/update-notes.json" DECO_WHATS_NEW=1 ;;
       settings) shot settings "$theme" inbox DECO_HOME=1 DECO_SETTINGS=1 ;;
       settings-home) shot settings-home "$theme" smart DECO_SETTINGS=1 DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:settings_nav_Início,wait:90 ;;
       settings-home-back) shot settings-home-back "$theme" smart DECO_SETTINGS=1 DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:settings_nav_Início,wait:90,cmd:[,wait:60 ;;
@@ -324,7 +335,7 @@ for theme in $THEMES; do
       inbox-offline-cache) PASS=$theme-down SMART_DOWN=1 shot inbox-offline-cache "$theme" smart DECO_SMART=1 DECO_SMART_ID=si0123456789abcdef0123 DECO_PROBE=steps DECO_PROBE_STEPS=wait:90 ;;
       # chat's summary of the day in the Inbox (src/brief.rs), and its states (DECO_BRIEF)
       brief) shot brief "$theme" smart-off DECO_SMART=1 ;;
-      brief-gap|brief-remind|brief-triage|brief-triage-top|brief-triage-done|brief-triage-back|brief-triage-snooze|brief-triage-reply|brief-triage-dismiss|brief-end|brief-end-all|brief-end-line|brief-sweep) shot "$state" "$theme" smart-off DECO_SMART=1 DECO_BRIEF=${state#brief-} ;;
+      brief-gap|brief-remind|brief-triage|brief-triage-top|brief-triage-done|brief-triage-back|brief-triage-snooze|brief-triage-reply|brief-triage-dismiss|brief-end|brief-end-all|brief-end-line|brief-sweep|brief-undo|brief-undo-fail|brief-triage-undo|brief-triage-answered|brief-dismissed) shot "$state" "$theme" smart-off DECO_SMART=1 DECO_BRIEF=${state#brief-} ;;
       # the summary v5: hover on the second row of "Precisa de você" shows Concluir (E), Adiar (S), Dispensar (D) and the
       # tooltip of the one under the pointer (SCROLL=600 at 900x560 brings it in view); brief-hover-done: ✓ and Não fechar on a done row
       brief-hover) shot brief-hover "$theme" smart-off DECO_SMART=1 DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,scroll:messages@${SCROLL:-0},hover:agent_foot,wait:30,hover:brief_need_1,wait:20,hover:brief_need_dismiss_1,wait:60 ;;
@@ -386,9 +397,17 @@ for theme in $THEMES; do
         DECO_PROBE_STEPS=wait:90,tap:people_button,wait:60,tap:agent_queue_toggle,wait:30 ;;
       team-wizard) shot team-wizard "$theme" team DECO_ROOM=r-produto DECO_ADD_AGENT=1 DECO_PROBE=steps \
         DECO_PROBE_STEPS=wait:90,tap:people_button,wait:60 ;;
-      # the repo folder on this computer (the runner's /where from the mock): step 2 with the field and its chips, and
-      # "Editar agent" with a refused path
-      team-folder) shot team-folder "$theme" team DECO_ROOM=r-produto DECO_ADD_AGENT=2 DECO_RUNNER=origin DECO_PROBE=steps \
+      # "Adicionar agent" as 1B (deco.chat thread 0d4fa0f9): Usar o Codex, Outro computador (the off ones folded and
+      # open), the prompt sheet, Na nuvem, Trazendo, the failed Trazer and "@claude-2 está chegando" with where it runs
+      wiz-codex) shot wiz-codex "$theme" team DECO_ROOM=r-produto DECO_ADD_AGENT=1 DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:people_button,wait:60,tap:add_agent_swap,wait:20 ;;
+      wiz-list|wiz-off|wiz-sheet|wiz-cloud|wiz-bringing|wiz-failed) shot "$state" "$theme" team DECO_ROOM=r-produto DECO_ADD_AGENT="${state#wiz-}" \
+        DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:people_button,wait:60 ;;
+      wiz-arrived) shot wiz-arrived "$theme" team DECO_ROOM=r-produto DECO_ADD_AGENT=arrived DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:people_button,wait:60,tap:add_agent_where,wait:20 ;;
+      # the repo folder on this computer (the runner's /where from the mock): "Editar agent" with the field and its
+      # chips, and with a refused path (1B has no name step: the pencil sets the folder)
+      team-folder) shot team-folder "$theme" team DECO_ROOM=r-produto DECO_ADD_AGENT=edit DECO_RUNNER=origin DECO_PROBE=steps \
         DECO_PROBE_STEPS=wait:90,tap:people_button,wait:90 ;;
       team-folder-refused) shot team-folder-refused "$theme" team DECO_ROOM=r-produto DECO_ADD_AGENT=edit DECO_RUNNER=origin DECO_PROBE=steps \
         DECO_PROBE_STEPS=wait:90,tap:people_button,wait:90,tap:agent_folder,cmd:A,text:/opt/repo,tap:edit_agent_save,wait:60 ;;
@@ -416,6 +435,14 @@ for theme in $THEMES; do
       # fazendo: <task> · 2 de 3"
       task-doing) shot task-doing "$theme" threads-doing DECO_ROOM=r-produto DECO_EPIC=e1 DECO_PROBE=steps \
         DECO_PROBE_STEPS=wait:90 ;;
+      # a thread opened from the Inbox's Pra você (the Inbox's list beside it), then its room picked on the rail, then
+      # picked again: the room's own sidebar (its threads, its name on top) both times, never the Inbox's
+      inbox-room-beside) shot inbox-room-beside "$theme" smart DECO_SMART=1 DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:120,tap:smart_row_2,wait:90 ;;
+      inbox-room-picked) shot inbox-room-picked "$theme" smart DECO_SMART=1 DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:120,tap:smart_row_2,wait:90,tap:rail_room_Produto,wait:90 ;;
+      inbox-room-picked-again) shot inbox-room-picked-again "$theme" smart DECO_SMART=1 DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:120,tap:smart_row_2,wait:90,tap:rail_room_Produto,wait:40,tap:rail_room_Produto,wait:90 ;;
       inbox-thread-link) shot inbox-thread-link "$theme" smart DECO_SMART=1 DECO_PROBE=steps \
         DECO_PROBE_STEPS=wait:120,tap:smart_row_1,wait:90,hover:room_share,wait:40 ;;
       room-link) shot room-link "$theme" threads DECO_ROOM=r-produto DECO_PROBE=steps \
@@ -453,6 +480,7 @@ for theme in $THEMES; do
           actions-poll) room=r-votacao steps=wait:120 ;;
           actions-poll-voters) room=r-votacao steps=wait:90,hover:poll_faces_1,wait:60 ;;
           actions-choices) room=r-escolhas steps=wait:90 ;;
+          actions-choices-run) room=r-escolhas-seguidas steps=wait:90 ;;
           actions-edit) msg=3 steps=$hover,tap:tb_edit,wait:20 ;;
           actions-edit-failed) msg=3 probe=write_steps steps="$hover,tap:tb_edit,wait:10,text: Combinado,wait:5,key:Enter,wait:90" ;;
           actions-delete-failed) msg=3 probe=write_steps steps=$hover,tap:tb_more,wait:10,tap:menu_delete,wait:20,tap:confirm_ok,wait:90 ;;
@@ -566,6 +594,21 @@ for theme in $THEMES; do
       room-menu) shot room-menu "$theme" menus DECO_ROOM=room-expiry DECO_PROBE=steps \
         DECO_PROBE_STEPS=wait:90,hover:rail_room_Suporte,wait:10,rclick:rail_room_Suporte,wait:30 ;;
       new-room) shot new-room "$theme" menus DECO_ROOM=room-expiry DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:rail_new,wait:30 ;;
+      # "Ícone da sala" (src/room_icon.rs, decocms/chat#1759): Nova sala's "Escolher ícone · opcional" open (no agent row),
+      # then an idea used (the row shows it); the room's dialog with "Pedir opções"; an idea picked (a preview until
+      # Salvar); the banner of a room Ana made an hour ago; "Editar sala…" with its icon row; a right click on the room's
+      # name in the top bar (the rail's room menu)
+      new-room-icon) shot new-room-icon "$theme" menus DECO_ROOM=room-expiry DECO_PROBE=steps \
+        "DECO_PROBE_STEPS=wait:90,tap:rail_new,wait:20,text:Lançamento do site,wait:10,tap:new_room_icon,wait:30" ;;
+      new-room-icon-picked) shot new-room-icon-picked "$theme" menus DECO_ROOM=room-expiry DECO_PROBE=steps \
+        "DECO_PROBE_STEPS=wait:90,tap:rail_new,wait:20,text:Lançamento do site,wait:10,tap:new_room_icon,wait:30,tap:room_icon_idea_0,wait:10,tap:room_icon_save,wait:30" ;;
+      room-icon) shot room-icon "$theme" menus-new DECO_ROOM=room-expiry DECO_NAV=icon:room-expiry ;;
+      room-icon-picked) shot room-icon-picked "$theme" menus-new DECO_ROOM=room-expiry DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,tap:room_icon_hint_open,wait:30,tap:room_icon_idea_1,wait:30 ;;
+      room-icon-hint) shot room-icon-hint "$theme" menus-new DECO_ROOM=room-expiry DECO_PROBE=steps DECO_PROBE_STEPS=wait:120 ;;
+      room-icon-edit) shot room-icon-edit "$theme" menus-new DECO_ROOM=room-expiry DECO_NAV=edit:room-expiry ;;
+      room-title-menu) shot room-title-menu "$theme" menus DECO_ROOM=room-expiry DECO_PROBE=steps \
+        DECO_PROBE_STEPS=wait:90,rclick:room_heading,wait:30 ;;
       settings-cloud) shot settings-cloud "$theme" inbox DECO_HOME=1 DECO_SETTINGS=cloud DECO_PROBE=steps DECO_PROBE_STEPS=wait:120 ;;
       settings-account) shot settings-account "$theme" inbox DECO_HOME=1 DECO_SETTINGS=account ;;
       archived) shot archived "$theme" menus DECO_HOME=1 DECO_SETTINGS=archived ;;
