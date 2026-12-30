@@ -5,7 +5,7 @@ Runs on macOS (the reference), Windows (x86_64-pc-windows-msvc) and Linux (x86_6
 it is the deco.chat app (window + menu bar icon in one), released from this repo on all four runners (the Tauri `tray/` is gone). macOS-only
 code sits behind `cfg(target_os = "macos")` (`src/mac.rs`, objc2/AppKit); what Windows and Linux do instead is in
 "Known limits" → "Windows and Linux". CI (`.github/workflows/ci.yml`) builds on all three on every PR (no unit tests in CI);
-on main it packages Windows and Linux with stand-in CLI/hc and draws the Linux window once under Xvfb (`linux.png`
+on main it packages Windows and Linux with a stand-in CLI (and hc on Windows) and draws the Linux window once under Xvfb (`linux.png`
 in the run's artifacts). Prints: CI on main runs `scripts/screenshots.sh` on Linux under Xvfb (room, cards, inbox,
 group, notifications, the menu bar panel; light and dark; sample data from `bench/session-mock.py`, no account;
 artifacts `screenshots` and `screenshots.png`). Locally: `cargo build && scripts/screenshots.sh [out] [state,…]`
@@ -31,11 +31,21 @@ standalone "deco.chat Desktop.app" (`v0.x` releases, `release.sh`, its self-upda
   (`https://chat.decocms.com/api/tray/latest`), or the run fails: installed apps would never update to it. The line
   goes on from deco.chat 1.10.59 (the last one built by decocms/chat as `tray-v1.10.59`).
 - Beside the executable: the `deco-chat` CLI (decocms/chat's npm package `@decocms/chat`, its `cli.mjs` checked
-  against the registry's sha512 and compiled with `bun build --compile` for the target) and herdr-core `hc` (pinned
-  version + SHA-256), both from `scripts/bins.ts` (`bun scripts/bins.ts [<triple>] [<CLI version>]` → `target/bins/`).
+  against the registry's sha512 and compiled with `bun build --compile` for the target) and, on Windows only, herdr-core `hc`
+  (pinned version + SHA-256), from `scripts/bins.ts` (`bun scripts/bins.ts [<triple>] [<CLI version>]` → `target/bins/`).
   The CLI is npm's `latest` when the run starts (input `cli_version` picks another), the same for the four builds; the
   release notes name it and the commit. A new CLI reaches the app's users only with an app release (on macOS the app's
   `deco-chat` is the person's CLI), so:
+- **The agents' terminals** (Gimenes, 2026-12-22: the app no longer ships hc). On macOS and Linux the CLI hosts them
+  itself: `bun build --compile` puts Bun in it, and Bun has the PTY, so nothing must be installed. An `hc` on PATH is
+  the person's, and the CLI takes it first (decocms/chat#1691). `scripts/bins.ts` refuses a CLI older than 1.10.221, which
+  needs hc. An update from a version that shipped hc: the agents in it stay there until they end, and `src/old_hc.rs`
+  keeps an `hc` for the CLI while a herdr-core runs (Linux: a link to the running program; macOS: a copy of the replaced
+  bundle's), because with none the runner opens no agent. Not covered: on macOS the app replaced by hand from the .dmg
+  while agents run in its hc (the runner waits until they end). Windows still ships hc: when an update takes hc away
+  while agents run in it, nothing there can tell which processes they are, and each agent would run twice. Agents in
+  native terminals end with the core (an update of the app, "Sair") and
+  open again with their conversation.
 - **A new CLI on npm is a patch release by itself** (Dex, Dec 2026, "B + A"). Every 15 minutes (schedule; also a
   `repository_dispatch` `deco-chat-cli`, and by hand with `mode` cli-patch) `scripts/plan.ts` compares npm's latest
   `@decocms/chat` with the newest release's `release.json` `cli`. Newer: it builds the next patch (1.11.0 → 1.11.1)
@@ -63,7 +73,7 @@ standalone "deco.chat Desktop.app" (`v0.x` releases, `release.sh`, its self-upda
   id, `APPLE_API_ISSUER`; individual keys cannot notarize) or `APPLE_ID` + `APPLE_PASSWORD` (app-specific) +
   `APPLE_TEAM_ID`. With them, the macOS builds import the certificate into a temporary keychain, `scripts/sign-mac.sh`
   signs inside out with the hardened runtime and a timestamp (`deco-chat`: `scripts/macos/deco-chat.entitlements`,
-  allow-jit for Bun; the app: `scripts/macos/app.entitlements`, audio-input for calls; `hc`: none), and
+  allow-jit for Bun; the app: `scripts/macos/app.entitlements`, audio-input for calls), and
   `scripts/notarize-mac.sh` notarizes and staples the .app (before the .app.tar.gz and the .dmg are made from it), then
   the signed .dmg. Without the certificate's secrets (forks, or before they exist) the builds are ad hoc as before.
   Moving to the company's team later changes the Team ID in the designated requirement: macOS asks again for the
@@ -547,17 +557,36 @@ In this repo:
   (red past a day for decidir); a row that came back after a dismissal adds "↶ voltou: <motivo>" (`Need.back`: mention,
   agent, review, task, reminder, broadcast). A click opens the thread beside the Inbox's list. On hover, or on the row
   J/K focused: Concluir (E), Adiar até amanhã 9h (S) and Dispensar até precisar de você (D) on what needs you, ✓ (E) and
-  Não fechar (M) on what looks done, each with its key in the tooltip. Every action goes to the server at once (no
-  Desfazer; `View::act`): the row leaves now, a refusal brings it back with "Não deu para concluir./adiar./dispensar./
-  manter aberta.". Dispensar is the room command `thread.dismiss {id, private: true, via: row|triage|sweep, client_id}`
+  Não fechar (M) on what looks done, each with its key in the tooltip. Every action goes to the server at once (`View::act`):
+  the row leaves now, a refusal brings it back with "Não deu para concluir./adiar./dispensar./manter aberta.". One
+  row's Concluir, Adiar, Dispensar or Manter aberta (here and in the triage) has 5 s of "Desfazer" (decocms/chat#1763,
+  chat-ux inbox.brief-undo; `brief_undo`, web UndoBar: bg muted, hairline, shadow-lg at the card's foot, centred on the
+  item over the triage, not on its thread; drawn apart from the snackbar because the web's is apart too): "Concluída ·
+  <título>" and "Desfazer Z"; Z, ⌘Z or Ctrl+Z when no field has the keys (Shift and Alt never). Only the last action;
+  none for a reply, a reminder, a batch or a room's main. Its way back (`undo_step`/`undo_op`): Concluir → `epic.status
+  doing` (the waits it cleared stay cleared, as on the web), Dispensar → `thread.undismiss {via: "undo"}`, Adiar →
+  snooze `{until: now, undo: true}`, Manter → keep `{undo: true}`; the item is open again (on screen in the triage). A
+  refusal: "Não deu para desfazer." with "Tentar de novo" and ✕ for 10 s. "N dispensadas · ver" (chat-ux
+  inbox.brief-dismissed; eye-off) at the foot of "Precisa de você" (alone, no box, when it is empty) and "Ver as
+  dispensadas" after "O que vem agora" in "Tudo em dia" open "Dispensadas hoje" in place: the summary's `dismissed`
+  plus what you dismissed here, minus what came back (`dismissed_list`), each row "Sala · dispensada há X" and "Trazer
+  de volta" (`thread.undismiss {via: "list"}`; the row comes back as "voltou: você trouxe de volta", back `restored`;
+  then the summary is built again). Dispensar is the room command `thread.dismiss {id, private: true, via: row|triage|sweep, client_id}`
   (yours only, no line in the room; the server brings it back when someone needs you there); a room's main has no
   dismissal, so its waits are cleared (`resolve-many` with the row's refs). "Dispensar N paradas…" at the foot of
   "Precisa de você", only when the summary has `sweep` rows, opens a list in place: each row checked, with why ("você
   leu e seguiu em frente", "a conversa seguiu sem você", "quem pediu já resolveu"); Cancelar, or "Dispensar N" (one
   receipt; rows past the card's 12 leave the count too). The triage is a focus mode (`src/triage_focus.rs`;
   decocms/chat#1618, #1643, #1648, chat-ux inbox.triage-focus): an `egui::Area` over the room's card (sidebar and chat;
-  the rail stays), drawn right after the rail so its keys come first. Top: "Triagem" · ‹ one dot per item, of one colour
-  (handled and current filled, the current one wider) "k de n" › · "esc Sair". Left: room · what to do (and "voltou: …"
+  the rail stays), drawn right after the rail so its keys come first. Top: "Triagem" · ‹ "Feito hoje: N · N esperando" › ·
+  "esc Sair" (a continuous queue, decocms/chat#1763, chat-ux inbox.triage-continuous: no dots, no "k de n"). While it
+  is open the summary is built again (`POST /api/smart-inbox/brief`: on open, each minute, 1.5 s after each action;
+  brief_tick also reads the open Inbox's copy of the card, so it works with the message off screen): a thread with a new
+  ask, or a newer line, after you acted on it (`came_back`) is open again, next (`grow_queue`), with "voltou: nova
+  resposta"; new rows join next too; rows that left the summary still show with their stamp (`Focus.rows`). "Feito
+  hoje" counts the summary's receipts (`done_today`), which the triage's actions join at once; the newest summary's
+  local state is kept on this device (`store`, data dir `deco-chat-desktop/inbox-brief.json`, like the web's
+  localStorage), so another device starts at 0. Left: room · what to do (and "voltou: …"
   while open) and the stamp of what you did there ("concluída", "adiada", "mantida aberta", "respondida", "dispensada até
   precisar de você"), the title (a click opens the thread), "Resumo da thread" (the thread doc's **Agora:** paragraph,
   else the row's line) and "Arquivos" (its pull requests repo#n and files, 2 columns); under it E Concluir, S Adiar
@@ -577,11 +606,11 @@ In this repo:
   thread (leaving), Esc closes the reply or the menu first, then leaves; after the last open item it leaves by itself
   (450 ms). E, S, D and M go to the server at once; the stamp shows once it took them ("Não deu para salvar." if not).
   Another action on a handled item first takes back what the routes let go of (a done thread opens again with
-  `epic.status doing`, a snooze ends now); after D only E is left. Leaving: the summary shows its end in place, no
-  snackbar: "Tudo em dia" (Dex, `assets/inbox/dex-relax.webp` from decocms/chat, "X de Y triados em M min", the counts,
-  "O que vem agora." and "Voltar ao resumo"), one line once seen (`Local.end_seen`: after leaving the Inbox or "Voltar ao
-  resumo"); stopped midway, "X de Y · faltam N", the rows left one per line, "Feito: …" and "Continuar (N)" (T; `Local.last`
-  keeps the first start for "X de Y"). Routes: `POST /api/smart-inbox/triage/thread {book_id, thread}` (the item on
+  `epic.status doing`, a snooze ends now); after D only E is left. Leaving: when nothing waits, "Tudo em dia" in place, no
+  snackbar (Dex, `assets/inbox/dex-relax.webp` from decocms/chat, "Feito hoje: N", the counts, "O que vem agora." and
+  "Voltar ao resumo"), one line once seen (`Local.end_seen`: after leaving the Inbox or "Voltar ao resumo"); a row that
+  arrives since takes the summary back. Esc, "Sair" or opening the thread midway: the summary as it is, whose button is
+  "Continuar triagem" (T) with "Feito hoje: N · N esperando" (no "X de Y · faltam N" card any more). Routes: `POST /api/smart-inbox/triage/thread {book_id, thread}` (the item on
   screen and the next one, once per triage; the messages as the room sends them, read by live.rs `preview_room`, ids
   moved by `ID_SHIFT` so egui's per-message state never meets the Inbox's own rows) and `POST /api/smart-inbox/triage`
   (≤ 20 items: `summary`, `prs`, `files`). The phone's sheet, long press and swipe are the web's only.
@@ -591,7 +620,8 @@ In this repo:
   fechar / M: not offered as done again until a newer line), `room.command thread.dismiss` (private).
   Local state is per message and per run (the web's is per tab). Its words are in brief.rs `COPY` (not i18n.rs: the
   count phrases are also keys of #232's foot line). `DECO_BRIEF=triage|triage-top|triage-done|triage-back|triage-dismiss|
-  triage-snooze|triage-reply|end|end-all|end-line|sweep|focus|remind|gap` opens it in that state; screenshots `brief*`
+  triage-snooze|triage-reply|triage-undo|triage-answered|end|end-all|end-line|sweep|focus|remind|gap|undo|undo-fail|
+  dismissed` opens it in that state; screenshots `brief*`
   (session-mock.py `smart`, whose room ends with the summary).
 - The Inbox is one conversation, "chat" (`src/inbox_chat.rs`; Pamela, Dec 2026; decocms/chat#1379, mock chat-inbox-v3).
   chat's notices are written in the Inbox itself (decocms/chat#1460, one Inbox; the legacy channels `ch` + 20 hex stay
@@ -1186,7 +1216,7 @@ In this repo:
   gone). The menu's logic is the CLI's `watch --menu` (decocms/chat `cli/menu.ts`, the update line included): it
   ships inside the app but is changed and released in decocms/chat (npm), then reaches the app with its next release. No logic of
   its own: it runs the core as a child (`core_command`, the tray's: `DECO_CHAT_TRAY_CORE`, else the `deco-chat` next to
-  the executable as `watch --menu` with `DECO_CHAT_HERDR_DIR` (its `hc`) and `DECO_CHAT_TRAY_VERSION` = the bundle's
+  the executable as `watch --menu` with `DECO_CHAT_HERDR_DIR` (`old_hc.rs`; on Windows its folder, with its `hc`) and `DECO_CHAT_TRAY_VERSION` = the bundle's
   CFBundleShortVersionString (the release's version, which the core compares); never `deco-chat tray` from PATH: a build without a
   bundled CLI has no icon, so a dev build beside the installed app is not a second one), draws each JSON line it writes (`{"menu":[{id,label,checked?,enabled?}|{"sep":true}],
   "icon":"on"|"off"}`) with `tray-icon`/`muda` (the crates Tauri uses; the tray's icons `assets/tray-{on,off}.png`, MIT, as
@@ -1263,13 +1293,10 @@ In this repo:
   across launches; a failure clears the folder, the running app is never touched). "Reiniciar agora": `apply` starts
   this executable as a detached helper (`--apply-update <pid> <app> <staged> <previous> <window|menu-bar|no>`, main.rs
   runs it before anything else), the app quits the normal way (eframe saves room, thread, window frame); the helper
-  waits for it and its core (`leftovers`: the app's Contents/MacOS programs except `hc`, which keeps the Claudes;
-  TERM, then KILL after 13 s), swaps the bundles in one `renamex_np(RENAME_SWAP)` (else two renames, undone on failure),
-  runs the new app's `hc server restart` when `ps` shows hc running from the app (`runs_app_hc`; 20 s at most, a
-  failure is only logged: herdr-core tells builds apart by the file, so the old core refused the new `hc hold` at the
-  same path, "holder build … is not current", and the runner got "no holder" until hc restarted; the Claudes keep
-  running across the restart; an hc from PATH or `DECO_CHAT_HC` is left alone; the Windows script does the same after
-  msiexec), and opens the app with `--updated` (main.rs `updated_fade_in`: first frame at alpha 0, 180 ms fade in; `--menu-bar`
+  waits for it and its core (`leftovers`: the app's Contents/MacOS programs except an `hc` that a version before this one
+  shipped; TERM, then KILL after 13 s), swaps the bundles in one `renamex_np(RENAME_SWAP)` (else two renames, undone on
+  failure; on Windows the script then runs `hc server restart` when the app's hc still runs, 20 s at most: herdr-core
+  tells builds apart by the file), and opens the app with `--updated` (main.rs `updated_fade_in`: first frame at alpha 0, 180 ms fade in; `--menu-bar`
   when the window was hidden). The old bundle waits as `previous.app` until nothing runs from it. A normal quit with a
   version staged applies it without reopening (App::on_exit → `Tray::on_quit`; not on Windows: its .msi asks for an
   administrator, so only on the click). Linux: rename over the AppImage, then it runs again; Windows: PowerShell waits
@@ -1723,27 +1750,25 @@ Local builds, and what `.github/workflows/release.yml` runs (the release itself:
 macOS:
 ```bash
 scripts/bundle.sh          # cargo build --release → target/deco.chat.app (Cargo version, no CLI inside: no menu bar icon)
-bun scripts/bins.ts aarch64-apple-darwin  # → target/bins/: the CLI (npm @decocms/chat, compiled) and hc for that target
-APP_NAME=deco.chat APP_VERSION=<version> APP_TARGET=<triple> APP_CLI=<deco-chat> APP_HC=<hc> \
-  APP_LICENSES=<herdr-core licenses dir> scripts/bundle.sh   # → target/deco.chat.app: the deco.chat app (release.yml)
+bun scripts/bins.ts aarch64-apple-darwin  # → target/bins/: the CLI (npm @decocms/chat, compiled) for that target
+APP_NAME=deco.chat APP_VERSION=<version> APP_TARGET=<triple> APP_CLI=<deco-chat> \
+  scripts/bundle.sh   # → target/deco.chat.app: the deco.chat app (release.yml)
 scripts/dev-install.sh     # this checkout's binary into the installed deco.chat.app (~/Applications or /Applications,
                            # DECO_CHAT_APP=<path>); quits and reopens it. Without an installed app it says to run setup.sh
 ```
 Bundle id `com.decocms.chat.desktop`, the icon of decocms/chat's old Tauri tray app. No cargo-bundle (bun only for `scripts/bins.ts`). bundle.sh signs ad hoc
 only; release.yml then runs `scripts/sign-mac.sh` (Developer ID when the secrets are set, see "Release / deploy",
 "macOS signing") and `scripts/notarize-mac.sh`; nothing is installed by bundle.sh. release.yml runs it with
-`APP_NAME=deco.chat APP_TARGET APP_CLI APP_HC APP_LICENSES` (and `APP_VERSION`) and takes `target/deco.chat.app`. `APP_NAME` defaults to
+`APP_NAME=deco.chat APP_TARGET APP_CLI` (and `APP_VERSION`) and takes `target/deco.chat.app`. `APP_NAME` defaults to
 `deco.chat` too. `scripts/install.sh` installs nothing now: it prints the setup.sh line (kept for the old one-liner).
-The deco.chat app (`APP_*`): the same exe as CFBundleExecutable, `deco-chat` and `hc` beside it in Contents/MacOS, herdr-core's
-licenses in Resources/licenses/herdr-core, no LSUIElement (tray.rs switches the activation policy), `codesign --deep` ad hoc.
+The deco.chat app (`APP_*`): the same exe as CFBundleExecutable, `deco-chat` beside it in Contents/MacOS, no LSUIElement (tray.rs switches the activation policy), `codesign --deep` ad hoc.
 setup.sh puts it in ~/Applications/deco.chat.app (or keeps it in /Applications, the .dmg's place)
 with the LaunchAgent `com.decochat.tray` (`open … --args --menu-bar`). Test it with a fake CLI (`APP_CLI` = a script that
 runs bench/fake-core.sh), never the real one.
 Windows and Linux (`scripts/package.sh`, run by release.yml on windows-latest and ubuntu-22.04; CI runs it with
 stand-ins):
 ```bash
-APP_VERSION=<version> APP_TARGET=x86_64-unknown-linux-gnu APP_CLI=<deco-chat> APP_HC=<hc> APP_LICENSES=<dir> \
-  scripts/package.sh
+APP_VERSION=<version> APP_TARGET=x86_64-unknown-linux-gnu APP_CLI=<deco-chat> scripts/package.sh
 APP_VERSION=<version> APP_TARGET=x86_64-pc-windows-msvc APP_CLI=<deco-chat.exe> APP_HC=<hc.exe> APP_LICENSES=<dir> \
   APP_CONPTY=<hc's conpty dir> scripts/package.sh
 # Windows → target/deco.chat.msi (`wix` 4+, scripts/deco.chat.wxs: Program Files\deco.chat, per machine, Start menu,

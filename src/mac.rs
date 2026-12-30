@@ -384,6 +384,19 @@ pub fn hide_window() {
     set_accessory();
 }
 
+/// Quits as ⌘Q does (`-[NSApplication terminate:]`), not by closing the window. eframe drops a closed window while
+/// AppKit's run loop still runs, and on a Mac with a Touch Bar the next display cycle then throws an NSRangeException
+/// ("Cannot remove an observer <_NSTouchBarFinderObservation …>"): each update's restart ended in Apple's crash report
+/// (Leandro, thread 4092d52a; emilk/egui#8717). `terminate:` saves the same way (winit's applicationWillTerminate →
+/// eframe's `exiting` → `save`, `on_exit`) and the process ends before another display cycle.
+/// On the main queue, after this frame: winit panics on an exit from inside its own event handler.
+pub fn terminate_later() {
+    dispatch2::DispatchQueue::main().exec_async(|| {
+        let Some(mtm) = objc2::MainThreadMarker::new() else { return };
+        objc2_app_kit::NSApplication::sharedApplication(mtm).terminate(None);
+    });
+}
+
 /// Started hidden: eframe shows its window once the first frame is painted, before the app can hide; at alpha 0 that
 /// one frame shows nothing. `show_window` sets it back to 1.
 pub fn window_alpha(alpha: f64) {

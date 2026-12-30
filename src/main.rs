@@ -102,6 +102,7 @@ mod native_app;
 mod notices;
 mod snackbar;
 mod notify;
+mod old_hc;
 mod outbox;
 mod pane;
 mod poll_card;
@@ -5634,9 +5635,14 @@ impl App {
             tray::hide(ctx);
         }
         // without an icon (the core runs but the menu bar refused it) a hidden window could not come back: close quits
-        if ctx.input(|i| i.viewport().close_requested()) && !tray::quitting() && t.has_icon() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            tray::hide(ctx);
+        if ctx.input(|i| i.viewport().close_requested()) && !tray::quitting() {
+            if t.has_icon() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                tray::hide(ctx);
+            } else if cfg!(target_os = "macos") {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                tray::quit(ctx); // as ⌘Q (mac.rs `terminate_later`)
+            }
         }
     }
 
@@ -5833,6 +5839,8 @@ impl App {
         ui.painter().rect_filled(surface, radius::SURFACE, p.background);
         // "Triar agora": its focus mode over the room and its sidebar, the rail beside it; first, so its keys are its own
         self.triage_focus(ui.ctx(), surface, &p);
+        // its 5 s "Desfazer" (brief.rs), over the triage too
+        self.brief_undo(ui.ctx(), surface, &p);
         let ui = &mut ui.new_child(egui::UiBuilder::new().id_salt("room").max_rect(surface.shrink(1.0)));
         // a file expanded (web paneFocus) takes the whole room, its sidebar and bar too
         let file_full = self.nav.full && self.show_doc && matches!(self.nav.side, Some(panels::Side::File(_))) && !self.nav.home;

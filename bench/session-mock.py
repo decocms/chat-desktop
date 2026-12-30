@@ -2184,7 +2184,7 @@ def brief_card(now):
     """chat's summary of the day (decocms/chat shared/inboxBrief.ts), as the server posts it in the Inbox: a plain card
     for other clients, the summary in its state (`inbox_brief`), drawn by src/brief.rs. The web's screens' rows (mock
     v5: six that need you, one back after a dismissal, three that look done, three stuck, three offered to "Dispensar N
-    paradas…")."""
+    paradas…"), two dismissed today ("N dispensadas · ver")."""
     def need(book, room, thread, title, verb, ago, who, line, refs, back=None):
         row = {"key": f"{book}/{thread}", "book": book, "room": room, "thread": thread, "title": title, "since": now - ago * 60000,
                "verb": verb, "who": who, "line": line, "refs": refs, "msg": 31}
@@ -2213,8 +2213,11 @@ def brief_card(now):
     sweep = [sweep_row(needs[4], "moved"), sweep_row(needs[5], "read"),
              {"key": "r-infra/e14", "book": "r-infra", "room": "Infra", "thread": "e14", "title": "Atualizar a documentação do deploy antigo da Infra",
               "since": now - 6 * 86400000, "verb": "reply", "why": "resolved", "refs": []}]
+    # "N dispensadas · ver" (decocms/chat#1763): what Ana dismissed privately today, newest first
+    dismissed = [{"key": "r-vendas/e15", "book": "r-vendas", "room": "Vendas", "thread": "e15", "title": "Planilha de metas do Q4", "since": now - 40 * 60000},
+                 {"key": "r-infra/e16", "book": "r-infra", "room": "Infra", "thread": "e16", "title": "Alerta de disco no staging", "since": now - 3 * 3600000}]
     brief = {"v": 1, "day": time.strftime("%Y-%m-%d"), "at": now, "name": "Ana", "needs": needs, "done": done, "stuck": stuck,
-             "total": {"needs": 7, "done": 3, "stuck": 3}, "sweep": sweep}
+             "total": {"needs": 7, "done": 3, "stuck": 3}, "sweep": sweep, "dismissed": dismissed}
     links = {"n": {"type": "Section", "props": {"title": "Precisa de você"}, "children": ["n0"]},
              "n0": {"type": "LinkButton", "props": {"label": "Plano do Q1 · decidir", "url": "/b/r-produto?t=e1"}, "children": []},
              "card": {"type": "Card", "props": {"title": "Resumo do dia"}, "children": ["n"]}}
