@@ -395,8 +395,9 @@ pub fn before_close() {
     use objc2_app_kit::NSApplication;
     let Some(mtm) = MainThreadMarker::new() else { return };
     for w in NSApplication::sharedApplication(mtm).windows().iter() {
-        // only winit's windows (this one, the menu bar panel): the menu bar icon's window is AppKit's
-        if !w.class().name().to_string_lossy().starts_with("Winit") {
+        // only winit's windows (this one, the menu bar panel): the menu bar icon's window is AppKit's. Not an exact name:
+        // winit observes its windows, and AppKit then calls their class NSKVONotifying_WinitWindow
+        if !w.class().name().to_string_lossy().contains("WinitWindow") {
             continue;
         }
         w.makeFirstResponder(None);
