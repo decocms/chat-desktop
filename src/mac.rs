@@ -384,29 +384,17 @@ pub fn hide_window() {
     set_accessory();
 }
 
-/// The app's windows, right before eframe drops them (a real quit: "Reiniciar" of an update, "Sair"). winit closes a
-/// window with its view still the first responder, and AppKit can then throw an NSRangeException ("Cannot remove an
-/// observer … nextResponder") in the next display cycle, which ends the app with a crash report: emilk/egui#8717
-/// (macOS 27.0), rust-windowing/winit#4764 (Macs with a Touch Bar; these are its steps). Remove it once our winit has
-/// that fix.
-pub fn before_close() {
-    use objc2::runtime::AnyClass;
-    use objc2::{MainThreadMarker, msg_send};
-    use objc2_app_kit::NSApplication;
-    let Some(mtm) = MainThreadMarker::new() else { return };
-    for w in NSApplication::sharedApplication(mtm).windows().iter() {
-        // only winit's windows (this one, the menu bar panel): the menu bar icon's window is AppKit's. Not an exact name:
-        // winit observes its windows, and AppKit then calls their class NSKVONotifying_WinitWindow
-        if !w.class().name().to_string_lossy().contains("WinitWindow") {
-            continue;
-        }
-        w.makeFirstResponder(None);
-        w.orderOut(None);
-    }
-    if let Some(transaction) = AnyClass::get(c"CATransaction") {
-        // SAFETY: `+[CATransaction flush]` takes nothing and returns nothing; this is the main thread.
-        let () = unsafe { msg_send![transaction, flush] };
-    }
+/// Quits as ⌘Q does (`-[NSApplication terminate:]`), not by closing the window. eframe drops a closed window while
+/// AppKit's run loop still runs, and on a Mac with a Touch Bar the next display cycle then throws an NSRangeException
+/// ("Cannot remove an observer <_NSTouchBarFinderObservation …>"): each update's restart ended in Apple's crash report
+/// (Leandro, thread 4092d52a; emilk/egui#8717). `terminate:` saves the same way (winit's applicationWillTerminate →
+/// eframe's `exiting` → `save`, `on_exit`) and the process ends before another display cycle.
+/// On the main queue, after this frame: winit panics on an exit from inside its own event handler.
+pub fn terminate_later() {
+    dispatch2::DispatchQueue::main().exec_async(|| {
+        let Some(mtm) = objc2::MainThreadMarker::new() else { return };
+        objc2_app_kit::NSApplication::sharedApplication(mtm).terminate(None);
+    });
 }
 
 /// Started hidden: eframe shows its window once the first frame is painted, before the app can hide; at alpha 0 that
