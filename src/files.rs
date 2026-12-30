@@ -17,6 +17,8 @@ pub enum Kind {
     Beside,
     /// `audio/*`: the player, then "name · KB".
     Audio,
+    /// `video/*`: the video in the message (web Attachments `data-message-video`), then "name · KB".
+    Video,
     /// An image decoded here (`is_image`): the preview. Other images (SVG, HEIC, AVIF) take the card.
     Image,
     /// Anything else (a PDF, a zip): the card; its body opens it.
@@ -43,9 +45,16 @@ pub fn is_text(f: &Value) -> bool {
     str_of(f, "type").starts_with("text/") || read_as_text(f)
 }
 
-/// What the viewer decodes as a picture (the `image` crate's formats here); other images (SVG, HEIC) take the card.
+/// What the viewer decodes as a picture (the `image` crate's formats; AVIF and HEIC by the system on macOS); other images (SVG) take the card.
 pub fn is_image(f: &Value) -> bool {
-    matches!(str_of(f, "type"), "image/png" | "image/jpeg" | "image/gif" | "image/webp")
+    let ty = str_of(f, "type");
+    matches!(ty, "image/png" | "image/jpeg" | "image/gif" | "image/webp") || (system_picture() && matches!(ty, "image/avif" | "image/heic" | "image/heif"))
+}
+
+/// AVIF and HEIC (the web shows them as images: WebKit reads them) decoded by the system: macOS (emoji_apple.rs
+/// `decode_picture`). Elsewhere they take the card.
+pub fn system_picture() -> bool {
+    cfg!(target_os = "macos")
 }
 
 /// What a click may hand to the system's app (Preview, a player, an office suite): documents and media only, by
@@ -71,6 +80,8 @@ pub fn kind(f: &Value) -> Kind {
         Kind::Beside
     } else if ty.starts_with("audio/") {
         Kind::Audio
+    } else if ty.starts_with("video/") {
+        Kind::Video
     } else if is_image(f) {
         Kind::Image
     } else {
@@ -185,4 +196,21 @@ pub fn room_of(f: &Value) -> Option<String> {
 pub fn clock(secs: f64) -> String {
     let s = secs.max(0.0).floor() as u64;
     if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_video_is_drawn_as_a_video_as_the_web() {
+        let f = |ty: &str, name: &str| json!({"type": ty, "name": name});
+        assert_eq!(kind(&f("video/mp4", "demo.mp4")), Kind::Video);
+        assert_eq!(kind(&f("video/webm", "demo.webm")), Kind::Video);
+        assert_eq!(kind(&f("video/quicktime", "demo.mov")), Kind::Video);
+        assert_eq!(kind(&f("audio/mpeg", "a.mp3")), Kind::Audio);
+        // an embed stays an embed whatever its type
+        assert_eq!(kind(&json!({"type": "video/mp4", "name": "x.mp4", "embed": true})), Kind::Embed);
+    }
 }

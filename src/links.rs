@@ -14,6 +14,10 @@ pub enum Route {
     Archived,
     /// `/settings`: a page the desktop doesn't draw (it opens in the browser).
     Web(String),
+    /// `/u/<who>`: a person's profile (profile.rs, web ProfilePage).
+    Profile(String),
+    /// `/a/<id>`: an agent's page (profile.rs, web AgentPage).
+    Agent(String),
     Room(Target),
 }
 
@@ -45,7 +49,12 @@ fn app_of(hash: &str) -> Option<(String, Option<String>)> {
         None => (rest, None),
     };
     let name = |s: &str| !s.is_empty() && s.len() <= 120 && s.chars().all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c)) && s != "." && s != "..";
-    (name(conn) && tool.is_none_or(name)).then(|| (conn.to_string(), tool.map(String::from)))
+    // the tool may carry its default arguments, `#app:<connection>/<tool>?a=b` (kept on it: bridge.rs splits them)
+    let tool_ok = |t: &str| {
+        let (bare, args) = crate::apps::split_ref(t);
+        name(bare) && args.is_some()
+    };
+    (name(conn) && tool.is_none_or(tool_ok)).then(|| (conn.to_string(), tool.map(String::from)))
 }
 
 /// The link to an app of `room` (`conn` None: the room's own `apps/<tool>.html`), as the web's appRouteHash writes it
@@ -98,6 +107,11 @@ pub fn route(href: &str, origin: &str, here: Option<&str>) -> Option<Route> {
         "/" => Some(Route::Home { inbox: url.query_pairs().any(|(k, _)| k == "inbox") }),
         "/archived" => Some(Route::Archived),
         "/settings" => Some(Route::Web(url.to_string())),
+        _ if path.starts_with("/a/") => match crate::mention::entity_of(url.as_str(), origin) {
+            Some(crate::mention::Entity::Agent(id)) => Some(Route::Agent(id)),
+            _ => None,
+        },
+        _ if path.starts_with("/u/") => Some(path[3..].trim_end_matches('/')).filter(|w| !w.is_empty() && !w.contains('/')).map(|w| Route::Profile(w.to_string())),
         _ => {
             let room = room_of(path)?;
             let mut t = target(room, param("t"), &hash);
@@ -105,6 +119,14 @@ pub fn route(href: &str, origin: &str, here: Option<&str>) -> Option<Route> {
             Some(Route::Room(t))
         }
     }
+}
+
+/// The app a target opens beside the chat (main.rs `follow` → `open_app_in`): (None, name) the room's own
+/// `apps/<name>.html`, (Some(conn), tool) a connection's. A connection without a tool opens nothing.
+// ponytail: the web opens a connection's pane for `#app:<conn>`; the desktop has no such pane yet
+pub fn app_to_open(t: &Target) -> Option<(Option<String>, String)> {
+    let (conn, tool) = t.app.as_ref()?;
+    Some(((conn != "room").then(|| conn.clone()), tool.clone()?))
 }
 
 /// A link pasted in ⌘K (web app-navigation/search.ts `linkTarget`): the whole text is a link to a room of this app, on
@@ -331,6 +353,12 @@ mod tests {
     #[test]
     fn archived_opens_in_the_app() {
         assert_eq!(route("/archived", SERVER, None), Some(Route::Archived));
+        assert_eq!(route("/u/ana", SERVER, None), Some(Route::Profile("ana".into())));
+        assert_eq!(route("/u/", SERVER, None), None);
+        assert_eq!(route("/a/a_01abc", SERVER, None), Some(Route::Agent("a_01abc".into())));
+        assert_eq!(route("https://chat.example.com/a/a_01abc/", SERVER, None), Some(Route::Agent("a_01abc".into())));
+        assert_eq!(route("/a/", SERVER, None), None);
+        assert_eq!(route("/a/x/y", SERVER, None), None);
         assert_eq!(route("https://chat.example.com/archived", SERVER, None), Some(Route::Archived));
         assert_eq!(route("/settings", SERVER, None), Some(Route::Web("https://chat.example.com/settings".into())));
     }
@@ -360,5 +388,22 @@ mod tests {
         assert_eq!(href(&room("e557920a4fe6", "main")), "/b/e557920a4fe6");
         assert_eq!(href(&Target { message: Some(42), ..room("e557920a4fe6", "abc") }), "/b/e557920a4fe6?t=abc#m42");
         assert_eq!(href(&Target { doc: true, ..room("e557920a4fe6", "main") }), "/b/e557920a4fe6#doc");
+    }
+}
+
+#[cfg(test)]
+mod app_tests {
+    use super::*;
+
+    /// A card's (or a doc card's) LinkButton `#app:room/<name>` opens that room app beside the doc, as the web's CardView.
+    #[test]
+    fn app_room_link_opens_the_room_app() {
+        let Some(Route::Room(t)) = route("#app:room/startups", "https://chat.decocms.com", Some("abc123")) else { panic!("not a room route") };
+        assert_eq!((t.room.as_str(), t.thread.as_deref()), ("abc123", None), "the open room, its thread kept");
+        assert_eq!(app_to_open(&t), Some((None, "startups".into())));
+        let Some(Route::Room(t)) = route("#app:conn1/dash", "https://chat.decocms.com", Some("abc123")) else { panic!() };
+        assert_eq!(app_to_open(&t), Some((Some("conn1".into()), "dash".into())));
+        let Some(Route::Room(t)) = route("#app:conn1", "https://chat.decocms.com", Some("abc123")) else { panic!() };
+        assert_eq!(app_to_open(&t), None);
     }
 }

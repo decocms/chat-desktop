@@ -58,6 +58,8 @@ pub struct Input<'t> {
     area: bool,
     rows: usize,
     invalid: bool,
+    /// `type="password"`: the text drawn as dots (a secret: Configurações › Agents na nuvem).
+    password: bool,
     width: Option<f32>,
     pin_focus: bool,
 }
@@ -65,7 +67,7 @@ pub struct Input<'t> {
 impl<'t> Input<'t> {
     /// A one-line Input.
     pub fn new(text: &'t mut String) -> Self {
-        Input { text, hint: String::new(), id: None, size: Size::Default, area: false, rows: 2, invalid: false, width: None, pin_focus: false }
+        Input { text, hint: String::new(), id: None, size: Size::Default, area: false, rows: 2, invalid: false, password: false, width: None, pin_focus: false }
     }
 
     /// A Textarea (from 64 high, growing with its text).
@@ -95,6 +97,11 @@ impl<'t> Input<'t> {
     }
 
     /// `aria-invalid`.
+    pub fn password(mut self, on: bool) -> Self {
+        self.password = on;
+        self
+    }
+
     pub fn invalid(mut self, on: bool) -> Self {
         self.invalid = on;
         self
@@ -133,7 +140,7 @@ impl<'t> Input<'t> {
             let mut te = if self.area {
                 TextEdit::multiline(self.text).desired_rows(self.rows).min_size(vec2(0.0, AREA_MIN_H))
             } else {
-                TextEdit::singleline(self.text).min_size(vec2(0.0, self.size.height()))
+                TextEdit::singleline(self.text).min_size(vec2(0.0, self.size.height())).password(self.password)
             };
             te = te.hint_text(hint).font(font(sm.size, weight::REGULAR)).frame(frame).desired_width(width); // the outer width (egui counts the margin in it): `w-full`
             if let Some(id) = self.id {

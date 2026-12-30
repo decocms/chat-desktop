@@ -2,8 +2,11 @@
 # prebuilt libwebrtc comes from scripts/webrtc.sh (pinned SHA-256, LK_CUSTOM_WEBRTC), not from webrtc-sys's own
 # unchecked download. Builds the app and examples/call_loopback.rs with the feature in release, runs the loopback
 # headless (synthetic tone, libwebrtc's synthetic audio device: no microphone, no speaker) and the APM check, and logs
-# the binary sizes with and without the feature. A workflow of its own, on main (when these paths change) and on
-# demand only: it holds up no pull request. CI builds without the feature.
+# the binary sizes with and without the feature. A workflow of its own, on main (only when the calls code, the
+# dependencies or this file change: a 1-1.7 h build that held the org's runners on every merge) and on demand only: it
+# holds up no pull request. CI builds without the feature; the release builds with it, so a break in the feature's
+# cfg(feature = "calls") lines elsewhere (src/main.rs, src/person.rs) still shows there. A newer push cancels the
+# older run.
 name: Calls (libwebrtc)
 on:
   push:
@@ -12,7 +15,8 @@ on:
       - Cargo.toml
       - Cargo.lock
       - build.rs
-      - src/**
+      - src/call/**
+      - src/call_ui.rs
       - examples/call_loopback.rs
       - scripts/webrtc.sh
       - .github/workflows/calls.yml
@@ -20,8 +24,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: calls-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   loopback:
     strategy:

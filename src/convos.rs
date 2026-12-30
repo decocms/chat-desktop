@@ -29,6 +29,9 @@ pub const KEY: &str = "active_convos";
 pub const SLOTS_KEY: &str = "active_convos_slots";
 /// eframe storage: "1" when you closed the star's folder.
 pub const PINS_CLOSED_KEY: &str = "pins_closed";
+/// The open pinned folder's star, under the cube's centre (web: the cube's 51 pt band, gap-2, the folder's py-1.5, half
+/// the star's 36 pt button): 25.5 + 8 + 6 + 18.
+pub const STAR_BELOW_CUBE: f32 = 57.5;
 /// A panel opened again within this time shows what it has: at most one read per FRESH for all the tiles.
 const FRESH: Duration = Duration::from_secs(30);
 
@@ -156,30 +159,40 @@ impl App {
         if !enabled() {
             return 0.0;
         }
-        let step = 46.0;
         // ponytail: tiles past the window's room are not drawn (the room stays in the rail's list); a scroll if people
         // star that many
-        let room_for = ((ui.ctx().content_rect().bottom() - cube.y - 220.0) / step).floor().max(1.0) as usize;
+        let room_for = ((ui.ctx().content_rect().bottom() - cube.y - 220.0) / crate::folders::FOLDER_STEP).floor().max(1.0) as usize;
         let tiles: Vec<RoomRef> = pinned(&self.rooms, &self.room_menu.stars, |id| self.is_conversation(id)).into_iter().take(room_for).cloned().collect();
         let n = tiles.len();
         if n == 0 {
             self.convos.room = None;
             return 0.0;
         }
-        // the star right under the cube, the tiles under the star
-        let star_c = pos2(cube.x, cube.y + step);
-        let center = |i: usize| pos2(cube.x, star_c.y + step * (i + 1) as f32);
+        // the star under the cube, the tiles under the star. Web AppNavigation: the cube's band is 51 tall (its centre
+        // 25.5 over the band's foot), then gap-2 (8), then the pinned folder: open, its py-1.5 (6) over the star's 36 pt
+        // button; closed, no padding. So the star's centre is 25.5 + 8 + 6 + 18 = 57.5 under the cube's (51.5 closed).
         let open = !self.convos.closed;
-        // the block: an open folder's (48 wide, rounded 16, sidebar-accent), around the star and the tiles; closed: none
-        let block = Rect::from_min_max(pos2(cube.x - 24.0, star_c.y - 24.0), pos2(cube.x + 24.0, if open { center(n - 1).y + 24.0 } else { star_c.y + 24.0 }));
+        let star_c = pos2(cube.x, cube.y + STAR_BELOW_CUBE - if open { 0.0 } else { 6.0 });
+        let center = |i: usize| pos2(cube.x, star_c.y + crate::folders::FOLDER_STEP * (i + 1) as f32);
+        // names on the rail (⌘⇧D): the star and each room as a row of the rail's width, its name beside the tile, as an
+        // open folder's rooms (folders.rs `rail_room`); the block is then the row's width (folders.rs, an open folder)
+        let named = self.rail_ui.named();
+        let width = self.rail_ui.width;
+        let row_of = |tile: Rect| Rect::from_min_max(pos2(edge, tile.top()), pos2(edge + width, tile.bottom()));
+        // the block: an open folder's (48 wide, rounded 17, sidebar-accent), around the star and the tiles; closed: none
+        let (left, right) = if named { (edge + 8.0, edge + width - 8.0) } else { (cube.x - 24.0, cube.x + 24.0) };
+        let block = Rect::from_min_max(pos2(left, star_c.y - 24.0), pos2(right, if open { center(n - 1).y + 24.0 } else { star_c.y + 24.0 }));
         if open {
-            ui.painter().rect_filled(block, radius::SURFACE, p.sidebar_accent);
+            ui.painter().rect_filled(block, crate::folders::OPEN_RADIUS, p.sidebar_accent);
         }
         let here = !self.nav.home && self.room_id.as_deref().is_some_and(|id| tiles.iter().any(|r| r.room_id == id));
         let star_tile = Rect::from_center_size(star_c, Vec2::splat(36.0));
-        let sr = ui.interact(star_tile, egui::Id::new("convos_star"), Sense::click());
+        let sr = ui.interact(if named { row_of(star_tile) } else { star_tile }, egui::Id::new("convos_star"), Sense::click());
         crate::ds::name(&sr, crate::i18n::tr(crate::room_menu::star_look(open).1));
-        if sr.hovered() {
+        if named {
+            // its title, "Salas fixadas", as an open folder's name (folders.rs `rail_folder_head`): the block is the highlight
+            live_ui::rail_name(ui.painter(), row_of(star_tile), star_tile, i18n::tr("Salas fixadas"), false, false, sr.hovered() && !open, p);
+        } else if sr.hovered() {
             ui.painter().rect_filled(star_tile, radius::XL, if open { p.sidebar } else { p.sidebar_accent });
         }
         let (icon, _) = crate::room_menu::star_look(open);
@@ -198,7 +211,8 @@ impl App {
         }
         if !open {
             self.convos.room = None;
-            return block.bottom() + 4.0 - (cube.y + 20.5);
+            // closed, the block is only the star's 36 pt button (web: no padding): the rule 8 under it
+            return star_tile.bottom() - (cube.y + 20.0);
         }
         let mut hot = None;
         let mut go = None;
@@ -206,7 +220,12 @@ impl App {
         let star = if still { 0.0 } else { (ui.input(|i| i.time) % 1.0) as f32 };
         for (i, r) in tiles.iter().enumerate() {
             let tile = Rect::from_center_size(center(i), Vec2::splat(36.0));
-            let resp = ui.interact(tile.expand(4.0), egui::Id::new(("convos_tile", i)), Sense::click());
+            let resp = ui.interact(if named { row_of(tile) } else { tile.expand(4.0) }, egui::Id::new(("convos_tile", i)), Sense::click());
+            if named {
+                let selected = !self.nav.home && self.room_id.as_deref() == Some(r.room_id.as_str());
+                let strong = r.unread.as_deref() == Some("human") || r.waits > 0;
+                live_ui::rail_name(ui.painter(), row_of(tile), tile, &r.title, strong && !selected, selected, resp.hovered(), p);
+            }
             crate::avatar::paint_room(ui.ctx(), ui.painter(), tile, &r.title, 11.0, r.icon.map(|v| (r.room_id.as_str(), v)));
             // the room's marks as its rail tile draws them: the news pill, the red waits count, the call, the ✻;
             // the room on screen: the rail's selected bar
@@ -234,8 +253,8 @@ impl App {
         if let Some(g) = self.convos_panel(ui.ctx(), block, edge + self.rail_ui.width, hot, &titles, p).or(go) {
             self.open_room_at(&g.0, &g.1);
         }
-        // the rail's rule sits 20.5 under the cube's centre; now 4 under the block
-        block.bottom() + 4.0 - (cube.y + 20.5)
+        // the rail's rule sits 8 under the cube's button (its centre + 20); now 8 under the block
+        block.bottom() - (cube.y + 20.0)
     }
 
     /// The hover panel: opens on the frame the pointer enters a tile, no fade, ⌘K's surface (`palette::frame`) over the
@@ -319,7 +338,7 @@ impl App {
                         if rows.is_empty() {
                             // loading, failed (a click tries again) or nothing for you here: three different lines
                             let (text, again) = match phase {
-                                Phase::Error => (format!("{} {}", i18n::tr("Não foi possível carregar suas threads."), i18n::tr("Tentar de novo")), true),
+                                Phase::Error => (format!("{} {}", i18n::tr("Não deu para carregar suas threads."), i18n::tr("Tentar de novo")), true),
                                 Phase::Ready => (i18n::tr("Nenhuma thread sua nesta sala.").to_string(), false),
                                 Phase::Idle | Phase::Loading => (i18n::tr("Carregando…").to_string(), false),
                             };
@@ -394,7 +413,7 @@ impl App {
             self.pins_read(true, false);
         }
         if turning && !still {
-            ctx.request_repaint_after(std::time::Duration::from_millis(33));
+            ds::motion::loop_frame(ctx);
         }
         let rect = area.response.rect;
         self.hits.insert("convos_panel".into(), rect);

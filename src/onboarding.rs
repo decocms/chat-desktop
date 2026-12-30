@@ -380,10 +380,13 @@ impl App {
             }
             "onb_create" => self.welcome_created(r),
             // the room the welcome ended in: your agent called there (welcome.rs `welcome_land`)
-            "onb_land" => match r {
-                Ok(v) => eprintln!("onboarding: called @{} in {}", v["agent"].as_str().unwrap_or(""), v["room"].as_str().unwrap_or("")),
-                Err(e) => eprintln!("onboarding: could not call your agent in the room: {e}"),
-            },
+            "onb_land" => {
+                match &r {
+                    Ok(v) => eprintln!("onboarding: called @{} in {}", v["agent"].as_str().unwrap_or(""), v["room"].as_str().unwrap_or("")),
+                    Err(e) => eprintln!("onboarding: could not call your agent in the room: {e}"),
+                }
+                self.landing_called(&r);
+            }
             _ => {}
         }
     }
@@ -510,7 +513,7 @@ impl App {
                     ui.painter().galley(pos2(text_l, row.center().y - 19.0), g, p.foreground);
                     let people = if room.people == 1 { tr("1 pessoa").to_string() } else { trf("{n} pessoas", &[("n", &room.people.to_string())]) };
                     let (sub, color) = match (state, room.opened_by_name.as_deref().or(room.opened_by.as_deref())) {
-                        (Some(Join::Failed), _) => (tr("Não deu pra entrar.").to_string(), p.destructive),
+                        (Some(Join::Failed), _) => (tr("Não deu para entrar.").to_string(), p.destructive),
                         (_, Some(who)) => (format!("{people} · {}", trf("aberta por {name}", &[("name", who)])), p.muted_fg),
                         (_, None) => (people, p.muted_fg),
                     };

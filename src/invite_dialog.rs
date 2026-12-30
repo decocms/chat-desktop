@@ -132,9 +132,9 @@ pub fn issue_text(e: &str) -> String {
     } else if e.contains("already-member") {
         tr("Esta pessoa já está na sala.").into()
     } else if e.contains("unconfirmed") {
-        tr("Ainda não recebi a confirmação. Confira antes de tentar de novo.").into()
+        tr("Ainda sem confirmação.").into()
     } else if e.trim().is_empty() {
-        tr("Não consegui enviar.").into()
+        tr("Convite não enviado.").into()
     } else {
         e.to_string()
     }
@@ -388,7 +388,7 @@ impl App {
 
                 // ---- what failed last time (web data-invite-failures) ----
                 if !d.failures.is_empty() {
-                    let head = if d.failures.len() == 1 { tr("Não consegui enviar 1 convite.").to_string() } else { trf("Não consegui enviar {n} convites.", &[("n", &d.failures.len().to_string())]) };
+                    let head = if d.failures.len() == 1 { tr("Convite não enviado.").to_string() } else { trf("{n} convites não enviados.", &[("n", &d.failures.len().to_string())]) };
                     let mut lines = vec![(head, true)];
                     lines.extend(d.failures.iter().map(|(e, why)| (format!("{e}: {why}"), false)));
                     let gs: Vec<_> = lines.iter().map(|(t, _)| wrapped(ui, t, 14.0, p.bad, w - 46.0)).collect();

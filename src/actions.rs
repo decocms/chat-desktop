@@ -166,11 +166,13 @@ impl Acts {
     }
 
     /// The room's answer to a WAITED write on message `id`: the edit box closes, or keeps its text and says why; the
-    /// delete dialog too. What to say elsewhere when what asked is no longer on screen.
-    pub fn answered(&mut self, method: &str, id: i64, failed: Option<Failure>) -> Option<&'static str> {
+    /// delete dialog too. What to say elsewhere when what asked is no longer on screen. `error`: the room's words; a
+    /// known refusal says its own sentence (snackbar.rs REFUSALS: "Você só pode editar…"), never those words.
+    pub fn answered(&mut self, method: &str, id: i64, failed: Option<Failure>, error: &str) -> Option<&'static str> {
         let lost = failed == Some(Failure::Lost);
+        let known = (!lost).then(|| crate::snackbar::refusal_text(error)).flatten();
         if method == "msg.edit" {
-            let why = if lost { "A sala não respondeu. Confira a mensagem antes de salvar de novo." } else { "Não deu pra salvar a edição. Tente de novo." };
+            let why = known.unwrap_or(if lost { "Ainda sem confirmação. Confira a mensagem." } else { "Não deu para salvar a edição." });
             return match self.editing.as_mut().filter(|e| e.id == id && e.saving) {
                 Some(e) if failed.is_some() => {
                     (e.saving, e.error, e.focus) = (false, Some(why), Focus::Back);
@@ -183,7 +185,7 @@ impl Acts {
                 None => failed.map(|_| why),
             };
         }
-        let why = if lost { "A sala não respondeu. Confira a mensagem antes de apagar de novo." } else { "Não deu pra apagar a mensagem. Tente de novo." };
+        let why = known.unwrap_or(if lost { "Ainda sem confirmação. Confira a mensagem." } else { "Não deu para apagar a mensagem." });
         if matches!(self.confirm, Some(Confirm::Delete(x)) if x == id) && self.deleting == Some(Ok(())) {
             if failed.is_some() {
                 self.deleting = Some(Err(why));
@@ -217,7 +219,7 @@ pub fn message_link(origin: &str, room: &str, thread: Option<&str>, id: i64) -> 
 /// A random id of `n` hex digits (a thread id is 8, a send's client_id 16).
 /// Items of `widths` in rows of `max` with `gap` between them, as CSS flex-wrap: each row takes what fits, an item
 /// wider than `max` gets a row of its own.
-fn wrap_rows(widths: &[f32], max: f32, gap: f32) -> Vec<std::ops::Range<usize>> {
+pub(crate) fn wrap_rows(widths: &[f32], max: f32, gap: f32) -> Vec<std::ops::Range<usize>> {
     let (mut rows, mut start, mut x) = (vec![], 0, 0.0);
     for (k, w) in widths.iter().enumerate() {
         if k > start && x + gap + w > max {
@@ -232,7 +234,7 @@ fn wrap_rows(widths: &[f32], max: f32, gap: f32) -> Vec<std::ops::Range<usize>> 
     rows
 }
 
-fn hex_id(n: usize) -> String {
+pub(crate) fn hex_id(n: usize) -> String {
     crate::random_bytes(n.div_ceil(2)).iter().map(|x| format!("{x:02x}")).collect::<String>()[..n].to_string()
 }
 
@@ -271,7 +273,7 @@ pub fn can_delete_message(channel: bool, author: &str, me: &str) -> bool {
 }
 
 /// The web's threadTitle: the first line, no Markdown, at most 60 characters cut at a word.
-fn thread_title(text: &str) -> String {
+pub(crate) fn thread_title(text: &str) -> String {
     let line = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
     let line = line.trim_start_matches(['#', '>']).replace("**", "").replace('`', "");
     let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -432,6 +434,10 @@ impl App {
             (_, _) => {
                 let mut cmd = params;
                 cmd["t"] = json!(method);
+                // an answer (a card, a permission): kept until the room answers, for the snackbar's "Tentar de novo"
+                if let Some(c) = cmd["client_id"].as_str().filter(|_| method == "msg") {
+                    self.answers.insert(c.to_string(), (room.clone(), cmd.clone()));
+                }
                 Cmd::RoomCmd { room, cmd }
             }
         };
@@ -515,6 +521,17 @@ impl App {
     fn answer(&mut self, m: &Message, text: &str) {
         let thread = m.epic_id.clone().unwrap_or_else(|| "main".into());
         self.act("msg", json!({"thread": thread, "text": text, "files": [], "reply_to": m.id, "client_id": client_id(), "sent_via": SENT_VIA}), None);
+    }
+
+    /// "Pedir de novo" under your request `msg` that an agent stopped on (web Message.svelte `askAgain`): a reply in its
+    /// thread that mentions the agent. A reply to your own agent wakes it (chat#969); the footer reads it as a try
+    /// (live_ui `resumed`), and the button waits while it goes (`answers`).
+    pub(crate) fn ask_again(&mut self, msg: i64, tag: &str) {
+        let Some(m) = self.room.as_ref().and_then(|r| r.messages.iter().find(|m| m.id == msg)).cloned() else { return };
+        if self.answers.values().any(|(_, c)| c["reply_to"].as_i64() == Some(msg)) {
+            return;
+        }
+        self.answer(&m, &trf("@{agent} retoma isto?", &[("agent", tag)]));
     }
 
     /// The web's canAnswer: an agent's message of yours with no answer yet, in a room you are in.
@@ -797,7 +814,7 @@ impl App {
         let files = || m.files.iter().filter_map(|f| f["name"].as_str()).collect::<Vec<_>>().join("\n");
         let text = if text.is_empty() { files() } else { text.to_string() };
         if text.is_empty() {
-            return self.say(tr("Essa mensagem não tem texto pra copiar."));
+            return self.say(tr("Nada para copiar."));
         }
         ctx.copy_text(text);
         self.acts.copied = Some((m.id, bar, ctx.input(|i| i.time)));
@@ -1121,7 +1138,7 @@ impl App {
                 // what a quote of it says (rows.rs): no Markdown marks, its files' names, "votação"
                 job.append(&format!(" · {}", crate::rows::Quote::read(&crate::rows::quote_of(m, &m.from)).snippet()), 0.0, plain);
             }
-            None => job.append(tr("A mensagem não está mais disponível."), 0.0, plain),
+            None => job.append(tr("Essa mensagem não existe mais."), 0.0, plain),
         }
         job.wrap = egui::text::TextWrapping::truncate_at_width(w - 70.0);
         let g = ui.fonts_mut(|f| f.layout_job(job));
@@ -1358,14 +1375,11 @@ impl App {
         use crate::TaskAct::*;
         match act {
             Toggle(id, done) => {
-                if let Some(t) = self.room.as_mut().and_then(|r| r.epics.iter_mut().find(|e| e.id == epic)).and_then(|e| e.tasks.iter_mut().find(|t| t.id == id)) {
+                if let Some(t) = self.room.as_mut().map(std::sync::Arc::make_mut).and_then(|r| r.epics.iter_mut().find(|e| e.id == epic)).and_then(|e| e.tasks.iter_mut().find(|t| t.id == id)) {
                     t.done = done;
                 }
                 let mcp = ("set_task_status", json!({"task_id": id, "status": if done { "done" } else { "todo" }}));
                 self.act("task.toggle", json!({"id": id}), Some(mcp));
-            }
-            Add(title) => {
-                self.act("task.add", json!({"epic": epic, "title": title}), Some(("add_task", json!({"epic_id": epic, "title": title}))));
             }
             Status(status) => self.thread_status(epic, status, None),
             Rename(id, title) => {
@@ -1375,13 +1389,13 @@ impl App {
                 self.act("task.assign", json!({"id": id, "owner": owner}), None);
             }
             Due(id, due) => {
-                if let Some(t) = self.room.as_mut().and_then(|r| r.epics.iter_mut().find(|e| e.id == epic)).and_then(|e| e.tasks.iter_mut().find(|t| t.id == id)) {
+                if let Some(t) = self.room.as_mut().map(std::sync::Arc::make_mut).and_then(|r| r.epics.iter_mut().find(|e| e.id == epic)).and_then(|e| e.tasks.iter_mut().find(|t| t.id == id)) {
                     t.due = (!due.is_empty()).then(|| due.clone());
                 }
                 self.act("task.assign", json!({"id": id, "due": due}), None);
             }
             Del(id) => {
-                if let Some(e) = self.room.as_mut().and_then(|r| r.epics.iter_mut().find(|e| e.id == epic)) {
+                if let Some(e) = self.room.as_mut().map(std::sync::Arc::make_mut).and_then(|r| r.epics.iter_mut().find(|e| e.id == epic)) {
                     e.tasks.retain(|t| t.id != id);
                 }
                 self.act("task.del", json!({"id": id}), None);
@@ -1585,7 +1599,8 @@ pub fn probe_script(name: &str) -> Vec<Step> {
         "write_people_approve" => [at("people_button"), wait(3), at("target_approve"), wait(3)].concat(),
         "write_people_deny" => [at("people_button"), wait(3), at("target_deny"), wait(3), at("confirm_ok"), wait(3)].concat(),
         "write_people_dm" => [at("people_button"), wait(3), at("target_name"), wait(3)].concat(),
-        "write_author_dm" => [wait(3), at("target_author"), wait(3)].concat(),
+        // the author's card, then its "Mandar mensagem" (web Message.svelte CardPopover, data-card-dm)
+        "write_author_dm" => [wait(3), at("target_author"), wait(3), at("card_dm"), wait(3)].concat(),
         // the foot's agent picker: the first agent's switch for this room
         "write_agent_switch" => [at("agent_foot"), wait(3), at("agent_switch"), wait(3)].concat(),
         _ => vec![],

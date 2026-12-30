@@ -6,29 +6,31 @@
 //! session shows only this, never a half-working app; the button runs the loopback OAuth in the browser (person.rs)
 //! and the app goes live as soon as it returns.
 //!
+//! While the browser is open the person is never stuck on it (Pamela, Dec 2026: closing the browser left the app
+//! waiting with nothing to click): the button becomes "Abrir o navegador de novo" (the same login's page again) and
+//! "Cancelar" takes the screen back; after 5 minutes the login ends by itself ("O login no navegador expirou.").
+//!
 //! A failed login is a pill under the card (Figma 410-2164: `destructive` on its 6 % tint, the triangle icon, radius
-//! 20): what happened in words a person reads (`Issue`), "Tentar de novo" at its right, and "Ver detalhes" for the
-//! raw error, folded by default.
+//! 20): what happened in words a person reads (`Issue`) and "Tentar de novo" at its right. The raw error (OAuth's,
+//! the network's) never shows: it goes to the log (main.rs, where it arrives).
 
 use crate::ds::button::{self, Button, Size as BtnSize, Variant};
 use crate::ds::motion::{COLOR_SECS, ease_out_cubic, reduce_motion};
-use crate::ds::tooltip::DsTooltip;
 use crate::ds::{self, radius, weight};
 use crate::i18n::tr;
 use crate::icons::{self, Icon};
 use crate::md::semibold;
 use crate::theme::{Palette, mix};
-use eframe::egui::{self, Align2, Color32, Context, FontId, Id, Rect, Sense, Stroke, TextureHandle, Vec2, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, Context, Id, Rect, Sense, Stroke, TextureHandle, Vec2, pos2, vec2};
 
 #[derive(Default)]
 pub struct State {
     /// The network thread said whether a person session exists.
     pub checked: bool,
-    /// The browser login is open.
+    /// The browser login is open (person.rs `login_begin`; "Cancelar" and the 5-minute wait end it).
     pub waiting: bool,
+    /// Why the last login failed, raw (the log's and the bench's; the screen says `Issue::of` it).
     pub error: Option<String>,
-    /// The raw error is unfolded under its message.
-    details: bool,
 }
 
 /// The brand pictures from the Figma frame, decoded once per context.
@@ -130,24 +132,23 @@ impl Issue {
     /// The pill's words.
     pub fn message(self) -> &'static str {
         match self {
-            Issue::Offline => tr("Não consegui conectar ao deco.chat. Confira sua internet."),
-            Issue::Cancelled => tr("Você cancelou o login no navegador."),
-            Issue::TimedOut => tr("O login no navegador expirou."),
-            Issue::Server => tr("O deco.chat está com problema agora. Tente daqui a pouco."),
-            Issue::Unknown => tr("Não deu pra entrar."),
+            Issue::Offline => tr("Não deu para entrar. Confira sua internet."),
+            Issue::Cancelled => tr("Login cancelado."),
+            Issue::TimedOut => tr("O login expirou."),
+            Issue::Server => tr("Não deu para entrar. Aguarde um pouco."),
+            Issue::Unknown => tr("Não deu para entrar."),
         }
     }
 }
 
-/// `pill`'s height for `msg` (and the raw error, unfolded) in `width`.
-fn pill_layout(ui: &egui::Ui, msg: &str, raw: Option<&str>, width: f32, p: &Palette) -> (std::sync::Arc<egui::Galley>, Option<std::sync::Arc<egui::Galley>>, f32) {
+/// `pill`'s height for `msg` in `width`.
+fn pill_layout(ui: &egui::Ui, msg: &str, width: f32, p: &Palette) -> (std::sync::Arc<egui::Galley>, f32) {
     // icon 24 + gap 8 at the left, "Tentar de novo" (≈ 120) + gap 12 at the right, padding 16
     let text_w = (width - 32.0 - 32.0 - 132.0).max(80.0);
     let g = ui.painter().layout(msg.to_owned(), ds::font(crate::ds::text::BASE.size, weight::REGULAR), p.destructive, text_w);
-    let raw = raw.map(|r| ui.painter().layout(r.to_owned(), FontId::monospace(12.0), p.muted_fg, width - 32.0 - 32.0));
-    // the text row (≥ 32 for the button), the "Ver detalhes" line (20), the raw block
-    let h = 16.0 + g.size().y.max(32.0) + 4.0 + 20.0 + raw.as_ref().map_or(0.0, |r| 8.0 + r.size().y) + 12.0;
-    (g, raw, h)
+    // the text row (≥ 32 for the button), padding 16 over and under
+    let h = 16.0 + g.size().y.max(32.0) + 16.0;
+    (g, h)
 }
 
 /// What the screen asks for this frame.
@@ -156,6 +157,10 @@ pub enum Act {
     None,
     /// "Entrar com a deco" or "Tentar de novo".
     Login,
+    /// "Abrir o navegador de novo" while the login waits.
+    Reopen,
+    /// "Cancelar": back to "Entrar com a deco".
+    Cancel,
 }
 
 /// Draws the screen.
@@ -174,11 +179,12 @@ pub fn screen(ui: &mut egui::Ui, p: &Palette, s: &mut State) -> Act {
     let w = 520f32.min(full.width() - 32.0);
     let (pad_x, pad_y, gap) = (40.0, 64.0, 40.0);
     let body = w - 2.0 * pad_x;
-    // the sign-up hint under the button: 12 + its line (20)
-    let card_h = pad_y + 48.0 + gap + 32.0 + 8.0 + 24.0 + gap + 56.0 + 12.0 + 20.0 + pad_y;
+    // under the button the sign-up hint (12 + its line, 20), or "Cancelar" while the browser is open (12 + 40)
+    let foot = if s.waiting { 12.0 + 40.0 } else { 12.0 + 20.0 };
+    let card_h = pad_y + 48.0 + gap + 32.0 + 8.0 + 24.0 + gap + 56.0 + foot + pad_y;
     let issue = s.error.as_deref().map(Issue::of);
-    let pill = issue.map(|i| pill_layout(ui, i.message(), s.error.as_deref().filter(|_| s.details), w, p));
-    let total = card_h + pill.as_ref().map_or(0.0, |(_, _, h)| 8.0 + h);
+    let pill = issue.map(|i| pill_layout(ui, i.message(), w, p));
+    let total = card_h + pill.as_ref().map_or(0.0, |(_, h)| 8.0 + h);
     let card = Rect::from_min_size(pos2(full.center().x - w / 2.0, full.center().y - total / 2.0), vec2(w, card_h));
     let painter = ui.painter().clone();
     crate::ds::elevation::paint_outer(&painter, card, radius::XL3, &crate::ds::elevation::SHADOW_LG);
@@ -202,9 +208,10 @@ pub fn screen(ui: &mut egui::Ui, p: &Palette, s: &mut State) -> Act {
     painter.text(pos2(x, y + 12.0), Align2::LEFT_CENTER, line, ds::font(crate::ds::text::BASE.size, weight::REGULAR), p.muted_fg);
     y += 24.0 + gap;
 
-    // "Entrar com a deco": the frame's 56 px pill (the DS's primary colors; Button's largest size is 48)
+    // "Entrar com a deco": the frame's 56 px pill (the DS's primary colors; Button's largest size is 48); while the
+    // browser is open, "Abrir o navegador de novo"
     let btn = Rect::from_min_size(pos2(x, y), vec2(body, 56.0));
-    let ready = s.checked && !s.waiting;
+    let ready = s.checked;
     let r = ui.interact(btn, Id::new("login_button"), if ready { Sense::click() } else { Sense::hover() });
     let c = ds::colors(&ctx);
     let t = ctx.animate_bool_with_time_and_easing(Id::new("login_button_hover"), ready && r.hovered(), if reduce_motion() { 0.0 } else { COLOR_SECS }, ease_out_cubic);
@@ -212,16 +219,30 @@ pub fn screen(ui: &mut egui::Ui, p: &Palette, s: &mut State) -> Act {
     let hover = button::look(Variant::Default, true, false, c, ds::is_dark(&ctx));
     let fill = rest.fill.lerp_to_gamma(hover.fill, t);
     painter.rect_filled(btn, radius::BUTTON.min(28.0), if ready { fill } else { fill.gamma_multiply(0.5) });
-    let label = if s.waiting { tr("Esperando o navegador…") } else { tr("Entrar com a deco") };
+    let label = if s.waiting { tr("Abrir o navegador de novo") } else { tr("Entrar com a deco") };
     painter.text(btn.center(), Align2::CENTER_CENTER, label, ds::font(crate::ds::text::BASE.size, weight::MEDIUM), rest.fg);
     if ready {
         r.clone().on_hover_cursor(egui::CursorIcon::PointingHand);
     }
-    let mut act = if ready && r.clicked() { Act::Login } else { Act::None };
-    // the same login makes the account: say so to someone new
-    painter.text(pos2(x, btn.bottom() + 12.0 + 10.0), Align2::LEFT_CENTER, tr("Primeira vez? Sua conta é criada nesse mesmo login."), ds::font(13.0, weight::REGULAR), p.muted_fg);
+    let mut act = match (ready && r.clicked(), s.waiting) {
+        (false, _) => Act::None,
+        (true, false) => Act::Login,
+        (true, true) => Act::Reopen,
+    };
+    let y = btn.bottom();
+    if s.waiting {
+        // "Cancelar": the login ends, the screen goes back to "Entrar com a deco"
+        let at = Rect::from_min_size(pos2(x, y + 12.0), vec2(body, 40.0));
+        let cancel = Button::new(tr("Cancelar")).variant(Variant::Outline).size(BtnSize::Lg).full_width();
+        if ui.new_child(egui::UiBuilder::new().max_rect(at)).add(cancel).clicked() {
+            act = Act::Cancel;
+        }
+    } else {
+        // the same login makes the account: say so to someone new
+        painter.text(pos2(x, y + 12.0 + 10.0), Align2::LEFT_CENTER, tr("Primeira vez? Sua conta é criada nesse mesmo login."), ds::font(13.0, weight::REGULAR), p.muted_fg);
+    }
 
-    if let Some((msg, raw, h)) = pill {
+    if let Some((msg, h)) = pill {
         let rect = Rect::from_min_size(pos2(card.left(), card.bottom() + 8.0), vec2(w, h));
         let tint = mix(p.card, p.destructive, if ds::is_dark(&ctx) { 0.14 } else { 0.06 });
         painter.rect_filled(rect, radius::XL2, tint);
@@ -234,27 +255,8 @@ pub fn screen(ui: &mut egui::Ui, p: &Palette, s: &mut State) -> Act {
         let retry = Button::new(tr("Tentar de novo")).variant(Variant::Outline).size(BtnSize::Sm);
         let bw = retry.measure(ui).x;
         let at = Rect::from_min_size(pos2(rect.right() - 16.0 - bw, row_c - 14.0), vec2(bw, 28.0));
-        if ui.new_child(egui::UiBuilder::new().max_rect(at)).add_enabled_ui(ready, |ui| retry.show(ui)).inner.clicked() {
+        if ui.new_child(egui::UiBuilder::new().max_rect(at)).add_enabled_ui(ready && !s.waiting, |ui| retry.show(ui)).inner.clicked() {
             act = Act::Login;
-        }
-        // "Ver detalhes" / "Ocultar detalhes": the raw error, for whoever helps
-        let fold = if s.details { tr("Ocultar detalhes") } else { tr("Ver detalhes") };
-        let fy = rect.top() + 16.0 + row_h + 4.0;
-        let fg = painter.layout_no_wrap(fold.to_owned(), ds::font(crate::ds::text::XS.size, weight::MEDIUM), p.muted_fg);
-        let fr = Rect::from_min_size(pos2(tx, fy), vec2(fg.size().x, 20.0));
-        let fresp = ui.interact(fr, Id::new("login_details"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-        let fc = if fresp.hovered() { p.foreground } else { p.muted_fg };
-        painter.galley(pos2(fr.left(), fr.center().y - fg.size().y / 2.0), fg, fc);
-        if fresp.hovered() {
-            painter.hline(fr.x_range(), fr.center().y + 8.0, Stroke::new(1.0, fc));
-        }
-        if fresp.clicked() {
-            s.details = !s.details;
-        }
-        if let Some(raw) = raw {
-            let rr = Rect::from_min_size(pos2(tx, fr.bottom() + 8.0), raw.size());
-            ui.interact(rr, Id::new("login_raw"), Sense::hover()).ds_tooltip(tr("O erro original, pra mandar pra quem for te ajudar."));
-            painter.galley(rr.min, raw, p.muted_fg);
         }
     }
     if !s.checked || s.waiting {
@@ -265,43 +267,55 @@ pub fn screen(ui: &mut egui::Ui, p: &Palette, s: &mut State) -> Act {
 
 /// The session expired while the app was open (person.rs `Expired`): a calm bar over the composer, in the web's look
 /// (a bordered card, rounded 12, the warning dot, a small primary button), never the raw error. The room stays on its
-/// cache; "Entrar de novo" runs the same browser login as the screen above. True when it was clicked.
-pub fn session_bar(ui: &mut egui::Ui, p: &Palette, s: &State) -> (bool, Rect) {
+/// cache; "Entrar de novo" runs the same browser login as the screen above; while it waits, "Abrir o navegador de
+/// novo" and "Cancelar" (never stuck on the browser). What was clicked, and the main button's rect.
+pub fn session_bar(ui: &mut egui::Ui, p: &Palette, s: &State) -> (Act, Rect) {
     let w = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(vec2(w, 48.0), Sense::hover());
     let painter = ui.painter();
     painter.rect(rect, radius::XL, p.card, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
     let label = semibold(crate::ds::text::SM.size);
-    let g = painter.layout_no_wrap(tr("Entrar de novo").into(), label.clone(), p.primary_fg);
+    let g = painter.layout_no_wrap(if s.waiting { tr("Abrir o navegador de novo") } else { tr("Entrar de novo") }.into(), label.clone(), p.primary_fg);
     let button = Rect::from_min_size(pos2(rect.right() - 10.0 - g.size().x - 24.0, rect.center().y - 15.0), vec2(g.size().x + 24.0, 30.0));
-    let ready = !s.waiting;
-    let r = ui.interact(button, egui::Id::new("session_relogin"), if ready { Sense::click() } else { Sense::hover() });
-    let fill = if !ready { p.primary.gamma_multiply(0.5) } else if r.hovered() { crate::theme::mix(p.primary, p.background, 0.15) } else { p.primary };
-    let painter = ui.painter();
+    let r = ui.interact(button, egui::Id::new("session_relogin"), Sense::click());
+    let fill = if r.hovered() { crate::theme::mix(p.primary, p.background, 0.15) } else { p.primary };
+    let painter = ui.painter().clone();
     painter.rect_filled(button, radius::MD, fill);
     painter.galley(button.center() - g.size() / 2.0, g, p.primary_fg);
+    let mut act = match (r.clicked(), s.waiting) {
+        (false, _) => Act::None,
+        (true, false) => Act::Login,
+        (true, true) => Act::Reopen,
+    };
+    r.on_hover_cursor(egui::CursorIcon::PointingHand);
+    // "Cancelar" at the button's left while the browser is open
+    let mut text_right = button.left();
+    if s.waiting {
+        let cancel = Button::new(tr("Cancelar")).variant(Variant::Ghost).size(BtnSize::Sm);
+        let cw = cancel.measure(ui).x;
+        let at = Rect::from_min_size(pos2(button.left() - 6.0 - cw, rect.center().y - 14.0), vec2(cw, 28.0));
+        if ui.new_child(egui::UiBuilder::new().max_rect(at)).add(cancel).clicked() {
+            act = Act::Cancel;
+        }
+        text_right = at.left();
+    }
     let dot = pos2(rect.left() + 18.0, rect.center().y);
     painter.circle_filled(dot, 4.0, if s.error.is_some() { p.bad } else { p.warning });
     // the title, then why or what to do (the browser is open; the login failed), cut to the room left by the button
     let (sub, sub_c) = match (&s.error, s.waiting) {
-        // the why (OAuth, network) only on hover: the bar stays calm
-        (Some(_), _) => (tr("Não deu pra entrar. Tente de novo."), p.bad),
+        // the why (OAuth, network) goes to the log, never here: the bar stays calm
+        (Some(_), _) => (tr("Não deu para entrar."), p.bad),
         (None, true) => (tr("Continue no navegador para entrar…"), p.muted_fg),
-        (None, false) => (tr("Entre de novo pra enviar e receber mensagens."), p.muted_fg),
+        (None, false) => (tr("Entre de novo para enviar e receber mensagens."), p.muted_fg),
     };
     let mut job = egui::text::LayoutJob::default();
-    job.append(tr("Sua sessão expirou"), 0.0, egui::TextFormat::simple(label, p.foreground));
+    job.append(tr("Sua sessão terminou"), 0.0, egui::TextFormat::simple(label, p.foreground));
     job.append(&format!(" · {sub}"), 0.0, egui::TextFormat::simple(crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), sub_c));
-    job.wrap = egui::text::TextWrapping::truncate_at_width(button.left() - 12.0 - (dot.x + 12.0));
+    job.wrap = egui::text::TextWrapping::truncate_at_width(text_right - 12.0 - (dot.x + 12.0));
     let g = ui.fonts_mut(|f| f.layout_job(job));
     ui.painter().galley(pos2(dot.x + 12.0, rect.center().y - g.size().y / 2.0), g, p.foreground);
-    if let Some(e) = &s.error {
-        ui.interact(rect, egui::Id::new("session_bar_why"), Sense::hover()).ds_tooltip(e);
-    }
-    if ready {
-        r.clone().on_hover_cursor(egui::CursorIcon::PointingHand);
-    } else {
+    if s.waiting {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
     }
-    (ready && r.clicked(), button)
+    (act, button)
 }

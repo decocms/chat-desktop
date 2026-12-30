@@ -268,7 +268,7 @@ console.log(`person token: scope "${personTok.scope ?? "?"}"${/\bperson\b/.test(
 /** `wizard`: "Adicionar agent" open at step 1 or 2 (web: the foot's row, its "Adicionar agent", then Claude Code on
  *  avatar; desktop: DECO_ADD_AGENT). The web has no separate "other ways" step any more: they are on step 1. */
 /** `home`: the Inbox the cube opens, a room of its own (web `/?inbox`; desktop: DECO_SMART). */
-type State = { name: string; w: number; h: number; theme: "light" | "dark"; epic?: string; doc?: boolean; people?: boolean; room?: string; agents?: boolean; app?: string; docapp?: boolean; wizard?: 1 | 2; home?: boolean };
+type State = { name: string; w: number; h: number; theme: "light" | "dark"; epic?: string; doc?: boolean; people?: boolean; room?: string; agents?: boolean; app?: string; docapp?: boolean; wizard?: 1 | "list"; home?: boolean };
 const STATES: State[] = [
   { name: "main-light", w: 1360, h: 860, theme: "light" },
   { name: "main-dark", w: 1360, h: 860, theme: "dark" },
@@ -282,8 +282,8 @@ const STATES: State[] = [
   { name: "agents-dark", w: 1360, h: 860, theme: "dark", agents: true },
   { name: "addagent1-light", w: 1360, h: 860, theme: "light", wizard: 1 },
   { name: "addagent1-dark", w: 1360, h: 860, theme: "dark", wizard: 1 },
-  { name: "addagent2-light", w: 1360, h: 860, theme: "light", wizard: 2 },
-  { name: "addagent2-dark", w: 1360, h: 860, theme: "dark", wizard: 2 },
+  { name: "addagent2-light", w: 1360, h: 860, theme: "light", wizard: "list" },
+  { name: "addagent2-dark", w: 1360, h: 860, theme: "dark", wizard: "list" },
   // one message card per state, in the cards room's threads
   ...CARDS.cards.map((c: any): State => ({ name: `card-${c.name}`, w: 1360, h: 860, theme: "light", epic: cardEpic(c.name), room: croom })),
   // the bench's room app open in the pane, showing the room it read through the MCP Apps bridge
@@ -803,7 +803,7 @@ const CHECKS: Check[] = [
     await page.waitForURL(/\/b\/dm[0-9a-f]{20}/, { timeout: 8000 });
     return true;
   } },
-  // in the other room, from bia's message: the desktop's photo opens the DM, the web's opens her card, whose button does
+  // in the other room, from bia's message: her photo opens her card (desktop and web), whose button opens the DM
   { id: "write_author_dm", title: "Chat: a message's author leads to your DM with them", web: async (page) => {
     await page.goto(url(undefined, other), { waitUntil: "networkidle" });
     await page.locator(`[data-message-head] [data-card-trigger="${BIA}"]`).first().click();

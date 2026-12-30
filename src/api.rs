@@ -201,6 +201,10 @@ pub struct RoomRef {
     /// Live (/api/me `rail_folder`): the folder of yours on the rail this room is in (rail.rs).
     #[serde(default)]
     pub rail_folder: Option<String>,
+    /// Live (/api/me `created_at`, ms since the epoch): when the room was made ("Dê uma cara pra esta sala" shows for 7
+    /// days, room_icon.rs).
+    #[serde(default)]
+    pub created_at: Option<i64>,
     /// Live (/api/me `owner`): who made the room (they can't leave it: no "Sair da sala" in its menu).
     #[serde(default)]
     pub owner: String,
@@ -217,6 +221,14 @@ pub struct RoomRef {
     /// `dm` is 0). Listed with the DMs in "Conversas", never with the rooms (groups.rs). Read leniently: 1 or true.
     #[serde(default, deserialize_with = "flag")]
     pub group: bool,
+    /// Live (/api/me `private`, decocms/chat#1735): a "Sala privada" (`1` on its row, absent elsewhere). Its apps never get
+    /// a public link (app_share.rs: no "Privado / Público"). Read leniently: 1 or true.
+    #[serde(default, deserialize_with = "flag")]
+    pub private: bool,
+    /// Live (/api/me `agent_on`, decocms/chat room_agents.on_): one of your agents has a live seat switched on here
+    /// (`1`; absent or 0 from an older server = no). The rail keeps such a room in sight (rail.rs `is_active_room`).
+    #[serde(default, deserialize_with = "flag")]
+    pub agent_on: bool,
     /// What the room's notification level hides from its marks (mute.rs), put back when the level changes.
     #[serde(skip)]
     pub hidden: Option<Hidden>,
@@ -249,6 +261,24 @@ pub struct Task {
     /// Its due, as the room keeps it ("sex", "06/11"), if any.
     #[serde(default)]
     pub due: Option<String>,
+    /// In doing: since when and by whom (decocms/chat shared/room.ts TaskSchema `doing`). None: not doing, or a server
+    /// that does not say it.
+    #[serde(default)]
+    pub doing: Option<Doing>,
+}
+
+/// When a task went to doing (ms), whose it is (the agent's human, or the person who moved it), and the agent's @name
+/// and kind when an agent moved it (Pamela, thread 99c40a62: "Fazendo agora").
+#[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq)]
+pub struct Doing {
+    #[serde(default)]
+    pub at: f64,
+    #[serde(default)]
+    pub by: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub kind: Option<String>,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug)]
@@ -375,6 +405,9 @@ pub struct Message {
     /// a system, its own name (`via`), its picture and the BOT tag, never "de <pessoa>".
     #[serde(default)]
     pub bot: Option<Bot>,
+    /// Live only: an agent's seat (`a_…`), whose own picture the room's roster may have (`agent_picture`).
+    #[serde(default)]
+    pub agent_id: Option<String>,
     /// It answers a question of an agent (live `answers_ask`): not a request for the queue.
     #[serde(default)]
     pub answers_ask: bool,
@@ -382,6 +415,9 @@ pub struct Message {
     /// without `refs` (its mention links say it).
     #[serde(default)]
     pub mentions: Option<Vec<String>>,
+    /// Live only: the ids (`a_…`) of the agents it mentions, as the server read them (`refs.agents`).
+    #[serde(default)]
+    pub mention_agents: Vec<String>,
 }
 
 /// A bot's line (web shared/avatar.ts botAvatarUrl): where its picture is under `/api/books/<room>/`
@@ -401,6 +437,30 @@ impl Bot {
             "channel" => Some(Bot { picture: channel_bot_id(author).map(|b| format!("bot-avatar/{b}")) }),
             _ => None,
         }
+    }
+}
+
+/// An agent's own picture (web shared/avatar.ts agentAvatarUrl, lib/components/avatar.ts agentPictureOf): its path,
+/// `/api/books/<room>/agent-avatar/<id>?v=<version>`, when the room's agents (`GET /api/books/<room>/agents`: `roster`,
+/// `roster_removed`, and your own `mine`) give it a version; None draws its kind's tile. The chat and its quotes use it.
+pub fn agent_picture(room: &str, agent_id: Option<&str>, agents: Option<&Value>) -> Option<String> {
+    let id = agent_id.filter(|a| !a.is_empty())?;
+    let agents = agents?;
+    let version = [("roster", "agent_id"), ("roster_removed", "agent_id"), ("mine", "id")]
+        .iter()
+        .flat_map(|(list, key)| agents[*list].as_array().into_iter().flatten().filter(move |r| r[*key].as_str() == Some(id)))
+        .find_map(|r| r["avatar"].as_f64().filter(|v| *v > 0.0))?;
+    Some(agent_avatar_path(room, id, Some(version as u64)))
+}
+
+/// `/api/books/<room>/agent-avatar/<id>` (web agentAvatarUrl), `?v=<version>` when it has one: where the picture is
+/// read, and (without `?v`, under `room-agents/<id>/avatar`) where it is changed.
+pub fn agent_avatar_path(room: &str, id: &str, version: Option<u64>) -> String {
+    let enc = crate::person::url_encode;
+    let path = format!("/api/books/{}/agent-avatar/{}", enc(room), enc(id));
+    match version {
+        Some(v) => format!("{path}?v={v}"),
+        None => path,
     }
 }
 

@@ -59,7 +59,8 @@ pub struct NativeApp {
 #[derive(Clone, Debug, PartialEq)]
 enum FileStatus {
     Loading,
-    Failed(String),
+    /// It could not be read (why: the log's).
+    Failed,
     /// The file's own `updated_at`, if it has one.
     Ready(Option<String>),
 }
@@ -144,6 +145,8 @@ pub struct CardOut {
     /// The last Select and the last "Abrir em tela cheia" drawn (probe targets).
     pub select_rect: Option<egui::Rect>,
     pub full_rect: Option<egui::Rect>,
+    /// The last LinkButton drawn (probe target `card_link`).
+    pub link_rect: Option<egui::Rect>,
 }
 
 fn truthy(v: &Value) -> bool {
@@ -298,7 +301,10 @@ impl NativeApp {
         let mut state = spec.get("state").cloned().filter(Value::is_object).unwrap_or(json!({}));
         let file = state.as_object_mut().and_then(|o| o.remove("$file")).map(|f| {
             let f = text(&f);
-            let st = if valid_file(&f) { FileStatus::Loading } else { FileStatus::Failed("o nome precisa ser data/<nome>.json".into()) };
+            let st = if valid_file(&f) { FileStatus::Loading } else { {
+                eprintln!("app file {f}: the name must be data/<name>.json");
+                FileStatus::Failed
+            } };
             (f, st)
         });
         let mut app = NativeApp {
@@ -362,7 +368,10 @@ impl NativeApp {
                 }
                 FileStatus::Ready(at)
             }
-            Err(e) => FileStatus::Failed(e),
+            Err(e) => {
+                eprintln!("app file: {e}");
+                FileStatus::Failed
+            }
         };
         if let Some(f) = self.file.as_mut() {
             f.1 = status;
@@ -434,7 +443,8 @@ impl NativeApp {
         if let Some((f, st)) = &self.file {
             let line = match st {
                 FileStatus::Loading => format!("Carregando {f}…"),
-                FileStatus::Failed(e) => format!("Não consegui ler {f}: {e}"),
+                // the reason is the log's (never the raw words on screen)
+                FileStatus::Failed => crate::i18n::trf("Não deu para carregar {file}.", &[("file", f)]),
                 FileStatus::Ready(Some(at)) => ago(at).map_or(f.clone(), |a| format!("Atualizado {a} · {f}")),
                 FileStatus::Ready(None) => f.clone(),
             };
@@ -657,17 +667,24 @@ fn draw(ui: &mut Ui, els: &Value, id: &str, sc: Scope, p: &Palette, depth: u8, o
             });
         }
         "LinkButton" => {
-            // web: the message's pill; http(s) opens the browser (↗), a room place (`#e…`, `#app:room/…`) goes there (→)
+            // web: the message's pill; http(s) opens the browser (↗), a room place (`#e…`, `#app:room/…`) goes there (→).
+            // A link to this app (chat.decocms.com/b/<room>?t=<thread>, the Inbox's "Resumo do dia") is a room place
+            // too: in a message card it goes to main.rs's card_link, which opens it here (applinks.rs), not the browser.
+            // Outside a message card (an app's item or state preview) every http(s) link opens in the browser.
+            // Not egui's open_url: eframe is built without its "links" feature, so that click did nothing.
             let url = s("url");
             let web = url.starts_with("https://") || url.starts_with("http://");
+            let app = web && sc.card.is_some() && crate::applinks::parse(&url).is_some();
             let room_place = url.starts_with('#') && sc.card.is_some();
             if web || room_place {
-                let b = pill(&s("label"), &props).trailing(if web { Icon::LinkExternal } else { Icon::ArrowRight });
-                if ui.add(b).ds_tooltip(&url).clicked() {
-                    if web {
-                        ui.ctx().open_url(egui::OpenUrl::new_tab(&url));
-                    } else {
+                let b = pill(&s("label"), &props).trailing(if web && !app { Icon::LinkExternal } else { Icon::ArrowRight });
+                let r = ui.add(b).ds_tooltip(&url);
+                out.card.link_rect = Some(r.rect);
+                if r.clicked() {
+                    if sc.card.is_some() {
                         out.card.link = Some(url);
+                    } else {
+                        let _ = crate::open_url(&url);
                     }
                 }
             }
@@ -1019,4 +1036,37 @@ fn table(ui: &mut Ui, props: &Value, sc: Scope, p: &Palette, out: &mut Out) {
             label(ui, "Nada aqui.", p);
         }
     });
+}
+
+#[cfg(test)]
+mod link_tests {
+    use super::*;
+
+    /// A doc's ```card LinkButton with `#app:room/<name>` (the web's "Abrir ao lado") draws and, clicked, hands its url
+    /// back: main.rs `card_ui` routes it (links.rs `app_to_open`).
+    #[test]
+    fn doc_card_link_button_hands_back_its_place() {
+        let spec = doc_card(r##"{"root":"c","elements":{"c":{"type":"Card","props":{"title":"Abrir ao lado"},"children":["a"]},"a":{"type":"Actions","children":["l"]},"l":{"type":"LinkButton","props":{"label":"Startups","url":"#app:room/startups"}}}}"##).expect("a card");
+        let mut app = NativeApp::from_card(&spec);
+        let ctx = egui::Context::default();
+        crate::install_fonts(&ctx);
+        let mut link = None;
+        let mut pass = |events: Vec<egui::Event>| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 400.0))), events, ..Default::default() };
+            let mut full = ctx.run_ui(input, |ui| {
+                let out = app.card_ui(ui, &crate::theme::LIGHT, CardCx { actionable: false, picked: None });
+                link = link.take().or(out.link);
+            });
+            full.textures_delta.clear();
+        };
+        pass(vec![]);
+        pass(vec![]);
+        let button = ctx.viewport(|v| v.prev_pass.widgets.layers().flat_map(|(_, w)| w.iter()).filter(|w| w.sense.senses_click()).map(|w| w.rect).last()).expect("the link button");
+        let at = button.center();
+        let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        pass(vec![egui::Event::PointerMoved(at)]);
+        pass(vec![press(true)]);
+        pass(vec![press(false)]);
+        assert_eq!(link.as_deref(), Some("#app:room/startups"));
+    }
 }

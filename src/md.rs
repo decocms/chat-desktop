@@ -90,6 +90,9 @@ pub const BRAND_PURPLE: Color32 = crate::ds::tokens::LIGHT.brand_purple;
 /// A mention card's "Mandar mensagem": the href main.rs reads as "your DM with <email>".
 pub const DM_HREF: &str = "\u{1}dm:";
 
+/// A channel bot's card's "Gerenciar" (web agentLive.ts `manageBot`): the room's People pane.
+pub const MANAGE_BOT_HREF: &str = "\u{1}manage-bot";
+
 /// The open room (`room`) and its threads, for `#e<id>` links.
 pub fn set_epics(room: &str, epics: impl Iterator<Item = (String, String)>) {
     EPICS_ROOM.with(|r| *r.borrow_mut() = room.to_string());
@@ -1716,7 +1719,12 @@ fn render_with(ui: &mut Ui, text: &str, p: &Palette, chat: bool, doc: bool) {
             block(ui, &mut gap, &mut started, 12.0);
             codes += 1;
             let plain = !chat;
-            code_block(ui, ui.id().with(("md_code", codes)), &code, &lang, p, plain);
+            if doc && lang == "mermaid" {
+                // a doc's diagram is drawn (web DocumentPreview → Mermaid.svelte); a message's stays its code
+                crate::mermaid::figure(ui, ui.id().with(("md_code", codes)), &code, p);
+            } else {
+                code_block(ui, ui.id().with(("md_code", codes)), &code, &lang, p, plain);
+            }
             prev_item = false;
             continue;
         }

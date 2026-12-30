@@ -13,7 +13,7 @@
 //!   conta" and "Sair de todos os aparelhos" (`POST /auth/logout-all`, then this app's own sign-out).
 //!
 //! The web's "Exigir Face ID ao abrir" (a browser WebAuthn lock) has no counterpart here and is left out.
-//! `DECO_SETTINGS=1` opens the page at start (screenshots), `account` at its end, `archived` the Archive (archived.rs).
+//! `DECO_SETTINGS=1` opens the page at start (screenshots), `account` at its end, `cloud` at Agents na nuvem, `device` at Este aparelho, `archived` the Archive (archived.rs).
 
 use crate::App;
 use crate::ds::button::{Button, Size as BtnSize, Variant};
@@ -148,6 +148,8 @@ pub struct Settings {
     picked: BTreeSet<String>,
     confirm: Option<Confirm>,
     copied: bool,
+    /// Agents na nuvem: the room's sandboxes and your credentials (cloud.rs).
+    pub cloud: crate::cloud::Cloud,
 }
 
 impl Settings {
@@ -161,9 +163,9 @@ impl Settings {
     }
 }
 
-/// A settings job's answer goes to `settings_answered`.
+/// A settings job's answer goes to `settings_answered` (Agents na nuvem's too: cloud.rs).
 pub fn answers(kind: &str) -> bool {
-    kind.starts_with("settings_")
+    kind.starts_with("settings_") || kind.starts_with("cloud_")
 }
 
 /// /api/me/logins' rows; a row that doesn't read is dropped.
@@ -231,9 +233,10 @@ enum Act {
     Pick(String, bool),
     AskRevoke,
     Copied,
-    Cloud,
     Theme(&'static str),
     Lang(&'static str),
+    /// "Exigir Touch ID ao abrir" (device_lock.rs).
+    Lock(bool),
     Levels,
     Archived,
     SignOut,
@@ -253,6 +256,8 @@ impl App {
         self.settings.opened();
         match std::env::var("DECO_SETTINGS").as_deref() {
             Ok("account") => self.settings.scroll_to = Some(Section::Account),
+            Ok("cloud") => self.settings.scroll_to = Some(Section::Cloud),
+            Ok("device") => self.settings.scroll_to = Some(Section::Device),
             Ok("archived") => self.open_archived(),
             _ => {}
         }
@@ -288,7 +293,7 @@ impl App {
 
     /// A settings job answered (panels.rs's job loop).
     pub(crate) fn settings_answered(&mut self, kind: &'static str, r: Result<Value, String>) {
-        if self.archived_answered(kind, &r) {
+        if self.archived_answered(kind, &r) || self.cloud_answered(kind, &r) {
             return;
         }
         let s = &mut self.settings;
@@ -414,25 +419,26 @@ impl App {
             self.settings_page(&mut inner, p, &mut acts);
         });
         self.settings_confirm(ctx, p);
+        self.cloud_confirm(ctx);
         for a in acts {
+            if let Act::Lock(on) = a {
+                self.device_lock.configure(on, ctx);
+                continue;
+            }
             self.settings_act(a);
         }
     }
 
     fn settings_act(&mut self, a: Act) {
-        let origin = jobs::origin();
         match a {
             Act::Home => {
+                // Início: the Inbox room, as the cube (not the old Caixa de entrada; Pamela m7168)
                 self.settings.open = false;
-                self.go_home(false);
+                self.home_route();
             }
             Act::Go(sec) => (self.settings.current, self.settings.scroll_to) = (sec, Some(sec)),
             Act::Photo => {
-                // no native file picker on Linux (like the room's icon)
-                #[cfg(any(target_os = "macos", windows))]
-                let picked = crate::os::pick_files().into_iter().next();
-                #[cfg(not(any(target_os = "macos", windows)))]
-                let picked: Option<std::path::PathBuf> = None;
+                let picked = crate::pick::files().into_iter().next();
                 if let Some(path) = picked {
                     match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| avatar_jpeg(&b)) {
                         Ok(jpeg) => self.settings_write("settings_photo", move |pe| pe.api_post_bytes("/api/me/avatar", "image/jpeg", jpeg)),
@@ -479,12 +485,9 @@ impl App {
             }
             Act::AskRevoke => self.settings.confirm = Some(Confirm::Revoke(self.settings.picked.iter().cloned().collect())),
             Act::Copied => self.settings.copied = true,
-            Act::Cloud => {
-                let room = self.room_id.as_deref().filter(|id| !id.is_empty() && !self.is_conversation(id)).map(|id| format!("?room={}", crate::person::url_encode(id))).unwrap_or_default();
-                let _ = crate::open_url(&format!("{origin}/settings{room}#cloud"));
-            }
             Act::Theme(t) => self.theme = t.to_string(),
             Act::Lang(l) => i18n::choose(Some(l)),
+            Act::Lock(_) => {} // with the context, above
             Act::Levels => self.apply_levels(),
             Act::Archived => self.open_archived(),
             Act::SignOut => self.settings_sign_out(),
@@ -512,7 +515,7 @@ impl App {
         let (mut yes, mut no) = (false, false);
         let modal = Dialog::new("settings_confirm").alert().title(title).description(body).busy(busy).show(ctx, |ui| {
             if failed {
-                let t = if kind == "settings_revoke" { tr("Não deu para remover as conexões. Tente novamente.") } else { tr("Não deu para salvar. Tente de novo.") };
+                let t = if kind == "settings_revoke" { tr("Não deu para remover as conexões.") } else { tr("Não deu para salvar.") };
                 ui.label(RichText::new(t).size(crate::ds::text::XS.size).color(p.destructive));
                 ui.add_space(8.0);
             }
@@ -568,7 +571,7 @@ impl App {
         }
         // you at the foot, as in every sidebar, marked: this page is yours (web AccountRow `current`)
         let name = if self.my_name.is_empty() { &self.me } else { &self.my_name };
-        let foot = crate::panels::home_foot_rect(side.left() + 8.0, side.right() - 8.0, side.bottom(), None, 0.0);
+        let foot = crate::panels::home_foot_rect(ui.ctx(), side.left() + 8.0, side.right() - 8.0, side.bottom(), None, 0.0);
         crate::panels::account_foot(ui, foot, "settings_foot", (&self.me, name), None, true, p);
         self.hits.insert("settings_account_row".into(), foot);
         // the page
@@ -610,13 +613,8 @@ impl App {
                             Section::Agents => self.settings_agents(ui, p, acts),
                             Section::Cloud => card(ui, p, |ui| {
                                 Frame::new().inner_margin(Margin::same(16)).show(ui, |ui| {
-                                    ui.spacing_mut().item_spacing.y = 12.0;
-                                    ui.add(egui::Label::new(RichText::new(tr("Sua chave do freestyle, seu token do Claude e os sandboxes de cada sala ficam na versão web.")).size(crate::ds::text::SM.size).color(p.muted_fg)).wrap());
-                                    let r = ui.add(Button::new(tr("Abrir no navegador")).variant(Variant::Outline).size(BtnSize::Sm));
-                                    self.hits.insert("settings_cloud".into(), r.rect);
-                                    if r.clicked() {
-                                        acts.push(Act::Cloud);
-                                    }
+                                    ui.set_width(ui.available_width());
+                                    self.cloud_section(ui, p);
                                 });
                             }),
                             Section::Device => self.settings_device(ui, p, acts),
@@ -741,7 +739,7 @@ impl App {
             let failed = ["settings_name", "settings_handle", "settings_public", "settings_photo"].iter().any(|k| s.failed.contains(k));
             if failed {
                 row(ui, p, true, 0.0, |ui| {
-                    ui.add(egui::Label::new(RichText::new(tr("Não deu para salvar esta mudança. Confira os dados e tente de novo.")).size(crate::ds::text::SM.size).color(p.destructive)).wrap());
+                    ui.add(egui::Label::new(RichText::new(tr("Não deu para salvar a mudança.")).size(crate::ds::text::SM.size).color(p.destructive)).wrap());
                 }, |_| {});
             }
         });
@@ -802,9 +800,9 @@ impl App {
             }
             Some(Err(_)) => {
                 ui.add_space(12.0);
-                ui.label(RichText::new(tr("Não deu para carregar seus agents. Tente de novo.")).size(crate::ds::text::SM.size).color(p.destructive));
+                ui.label(RichText::new(tr("Não deu para carregar seus agents.")).size(crate::ds::text::SM.size).color(p.destructive));
                 ui.add_space(8.0);
-                if ui.add(Button::new(tr("Tentar novamente")).variant(Variant::Outline)).clicked() {
+                if ui.add(Button::new(tr("Tentar de novo")).variant(Variant::Outline)).clicked() {
                     acts.push(Act::Grants);
                 }
             }
@@ -919,6 +917,23 @@ impl App {
                     acts.push(Act::Lang(l));
                 }
             });
+            // Exigir Touch ID ao abrir (web AccountPanel's settings-lock row): its line when unavailable or failed
+            let lock = &self.device_lock;
+            let supported = crate::device_lock::supported();
+            row(ui, p, true, 40.0, |ui| {
+                ui.label(RichText::new(tr("Exigir Touch ID ao abrir")).size(crate::ds::text::SM.size).color(p.foreground));
+                if !supported {
+                    ui.label(RichText::new(tr("Não disponível neste Mac.")).size(crate::ds::text::XS.size).color(p.muted_fg));
+                }
+                if lock.error {
+                    ui.add(egui::Label::new(RichText::new(tr("Não deu para confirmar.")).size(crate::ds::text::XS.size).color(p.destructive)).wrap());
+                }
+            }, |ui| {
+                self.hits.insert("device_lock".into(), ui.max_rect());
+                if switch(ui, p, lock.enabled, supported && !lock.busy) {
+                    acts.push(Act::Lock(!lock.enabled));
+                }
+            });
         });
     }
 
@@ -933,7 +948,7 @@ impl App {
                     ui.label(RichText::new(tr(*label)).size(crate::ds::text::SM.size).color(p.foreground));
                     ui.add(egui::Label::new(RichText::new(tr(*hint)).size(crate::ds::text::XS.size).color(p.muted_fg)).wrap());
                     if s.failed.contains(kind) {
-                        ui.label(RichText::new(tr("Não deu para salvar. Tente de novo.")).size(crate::ds::text::XS.size).color(p.destructive));
+                        ui.label(RichText::new(tr("Não deu para salvar.")).size(crate::ds::text::XS.size).color(p.destructive));
                     }
                 }, |ui| {
                     self.hits.insert((*kind).into(), ui.max_rect());
@@ -953,7 +968,7 @@ impl App {
                 }
                 ui.add(egui::Label::new(RichText::new(hint).size(crate::ds::text::XS.size).color(p.muted_fg)).wrap());
                 if s.failed.contains("settings_level") {
-                    ui.label(RichText::new(tr("Não deu para salvar. Tente de novo.")).size(crate::ds::text::XS.size).color(p.destructive));
+                    ui.label(RichText::new(tr("Não deu para salvar.")).size(crate::ds::text::XS.size).color(p.destructive));
                 }
             }, |ui| {
                 self.hits.insert("settings_level".into(), ui.max_rect());

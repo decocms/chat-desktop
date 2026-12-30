@@ -6,6 +6,8 @@
 pub enum ViewerKind {
     Image,
     Audio,
+    /// `video/*`: played in the sandboxed webview (web FileViewer `<video controls>`).
+    Video,
     Markdown,
     Csv,
     Text,
@@ -18,7 +20,7 @@ pub enum ViewerKind {
 impl ViewerKind {
     /// Drawn by the sandboxed webview (an HTML page, a PDF).
     pub fn web(self) -> bool {
-        matches!(self, Self::Html | Self::Pdf)
+        matches!(self, Self::Html | Self::Pdf | Self::Video)
     }
 }
 
@@ -31,6 +33,8 @@ pub fn viewer_kind(ty: &str, name: &str) -> ViewerKind {
         ViewerKind::Image
     } else if mime.starts_with("audio/") {
         ViewerKind::Audio
+    } else if mime.starts_with("video/") {
+        ViewerKind::Video
     } else if mime == "text/html" {
         ViewerKind::Html
     } else if mime == "application/pdf" {

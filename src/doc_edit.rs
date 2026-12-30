@@ -25,6 +25,8 @@ use std::time::{Duration, Instant};
 const SEND_AFTER: Duration = Duration::from_millis(400);
 /// A write whose read-back has not come in this long stops holding the editor (the web says "not confirmed" at 30 s).
 const ECHO_WAIT: Duration = Duration::from_secs(5);
+/// How long the doc bar's copy button shows ✓ "Copiado" after a click (the web's).
+const COPIED_FOR: Duration = Duration::from_millis(1500);
 
 #[derive(Default)]
 pub struct DocEdit {
@@ -53,6 +55,10 @@ pub struct DocEdit {
     restoring: bool,
     /// doc.versions was asked for this doc (once the room is live).
     asked: bool,
+    /// The copy button was clicked then: ✓ "Copiado" until COPIED_FOR has passed.
+    copied: Option<Instant>,
+    /// Where the pointer let go of a selection made in the preview: "Citar na resposta" floats there.
+    quote_at: Option<egui::Pos2>,
 }
 
 impl DocEdit {
@@ -94,6 +100,16 @@ impl DocEdit {
     pub fn flush(&mut self, now: Instant) -> Option<String> {
         (self.editing && self.conflict.is_none() && self.text != self.base)
             .then(|| self.take_send(now))
+    }
+
+    /// Esc pressed while editing: the editor closes, and what is typed and not sent yet is returned to send now.
+    pub fn esc_leaves(&mut self, esc: bool, now: Instant) -> Option<String> {
+        if !(esc && self.editing) {
+            return None;
+        }
+        let t = self.flush(now);
+        self.editing = false;
+        t
     }
 
     pub fn pending(&self) -> bool {
@@ -203,7 +219,83 @@ fn menu_anchor(pill: egui::Rect, row_w: f32, window: egui::Rect) -> egui::Rect {
     egui::Rect::from_min_max(pos2(x, pill.top()), pill.max)
 }
 
+/// The text selected in labels, read when "Citar na resposta" is pressed. egui keeps a label selection's text to
+/// itself and hands it over only as a copy (⌘C): so the press on the button's `at` (last frame's) gets a copy event
+/// in that same pass, before the press clears the selection, and the copy it makes is taken here instead of reaching
+/// the clipboard. Runs after egui's LabelSelectionState, whose end of pass makes the copy (plugins run in order).
+#[derive(Default)]
+pub struct Grab {
+    pub at: Option<egui::Rect>,
+    pub text: Option<String>,
+    armed: bool,
+}
+
+impl egui::Plugin for Grab {
+    fn debug_name(&self) -> &'static str {
+        "doc_quote_grab"
+    }
+
+    fn input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
+        let at = self.at.take();
+        self.armed = at.is_some_and(|r| {
+            input.events.iter().any(|e| matches!(e, egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, .. } if r.contains(*pos)))
+        });
+        if self.armed {
+            input.events.push(egui::Event::Copy);
+        }
+    }
+
+    fn on_end_pass(&mut self, ui: &mut egui::Ui) {
+        if std::mem::take(&mut self.armed) {
+            ui.ctx().output_mut(|o| {
+                o.commands.retain(|c| match c {
+                    egui::OutputCommand::CopyText(t) => {
+                        self.text = Some(t.clone());
+                        false
+                    }
+                    _ => true,
+                })
+            });
+        }
+    }
+}
+
+/// A passage picked in the doc as a Markdown quote: each line after `> ` (a blank one as `>`).
+fn quoted(text: &str) -> String {
+    text.trim().lines().map(|l| if l.trim().is_empty() { ">".to_string() } else { format!("> {}", l.trim_end()) }).collect::<Vec<_>>().join("\n")
+}
+
 impl App {
+    /// Text selected in the doc's preview (`text`, on screen): "Citar na resposta" floats over where the pointer let go
+    /// of it; pressed, the passage goes to the composer as a quote chip (composer.rs `Quote`, sent before the typed
+    /// text as `> ` lines) and the composer takes the focus. A click on the text only selects (deco.chat msg 8757).
+    pub(crate) fn doc_quote(&mut self, ctx: &egui::Context, text: egui::Rect) {
+        if let Some(t) = ctx.with_plugin(|g: &mut Grab| g.text.take()).flatten().filter(|t| !t.trim().is_empty()) {
+            let label = t.split_whitespace().collect::<Vec<_>>().join(" ");
+            self.comp.quote(crate::composer::Quote { label, text: quoted(&t) });
+            ctx.memory_mut(|m| m.request_focus(egui::Id::from("composer")));
+            ctx.plugin::<egui::text_selection::LabelSelectionState>().lock().clear_selection();
+            self.doc.quote_at = None;
+            return;
+        }
+        if !ctx.plugin::<egui::text_selection::LabelSelectionState>().lock().has_selection() || self.doc.editing {
+            self.doc.quote_at = None;
+            return;
+        }
+        // egui forgets where a press began once it is let go: the selection's end decides
+        if let Some(to) = ctx.input(|i| i.pointer.primary_released().then(|| i.pointer.interact_pos()).flatten()) {
+            self.doc.quote_at = text.contains(to).then_some(to);
+        }
+        let Some(at) = self.doc.quote_at else { return };
+        let pos = pos2(at.x.clamp(text.left(), (text.right() - 160.0).max(text.left())), (at.y - 40.0).max(text.top()));
+        let r = egui::Area::new(egui::Id::new("doc_quote"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .show(ctx, |ui| ui.add(Button::new(tr("Citar na resposta")).leading(Icon::TextQuote).variant(Variant::Outline).size(Size::Sm)))
+            .inner;
+        self.hits.insert("doc_quote".into(), r.rect);
+        ctx.with_plugin(|g: &mut Grab| g.at = Some(r.rect));
+    }
     /// The room command goes over the live socket (or a one-off socket as the person when not live).
     pub(crate) fn room_cmd(&self, cmd: Value) {
         if let Some(room) = self.room_id.clone() {
@@ -374,6 +466,27 @@ impl App {
                 ui.memory_mut(|m| m.request_focus(egui::Id::new("doc_editor")));
             }
         }
+        // copy: the whole doc as Markdown (the web's: icon only, shown while the pointer is over the pane, ✓ "Copiado"
+        // for 1.5 s; not in ⋯)
+        {
+            let copied = self.doc.copied.is_some_and(|t| now.duration_since(t) < COPIED_FOR);
+            if !copied {
+                self.doc.copied = None;
+            }
+            let r = slot(&mut x, y, 32.0);
+            self.hits.insert("doc_copy".into(), r);
+            if copied || ui.rect_contains_pointer(ui.max_rect()) {
+                let (icon, tip) = if copied { (Icon::Check, tr("Copiado")) } else { (Icon::Copy, tr("Copiar doc")) };
+                if bar_button(ui, r, icon, copied, tip, p).clicked() {
+                    let text = if self.doc.editing { self.doc.text.clone() } else { server.to_string() };
+                    ui.ctx().copy_text(text);
+                    self.doc.copied = Some(now);
+                }
+            }
+            if let Some(t) = self.doc.copied {
+                ui.ctx().request_repaint_after(COPIED_FOR.saturating_sub(now.duration_since(t)));
+            }
+        }
         // the versions picker, in preview only and once there is a version (the web's)
         let versions = self.versions();
         let mut title_right = x;
@@ -492,12 +605,18 @@ impl App {
                     }
                 }
             }
+            // Esc leaves the editor as "Pronto" does: what is typed goes now (egui drops the focus on Esc, which alone
+            // left the doc in edit mode with no keyboard way out; Gui, deco.chat msg 8879)
+            if let Some(t) = self.doc.esc_leaves(ui.input(|i| i.key_pressed(egui::Key::Escape)), Instant::now()) {
+                self.send_doc(t, &epic);
+            }
+            if !self.doc.editing {
+                return false;
+            }
             let foot = 33.0;
             let h = (ui.available_height() - foot).max(80.0);
-            egui::ScrollArea::vertical()
-                .id_salt("doc_editor_scroll")
-                .max_height(h)
-                .auto_shrink(false)
+            let area = egui::ScrollArea::vertical().id_salt("doc_editor_scroll").max_height(h).auto_shrink(false);
+            area
                 .show(ui, |ui| {
                     let dark = crate::ds::is_dark(ui.ctx());
                     let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
@@ -634,6 +753,16 @@ impl App {
                     ),
                 )
             }
+            "doc_esc_leaves" => {
+                let doc = self.room.as_ref().map(|r| r.doc.clone()).unwrap_or_default();
+                let kept = self.doc.pending() || doc.contains("Saiu com Esc");
+                out(!self.doc.editing && kept, format!("editing: {}, edit kept: {kept}", self.doc.editing))
+            }
+                        "doc_click_selects" => out(!self.doc.editing && self.hits.contains_key("doc_text"), format!("editing: {}", self.doc.editing)),
+            "doc_quote" => {
+                let q = self.comp.quotes.last().map(|q| q.text.clone()).unwrap_or_default();
+                out(!self.doc.editing && q.starts_with("> ") && q.len() > 4, format!("editing: {}, quote: {q:?}", self.doc.editing))
+            }
             "doc_versions" => {
                 let v = self.open_version();
                 out(
@@ -647,5 +776,28 @@ impl App {
             }
             _ => crate::board::verdict(self, name, waited),
         }
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn esc_leaves_the_editor_and_keeps_the_edit() {
+        let now = Instant::now();
+        let mut d = DocEdit { editing: true, text: "# A\nnovo".into(), base: "# A".into(), ..Default::default() };
+        assert_eq!(d.esc_leaves(false, now), None);
+        assert!(d.editing);
+        assert_eq!(d.esc_leaves(true, now).as_deref(), Some("# A\nnovo"));
+        assert!(!d.editing);
+        assert_eq!(d.esc_leaves(true, now), None);
+    }
+
+    #[test]
+    fn a_passage_quotes_as_markdown() {
+        assert_eq!(quoted("  Um trecho.\n"), "> Um trecho.");
+        assert_eq!(quoted("Primeira linha\n\nSegunda  "), "> Primeira linha\n>\n> Segunda");
     }
 }

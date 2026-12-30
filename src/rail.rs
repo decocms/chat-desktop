@@ -65,6 +65,53 @@ pub fn shape_of(rooms: &[RoomRef], folders: &[Folder]) -> Shape {
     entries.into_iter().map(|(_, i)| i).collect()
 }
 
+/// A room you opened in this window stays on the rail (web railActivity.ts `RECENT_OPEN_MS`).
+pub const RECENT_OPEN_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// A room the rail shows as it is (web railActivity.ts `isActiveRoom`, decocms/chat#1592: the rail is the rooms where
+/// your agent is on): your agent is on there (/api/me `agent_on`), it is starred (`star`: a click not confirmed yet,
+/// else `favorite_at`), it has news or a red number (`unread`, `waits`, and what a quiet level hid from them, `hidden`:
+/// Pamela, Dec 2026, a muted room does not notify but its news keeps it in sight, as on the web), or it is the room open
+/// (`open`), or you opened it in the last 24 h (/api/me `opened_at` newer than `now - RECENT_OPEN_MS`; the server writes
+/// it on each open of the room on any of your devices, and writing there opens it first: Pamela, deco.chat msg m7666,
+/// thread ee29f46e: a room you came to by a link and left stays). Any other room is quiet: it waits behind its folder's
+/// "+N" or in "Outras salas (N)". Fields an older server lacks read as no.
+pub fn is_active_room(r: &RoomRef, open: Option<&str>, star: Option<bool>, now: i64) -> bool {
+    r.agent_on
+        || star.unwrap_or(r.favorite_at.is_some())
+        || r.opened_at.is_some_and(|at| at > now - RECENT_OPEN_MS)
+        || r.unread.is_some()
+        || r.waits > 0
+        || r.hidden.as_ref().is_some_and(|h| h.any())
+        || open == Some(r.room_id.as_str())
+}
+
+/// One folder's rooms as drawn (web `foldQuiet`): its active rooms in their order, every room when `expanded`, and how
+/// many are quiet (the "+N" chip's number; 0 = no chip). Never reorders.
+pub fn split_quiet<'a, T>(rooms: &'a [T], active: impl Fn(&T) -> bool, expanded: bool) -> (Vec<&'a T>, usize) {
+    let quiet = rooms.iter().filter(|r| !active(r)).count();
+    (rooms.iter().filter(|r| expanded || active(r)).collect(), quiet)
+}
+
+/// The rail's root items as drawn: every folder and the active loose rooms; the quiet loose rooms' ids, in the rail's
+/// order, are "Outras salas (N)" (web AppNavigation `looseQuiet`: ⌘K with only them). The shape itself keeps every
+/// room: drags and saves work on it, never on this.
+pub fn visible_roots<'a>(items: &[&'a Item], active: impl Fn(&str) -> bool) -> (Vec<&'a Item>, Vec<String>) {
+    let mut quiet = vec![];
+    let shown = items
+        .iter()
+        .copied()
+        .filter(|i| match i {
+            Item::Room(id) if !active(id) => {
+                quiet.push(id.clone());
+                false
+            }
+            _ => true,
+        })
+        .collect();
+    (shown, quiet)
+}
+
 /// What POST /api/rail takes: `{"items": [{"room"}|{"folder","rooms"}]}`.
 pub fn body(shape: &Shape) -> Value {
     let items: Vec<Value> = shape
@@ -458,4 +505,233 @@ pub fn clean_name(raw: &str) -> Option<String> {
     let one: String = raw.split_whitespace().collect::<Vec<_>>().join(" ").chars().filter(|c| !matches!(c, '<' | '>' | '"') && !c.is_control()).collect();
     let s: String = one.trim().chars().take(40).collect();
     (!s.is_empty()).then_some(s)
+}
+
+/// The rail's foot with names (thread ed209af5, option B): one row instead of the icons' column. Each button's centre
+/// x: grid (Salas da empresa, a company email only), search, guide and new left to right from the tiles' column `col`,
+/// 36 apart; the names button (◧) at the row's right end, 28 in from `right`. None: no such button here.
+pub fn foot_x(key: &str, corporate: bool, col: f32, right: f32) -> Option<f32> {
+    if key == "names" {
+        return Some(right - 28.0);
+    }
+    let left: &[&str] = if corporate { &["grid", "search", "guide", "new"] } else { &["search", "guide", "new"] };
+    left.iter().position(|k| *k == key).map(|i| col + 36.0 * i as f32)
+}
+
+/// Only icons: from your face's centre at the rail's foot up to the next button's (the 32 pt buttons are 36 apart; your
+/// face and its dot take a little more).
+pub const ME_STEP: f32 = 40.0;
+
+/// Where you sit at the rail's foot (web AccountRow `rail`, decocms/chat#1632). Only icons: a 36 square on the tiles'
+/// column `col`, centred on the foot's line `row_y`, under the buttons. With names: a 44 row across the rail (8 in from
+/// `left` and `right`), right over the buttons' row (32 tall, centred on `row_y`), 8 above it.
+pub fn me_rect(named: bool, col: f32, left: f32, right: f32, row_y: f32) -> egui::Rect {
+    if named {
+        egui::Rect::from_min_max(egui::pos2(left + 8.0, row_y - 16.0 - 8.0 - 44.0), egui::pos2(right - 8.0, row_y - 16.0 - 8.0))
+    } else {
+        egui::Rect::from_center_size(egui::pos2(col, row_y), egui::Vec2::splat(36.0))
+    }
+}
+
+/// Your online dot's centre: on your face's bottom-right corner (web decocms/chat#1645: the dot sits on the face, never
+/// beside it).
+pub fn me_dot(face: egui::Rect) -> egui::Pos2 {
+    face.right_bottom() - egui::vec2(3.0, 3.0)
+}
+
+#[cfg(test)]
+mod tests {
+
+    #[test]
+    fn you_sit_at_the_rails_foot_clear_of_its_buttons() {
+        // the 72 pt rail, its foot line 28 over a 900 pt window's bottom
+        let (col, row_y) = (36.0, 872.0);
+        let me = me_rect(false, col, 0.0, 72.0, row_y);
+        assert_eq!(me.center(), egui::pos2(36.0, 872.0));
+        // the button over you (32 tall) ends above your square
+        let next = row_y - ME_STEP;
+        assert!(next + 16.0 <= me.top());
+        // with names: a row across the 232 pt rail, right over the buttons' row and clear of it
+        let row = me_rect(true, col, 0.0, 232.0, row_y);
+        assert_eq!((row.left(), row.right(), row.height()), (8.0, 224.0, 44.0));
+        assert!(row.bottom() < row_y - 16.0);
+        assert!(row.bottom() >= row_y - 16.0 - 8.0);
+    }
+
+    #[test]
+    fn your_dot_is_on_your_faces_corner() {
+        // decocms/chat#1645: in WebKit the dot floated left of the tile; here it is drawn from the face's own rect
+        let face = egui::Rect::from_center_size(egui::pos2(36.0, 872.0), egui::Vec2::splat(28.0));
+        let dot = me_dot(face);
+        assert!(dot.x > face.center().x && dot.y > face.center().y, "bottom-right quarter");
+        assert!(face.expand(1.0).contains(dot), "on the face, not beside it");
+        assert!(face.right_bottom().distance(dot) < 5.0);
+    }
+
+    #[test]
+    fn the_named_foot_is_one_row_with_the_names_button_at_its_end() {
+        // the 232 pt rail (folders.rs WIDE_W) from x 0: the tiles' column at 36
+        let (col, right) = (36.0, 232.0);
+        assert_eq!(foot_x("search", false, col, right), Some(36.0));
+        assert_eq!(foot_x("new", false, col, right), Some(108.0));
+        assert_eq!(foot_x("grid", false, col, right), None);
+        // a company email: the grid first, the rest one slot right
+        assert_eq!(foot_x("grid", true, col, right), Some(36.0));
+        assert_eq!(foot_x("new", true, col, right), Some(144.0));
+        // ◧ at the right end, clear of the last button (32 pt buttons)
+        let names = foot_x("names", true, col, right).unwrap();
+        assert_eq!(names, 204.0);
+        assert!(names - 16.0 > foot_x("new", true, col, right).unwrap() + 16.0);
+    }
+    use super::*;
+
+    fn room(id: &str) -> RoomRef {
+        RoomRef { room_id: id.into(), title: id.into(), ..Default::default() }
+    }
+
+    const NOW: i64 = 1_800_000_000_000;
+
+    fn active(r: &RoomRef) -> bool {
+        is_active_room(r, Some("open"), None, NOW)
+    }
+
+    #[test]
+    fn a_room_with_nothing_going_on_is_quiet() {
+        // what an older server sends: no agent_on
+        let r: RoomRef = serde_json::from_value(json!({"room_id": "r", "title": "R"})).unwrap();
+        assert!(!r.agent_on);
+        assert!(!active(&r));
+    }
+
+    #[test]
+    fn your_agent_on_keeps_it() {
+        assert!(active(&RoomRef { agent_on: true, ..room("r") }));
+        // /api/me sends a number: 1 is on, 0 is off
+        let on: RoomRef = serde_json::from_value(json!({"room_id": "r", "title": "R", "agent_on": 1})).unwrap();
+        let off: RoomRef = serde_json::from_value(json!({"room_id": "r", "title": "R", "agent_on": 0})).unwrap();
+        assert!(active(&on) && !active(&off));
+    }
+
+    #[test]
+    fn a_star_keeps_it_and_a_click_wins() {
+        let starred = RoomRef { favorite_at: Some(1.0), ..room("r") };
+        assert!(active(&starred));
+        assert!(!is_active_room(&starred, None, Some(false), NOW), "unstarred a moment ago");
+        assert!(is_active_room(&room("r"), None, Some(true), NOW), "starred a moment ago");
+    }
+
+    #[test]
+    fn news_keeps_it() {
+        assert!(active(&RoomRef { unread: Some("human".into()), ..room("r") }));
+        assert!(active(&RoomRef { unread: Some("agent".into()), ..room("r") }));
+    }
+
+    #[test]
+    fn a_mention_or_a_red_number_keeps_it() {
+        assert!(active(&RoomRef { waits: 1, ..room("r") }));
+    }
+
+    #[test]
+    fn a_muted_room_with_news_keeps_it() {
+        // "Nada" hides its marks (mute.rs), not its news: the rail keeps it in sight, as the web does
+        let with = |unread: Option<&str>, waits: u32| {
+            let mut r = RoomRef { unread: unread.map(Into::into), waits, ..room("r") };
+            crate::mute::apply(&mut r, crate::mute::Level::Nothing, false);
+            assert!(r.unread.is_none() && r.waits == 0, "the marks are hidden");
+            r
+        };
+        assert!(active(&with(Some("human"), 0)));
+        assert!(active(&with(Some("agent"), 0)));
+        assert!(active(&with(None, 2)));
+        assert!(!active(&with(None, 0)), "muted with nothing new: quiet");
+        let mentions = {
+            let mut r = RoomRef { unread: Some("human".into()), ..room("r") };
+            crate::mute::apply(&mut r, crate::mute::Level::Mentions, false);
+            r
+        };
+        assert!(active(&mentions));
+    }
+
+    #[test]
+    fn the_open_room_is_always_shown() {
+        assert!(active(&room("open")));
+        assert!(!is_active_room(&room("open"), None, None, NOW));
+    }
+
+    #[test]
+    fn writing_there_does_not_keep_it() {
+        // decocms/chat#1592: posted_at is gone (an older server's field is ignored); opened_at is what counts
+        let r: RoomRef = serde_json::from_value(json!({"room_id": "r", "title": "R", "posted_at": NOW})).unwrap();
+        assert!(!active(&r));
+    }
+
+    #[test]
+    fn opened_in_the_last_24_h_keeps_it() {
+        // Rafael's case (thread ee29f46e, Pamela msg m7666): a room opened by a link and left stays on the rail
+        let at = |ms: i64| RoomRef { opened_at: Some(ms), ..room("r") };
+        assert!(active(&at(NOW - 60_000)), "an hour ago, a minute ago: on the rail");
+        assert!(active(&at(NOW - RECENT_OPEN_MS + 1)));
+        assert!(!active(&at(NOW - RECENT_OPEN_MS)), "24 h ago: quiet");
+        assert!(!active(&at(NOW - 3 * RECENT_OPEN_MS)));
+        // /api/me sends ms since the epoch, or null for a room you never opened
+        let never: RoomRef = serde_json::from_value(json!({"room_id": "r", "title": "R", "opened_at": null})).unwrap();
+        assert!(!active(&never));
+        let linked: RoomRef =
+            serde_json::from_value(json!({"room_id": "r", "title": "R", "opened_at": NOW - 2 * 3_600_000})).unwrap();
+        assert!(active(&linked));
+        // in a folder it is shown, not behind the "+N"
+        let rooms = vec![linked, room("old"), at(NOW - 2 * RECENT_OPEN_MS)];
+        let (shown, quiet) = split_quiet(&rooms, active, false);
+        assert_eq!(shown.len(), 1);
+        assert_eq!(quiet, 2);
+    }
+
+    #[test]
+    fn a_split_keeps_the_order_and_counts_the_quiet() {
+        let rooms = vec![
+            room("a"),
+            RoomRef { waits: 2, ..room("b") },
+            room("c"),
+            room("open"),
+            RoomRef { agent_on: true, ..room("d") },
+            room("e"),
+        ];
+        let ids = |v: Vec<&RoomRef>| v.into_iter().map(|r| r.room_id.clone()).collect::<Vec<_>>();
+        let (shown, quiet) = split_quiet(&rooms, active, false);
+        assert_eq!(ids(shown), ["b", "open", "d"]);
+        assert_eq!(quiet, 3);
+        // expanded: every room in its own place, the chip still counts them (it shows the collapse)
+        let (shown, quiet) = split_quiet(&rooms, active, true);
+        assert_eq!(ids(shown), ["a", "b", "c", "open", "d", "e"]);
+        assert_eq!(quiet, 3);
+        // a room that becomes active comes back in its own place, once
+        let mut rooms = rooms;
+        rooms[2].unread = Some("human".into());
+        let (shown, quiet) = split_quiet(&rooms, active, false);
+        assert_eq!(ids(shown), ["b", "c", "open", "d"]);
+        assert_eq!(quiet, 2);
+        // nothing quiet: no chip
+        assert_eq!(split_quiet(&rooms[1..2], active, false).1, 0);
+    }
+
+    #[test]
+    fn loose_quiet_rooms_go_to_outras_salas_folders_stay_and_the_shape_keeps_everything() {
+        let shape: Shape = vec![
+            Item::Room("a".into()),
+            Item::Folder { id: "f".into(), rooms: vec!["x".into(), "y".into()] },
+            Item::Room("open".into()),
+            Item::Room("b".into()),
+        ];
+        let items: Vec<&Item> = shape.iter().collect();
+        let quiet_ids = ["a", "b", "x", "y"];
+        let is_active = |id: &str| !quiet_ids.contains(&id);
+        let (shown, quiet) = visible_roots(&items, is_active);
+        assert_eq!(shown.iter().map(|i| i.id()).collect::<Vec<_>>(), ["f", "open"]);
+        // "Outras salas (2)": the quiet loose rooms in the rail's order, the folder's own stay behind its "+N"
+        assert_eq!(quiet, ["a", "b"]);
+        // a drop placed among the rooms shown still saves the whole rail: the quiet rooms are not lost
+        let next = place_root(&shape, "open", Some("f"));
+        assert_eq!(flat(&next), ["a", "open", "x", "y", "b"]);
+        assert_eq!(body(&next)["items"].as_array().unwrap().len(), 4);
+    }
 }

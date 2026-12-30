@@ -5,7 +5,7 @@
 //!   once; post, add_task, task_status and call_connection ask the person first ("Este app quer …, como você:"), then
 //!   go as the person (`room.command`, /api). Connection apps (MCP apps of a room connection) call their own connection.
 //! - ui/initialize gives the web's host context (theme, locale, time zone, user, room, toolInfo, compose); a change is
-//!   `ui/notifications/host-context-changed`. After `initialized`: tool-input `{}`, then tool-result (room apps: the
+//!   `ui/notifications/host-context-changed`. After `initialized`: tool-input (the default arguments, `{}` without), then tool-result (room apps: the
 //!   room read; connection apps: their tool called with `{}`).
 //! - ui/message: a draft for the composer (`deco-chat/compose` blocks) or a post (asked); ui/open-link: asked, then the
 //!   browser (http/https only); ui/update-model-context: connection apps' `/context`; 16 pending calls and 16 questions
@@ -121,6 +121,9 @@ pub struct Bridge {
     pub conn: Option<String>,
     /// The app's tool name (room app: its file name).
     pub tool: String,
+    /// Its default arguments (a doc marker's, a pin's or a link's `?a=b`, apps.rs `split_ref`): the opening call's
+    /// input and the tool-input's `arguments` (web shared/appArgs.ts).
+    pub args: Value,
     rx: Receiver<String>,
     legacy: u64,
     initialized: bool,
@@ -237,7 +240,9 @@ pub fn time_zone() -> String {
 impl Bridge {
     pub fn new(conn: Option<String>, tool: String) -> (Self, Sender<String>) {
         let (tx, rx) = channel();
-        (Self { conn, tool, rx, legacy: 0, initialized: false, asks: VecDeque::new(), inflight: 0, sent: Value::Null }, tx)
+        let (bare, args) = crate::apps::split_ref(&tool);
+        let (tool, args) = (bare.to_string(), Value::Object(args.unwrap_or_default()));
+        (Self { conn, tool, args, rx, legacy: 0, initialized: false, asks: VecDeque::new(), inflight: 0, sent: Value::Null }, tx)
     }
 
     /// The page's messages since the last frame, answered.
@@ -293,11 +298,11 @@ impl Bridge {
             }
             ("ui/notifications/initialized", None) if !self.initialized => {
                 self.initialized = true;
-                let input = Do::Reply(notify("ui/notifications/tool-input", json!({"arguments": {}})));
+                let input = Do::Reply(notify("ui/notifications/tool-input", json!({"arguments": self.args})));
                 let first = match &self.conn {
                     None => Do::Reply(notify("ui/notifications/tool-result", tool_output(room_read(h.room, &json!({}), h.me, h.my_name)))),
                     Some(_) if channel => Do::Reply(notify("ui/notifications/tool-result", tool_error(tr(crate::chat_channel::NOTICE)))),
-                    Some(cid) => Do::Run(Job { id: Value::Null, work: Work::Call { cid: cid.clone(), tool: self.tool.clone(), args: json!({}), check: false }, shape: Shape::First }),
+                    Some(cid) => Do::Run(Job { id: Value::Null, work: Work::Call { cid: cid.clone(), tool: self.tool.clone(), args: self.args.clone(), check: false }, shape: Shape::First }),
                 };
                 vec![input, first]
             }
@@ -457,6 +462,24 @@ impl Bridge {
 }
 
 /// Runs a job as the person (a background thread): its CallToolResult, an error as a tool error.
+/// The connections whose server answered a call of an open app with 401 `sign_in` (web AppFrame `signinNeeded`):
+/// the pane takes it (`take_signin`) and shows "Entre pra abrir este app".
+static SIGNIN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Whether `cid`'s server asked this person to sign in since the last look (and forgets it).
+pub fn take_signin(cid: &str) -> bool {
+    let mut g = SIGNIN.lock().unwrap_or_else(|e| e.into_inner());
+    let had = g.iter().any(|c| c == cid);
+    g.retain(|c| c != cid);
+    had
+}
+
+fn signin_needed(cid: &str, e: &anyhow::Error) {
+    if crate::person::is_sign_in(e) {
+        SIGNIN.lock().unwrap_or_else(|e| e.into_inner()).push(cid.to_string());
+    }
+}
+
 pub fn run(work: Work, origin: &str, room: &str) -> Value {
     let conns = |p: &mut crate::person::Person| p.get(&format!("/api/books/{room}/connections"));
     let r = crate::person::with(origin, |p| match work {
@@ -484,9 +507,9 @@ pub fn run(work: Work, origin: &str, room: &str) -> Value {
                     return Ok(tool_error("no such connection/tool for this person"));
                 }
             }
-            p.api_post(&format!("/api/books/{room}/connections/{cid}/call"), json!({"name": tool, "arguments": args})).map(|v| v["result"].clone())
+            p.api_post(&format!("/api/books/{room}/connections/{cid}/call"), json!({"name": tool, "arguments": args})).map(|v| v["result"].clone()).inspect_err(|e| signin_needed(&cid, e))
         }
-        Work::Context { cid, tool, text } => p.api_post(&format!("/api/books/{room}/connections/{cid}/context"), json!({"tool": tool, "text": text})).map(|_| json!({})),
+        Work::Context { cid, tool, text } => p.api_post(&format!("/api/books/{room}/connections/{cid}/context"), json!({"tool": tool, "text": text})).map(|_| json!({})).inspect_err(|e| signin_needed(&cid, e)),
     });
     r.unwrap_or_else(|e| tool_error(&format!("{e:#}")))
 }

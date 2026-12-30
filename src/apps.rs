@@ -43,7 +43,65 @@ pub fn valid_name(n: &str) -> bool {
     (1..=60).contains(&n.len()) && n.chars().all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c))
 }
 
-/// `[[app:room/<name>]]` or `[[app:room/<name>|m]]` alone on a line: the web's doc marker.
+/// An app's default arguments (shared/appArgs.ts parseAppArgs): `a=1&b=x%20y`, with or without its `?`. None: not
+/// legal arguments; an empty map: none. They become the input of the app's opening tool call (bridge.rs).
+pub fn parse_args(query: &str) -> Option<serde_json::Map<String, serde_json::Value>> {
+    let text = query.strip_prefix('?').unwrap_or(query);
+    let mut args = serde_json::Map::new();
+    if text.is_empty() {
+        return Some(args);
+    }
+    if text.len() > 1000 || text.chars().any(|c| c.is_whitespace() || c.is_control() || "|]#".contains(c)) {
+        return None;
+    }
+    let parts: Vec<&str> = text.split('&').collect();
+    if parts.len() > 20 {
+        return None;
+    }
+    let key = |k: &str| {
+        let mut cs = k.chars();
+        (1..=64).contains(&k.len()) && cs.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') && cs.all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c)) && k != "__proto__"
+    };
+    for part in parts {
+        let (k, v) = part.split_once('=').filter(|(k, _)| !k.is_empty())?;
+        let name = urlencoding_decode(k)?;
+        let value = urlencoding_decode(&v.replace('+', " "))?;
+        if !key(&name) || value.chars().count() > 500 || value.chars().any(|c| c.is_control()) || args.contains_key(&name) {
+            return None;
+        }
+        args.insert(name, serde_json::Value::String(value));
+    }
+    Some(args)
+}
+
+/// `%xx` decoded as UTF-8 (decodeURIComponent); None: a broken escape.
+fn urlencoding_decode(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let h = std::str::from_utf8(b.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(h, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// `<tool>?<query>` split (shared/appArgs.ts splitAppRef): the tool and its arguments (None: illegal query).
+pub fn split_ref(r: &str) -> (&str, Option<serde_json::Map<String, serde_json::Value>>) {
+    match r.split_once('?') {
+        Some((tool, q)) => (tool, parse_args(q)),
+        None => (r, Some(serde_json::Map::new())),
+    }
+}
+
+/// `[[app:room/<name>]]` or `[[app:room/<name>|m]]` alone on a line: the web's doc marker. Its name may carry the
+/// app's default arguments, `[[app:room/<name>?a=b|m]]` (returned with them: OpenApp splits them off).
 /// ponytail: line-based like md.rs, so a marker inside a code fence also becomes a button.
 pub fn doc_marker(line: &str) -> Option<&str> {
     let inner = line.trim().strip_prefix("[[app:")?.strip_suffix("]]")?;
@@ -53,7 +111,8 @@ pub fn doc_marker(line: &str) -> Option<&str> {
         Some(_) => return None,
         None => rest,
     };
-    (conn.eq_ignore_ascii_case("room") && valid_name(name)).then_some(name)
+    let (bare, args) = split_ref(name);
+    (conn.eq_ignore_ascii_case("room") && valid_name(bare) && args.is_some()).then_some(name)
 }
 
 /// The marker's height (web DocumentApp.svelte): `|p` 240, `|g` 680, else (`|m`, none) 420.
@@ -81,15 +140,26 @@ pub fn doc_resized(line: &str, size: char) -> String {
 /// A pin of kind app (web pins/model.ts pinAppTarget): `<tool>` (a room app) or `<connection id>/<tool>`, the
 /// connection 12 hex chars (or `room`). Some((None, tool)) for a room app.
 pub fn pin_app(r: &str) -> Option<(Option<String>, String)> {
-    let (conn, tool) = r.split_once('/').unwrap_or(("room", r));
+    // `?a=b` after the tool: its default arguments (web pins/model.ts splitAppRef), kept on the tool
+    let (target, args) = split_ref(r);
+    args?;
+    let query = &r[target.len()..];
+    let (conn, tool) = target.split_once('/').unwrap_or(("room", target));
     let hex12 = conn.len() == 12 && conn.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
     let tool_ok = (1..=100).contains(&tool.len()) && tool.chars().all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c));
-    (tool_ok && (conn == "room" || hex12)).then(|| ((conn != "room").then(|| conn.to_string()), tool.to_string()))
+    (tool_ok && (conn == "room" || hex12)).then(|| ((conn != "room").then(|| conn.to_string()), format!("{tool}{query}")))
+}
+
+/// Where "Entrar" goes for a connection that wants you signed in on its server (web apps/model.ts `signinUrl`): the
+/// browser, signed in on this server, goes to its consent page and comes back to the room's app.
+pub fn signin_url(origin: &str, room: &str, cid: &str) -> String {
+    format!("{}/api/books/{}/connections/{}/signin", origin.trim_end_matches('/'), crate::person::url_encode(room), crate::person::url_encode(cid))
 }
 
 /// An app's HTML and its tool (the host context's `toolInfo.tool`): a room's `apps/<name>.html` (conn None), else
 /// the MCP app `name` of connection `conn`, as the person (`GET /api/books/<id>/connections/<cid>/ui?tool=`).
 pub fn fetch_app(c: &Client, origin: &str, room: &str, conn: Option<&str>, name: &str) -> Result<(String, serde_json::Value)> {
+    let name = split_ref(name).0;
     let Some(cid) = conn else {
         // ponytail: ~2 MB at most; raise when real apps get bigger.
         let html = room_text(c, origin, room, &format!("apps/{name}.html"), 2_000_000)?;
@@ -127,6 +197,7 @@ fn newest_named(events: &[serde_json::Value], file: &str) -> Option<String> {
 /// The id of the room app `name`'s newest file (`apps/<name>.json` or `.html`) in a newest-first list of the room's
 /// files (live state `files`): another id than the one loaded = re-uploaded.
 pub fn app_file(files: &[serde_json::Value], name: &str) -> Option<String> {
+    let name = split_ref(name).0;
     newest_id(files, &[&format!("apps/{name}.json"), &format!("apps/{name}.html")])
 }
 
@@ -304,9 +375,13 @@ fn web_context() -> wry::WebContext {
 #[cfg(not(target_os = "linux"))]
 pub fn open(parent: &impl HasWindowHandle, html: String, r: Rect, ipc: Sender<String>, ctx: egui::Context) -> wry::Result<WebView> {
     let mut web = web_context();
+    let (links, wake) = (ipc.clone(), ctx.clone());
     WebViewBuilder::new_with_web_context(&mut web)
         .with_html(html)
         .with_bounds(r)
+        // the web's AppFrame `allow="autoplay"`: a room app's audio or video (its room's files through deco_chat_file,
+        // the site's songs at https://www.decocms.com) plays without a click in the frame
+        .with_autoplay(true)
         .with_incognito(true)
         .with_devtools(false)
         .with_initialization_script(crate::bridge::INIT_JS)
@@ -316,10 +391,121 @@ pub fn open(parent: &impl HasWindowHandle, html: String, r: Rect, ipc: Sender<St
                 ctx.request_repaint();
             }
         })
-        // the HTML string itself (about:blank) and srcdoc frames; links and redirects stay put
-        .with_navigation_handler(|url| url.starts_with("about:"))
-        .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
-        .build_as_child(parent)
+        .with_navigation_handler({
+            let first = std::cell::Cell::new(true);
+            move |url| html_nav(&first, &url)
+        })
+        // `<a target="_blank">` and window.open: no window here, the bridge's ui/open-link instead (asked, then the
+        // browser; http/https only), as the web's popup of a connection app opens a browser tab
+        .with_new_window_req_handler(move |url, _| {
+            let msg = serde_json::json!({"jsonrpc": "2.0", "id": "deco-new-window", "method": "ui/open-link", "params": {"url": url}});
+            if links.send(msg.to_string()).is_ok() {
+                wake.request_repaint();
+            }
+            NewWindowResponse::Deny
+        })
+        .build_child(parent)
+}
+
+/// `build_as_child`, without the leak of a failed build. wry 0.58's WebView2 (`new_in_hwnd`) makes its container first,
+/// a visible child window at the webview's bounds, and a later failure (the controller, `NavigateToString` refusing the
+/// HTML…) returns the error without destroying it: on Windows it stayed over the pane after "Não deu para abrir o
+/// app.", showing that spot's last pixels ("Carregando app…") on every tab and eating the clicks there. A failed build
+/// destroys the containers it left.
+#[cfg(not(target_os = "linux"))]
+trait BuildChild {
+    fn build_child(self, parent: &impl HasWindowHandle) -> wry::Result<WebView>;
+}
+#[cfg(not(target_os = "linux"))]
+impl BuildChild for WebViewBuilder<'_> {
+    #[cfg(not(windows))]
+    fn build_child(self, parent: &impl HasWindowHandle) -> wry::Result<WebView> {
+        self.build_as_child(parent)
+    }
+    #[cfg(windows)]
+    fn build_child(self, parent: &impl HasWindowHandle) -> wry::Result<WebView> {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyWindow, FindWindowExW};
+        use winit::raw_window_handle::RawWindowHandle;
+        let Ok(RawWindowHandle::Win32(h)) = parent.window_handle().map(|w| w.as_raw()) else { return self.build_as_child(parent) };
+        let parent_hwnd = h.hwnd.get() as windows_sys::Win32::Foundation::HWND;
+        let class: Vec<u16> = "WRY_WEBVIEW\0".encode_utf16().collect();
+        // wry's containers among the window's children (one per open webview)
+        let containers = || {
+            let mut out = vec![];
+            let mut after = std::ptr::null_mut();
+            loop {
+                // SAFETY: plain Win32 lookups on our own window; `class` is NUL-terminated and outlives the call
+                after = unsafe { FindWindowExW(parent_hwnd, after, class.as_ptr(), std::ptr::null()) };
+                if after.is_null() {
+                    return out;
+                }
+                out.push(after);
+            }
+        };
+        let before = containers();
+        let r = self.build_as_child(parent);
+        if r.is_err() {
+            for w in containers().into_iter().filter(|w| !before.contains(w)) {
+                // SAFETY: a child window of ours that no WebView owns (the failed build's)
+                unsafe { DestroyWindow(w) };
+            }
+        }
+        r
+    }
+}
+
+/// `open`'s navigations: the first is the HTML string itself, then only about: (srcdoc frames); links and redirects
+/// stay put. The first is let through whatever its URL: WKWebView loads the string at about:blank, but WebView2's
+/// NavigateToString starts at `data:text/html;charset=utf-8;base64,…`, and refusing it left every room app blank on
+/// Windows.
+#[cfg(not(target_os = "linux"))]
+fn html_nav(first: &std::cell::Cell<bool>, url: &str) -> bool {
+    first.replace(false) || url.starts_with("about:")
+}
+
+/// A live pin's site (web LiveFrame's `<iframe sandbox="allow-scripts allow-forms allow-same-origin allow-popups"
+/// referrerpolicy="no-referrer">`): its own origin and navigation, nothing kept (incognito), no bridge; a new window it
+/// opens goes to the browser.
+#[cfg(not(target_os = "linux"))]
+pub fn open_site(parent: &impl HasWindowHandle, url: &str, r: Rect) -> wry::Result<WebView> {
+    let mut web = web_context();
+    WebViewBuilder::new_with_web_context(&mut web)
+        .with_url(url)
+        .with_bounds(r)
+        .with_incognito(true)
+        .with_devtools(false)
+        .with_navigation_handler(|url| url.starts_with("https://") || url.starts_with("http://") || url.starts_with("about:"))
+        .with_new_window_req_handler(|url, _| {
+            if url.starts_with("https://") || url.starts_with("http://") {
+                let _ = crate::open_url(&url);
+            }
+            NewWindowResponse::Deny
+        })
+        .build_child(parent)
+}
+
+/// A video file's page in its webview: the player on black, filling it (web `<video controls preload=metadata>`).
+#[cfg(not(target_os = "linux"))]
+const VIDEO_PAGE: &str = "<!doctype html><meta name=color-scheme content=dark><style>html,body{margin:0;height:100%;background:#000}video{display:block;width:100%;height:100%;object-fit:contain}</style><video controls autoplay playsinline preload=metadata src=media></video>";
+
+/// One `Range: bytes=a-b` request on `bytes` (RFC 9110 §14): (status, Content-Range, body). No range or one that
+/// can't be read: the whole (200); past the end: 416 with `bytes */len`.
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+pub fn ranged(bytes: &[u8], range: Option<&str>) -> (u16, Option<String>, Vec<u8>) {
+    let len = bytes.len();
+    let Some(spec) = range.and_then(|r| r.trim().strip_prefix("bytes=")).filter(|s| !s.contains(',')) else { return (200, None, bytes.to_vec()) };
+    let Some((a, b)) = spec.split_once('-') else { return (200, None, bytes.to_vec()) };
+    let (start, end) = match (a.trim().parse::<usize>().ok(), b.trim().parse::<usize>().ok()) {
+        (Some(s), Some(e)) => (s, e.min(len.saturating_sub(1))),
+        (Some(s), None) if b.trim().is_empty() => (s, len.saturating_sub(1)),
+        // the last n bytes
+        (None, Some(n)) if a.trim().is_empty() => (len.saturating_sub(n), len.saturating_sub(1)),
+        _ => return (200, None, bytes.to_vec()),
+    };
+    if start >= len || start > end {
+        return (416, Some(format!("bytes */{len}")), vec![]);
+    }
+    (206, Some(format!("bytes {start}-{end}/{len}")), bytes[start..=end].to_vec())
 }
 
 /// The scheme a message file is served from in its webview (`open_file`): its own origin, never deco.chat's.
@@ -342,7 +528,26 @@ pub fn open_file(parent: &impl HasWindowHandle, bytes: Arc<Vec<u8>>, mime: &str,
     let mime = mime.to_string();
     let mut web = web_context();
     WebViewBuilder::new_with_web_context(&mut web)
-        .with_custom_protocol(FILE_SCHEME.into(), move |_, _| {
+        .with_custom_protocol(FILE_SCHEME.into(), move |_, req| {
+            // a video: a page with its player (web `<video controls>`), the bytes at /media with byte ranges (what
+            // WebKit's player asks for)
+            if mime.starts_with("video/") {
+                return if req.uri().path() == "/media" {
+                    let range = req.headers().get("range").and_then(|h| h.to_str().ok());
+                    let (status, span, body) = ranged(&bytes, range);
+                    let mut res = wry::http::Response::builder().status(status).header("Content-Type", mime.as_str()).header("Accept-Ranges", "bytes");
+                    if let Some(span) = span {
+                        res = res.header("Content-Range", span);
+                    }
+                    res.body(std::borrow::Cow::Owned(body)).unwrap_or_default()
+                } else {
+                    wry::http::Response::builder()
+                        .header("Content-Type", "text/html; charset=utf-8")
+                        .header("Content-Security-Policy", "default-src 'none'; media-src 'self'; style-src 'unsafe-inline'")
+                        .body(std::borrow::Cow::Owned(VIDEO_PAGE.as_bytes().to_vec()))
+                        .unwrap_or_default()
+                };
+            }
             let res = wry::http::Response::builder().header("Content-Type", mime.as_str());
             // the page reaches no network (no beacon of who opened it, no request into the LAN): only itself and
             // inline/data/blob resources. A PDF goes without: WebKit's PDF view is a plugin document a CSP blanks, and
@@ -369,7 +574,7 @@ pub fn open_file(parent: &impl HasWindowHandle, bytes: Arc<Vec<u8>>, mime: &str,
         // its own URL, or an anchor in it (a report's table of contents)
         .with_navigation_handler(|url| url.strip_prefix(&file_url()).is_some_and(|rest| rest.is_empty() || rest.starts_with('#')))
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
-        .build_as_child(parent)
+        .build_child(parent)
 }
 
 #[cfg(target_os = "linux")]
@@ -475,4 +680,41 @@ pub fn eval(view: &WebView, _js: &str) -> Arc<Mutex<Option<String>>> {
 #[cfg(target_os = "linux")]
 pub fn snapshot(view: &WebView) -> Arc<Mutex<Option<Vec<u8>>>> {
     match *view {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_video_is_served_by_byte_ranges() {
+        let b: Vec<u8> = (0..10).collect();
+        assert_eq!(ranged(&b, None), (200, None, b.clone()));
+        assert_eq!(ranged(&b, Some("bytes=0-1")), (206, Some("bytes 0-1/10".into()), vec![0, 1]));
+        assert_eq!(ranged(&b, Some("bytes=8-")), (206, Some("bytes 8-9/10".into()), vec![8, 9]));
+        assert_eq!(ranged(&b, Some("bytes=-3")), (206, Some("bytes 7-9/10".into()), vec![7, 8, 9]));
+        assert_eq!(ranged(&b, Some("bytes=5-99")).1, Some("bytes 5-9/10".into()));
+        assert_eq!(ranged(&b, Some("bytes=10-")), (416, Some("bytes */10".into()), vec![]));
+        assert_eq!(ranged(&b, Some("bytes=0-1,4-5")).0, 200);
+        assert_eq!(ranged(&b, Some("items=0-1")).0, 200);
+    }
+
+    #[test]
+    fn default_arguments_read_as_the_web_reads_them() {
+        assert_eq!(serde_json::Value::Object(parse_args("org=acme&site=my%20shop").unwrap()), json!({"org": "acme", "site": "my shop"}));
+        assert_eq!(parse_args("?a=x+y").unwrap()["a"], "x y");
+        assert!(parse_args("").unwrap().is_empty());
+        for bad in ["a", "=x", "a=1&a=2", "1a=x", "a=b c", "a=%zz", "__proto__=x"] {
+            assert!(parse_args(bad).is_none(), "{bad}");
+        }
+        // a doc marker, a pin and a link keep them on the tool; the bridge splits them off
+        assert_eq!(doc_marker("[[app:room/chart?org=acme|m]]"), Some("chart?org=acme"));
+        assert_eq!(doc_marker("[[app:room/chart?a b]]"), None);
+        assert_eq!(pin_app("a1b2c3d4e5f6/report?org=acme"), Some((Some("a1b2c3d4e5f6".into()), "report?org=acme".into())));
+        assert_eq!(pin_app("report?bad"), None);
+        let (b, _) = crate::bridge::Bridge::new(Some("a1b2c3d4e5f6".into()), "report?org=acme".into());
+        assert_eq!((b.tool.as_str(), b.args.clone()), ("report", json!({"org": "acme"})));
+        assert_eq!(app_file(&[], "chart?org=acme"), None);
+    }
 }

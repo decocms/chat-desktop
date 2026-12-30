@@ -56,6 +56,10 @@ pub struct Dialog {
     preview: Option<egui::Pos2>,
     /// `inset-2`-style: the card takes the window but this much on each side (the file viewer's large dialog).
     fill: Option<f32>,
+    /// The padding in place of `p-6` (a call site's `p-2`).
+    pad: f32,
+    /// `closeButtonClassName="hidden"`: no ✕ (Esc and the overlay still close it).
+    no_close: bool,
 }
 
 pub struct Shown<R> {
@@ -74,7 +78,7 @@ struct State {
 
 impl Dialog {
     pub fn new(id: impl std::hash::Hash + std::fmt::Debug) -> Self {
-        Dialog { id: Id::new(id), title: None, description: None, alert: false, busy: false, width: WIDTH, close_label: crate::i18n::tr("Fechar").to_string(), preview: None, fill: None }
+        Dialog { id: Id::new(id), title: None, description: None, alert: false, busy: false, width: WIDTH, close_label: crate::i18n::tr("Fechar").to_string(), preview: None, fill: None, pad: PAD, no_close: false }
     }
 
     pub fn title(mut self, t: impl Into<String>) -> Self {
@@ -118,6 +122,18 @@ impl Dialog {
         self
     }
 
+    /// The padding in place of `p-6` (web NewThreadLauncher: `p-2`).
+    pub fn pad(mut self, pad: f32) -> Self {
+        self.pad = pad;
+        self
+    }
+
+    /// No ✕ (web `closeButtonClassName="hidden"`): Esc and the overlay close it.
+    pub fn no_close(mut self) -> Self {
+        self.no_close = true;
+        self
+    }
+
     /// Drawn at `center` with no overlay and no modal (the gallery paints its own scrim).
     pub fn preview(mut self, center: egui::Pos2) -> Self {
         self.preview = Some(center);
@@ -148,7 +164,7 @@ impl Dialog {
             Some(inset) => screen.width() - 2.0 * inset,
             None => width(screen.width(), self.width),
         };
-        let fill_h = self.fill.map(|inset| screen.height() - 2.0 * inset - 2.0 * PAD);
+        let fill_h = self.fill.map(|inset| screen.height() - 2.0 * inset - 2.0 * self.pad);
         let center = self.preview.unwrap_or(screen.center());
         let card_layer = LayerId::new(Order::Foreground, self.id);
         let scrim_id = self.id.with("scrim");
@@ -187,8 +203,8 @@ impl Dialog {
             .show(ctx, |ui| {
                 ui.multiply_opacity(f.opacity);
                 let bg = ui.painter().add(Shape::Noop);
-                let content = egui::Frame::NONE.inner_margin(PAD).show(ui, |ui| {
-                    ui.set_width(w - 2.0 * PAD);
+                let content = egui::Frame::NONE.inner_margin(self.pad).show(ui, |ui| {
+                    ui.set_width(w - 2.0 * self.pad);
                     if let Some(h) = fill_h {
                         ui.set_height(h);
                     }
@@ -199,7 +215,7 @@ impl Dialog {
                             t.clone(),
                             TextFormat { font_id: font(TITLE_SIZE, weight::MEDIUM), color: c.foreground, line_height: Some(TITLE_LINE), extra_letter_spacing: -0.02 * TITLE_SIZE, ..Default::default() },
                         );
-                        job.wrap.max_width = w - 2.0 * PAD - if self.alert { 0.0 } else { CLOSE + 4.0 };
+                        job.wrap.max_width = w - 2.0 * self.pad - if self.alert || self.no_close { 0.0 } else { CLOSE + 4.0 };
                         let g = ui.painter().layout_job(job);
                         let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
                         ui.painter().galley(r.min + vec2(0.0, half_leading(&g)), g, c.foreground);
@@ -214,7 +230,7 @@ impl Dialog {
                             d.clone(),
                             TextFormat { font_id: body(weight::REGULAR), color: c.muted_foreground, line_height: Some(sm.line_height), extra_letter_spacing: sm.tracking_em * sm.size, ..Default::default() },
                         );
-                        job.wrap.max_width = w - 2.0 * PAD;
+                        job.wrap.max_width = w - 2.0 * self.pad;
                         let g = ui.painter().layout_job(job);
                         let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
                         ui.painter().galley(r.min + vec2(0.0, half_leading(&g)), g, c.muted_foreground);
@@ -229,7 +245,7 @@ impl Dialog {
                 });
                 let rect = content.response.rect;
                 ui.painter().set(bg, Shape::Vec(elevation::surface(rect, RADIUS, glass, None, &elevation::glass_panel(dark))));
-                if !self.alert {
+                if !self.alert && !self.no_close {
                     let x = Rect::from_min_size(pos2(rect.right() - CLOSE_INSET - CLOSE, rect.top() + CLOSE_INSET), Vec2::splat(CLOSE));
                     let b = Button::icon(Icon::X, self.close_label.clone()).size(BtnSize::IconSm).color(c.muted_foreground).hover(c.accent, c.foreground);
                     close_clicked = ui.put(x, b).clicked();

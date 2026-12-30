@@ -152,6 +152,11 @@ fn script_steps(spec: &str) -> Vec<Step> {
                     Step::Frame(vec![Event::Ime(egui::ImeEvent::Commit(v.into()))]),
                 ],
                 "wait" => wait(v.parse().unwrap_or(3)),
+                // `scroll:<hit>@<dy>`: the wheel over a target, dy points (positive scrolls up, to older content)
+                "scroll" => {
+                    let (target, dy) = v.split_once('@').map(|(t, d)| (t, d.parse().unwrap_or(600.0))).unwrap_or((v, 600.0));
+                    [vec![Step::Hover(name(target))], steps(wheel(Pos2::ZERO, vec2(0.0, dy)).split_off(1))].concat()
+                }
                 _ => vec![],
             }
         })
@@ -246,6 +251,8 @@ impl Probe {
             "last_tab_keys" => Some([wait(90), tap("people_button_close"), wait(20), steps(key(Key::Enter, Modifiers::NONE)), wait(30)].concat()),
             "narrow_panel_keys" => Some([wait(30), steps(key(Key::Enter, Modifiers::NONE)), wait(20), steps(key(Key::Escape, Modifiers::NONE)), wait(20)].concat()),
             "dock_same_width" => Some([wait(30), tap("doc_button"), wait(40), tap("people_button"), wait(40)].concat()),
+            // Equipe's "+ Adicionar agent" with the sidebar closed (no foot drawn) opens the dialog
+            "team_connect_sidebar_closed" => Some([wait(90), tap("sidebar_toggle"), wait(30), tap("people_button"), wait(60), tap("team_connect"), wait(10)].concat()),
             "composer_emoji_picker" => Some([tap("emoji_button"), wait(3), tap("emoji_first"), wait(3)].concat()),
             // composer states for DECO_SCREENSHOT side by side with the web (no verdict: the picture is the check)
             "shot_composer_focus" => Some([wait(30), tap("composer"), wait(3)].concat()),
@@ -311,22 +318,19 @@ impl Probe {
             "home_back" => Some([tap("rail_home"), vec![Step::Hover("smart_tabs")], wait(4), cmd(Key::OpenBracket), wait(4)].concat()),
             // the rail's ⊞ (a company email): the popover with the rooms open to your domain (company.rs)
             "company_open" => Some([tap("rail_company"), wait(30)].concat()),
+            // DECO_SMART=1 opens the Inbox room: its doc "Hoje" beside the chat (main.rs dm_peer: the Inbox is no DM)
+            "smart_doc" => Some(wait(90)),
             "home_forward" => Some([tap("rail_home"), vec![Step::Hover("smart_tabs")], wait(4), cmd(Key::OpenBracket), wait(4), cmd(Key::CloseBracket), wait(4)].concat()),
-            // the home open (DECO_HOME / DECO_INBOX_DEMO): ✓ Ciente on the open item, Desfazer, ✓ again, then the window
-            // closes by itself (5 s); the verdict waits for the send
-            // nothing opens by itself (the briefing shows): the probe opens the list's second row first (the first is "Você")
-            "home_inbox_resolve" => Some([tap("home_card_1"), wait(3), tap("home_ack"), wait(3), tap("inbox_undo"), wait(3), tap("home_ack"), wait(3)].concat()),
-            "write_inbox_resolve" => Some([tap("home_ack"), wait(3), tap("inbox_undo"), wait(3), tap("home_ack"), wait(3)].concat()),
-            // an item open beside the list, then ⌘[ (or Esc): back to the briefing, the home still open (Pamela's Inbox v2)
-            "home_inbox_back" => Some([tap("home_card_1"), wait(3), cmd(Key::OpenBracket), wait(4)].concat()),
-            "home_inbox_esc" => Some([tap("home_card_1"), wait(3), steps(key(Key::Escape, Modifiers::NONE)), wait(4)].concat()),
-            // a briefing button lights its row in the list while the pointer is on it
-            "home_inbox_briefing" => Some([vec![Step::Hover("briefing_action_1")], wait(4)].concat()),
-            "home_inbox_toast" => Some([tap("home_card_1"), wait(3), tap("home_ack"), wait(3)].concat()),
+            // the waits bar (waitbar.rs, bench/waitbar.ts): the pill opens the bar, then Esc; Feito then Desfazer, Feito
+            // alone, Feito then out of the thread; a task of yours in review with no ask to go to: nothing over the composer
+            "waitbar_review_none" => Some(wait(30)),
+            "waitbar_esc" => Some([tap("wait_pill"), wait(3), steps(key(Key::Escape, Modifiers::NONE)), wait(3)].concat()),
+            "write_waitbar_undo" => Some([tap("wait_pill"), wait(3), tap("wait_action_1"), wait(3), tap("wait_undo"), wait(3)].concat()),
+            "write_waitbar_feito" => Some([tap("wait_pill"), wait(3), tap("wait_action_1"), wait(3)].concat()),
+            "write_waitbar_leave" => Some([tap("wait_pill"), wait(3), tap("wait_action_1"), wait(3), tap("thread_back"), wait(3)].concat()),
             // an expired session (person.rs Expired): "Entrar de novo" over the composer runs the login (DECO_NO_BROWSER:
             // the test answers the loopback callback) and the room goes live again without a relaunch
             "session_relogin" => Some([tap("session_relogin"), wait(3)].concat()),
-            "home_inbox_open" => Some([tap("home_card_2"), wait(3), tap("home_open"), wait(3)].concat()),
             "new_room_dialog" => Some([tap("rail_new"), wait(3), text("Sala criada pelo bench"), wait(1), enter(), wait(3)].concat()),
             "new_dm_dialog" => Some([tap("rail_home"), wait(3), tap("new_dm"), wait(3), text("nova@outra.test"), wait(3), tap("dm_person"), wait(3), text("oi"), tap("dm_send"), wait(3)].concat()),
             "people_panel" => Some([tap("people_button"), wait(4)].concat()),
@@ -349,7 +353,7 @@ impl Probe {
             "older_keeps_place" => messages.map(|m| [steps(wheel(m, vec2(0.0, 30000.0))), wait(30)].concat()),
             // the room inbox's states, for screenshots (DECO_PROBE + DECO_SCREENSHOT): Fixados open, the search open,
             // a thread's status menu (with DECO_EPIC)
-            "pins_open" => Some([tap("pins_toggle"), wait(2)].concat()),
+            "pins_open" => Some([tap("filter_pins"), wait(2)].concat()),
             // the chat's small lines (notices.rs, system_line.rs): the issues open by a click, the system row's popover
             "notices_open" => Some([tap("notice_issue"), wait(3)].concat()),
             "system_open" => Some([tap("system_line"), wait(30)].concat()),
@@ -358,20 +362,26 @@ impl Probe {
             // the DS dialog with its description (ds/dialog.rs), left open for the picture
             "new_room_open" => Some([tap("rail_new"), wait(3)].concat()),
             // the sidebar's Fixados: a right click on the first pin, then Desafixar in its menu
-            "pins_unpin" => Some([tap("pins_toggle"), wait(2), vec![Step::Hover("pin_row"), Step::Secondary], wait(3), tap("pin_unpin"), wait(3)].concat()),
-            "pins_panel" => Some([tap("pins_toggle"), wait(1), tap("pins_add"), wait(3), tap("pin_url"), text("https://example.com"), wait(2), tap("pin_submit"), wait(3)].concat()),
+            "pins_unpin" => Some([tap("filter_pins"), wait(2), vec![Step::Hover("pin_row"), Step::Secondary], wait(3), tap("pin_unpin"), wait(3)].concat()),
+            "pins_panel" => Some([tap("filter_pins"), wait(1), tap("pins_add"), wait(3), tap("pin_url"), text("https://example.com"), wait(2), tap("pin_submit"), wait(3)].concat()),
             // Ctrl held: Tab, Tab, Shift+Tab, release → the room after the current one (switcher.rs)
             "room_switcher" => {
                 let ctrl = Modifiers::CTRL;
                 let tab = |m| steps(key(Key::Tab, m));
                 Some([vec![Step::Mods(ctrl)], tab(ctrl), wait(2), tab(ctrl), wait(2), tab(ctrl | Modifiers::SHIFT), wait(3), vec![Step::Mods(Modifiers::NONE)], wait(4)].concat())
             }
+            // the pictures of the room left behind are freed (panels.rs forget_heavy): once its images are on
+            // screen, the room switcher's next room
+            "room_switch_frees_images" => hits.contains_key("message_image").then(|| {
+                let ctrl = Modifiers::CTRL;
+                [wait(60), vec![Step::Mods(ctrl)], steps(key(Key::Tab, ctrl)), wait(2), vec![Step::Mods(Modifiers::NONE)], wait(300)].concat()
+            }),
             "files_panel" => Some([tap("files_button"), wait(3), tap("file_tile"), wait(3)].concat()),
             // MCP Apps bridge (bridge.rs): once the room app shows the room (it pressed its post button), allow the
             // question; a pinned app's row in the sidebar opens it
             "write_app_post" => hits.contains_key("app_ready").then(|| [tap("app_allow"), wait(30)].concat()),
             // Fixados sits behind the sidebar's pin button
-            "app_pin_opens" => Some([tap("pins_toggle"), wait(3), tap("pin_app"), wait(30)].concat()),
+            "app_pin_opens" => Some([tap("filter_pins"), wait(3), tap("pin_app"), wait(30)].concat()),
             // Apps: the top bar's button, then the room app's row once the list has it
             "apps_panel" => Some([tap("apps_button"), wait(3), tap("room_app"), wait(30)].concat()),
             "write_rail_folder" => script.clone().map(|s| [steps(s), wait(10)].concat()),
@@ -381,6 +391,14 @@ impl Probe {
             // the doc side (doc_edit.rs, board.rs): these write to the bench's local room, as the web's checks do
             "doc_edit_saves" => Some([tap("doc_edit"), wait(5), tap("doc_editor"), text(" Editado pelo desktop"), wait(40), tap("doc_edit"), wait(10)].concat()),
             "doc_versions" => Some([tap("doc_versions"), wait(5), tap("doc_version_1"), wait(10)].concat()),
+            // a click on the doc's text selects, it does not edit (deco.chat msg 8757); a drag over it, then the floating
+            // "Citar na resposta": the passage is a quote chip in the composer
+            "doc_click_selects" => Some([tap("doc_text"), wait(10)].concat()),
+            // ✎ then Esc: the editor closes, and what was typed goes as "Pronto" sends it (deco.chat msg 8879)
+            "doc_esc_leaves" => Some([tap("doc_edit"), wait(5), tap("doc_editor"), text(" Saiu com Esc"), wait(2), steps(key(Key::Escape, Modifiers::NONE)), wait(20)].concat()),
+            "doc_quote" => Some(
+                [vec![Step::Glide("doc_text", 0.08), Step::Press, Step::Glide("doc_text", 0.4), Step::Release], wait(3), tap("doc_quote"), wait(5)].concat(),
+            ),
             "decisions_panel" => Some([tap("doc_more"), wait(2), tap("doc_decisions"), wait(4), tap("decision_del"), wait(3), tap("decision_confirm"), wait(5)].concat()),
             "reminders_panel" => Some(
                 [tap("reminders_button"), wait(4), tap("rem_new"), wait(3), tap("rem_name"), text("lembrete-do-desktop"), wait(1), tap("rem_text"), text("Todo dia às 9h: resumo da sala."), wait(2), tap("rem_save"), wait(5)].concat(),

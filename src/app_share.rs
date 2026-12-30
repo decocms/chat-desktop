@@ -1,4 +1,6 @@
-//! The web's room-app link control (ShareButton.svelte), backed by the same person-scoped API.
+//! The web's room-app "Compartilhar" (ShareButton.svelte), backed by the same person-scoped API: the two links of the
+//! app (the room with the app beside, the app alone) and who sees it (Privado / Público). A Sala privada's app never
+//! gets a public link (decocms/chat src/share.ts `private_share`): no choice there, one muted line instead.
 use anyhow::{Context as _, Result, bail};
 use egui::{Rect, Response, Ui};
 use serde::Deserialize;
@@ -15,6 +17,7 @@ use crate::{App, jobs::Job};
 pub(crate) struct Target {
     room: String,
     file: String,
+    tool: String,
     account: String,
 }
 
@@ -25,6 +28,7 @@ impl Target {
         (file["type"] == "text/html" && crate::apps::valid_name(tool) && !room.is_empty() && !account.is_empty()).then(|| Self {
             room: room.into(),
             file: id.into(),
+            tool: tool.into(),
             account: account.into(),
         })
     }
@@ -67,6 +71,25 @@ impl Status {
     }
 }
 
+/// The two links that "Compartilhar" copies (web share.ts appShareLinks): the room with the app open beside the chat
+/// (members only; the room's access page for anyone else), and the app alone, full page: the public link of a public
+/// app, else /b/<room>/apps/<name> (decocms/chat src/index.ts: members only).
+pub(crate) fn share_links(origin: &str, room: &str, tool: &str, public: Option<&str>) -> Option<(String, String)> {
+    let in_room = crate::links::app_link(origin, room, None, tool)?;
+    let alone = public.map(String::from).unwrap_or_else(|| {
+        format!("{}/b/{}/apps/{}", origin.trim_end_matches('/'), crate::person::url_encode(room), crate::person::url_encode(tool))
+    });
+    Some((in_room, alone))
+}
+
+/// "Quem vê este app": Privado and Público, or nothing in a Sala privada (web share.ts appShareVisibility).
+fn visibility_choices(private_room: bool) -> &'static [(bool, Icon, &'static str, &'static str)] {
+    if private_room {
+        return &[];
+    }
+    &[(false, Icon::Lock, "Privado", "Só quem está na sala"), (true, Icon::Globe, "Público", "Qualquer pessoa com o link")]
+}
+
 fn share_link(value: &Value, origin: &str) -> Result<()> {
     let link: Link = serde_json::from_value(value.clone()).context("invalid app share response")?;
     let token = &link.token;
@@ -101,6 +124,11 @@ fn request(origin: &str, target: &Target, action: &Request) -> Result<Value> {
 }
 
 impl App {
+    /// The app's room is a Sala privada (/api/me `private`).
+    fn private_room(&self, target: &Target) -> bool {
+        self.rooms.iter().any(|r| r.room_id == target.room && r.private)
+    }
+
     fn request_app_share(&mut self, target: &Target, action: Request) {
         let status = self.nav.app_shares.get(target);
         if matches!(status, Some(Status::Pending(_))) {
@@ -136,8 +164,8 @@ impl App {
             Err(_) => {
                 match action {
                     Request::State => {}
-                    Request::Publish => self.say(tr("Não consegui criar o link.")),
-                    Request::Revoke(_) => self.say(tr("Não consegui desativar o link.")),
+                    Request::Publish => self.say(tr("Não deu para criar o link.")),
+                    Request::Revoke(_) => self.say(tr("Não deu para desativar o link.")),
                 }
                 Status::Unavailable
             }
@@ -145,49 +173,88 @@ impl App {
         self.nav.app_shares.insert(target, state);
     }
 
-    fn app_share_widget(&self, target: &Target) -> Button {
+    /// `labeled`: the open app's top bar says "Compartilhar"; the chat card's is the icon (or "Público").
+    fn app_share_widget(&self, target: &Target, labeled: bool) -> Button {
         let status = self.nav.app_shares.get(target);
-        if status.and_then(Status::link).is_some() {
-            return Button::new(tr("Público"))
-                .leading(Icon::Link)
-                .size(Size::Sm)
-                .variant(Variant::Brand)
-                .tooltip(tr("Público: qualquer pessoa com o link"));
-        }
-        let tip = if matches!(status, Some(Status::Ready(None))) { tr("Privado: só quem está na sala") } else { tr("Quem vê este app") };
-        Button::icon(Icon::Link, tr("Quem vê este app")).variant(Variant::Ghost).tooltip(tip)
+        let private_room = self.private_room(target);
+        let public = !private_room && status.and_then(Status::link).is_some();
+        let privacy = if private_room {
+            tr("Sala privada: só membros abrem este app")
+        } else if public {
+            tr("Público: qualquer pessoa com o link")
+        } else if matches!(status, Some(Status::Ready(None))) {
+            tr("Privado: só quem está na sala")
+        } else {
+            tr("Quem vê este app")
+        };
+        let tip = format!("{} · {privacy}", tr("Compartilhar"));
+        let button = if labeled {
+            Button::new(tr("Compartilhar")).leading(Icon::Forward).size(Size::Sm)
+        } else if public {
+            Button::new(tr("Público")).leading(Icon::Forward).size(Size::Sm)
+        } else {
+            Button::icon(Icon::Forward, tr("Compartilhar"))
+        };
+        button.variant(if public { Variant::Brand } else { Variant::Ghost }).tooltip(tip)
     }
 
     pub(crate) fn app_share_width(&self, ui: &Ui, target: &Target) -> f32 {
-        self.app_share_widget(target).measure(ui).x
+        self.app_share_widget(target, false).measure(ui).x
     }
 
     pub(crate) fn app_share_button(&mut self, ui: &mut Ui, target: &Target, rect: Option<Rect>) -> Response {
-        let button = self.app_share_widget(target);
+        let button = self.app_share_widget(target, rect.is_none());
         let response = if let Some(rect) = rect { ui.put(rect, button) } else { ui.add(button) };
-        self.hits.insert("app_share".into(), response.rect);
-        if self.nav.app_shares.get(target).and_then(Status::link).is_some() {
+        self.hits.insert(if rect.is_none() { "app_share_bar" } else { "app_share" }.into(), response.rect);
+        let private_room = self.private_room(target);
+        if !private_room && self.nav.app_shares.get(target).and_then(Status::link).is_some() {
             let colors = crate::ds::colors(ui.ctx());
             let dot = response.rect.right_top() + egui::vec2(-2.0, 3.0);
             ui.painter().circle_filled(dot, 4.0, colors.background);
             ui.painter().circle_filled(dot, 3.0, colors.brand_foreground);
         }
-        if ui.is_rect_visible(response.rect) && (response.clicked() || !self.nav.app_shares.contains_key(target)) {
+        // A Sala privada's app has no public link: nothing to ask.
+        if !private_room && ui.is_rect_visible(response.rect) && (response.clicked() || !self.nav.app_shares.contains_key(target)) {
             self.request_app_share(target, Request::State);
         }
-        let state = self.nav.app_shares.get(target).cloned();
+        let state = if private_room { None } else { self.nav.app_shares.get(target).cloned() };
         let mut change = None;
         let mut copy = None;
         let _ = Popover::toggle(&response)
             .configure(|p| p.align(Align::End).side(Side::Bottom, 6.0).width(Some(288.0)))
             .show(|ui| {
-                ui.label(egui::RichText::new(tr("Quem vê este app")).font(crate::ds::body(crate::ds::weight::SEMIBOLD)));
+                let muted = crate::ds::colors(ui.ctx()).muted_foreground;
+                ui.label(egui::RichText::new(tr("Compartilhar")).font(crate::ds::body(crate::ds::weight::SEMIBOLD)));
+                let public = state.as_ref().and_then(Status::link).map(|l| l.url.as_str());
+                if let Some((in_room, alone)) = share_links(&crate::jobs::origin(), &target.room, &target.tool, public) {
+                    let alone_hint = if public.is_some() { "Só o app, para qualquer pessoa com o link" } else { "Só o app, para quem está na sala" };
+                    for (hit, icon, label, hint, url) in [
+                        ("app_share_room", Icon::LayoutRight, "Link do app na sala", "Abre a sala com o app ao lado", in_room),
+                        ("app_share_direct", Icon::LinkExternal, "Link direto do app", alone_hint, alone),
+                    ] {
+                        let row = ui.add(Button::new(tr(label)).leading(icon).trailing(Icon::Copy).variant(Variant::Menu).full_width().tooltip(url.clone()));
+                        self.hits.insert(hit.into(), row.rect);
+                        ui.label(egui::RichText::new(tr(hint)).font(crate::ds::meta()).color(muted));
+                        if row.clicked() {
+                            copy = Some(url);
+                        }
+                    }
+                }
+                ui.add_space(8.0);
+                if private_room {
+                    let line = ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        let (r, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
+                        crate::icons::paint(ui.painter(), r, Icon::Lock, 14.0, muted);
+                        ui.label(egui::RichText::new(tr("Sala privada: só membros abrem este app")).font(crate::ds::meta()).color(muted));
+                    });
+                    self.hits.insert("app_share_private_room".into(), line.response.rect);
+                } else {
+                    ui.label(egui::RichText::new(tr("Quem vê este app")).font(crate::ds::body(crate::ds::weight::SEMIBOLD)));
+                }
                 let ready = if let Some(Status::Ready(link)) = &state { Some(link.as_ref()) } else { None };
                 let link = ready.flatten();
-                for (is_public, icon, label, hint) in [
-                    (false, Icon::Lock, "Privado", "Só quem está na sala"),
-                    (true, Icon::Globe, "Público", "Qualquer pessoa com o link"),
-                ] {
+                for &(is_public, icon, label, hint) in visibility_choices(private_room) {
                     let active = ready.is_some() && is_public == link.is_some();
                     let choice = Button::new(tr(label)).leading(icon).variant(Variant::Menu).full_width().selected(active)
                         .enabled(ready.is_some() && !active).tooltip(tr(hint));
@@ -199,30 +266,45 @@ impl App {
                         change = if is_public { Some(Request::Publish) } else { link.map(|l| Request::Revoke(l.token.clone())) };
                     }
                 }
-                if let Some(link) = link {
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        let copy_button = Button::new(tr("Copiar")).size(Size::Sm);
-                        let width = (ui.available_width() - copy_button.measure(ui).x - ui.spacing().item_spacing.x).max(60.0);
-                        ui.add(egui::TextEdit::singleline(&mut link.url.as_str()).desired_width(width));
-                        if ui.add(copy_button).clicked() {
-                            copy = Some(link.url.clone());
-                        }
-                    });
-                }
                 if matches!(state, Some(Status::Unavailable)) {
-                    ui.label(tr("Não consegui consultar o link."));
-                    if ui.add(Button::new(tr("Tentar novamente")).size(Size::Sm)).clicked() {
+                    ui.label(tr("Não deu para carregar o link."));
+                    if ui.add(Button::new(tr("Tentar de novo")).size(Size::Sm)).clicked() {
                         change = Some(Request::State);
                     }
                 }
             });
-        if let Some(url) = copy {
-            self.copy_url(url);
+        if let Some(url) = copy
+            && self.copy_url(url)
+        {
+            ui.ctx().data_mut(|d| d.insert_temp(response.id.with("ds_popover_open"), false));
         }
         if let Some(action) = change {
             self.request_app_share(target, action);
         }
         response
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{share_links, visibility_choices};
+
+    // A Sala privada's app never gets a public link: its popover offers no Público (nor Privado).
+    #[test]
+    fn private_room_has_no_public_choice() {
+        let labels = |p| visibility_choices(p).iter().map(|c| c.2).collect::<Vec<_>>();
+        assert_eq!(labels(false), ["Privado", "Público"]);
+        assert!(labels(true).is_empty());
+    }
+
+    // "Compartilhar" copies these two links; the web's scripts/share-links.test.ts checks the same ones.
+    #[test]
+    fn share_links_room_and_direct() {
+        let o = "https://chat.decocms.com";
+        let (room, alone) = share_links(o, "aaaaaaaaaaaa", "resumo", None).unwrap();
+        assert_eq!(room, "https://chat.decocms.com/b/aaaaaaaaaaaa#app:room/resumo");
+        assert_eq!(alone, "https://chat.decocms.com/b/aaaaaaaaaaaa/apps/resumo");
+        let public = format!("{o}/s/{}", "t".repeat(43));
+        assert_eq!(share_links(o, "aaaaaaaaaaaa", "resumo", Some(&public)).unwrap().1, public);
     }
 }

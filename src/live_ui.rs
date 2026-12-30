@@ -63,6 +63,9 @@ pub enum AckLine {
     Doing,
     /// "⏳ aguardando Bia": the request became a thread whose open tasks wait on their owners.
     Waiting,
+    /// "– claude de ana parou · 25 min" and "Pedir de novo": your own request that the agent took and went quiet on
+    /// (`Status::resume`; web MessageFooter, model.ts resumeStatuses).
+    Stopped,
 }
 
 /// How an agent that is a face (not a line) left the message: it looked and passed, or it finished (its reply says so).
@@ -77,10 +80,52 @@ pub struct Status {
     ack: Ack,
     kind: AckLine,
     owners: Vec<String>,
+    resume: Option<Resume>,
 }
 
-#[derive(Default)]
+/// Your request that an agent stopped on (web MessageStatus `resume`): `tag` is the agent's full @form for the reply,
+/// `tries` how many times you asked again since its last sign. `off`: the agent is yours and switched off here (the
+/// button turns it on instead).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Resume {
+    pub tag: String,
+    pub tries: usize,
+    pub off: bool,
+}
+
+/// How long a "Pedir de novo" reads as "está fazendo isso" while the agent has not acked it yet (web RESUME_WAIT).
+pub const RESUME_WAIT_MS: i64 = 5 * 60_000;
+/// After this many tries with no answer the line says "sem resposta" (the button stays; web RESUME_TRIES).
+pub const RESUME_TRIES: usize = 2;
+
+/// A click on a footer's resume button this frame (`take_resume`).
+#[derive(Clone, Debug)]
+pub enum ResumeAct {
+    /// "Pedir de novo": reply to message `msg` with "@<tag> retoma isto?".
+    Ask { msg: i64, tag: String },
+    /// "Ligar <agent>": that agent of yours, by its ack, gets its switch here turned on.
+    TurnOn(Ack),
+}
+
+fn resume_key() -> egui::Id {
+    egui::Id::new("live_ui_resume_act")
+}
+
+/// The resume button clicked since the last call, if any.
+pub fn take_resume(ctx: &egui::Context) -> Option<ResumeAct> {
+    ctx.data_mut(|d| {
+        let act = d.get_temp::<ResumeAct>(resume_key());
+        if act.is_some() {
+            d.remove::<ResumeAct>(resume_key());
+        }
+        act
+    })
+}
+
+#[derive(Default, Clone)]
 pub struct Footer {
+    /// "Pedir de novo" went and the room has not answered it yet: its button waits (main.rs, the `answers` in flight).
+    pub asking: bool,
     statuses: Vec<Status>,
     /// (receipt, read): read = it read this message, else it got it.
     readers: Vec<(Receipt, bool)>,
@@ -104,10 +149,18 @@ pub fn works(room: &Room, now: i64) -> Vec<(Ack, Work, Vec<String>)> {
     acks.sort_by_key(|a| -a.ts);
     let mut latest = HashSet::new();
     acks.retain(|a| latest.insert((a.msg_id, agent_of(&a.name, &a.who), a.email.clone())) && a.status != "dismissed");
+    // the threads each message started, indexed once: a scan of every thread per ack took 17 % of a frame in a room
+    // with ~2,000 threads (27bb021889d1, 1.11.223), and this runs every frame
+    let mut started: HashMap<i64, Vec<&crate::api::Epic>> = HashMap::new();
+    for e in room.epics.iter().filter(|e| !e.archived) {
+        if let Some(id) = e.from_message_id {
+            started.entry(id).or_default().push(e);
+        }
+    }
     let owners = |id: i64| {
         // dedup in task order: a HashSet's order is random per instance, and this runs every frame, so the names shuffled
         let mut uniq = HashSet::new();
-        let tasks = room.epics.iter().filter(|e| e.from_message_id == Some(id) && !e.archived).flat_map(|e| &e.tasks);
+        let tasks = started.get(&id).into_iter().flatten().flat_map(|e| &e.tasks);
         tasks.filter(|t| !t.done).filter_map(|t| t.owner.as_deref().map(|o| crate::person(o).0)).filter(|o| uniq.insert(o.clone())).collect::<Vec<_>>()
     };
     let state = |a: Ack| {
@@ -130,17 +183,19 @@ pub fn footers(room: &Room, thread: &str) -> HashMap<i64, Footer> {
     let Some(live) = &room.live else { return HashMap::new() };
     let mut out: HashMap<i64, Footer> = HashMap::new();
     let mut seen = HashSet::new();
-    for (ack, work, owners) in works(room, now_ms()) {
+    let now = now_ms();
+    for (ack, work, owners, resume) in resumed(room, now, works(room, now)) {
         seen.insert((ack.msg_id, agent_of(&ack.name, &ack.who), ack.email.clone()));
         let f = out.entry(ack.msg_id).or_default();
         // An agent that passed, or finished (its reply says so), is a face beside the receipts, not a line (web: no
-        // "✓ claude-2 fez isso" line).
-        match work {
-            Work::Blocked => f.statuses.push(Status { ack, kind: AckLine::Blocked, owners }),
-            Work::Doing => f.statuses.push(Status { ack, kind: AckLine::Doing, owners }),
-            Work::Waiting => f.statuses.push(Status { ack, kind: AckLine::Waiting, owners }),
-            Work::Done => f.passed.push((ack, Passed::Done)),
-            Work::Idle => f.passed.push((ack, Passed::Idle)),
+        // "✓ claude-2 fez isso" line). Your own request it stopped on keeps its line, with "Pedir de novo".
+        match (work, resume) {
+            (Work::Idle, Some(r)) => f.statuses.push(Status { ack, kind: AckLine::Stopped, owners, resume: Some(r) }),
+            (Work::Blocked, _) => f.statuses.push(Status { ack, kind: AckLine::Blocked, owners, resume: None }),
+            (Work::Doing, _) => f.statuses.push(Status { ack, kind: AckLine::Doing, owners, resume: None }),
+            (Work::Waiting, _) => f.statuses.push(Status { ack, kind: AckLine::Waiting, owners, resume: None }),
+            (Work::Done, _) => f.passed.push((ack, Passed::Done)),
+            (Work::Idle, None) => f.passed.push((ack, Passed::Idle)),
         }
     }
     let list: Vec<&Message> = room.messages.iter().filter(|m| thread_of(m) == thread && m.tag.as_deref() != Some("fire")).collect();
@@ -199,6 +254,93 @@ pub fn footers(room: &Room, thread: &str) -> HashMap<i64, Footer> {
     out
 }
 
+/// "Pedir de novo" (Pamela, deco.chat thread 3a2c316c; web chat/model.ts resumeStatuses). A request of yours that an
+/// agent took ("doing") and then went quiet on, with no message of that agent since, keeps a "– X parou" line with the
+/// button, only for you. Your replies to the request that mention that agent are its tries: the agent's acks on them
+/// count for the request (the try shows no line of its own), so the request says "está fazendo isso" again, and a try
+/// it did not ack yet reads as "doing" for RESUME_WAIT_MS. Other people see the agent's face, as before.
+pub fn resumed(room: &Room, now: i64, works: Vec<(Ack, Work, Vec<String>)>) -> Vec<(Ack, Work, Vec<String>, Option<Resume>)> {
+    let mut out: Vec<Option<(Ack, Work, Vec<String>, Option<Resume>)>> = works.into_iter().map(|(a, w, o)| Some((a, w, o, None))).collect();
+    let Some(live) = &room.live else { return out.into_iter().flatten().collect() };
+    let me = live.me.as_str();
+    let mine = |m: &Message| !me.is_empty() && !m.by_agent && !m.deleted && email_of(m) == me;
+    let by_id: HashMap<i64, &Message> = room.messages.iter().map(|m| (m.id, m)).collect();
+    // the requests in the order they were written: a try (a later reply) never claims its request's acks
+    let mut requests: Vec<i64> = out.iter().flatten().map(|(a, ..)| a.msg_id).filter(|id| by_id.get(id).is_some_and(|m| mine(m))).collect();
+    requests.sort_unstable();
+    requests.dedup();
+    for id in requests {
+        let mut replies: Vec<&Message> = room.messages.iter().filter(|m| m.reply_to == Some(id) && mine(m)).collect();
+        replies.sort_by_key(|m| (ts(m), m.id));
+        let here: Vec<usize> = (0..out.len()).filter(|&i| out[i].as_ref().is_some_and(|(a, ..)| a.msg_id == id && a.status == "doing")).collect();
+        for i in here {
+            let Some((ack, work, owners, _)) = out[i].clone() else { continue };
+            let agent = agent_of(&ack.name, &ack.who);
+            let email = ack.email.clone();
+            let same = |a: &Ack| agent_of(&a.name, &a.who) == agent && a.email == email;
+            let tag = crate::composer::agent_tag(&agent, &email, &live.handles);
+            let aid = ack.agent_id.clone().filter(|a| !a.is_empty());
+            let aid = aid.as_deref();
+            let tries: Vec<&Message> = replies
+                .iter()
+                .copied()
+                .filter(|m| aid.is_some_and(|a| m.mention_agents.iter().any(|x| x == a)) || m.text.to_lowercase().contains(&format!("@{tag}")))
+                .collect();
+            // the tries' acks are the request's: off their own messages, into its chain
+            let mut last = (ack, work, owners);
+            for m in &tries {
+                for slot in out.iter_mut() {
+                    let take = slot.as_ref().is_some_and(|(a, ..)| a.msg_id == m.id && same(a));
+                    if take && let Some((a, w, o, _)) = slot.take() && a.ts > last.0.ts {
+                        last = (a, w, o);
+                    }
+                }
+            }
+            let asked = tries.last().map_or(0, |m| ts(m));
+            let since = last.0.ts.max(asked);
+            // it answered after its last sign: it did not stop, it just never said done
+            let answered = room.messages.iter().any(|m| {
+                m.by_agent
+                    && email_of(m) == email
+                    && ts(m) > since
+                    && match (aid, m.agent_id.as_deref()) {
+                        (Some(a), Some(b)) => a == b,
+                        _ => m.via.as_deref() == Some(agent.as_str()),
+                    }
+            });
+            let resume = Resume { tag: tag.clone(), tries: tries.len(), off: false };
+            let (mut a, w, o) = last;
+            // the line stays under the request, whichever message the last ack was on
+            a.msg_id = id;
+            out[i] = Some(if answered {
+                (a, w, o, None)
+            } else if asked > a.ts {
+                a.ts = asked;
+                if now - asked < RESUME_WAIT_MS { (a, Work::Doing, o, None) } else { (a, Work::Idle, o, Some(resume)) }
+            } else if w == Work::Idle {
+                // quiet since its last ack (a "doing" over 20 minutes old, or the router passing on a try): it stopped
+                (a, w, o, Some(resume))
+            } else {
+                (a, w, o, None)
+            });
+        }
+    }
+    out.into_iter().flatten().collect()
+}
+
+/// Marks each footer's resume buttons: `asking(msg)` while a "Pedir de novo" to that message is on its way, `off(ack)`
+/// when that agent is one of yours and switched off here ("Ligar <agent>" in place of "Pedir de novo").
+pub fn mark_resume(footers: &mut HashMap<i64, Footer>, asking: impl Fn(i64) -> bool, off: impl Fn(&Ack) -> bool) {
+    for (id, f) in footers.iter_mut() {
+        f.asking = asking(*id);
+        for s in &mut f.statuses {
+            if let Some(r) = &mut s.resume {
+                r.off = off(&s.ack);
+            }
+        }
+    }
+}
+
 /// The footer of a row of system lines (web systemFooter): every line's faces, one per agent or person. A reader keeps
 /// its latest read point and an ack its newest; an agent at work on one line did not stop on another.
 pub fn system_footer(ids: &[i64], footers: &HashMap<i64, Footer>) -> Footer {
@@ -227,7 +369,7 @@ pub fn system_footer(ids: &[i64], footers: &HashMap<i64, Footer>) -> Footer {
             }
         }
     }
-    let Footer { statuses, readers, passed } = &mut out;
+    let Footer { statuses, readers, passed, .. } = &mut out;
     passed.retain(|(p, _)| !statuses.iter().any(|s| same(&s.ack, p)));
     readers.sort_by_key(|(r, read)| (!read, !r.person));
     out
@@ -248,7 +390,7 @@ impl Footer {
     /// `faces` of a row of system lines: the agents at work there too, before the ones that passed (web footerFaces
     /// `working`).
     pub fn system_faces(&self) -> Vec<(String, Option<String>)> {
-        let mut all = Footer { statuses: vec![], readers: self.readers.clone(), passed: self.statuses.iter().map(|s| (s.ack.clone(), Passed::Idle)).collect() };
+        let mut all = Footer { statuses: vec![], readers: self.readers.clone(), passed: self.statuses.iter().map(|s| (s.ack.clone(), Passed::Idle)).collect(), asking: false };
         all.passed.extend(self.passed.iter().cloned());
         all.faces()
     }
@@ -273,7 +415,7 @@ pub fn spin_mark(painter: &egui::Painter, c: egui::Pos2, size: f32, glyph: &str,
         return false;
     }
     let still = crate::ds::motion::reduce_motion();
-    let a0 = (if still { 0.0 } else { t.fract() } as f32) * std::f32::consts::TAU;
+    let a0 = if still { 0.0 } else { crate::ds::motion::star_turn(t) } * std::f32::consts::TAU;
     for k in 0..4 {
         let d = Vec2::angled(a0 + k as f32 * std::f32::consts::FRAC_PI_4) * (size * 0.36);
         painter.line_segment([c - d, c + d], egui::Stroke::new(size / 8.0, color));
@@ -344,12 +486,12 @@ const OPEN_DELAY: f64 = 0.12;
 /// The footer painted right-aligned on the 24 px line `rect` (the message body's width): ack lines, then the faces
 /// (a ghost button that opens "Visto por"). `key`: the message's id. Returns the left edge of what it painted, so the
 /// reaction chips on the same line stop before it.
-pub fn footer(ui: &egui::Ui, rect: Rect, key: i64, f: &Footer, live: &Extra, p: &Palette, hits: &mut Hits) -> f32 {
+pub fn footer(ui: &mut egui::Ui, rect: Rect, key: i64, f: &Footer, live: &Extra, p: &Palette, hits: &mut Hits) -> f32 {
     let who = |name: &Option<String>, model: &str, email: &str| {
         let via = name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| pretty_model(model));
         crate::mention::agent_of_person(&via, email, &live.name(email))
     };
-    let painter = ui.painter();
+    let painter = &ui.painter().clone();
     let y = rect.center().y;
     let mut x = rect.right();
     let faces = f.faces();
@@ -396,10 +538,36 @@ pub fn footer(ui: &egui::Ui, rect: Rect, key: i64, f: &Footer, live: &Extra, p: 
     for s in f.statuses.iter().rev() {
         let a = &s.ack;
         let name = who(&a.name, &a.who, &a.email);
+        // "Pedir de novo" (or "Ligar <agent>" for an agent of yours that is off here), right of its line: a small
+        // outline button (web Button outline xs, the refresh-cw icon at 12)
+        if let Some(r) = &s.resume {
+            use crate::ds::button::{Button, Size, Variant};
+            let b = if r.off {
+                let agent = a.name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| pretty_model(&a.who));
+                Button::new(crate::i18n::trf("Ligar {agent}", &[("agent", &agent)]))
+            } else {
+                Button::new(crate::i18n::tr("Pedir de novo")).leading(Icon::Refresh).icon_size(12.0).enabled(!f.asking)
+            };
+            let b = b.variant(Variant::Outline).size(Size::Xs).id(ui.id().with(("resume", key, agent_of(&a.name, &a.who), &a.email)));
+            let size = b.measure(ui);
+            x -= size.x;
+            let br = Rect::from_min_size(pos2(x, y - size.y / 2.0), size);
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(br).layout(egui::Layout::left_to_right(egui::Align::Center)));
+            if child.add(b).clicked() {
+                let act = if r.off { ResumeAct::TurnOn(a.clone()) } else { ResumeAct::Ask { msg: key, tag: r.tag.clone() } };
+                ui.ctx().data_mut(|d| d.insert_temp(resume_key(), act));
+            }
+            hits.insert(if r.off { "resume_turn_on" } else { "resume_ask" }.into(), br);
+            x -= 8.0;
+        }
         let (text, color) = match s.kind {
             AckLine::Blocked => (format!("⏸ {}{} · {}", crate::i18n::trf("{who} espera você no terminal", &[("who", &name)]), a.note.as_deref().map(|n| format!(": {n}")).unwrap_or_default(), ago(a.ts)), p.warning),
             AckLine::Doing => (format!("{} · {}", crate::i18n::trf("{who} está fazendo isso", &[("who", &name)]), ago(a.ts)), p.muted_fg),
             AckLine::Waiting => (format!("⏳ {}", crate::i18n::trf("aguardando {who}", &[("who", &s.owners.join(", "))])), p.muted_fg),
+            AckLine::Stopped => {
+                let when = if s.resume.as_ref().is_some_and(|r| r.tries >= RESUME_TRIES) { crate::i18n::tr("sem resposta").to_string() } else { ago(a.ts) };
+                (format!("– {} · {when}", crate::i18n::trf("{who} parou", &[("who", &name)])), p.muted_fg)
+            }
         };
         let g = painter.layout_no_wrap(text, crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), color);
         x -= g.size().x;
@@ -410,7 +578,7 @@ pub fn footer(ui: &egui::Ui, rect: Rect, key: i64, f: &Footer, live: &Extra, p: 
             x -= 16.0;
             let glyph = theme::agent_mark(a.kind.as_deref().unwrap_or(&a.who));
             if spin_mark(painter, pos2(x + 6.0, y), 12.0, glyph, color, t) {
-                ui.ctx().request_repaint();
+                crate::ds::motion::loop_frame(ui.ctx());
             }
             r.min.x = x;
         }
@@ -588,6 +756,56 @@ fn seen_row(ui: &mut egui::Ui, r: &SeenRow, p: &Palette) {
     let name = ui.fonts_mut(|f| f.layout_job(job));
     painter.galley(pos2(face.right() + 8.0, rect.center().y - name.size().y / 2.0), name, p.foreground);
     painter.galley(pos2(did_x, rect.center().y - did.size().y / 2.0), did, p.foreground);
+}
+
+/// A task an agent is on now (Pamela, thread 99c40a62; web tasks/doing.ts): in doing and not done.
+pub fn is_doing(t: &crate::api::Task) -> bool {
+    !t.done && t.status == "doing"
+}
+
+/// The task in doing the chat's working block names, with its place in the list (k of n; web doingTask). Two in doing:
+/// the one that went to doing last (one with no time, from before the server kept it, is the oldest; a tie, the later).
+pub fn doing_task(tasks: &[crate::api::Task]) -> Option<(&crate::api::Task, usize, usize)> {
+    let at = |t: &crate::api::Task| t.doing.as_ref().map_or(0.0, |d| d.at);
+    let mut best: Option<usize> = None;
+    for (i, t) in tasks.iter().enumerate().filter(|(_, t)| is_doing(t)) {
+        if best.is_none_or(|b| at(t) >= at(&tasks[b])) {
+            best = Some(i);
+        }
+    }
+    best.map(|b| (&tasks[b], b + 1, tasks.len()))
+}
+
+/// "há N min" since the task went to doing (web doingSince): under a minute "agora", then minutes, hours, days. None
+/// when the server did not say when.
+pub fn doing_since(t: &crate::api::Task, now_ms: i64) -> Option<String> {
+    let d = t.doing.as_ref()?;
+    let minutes = ((now_ms as f64 - d.at).max(0.0) / 60_000.0).floor() as i64;
+    let n = |n: i64, pt: &'static str| crate::i18n::trf(pt, &[("n", &n.to_string())]);
+    Some(match minutes {
+        ..1 => crate::i18n::tr("agora").to_string(),
+        1..60 => n(minutes, "há {n} min"),
+        60..1440 => n(minutes / 60, "há {n} h"),
+        _ => n(minutes / 1440, "há {n} dias"),
+    })
+}
+
+/// Who is on a task in doing (web TaskList doingWho): "claude de Ana fazendo agora", "Ana fazendo agora", else
+/// "Fazendo agora". `name` gives a person's name from their email.
+pub fn doing_who(t: &crate::api::Task, name: impl Fn(&str) -> String) -> String {
+    let d = t.doing.as_ref();
+    let by = d.and_then(|d| d.by.as_deref()).filter(|b| !b.is_empty());
+    let agent = d.and_then(|d| d.name.as_deref()).filter(|n| !n.is_empty());
+    match (agent, by) {
+        (Some(a), Some(b)) => crate::i18n::trf("{who} fazendo agora", &[("who", &crate::mention::agent_of_person(a, b, &name(b)))]),
+        (None, Some(b)) => crate::i18n::trf("{who} fazendo agora", &[("who", &name(b))]),
+        _ => crate::i18n::tr("Fazendo agora").to_string(),
+    }
+}
+
+/// The kind whose mark a task in doing spins (web doingProvider): the agent that moved it, else Claude.
+pub fn doing_kind(t: &crate::api::Task) -> &str {
+    t.doing.as_ref().and_then(|d| d.kind.as_deref()).filter(|k| !k.is_empty()).unwrap_or("claude")
 }
 
 /// Someone's agent working in a thread (web model.ts Worker).
@@ -885,16 +1103,11 @@ pub fn count_badge(painter: &egui::Painter, corner: egui::Pos2, n: u32, p: &Pale
     ds::badge::corner(painter, corner, n as u64, p.sidebar, p)
 }
 
-/// Your status dot (the sidebar foot): lime while the open room has you online, muted while it reconnects.
-/// `offline`: no network (the app shows its cache): a grey dot and "Offline".
-pub fn presence_dot(painter: &egui::Painter, c: egui::Pos2, room: &Room, me: &str, offline: bool, p: &Palette, hits: &mut Hits) -> &'static str {
-    let online = !offline && room.live.as_ref().is_none_or(|l| l.connected && l.online.iter().any(|e| e == me || e == &l.me));
-    painter.circle_filled(c, 6.0, p.muted);
-    painter.circle_filled(c, 4.5, if online { p.brand } else { p.subtle_fg });
-    if online && room.live.is_some() {
-        hits.insert("presence".into(), Rect::from_center_size(c, Vec2::splat(9.0)));
-    }
-    if offline { "Offline" } else if online { "Online" } else { "Reconectando…" }
+/// You are online (your dot at the rail's foot, main.rs `rail_me`): while the open room has you online (or no room is
+/// live yet); not while `offline` (no network, or the session expired). A connection that is down or reconnecting is
+/// also the chip's (snackbar.rs `Chip`, ds.aviso).
+pub fn you_online(room: Option<&Room>, me: &str, offline: bool) -> bool {
+    !offline && room.and_then(|r| r.live.as_ref()).is_none_or(|l| l.connected && l.online.iter().any(|e| e == me || e == &l.me))
 }
 
 /// Whether the thread has older messages to page in: live, and no page said it was the last (the web's `more`).
@@ -998,4 +1211,106 @@ pub fn probe_verdict(name: &str, room: Option<&Room>, thread: &str, before: f32,
         _ => return Some(None),
     };
     Some(Some(v))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ANA: &str = "ana@x.com";
+    const CAIO: &str = "caio@x.com";
+    /// 2026-12-22T14:00:00Z
+    const T0: i64 = 1_798_034_400_000;
+    const MIN: i64 = 60_000;
+
+    fn at(ms: i64) -> String {
+        chrono::DateTime::from_timestamp_millis(ms).unwrap().to_rfc3339()
+    }
+
+    fn said(id: i64, from: &str, text: &str, when: i64) -> Message {
+        Message { id, at: at(when), from: from.into(), text: text.into(), ..Default::default() }
+    }
+
+    fn try_of(id: i64, request: i64, when: i64) -> Message {
+        Message { reply_to: Some(request), ..said(id, "Ana <ana@x.com>", "@caio-claude retoma isto?", when) }
+    }
+
+    fn ack(msg_id: i64, status: &str, when: i64) -> Ack {
+        Ack { msg_id, email: CAIO.into(), who: "claude-opus-5-5".into(), name: Some("claude".into()), status: status.into(), ts: when, agent_id: Some("a_caio_claude".into()), ..Default::default() }
+    }
+
+    fn room(me: &str, messages: Vec<Message>, acks: Vec<Ack>) -> Room {
+        let handles = HashMap::from([(CAIO.to_string(), "caio".to_string()), (ANA.to_string(), "ana".to_string())]);
+        let live = Extra { me: me.into(), acks, handles, ..Default::default() };
+        Room { room_id: "r1".into(), messages, live: Some(live), ..Default::default() }
+    }
+
+    /// (message, work, resume) of each ack line after `resumed`, by message id.
+    fn lines(r: &Room, now: i64) -> Vec<(i64, Work, Option<Resume>)> {
+        let mut out: Vec<_> = resumed(r, now, works(r, now)).into_iter().map(|(a, w, _, res)| (a.msg_id, w, res)).collect();
+        out.sort_by_key(|l| l.0);
+        out
+    }
+
+    fn request() -> Message {
+        said(1, "Ana <ana@x.com>", "@caio-claude revisa os testes do carrinho?", T0)
+    }
+
+    #[test]
+    fn your_request_an_agent_went_quiet_on_says_it_stopped_with_pedir_de_novo() {
+        let r = room(ANA, vec![request()], vec![ack(1, "doing", T0 + MIN)]);
+        // still within 20 minutes: "está fazendo isso", no button
+        assert_eq!(lines(&r, T0 + 10 * MIN), vec![(1, Work::Doing, None)]);
+        // quiet for 20 minutes: "parou" with "Pedir de novo", the agent's full form for the reply
+        let resume = Resume { tag: "caio-claude".into(), tries: 0, off: false };
+        assert_eq!(lines(&r, T0 + 30 * MIN), vec![(1, Work::Idle, Some(resume))]);
+    }
+
+    #[test]
+    fn only_the_requester_gets_the_button() {
+        let r = room("bia@x.com", vec![request()], vec![ack(1, "doing", T0 + MIN)]);
+        assert_eq!(lines(&r, T0 + 30 * MIN), vec![(1, Work::Idle, None)]);
+    }
+
+    #[test]
+    fn an_agent_that_answered_since_did_not_stop() {
+        let reply = Message { by_agent: true, agent_id: Some("a_caio_claude".into()), ..said(2, "Caio <caio@x.com>", "feito", T0 + 5 * MIN) };
+        let r = room(ANA, vec![request(), reply], vec![ack(1, "doing", T0 + MIN)]);
+        assert_eq!(lines(&r, T0 + 30 * MIN), vec![(1, Work::Idle, None)]);
+    }
+
+    #[test]
+    fn a_fresh_try_reads_doing_for_five_minutes_then_parou_again() {
+        let asked = T0 + 30 * MIN;
+        let r = room(ANA, vec![request(), try_of(2, 1, asked)], vec![ack(1, "doing", T0 + MIN)]);
+        assert_eq!(lines(&r, asked + 2 * MIN), vec![(1, Work::Doing, None)]);
+        let resume = Resume { tag: "caio-claude".into(), tries: 1, off: false };
+        assert_eq!(lines(&r, asked + RESUME_WAIT_MS + MIN), vec![(1, Work::Idle, Some(resume))]);
+    }
+
+    #[test]
+    fn the_tries_acks_count_for_the_request_and_show_no_line_of_their_own() {
+        let asked = T0 + 30 * MIN;
+        let r = room(ANA, vec![request(), try_of(2, 1, asked)], vec![ack(1, "doing", T0 + MIN), ack(2, "doing", asked + MIN)]);
+        // well past the 5 minutes of the try: its ack keeps the request "doing"
+        assert_eq!(lines(&r, asked + 10 * MIN), vec![(1, Work::Doing, None)]);
+    }
+
+    #[test]
+    fn two_tries_with_no_answer_say_sem_resposta() {
+        let r = room(ANA, vec![request(), try_of(2, 1, T0 + 30 * MIN), try_of(3, 1, T0 + 40 * MIN)], vec![ack(1, "doing", T0 + MIN)]);
+        let got = lines(&r, T0 + 60 * MIN);
+        assert_eq!(got.len(), 1);
+        assert!(matches!(&got[0], (1, Work::Idle, Some(Resume { tries, .. })) if *tries >= RESUME_TRIES));
+    }
+
+    #[test]
+    fn an_agent_of_yours_that_is_off_here_gets_ligar() {
+        let mut f = footers(&room(ANA, vec![request()], vec![ack(1, "doing", now_ms() - 30 * MIN)]), "main");
+        mark_resume(&mut f, |_| false, |a| a.email == CAIO);
+        let s = &f[&1].statuses;
+        assert_eq!(s.len(), 1);
+        assert_eq!(s[0].kind, AckLine::Stopped);
+        assert!(s[0].resume.as_ref().is_some_and(|r| r.off));
+    }
 }

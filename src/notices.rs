@@ -336,6 +336,24 @@ pub fn reminder_parts(text: &str) -> (Option<String>, String, String) {
     (None, head.to_string(), body.to_string())
 }
 
+/// What a click on a notice's line does: open the thread started from it, or show what it says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NoticeClick {
+    Thread(String),
+    Toggle,
+}
+
+/// A reminder with nothing more to show that started a thread (the smart Inbox's "Revisão do dia" @-naming its agents,
+/// whose answer is that thread; Gui, Dec 18): the click opens the thread, as its card does. With a body to show, a
+/// folded run (its days to show, "rodou N×") or an issue, the click shows what it says; the cards still open threads.
+pub fn notice_click(row: &Row, epics: &[crate::api::Epic]) -> NoticeClick {
+    let m = row.m();
+    if row.group.len() > 1 || kind(m) != Kind::Reminder || !reminder_parts(&m.text).2.trim().is_empty() {
+        return NoticeClick::Toggle;
+    }
+    epics.iter().find(|e| e.from_message_id == Some(m.id)).map_or(NoticeClick::Toggle, |e| NoticeClick::Thread(e.id.clone()))
+}
+
 /// An issue's head (its first paragraph, without the ⚠) and body (web issueParts).
 pub fn issue_parts(text: &str) -> (String, String) {
     let (head, body) = text.split_once("\n\n").unwrap_or((text, ""));

@@ -141,7 +141,8 @@ pub fn pulse(t: f32) -> f32 {
     if t < 1.0 { 1.0 - 0.5 * half } else { 0.5 + 0.5 * half }
 }
 
-/// A quoted message, as `reply_quote` carries it. read_room's has only `from` and `text`.
+/// A quoted message, as `reply_quote` carries it. read_room's has `from` and `text`, and for an agent's line
+/// `from_agent` (its kind or model) and `agent_name` (its @name) once the server sends them (decocms/chat).
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub struct Quote {
@@ -156,6 +157,27 @@ pub struct Quote {
     files: Vec<String>,
     poll: bool,
     bot: Option<Bot>,
+    /// read_room's names for `kind` and `via` (an agent's line).
+    from_agent: Option<String>,
+    agent_name: Option<String>,
+    /// An agent's seat: its own picture, when the roster has one (api::agent_picture).
+    agent_id: Option<String>,
+}
+
+/// A text that opens with a ```card fence, with the fence as the card's title (its top `title`, else its root's
+/// props.title): a quote reads "🚀 b82c8a2 · Inbox sem banner", not the card's JSON. Anything else as it is.
+pub fn card_fence_as_title(text: &str) -> String {
+    let Some(rest) = text.trim_start().strip_prefix("```card") else { return text.to_string() };
+    let (spec, after) = match rest.find("```") {
+        Some(i) => (&rest[..i], &rest[i + 3..]),
+        None => (rest, ""),
+    };
+    let Ok(spec) = serde_json::from_str::<Value>(spec.trim()) else { return text.to_string() };
+    let title = spec["title"].as_str().or_else(|| spec["root"].as_str().and_then(|r| spec["elements"][r]["props"]["title"].as_str()));
+    match title.map(str::trim).filter(|t| !t.is_empty()) {
+        Some(title) => format!("{title} {}", after.trim()).trim_end().to_string(),
+        None => text.to_string(),
+    }
 }
 
 /// Whose face a quote shows.
@@ -164,12 +186,25 @@ pub enum Face {
     Call,
     Vibe,
     Bot(Bot),
+    /// An agent's line: its tile, of this kind (web Avatar kind "agent"), never its person's face.
+    Agent(String),
     Person(String),
 }
 
 impl Quote {
     pub fn read(v: &Value) -> Quote {
-        Quote::deserialize(v).unwrap_or_default()
+        let mut q = Quote::deserialize(v).unwrap_or_default();
+        if let Some(kind) = q.from_agent.take().filter(|k| !k.is_empty()) {
+            q.by_agent = true;
+            q.kind = q.kind.or(Some(kind));
+            q.via = q.via.or(q.agent_name.take().filter(|n| !n.is_empty()));
+        }
+        q
+    }
+
+    /// The quoted agent's seat (`a_…`), for its own picture.
+    pub fn agent_id(&self) -> Option<&str> {
+        self.agent_id.as_deref()
     }
 
     pub fn face(&self) -> Face {
@@ -177,6 +212,7 @@ impl Quote {
             _ if self.call() => Face::Call,
             _ if self.from == "@vibe" => Face::Vibe,
             Some(b) => Face::Bot(b.clone()),
+            None if self.by_agent => Face::Agent(self.kind.clone().unwrap_or_default()),
             None => Face::Person(person(&self.from).1),
         }
     }
@@ -204,7 +240,7 @@ impl Quote {
     /// The start of what it says (web messageSnippet): its text without Markdown's marks, else its files, else that it
     /// is a poll.
     pub fn snippet(&self) -> String {
-        let text = md::plain_mentions(&display_text(&self.text));
+        let text = md::plain_mentions(&card_fence_as_title(&display_text(&self.text)));
         let text = if !text.is_empty() {
             text
         } else if !self.files.is_empty() {
@@ -226,7 +262,7 @@ impl Quote {
 /// The `reply_quote` of `m`. `from`: a bot's is its own name (api::bot_from).
 pub fn quote_of(m: &Message, from: &str) -> Value {
     json!({"id": m.id, "from": from, "text": m.text, "by_agent": m.by_agent, "via": m.via, "kind": m.from_agent, "tag": m.tag,
-        "files": m.files.iter().filter_map(|f| f["name"].as_str()).collect::<Vec<_>>(), "poll": m.poll.is_some(), "bot": m.bot})
+        "files": m.files.iter().filter_map(|f| f["name"].as_str()).collect::<Vec<_>>(), "poll": m.poll.is_some(), "bot": m.bot, "agent_id": m.agent_id})
 }
 
 /// How many messages `thread` has (web messageCount): the room's count, and the ones that came after it.
@@ -286,3 +322,31 @@ pub fn files<T>(ui: &mut egui::Ui, items: &[T], mut add: impl FnMut(&mut egui::U
         }
     });
 }
+
+#[cfg(test)]
+mod quote_tests {
+    use super::*;
+
+    /// A quoted ```card fence reads as the card's title, not its JSON (Rafael: "```card {"type":"Card",…").
+    #[test]
+    fn a_quoted_card_fence_reads_as_its_title() {
+        let flat = "```card\n{\"type\":\"Card\",\"title\":\"🚀 b82c8a2 · Inbox sem banner\",\"children\":[]}\n```";
+        assert_eq!(card_fence_as_title(flat), "🚀 b82c8a2 · Inbox sem banner");
+        let spec = "```card\n{\"root\":\"c\",\"elements\":{\"c\":{\"type\":\"Card\",\"props\":{\"title\":\"Status\"}}}}\n```\nmais";
+        assert_eq!(card_fence_as_title(spec), "Status mais");
+        assert_eq!(card_fence_as_title("```card\n{\"title\":"), "```card\n{\"title\":");
+        assert_eq!(card_fence_as_title("oi ```card"), "oi ```card");
+    }
+
+    /// An agent's line quoted: the agent's tile, never its person's face; read_room's `from_agent` / `agent_name` too.
+    #[test]
+    fn a_quoted_agent_line_shows_the_agents_tile() {
+        let q = Quote::read(&json!({"id": 1, "from": "Bia Teste <bia@x.test>", "text": "oi", "by_agent": true, "kind": "claude"}));
+        assert_eq!(q.face(), Face::Agent("claude".into()));
+        let q = Quote::read(&json!({"id": 1, "from": "Bia Teste <bia@x.test>", "text": "oi", "from_agent": "claude-opus-5-5", "agent_name": "claude-3"}));
+        assert_eq!(q.face(), Face::Agent("claude-opus-5-5".into()));
+        let q = Quote::read(&json!({"id": 1, "from": "Bia Teste <bia@x.test>", "text": "oi"}));
+        assert_eq!(q.face(), Face::Person("bia@x.test".into()));
+    }
+}
+
