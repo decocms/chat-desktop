@@ -211,6 +211,10 @@ pub struct RoomRef {
     /// Live (/api/me `tint`): the room's colour on your list (yours only; "Editar sala…").
     #[serde(default)]
     pub tint: Option<String>,
+    /// Live (/api/me `icon_tint`, decocms/chat#1784): the colour of the room's icon, kept with it when it was uploaded.
+    /// None: a server without it, an icon from before, or no icon (room_tint.rs works it out).
+    #[serde(default)]
+    pub icon_tint: Option<String>,
     /// Live (/api/me `favorite_at`): when you starred the room (yours only); none = not in your Favoritos.
     #[serde(default)]
     pub favorite_at: Option<f64>,

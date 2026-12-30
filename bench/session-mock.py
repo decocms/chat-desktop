@@ -149,7 +149,7 @@ mode midia  : the person's token is good: room.get of r-texto answers rich text 
 
 Usage (bench/session-expiry.sh runs it): python3 -I bench/session-mock.py <port-file> <log-file> <mode>
 """
-import base64, hashlib, json, os, struct, sys, threading, time, zlib
+import base64, hashlib, json, os, re, struct, sys, threading, time, zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote
 
@@ -191,6 +191,12 @@ if REVIEW:
 # mode menus-new: mode menus where Ana made "Sala de teste" (room-expiry) an hour ago, with no icon, and her agent is on
 # there: "Dê uma cara pra esta sala" over its chat and "Ícone da sala" with "Pedir opções" (src/room_icon.rs)
 NEW_ROOM = mode == "menus-new"
+# mode menus-icons: mode menus where room-expiry has a grey icon (no colour) and r-vendas a red one whose colour the
+# server kept (`icon_tint`), and two archived rooms have one, for scripts/screenshots.sh `place-grey`, `place-icon` and
+# `archived`
+ICONS = mode == "menus-icons"
+if ICONS:
+    mode = "menus"
 if NEW_ROOM:
     mode = "menus"
 TEAM = mode == "team"
@@ -664,10 +670,8 @@ class H(BaseHTTPRequestHandler):
             self.wfile.write(raw)
             self.close_connection = True
             return
-        # the archived rooms' icons (menus_archived: Vendas 2025 for everyone, Site antigo only for you; the app asks with
-        # the id's letters and digits only)
-        if mode == "menus" and self.path.split("?")[0] in ("/api/books/avendas/icon", "/api/books/asite/icon"):
-            raw = png(64, 64)
+        if ICONS and re.fullmatch(r"/api/books/[a-z-]*/icon(\?.*)?", self.path):
+            raw = flat_png((226, 88, 34) if "vendas" in self.path else (150, 150, 150))
             self.send_response(200)
             self.send_header("content-type", "image/png")
             self.send_header("content-length", str(len(raw)))
@@ -795,7 +799,7 @@ class H(BaseHTTPRequestHandler):
             if mode == "forward" and fid == FORWARD_FAIL:
                 return self.send(500, {"error": "storage"})
             if mode == "files":
-                raw, ctype = FILE_BYTES.get(fid, b""), next((f["type"] for f in ROOM_FILES if f["id"] == fid), "text/plain")
+                raw, ctype = FILE_BYTES.get(fid, b""), next((f["type"] for f in ROOM_FILES + EMBED_FILES if f["id"] == fid), "text/plain")
             else:
                 raw, ctype = (FORWARD_PNG if mode == "forward" else QUOTE_PNG, "image/png") if fid.startswith("f-print") else (b"%PDF-1.4 plano de teste", "application/pdf") if fid == "f-plano" else (QUOTE_MD.encode(), "text/markdown")
             self.send_response(200)
@@ -1504,6 +1508,14 @@ def midia_room(room):
 QUOTE_MD = "# Login por WhatsApp\n\nO código chega por WhatsApp e vale 10 minutos.\n\n- envio: pronto\n- leitura: pronta\n- login: falta\n"
 
 
+def flat_png(rgb, side=64):
+    """A square PNG of one colour."""
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    rows = (b"\0" + bytes(rgb) * side) * side
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", side, side, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
+
+
 def png(w, h):
     """A w×h gradient PNG, no imaging library."""
     rows = b"".join(b"\0" + bytes(c for x in range(w) for c in (40 + x * 180 // w, 90 + y * 120 // h, 200)) for y in range(h))
@@ -1591,13 +1603,13 @@ def menus_archived():
     org = [("a-vendas", "Vendas 2025", "bia@example.test", "Bia Souza", "bia@example.test,caio@example.test,dani@example.test", False, 12),
            ("a-lancamento", "Lançamento", "ana@example.test", "Ana Lima", "ana@example.test,bia@example.test", True, 2)]
     mine = [("a-offsite", "Offsite", "caio@example.test", "Caio Teste", "ana@example.test", True, 5)]
-    # icons (served by do_GET): one archived for everyone, one only for you (an optional field there; absent on the others)
-    ICONS = {"a-vendas": 3, "a-site": 4}
+    # mode menus-icons: one archived for everyone and one only for you have an icon (an optional field there)
+    icons = {"a-vendas": 3, "a-site": 4} if ICONS else {}
     forall = lambda rs: [{"id": i, "title": t, "folder": None, "summary": None, "updated_at": now, "archived_at": now - d * 86400000,
-                          "members": m, "archived_by": by, "archived_by_name": name, "member": member, "icon": ICONS.get(i)}
+                          "members": m, "archived_by": by, "archived_by_name": name, "member": member, "icon": icons.get(i)}
                          for i, t, by, name, m, member, d in rs if MENUS_RESTORED.get(i, 1) > 0]
     return {"books": [{"id": i, "title": t, "folder": None, "summary": s, "updated_at": now, "archived_at": now - d * 86400000,
-                       "members": "ana@example.test", "dm": dm, "group": False, **({"icon": ICONS[i]} if i in ICONS else {})}
+                       "members": "ana@example.test", "dm": dm, "group": False, **({"icon": icons[i]} if i in icons else {})}
                       for i, t, s, d, dm in rows if MENUS_RESTORED.get(i, 1) > 0],
             "org": forall(org), "rooms": forall(mine), "domain": "example.test"}
 
@@ -1615,6 +1627,9 @@ def menus_me():
         b["favorite_at"] = 1765000000000 if b["id"] == "r-design" else None
         if b["id"] == "r-vendas":
             b["owner"] = "bia@example.test"
+        if ICONS and b["id"] in ("room-expiry", "r-vendas"):
+            b["icon"] = 1
+            b["icon_tint"] = "orange" if b["id"] == "r-vendas" else None
         if NEW_ROOM and b["id"] == "room-expiry":
             b["created_at"] = int(time.time() * 1000) - 3600000
             b["agent_on"] = 1
@@ -1916,8 +1931,33 @@ def files_seed():
             room_file("f-contrato", "contrato.pdf", "application/pdf", b"%PDF-1.4\n%%EOF\n", bia, 60 * 74)]
 
 
+def embed_app(title, body):
+    css = "body{font:14px -apple-system,system-ui,sans-serif;margin:0;padding:16px;background:#f4f7ff;color:#1a2240}" \
+          "@media(prefers-color-scheme:dark){body{background:#1b2133;color:#e6ebff}}b{font-size:28px;display:block}"
+    return f"<!doctype html><style>{css}</style><h3>{title}</h3>{body}".encode()
+
+
+EMBED_FILES = [room_file("f-grafico", "apps/grafico.html", "text/html", embed_app("Vendas da semana", "<b>R$ 48,2 mil</b>+12% sobre a anterior"), "bia@example.test", 5),
+               room_file("f-painel2", "apps/painel.html", "text/html", embed_app("Painel", "<b>3 deploys</b>hoje, nenhum com erro"), "bia@example.test", 8)]
+
+
+def embed_room():
+    """r-embed: app markers alone on a line in messages (thread c8755d21): two room apps live, a connection's app (its
+    "Abrir" button) and the oldest past the newest three ("Carregar app")."""
+    now, ana, bia = int(time.time() * 1000), "ana@example.test", "bia@example.test"
+    msgs = [{"id": 1, "thread": "main", "author": bia, "ts": now - 30 * 60000, "text": "O painel de ontem:\n[[app:room/painel|p]]"},
+            {"id": 2, "thread": "main", "author": ana, "ts": now - 20 * 60000, "text": "As vendas no app da loja:\n[[app:0123456789ab/vendas?mes=12|m]]"},
+            {"id": 3, "thread": "main", "author": bia, "ts": now - 10 * 60000, "text": "Olha o gráfico:\n[[app:room/grafico|p]]\nO que acham?"},
+            {"id": 4, "thread": "main", "author": ana, "ts": now - 5 * 60000, "text": "[[app:room/painel|p]]"}]
+    return {"t": "state", "me": ana, "book": {"title": "Sala de teste", "owner": ana}, "messages": msgs, "epics": [],
+            "members": [ana, bia], "names": {ana: "Ana Teste", bia: "Bia Teste"}, "online": [ana], "doc": "", "full": ["main"],
+            "files": EMBED_FILES, "filesN": len(EMBED_FILES), "pins": []}
+
+
 def files_room(room):
     """room.get for mode files: as the server, only the newest files, and how many there are."""
+    if room == "r-embed":
+        return embed_room()
     now, ana, bia = int(time.time() * 1000), "ana@example.test", "bia@example.test"
     files = [] if room == "r-vazia" else ROOM_FILES
     msgs = [{"id": 1, "thread": "main", "author": bia, "ts": now - 12 * 60000, "text": "Subi a capa nova.", "files": files[:1]},
@@ -1931,7 +1971,7 @@ def files_command(room, cmd):
     """The events a room command answers with (files.get, pin.add, pin.del)."""
     t = cmd.get("t")
     if t == "files.get":
-        return [] if os.environ.get("FILES_LIST") == "never" else [{"t": "files", "files": [] if room == "r-vazia" else ROOM_FILES}]
+        return [] if os.environ.get("FILES_LIST") == "never" else [{"t": "files", "files": [] if room == "r-vazia" else EMBED_FILES if room == "r-embed" else ROOM_FILES}]
     with lock:
         if t == "pin.add":
             FILE_PINS.append({"id": f"p{len(FILE_PINS) + 1}", "kind": cmd.get("kind"), "ref": cmd.get("ref"), "by": "ana@example.test"})

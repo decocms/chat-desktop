@@ -309,6 +309,7 @@ pub fn ats(text: &str, handles: &[String]) -> bool {
 
 /// One line of a message for the Inbox: no Markdown marks, no line breaks (web inboxPreview).
 pub fn preview(text: &str) -> String {
+    let text = &*crate::apps::marker_text(text); // an app's line: "App: <tool>" (decocms/chat#1687)
     // fenced code → a space
     let mut s = String::new();
     let mut rest = text;

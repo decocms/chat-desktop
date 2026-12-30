@@ -227,10 +227,30 @@ fn blur(m: &mut [f32], px: usize, sigma: f32) {
     }
 }
 
+fn icon_path(room: &str) -> String {
+    format!("/api/books/{}/icon", room.chars().filter(char::is_ascii_alphanumeric).collect::<String>())
+}
+
+/// The room colour nearest to a room's icon (room_tint.rs), once the icon is here; asks for it when it is not.
+pub fn room_icon_tint(ctx: &Context, room: &str, v: u64) -> Option<&'static str> {
+    let key = (icon_path(room), v);
+    if let Some(tint) = ICON_TINTS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&key)) {
+        return *tint;
+    }
+    texture(ctx, &key.0, v);
+    None
+}
+
+/// The three colours of a title's marble: its background, first and second parts.
+pub fn marble_colors(title: &str) -> [Color32; 3] {
+    let n = hash_code(title) as u64;
+    [pick(n), pick(n + 1), pick(n + 2)]
+}
+
 /// A room's tile in `rect`, rounded by `radius` (points): its icon (`(room id, version)`) once fetched, else the
 /// marble its title draws (web rooms/RoomAvatar.svelte). True when the icon was drawn.
 pub fn paint_room(ctx: &Context, painter: &Painter, rect: Rect, title: &str, radius: f32, icon: Option<(&str, u64)>) -> bool {
-    if let Some(tex) = icon.and_then(|(room, v)| texture(ctx, &room_icon_path(room), v)) {
+    if let Some(tex) = icon.and_then(|(room, v)| texture(ctx, &icon_path(room), v)) {
         // object-fit: cover, clipped to the rounded square, with the web's hairline so a white logo keeps its edge
         let [w, h] = tex.size().map(|n| n as f32);
         let (sx, sy) = if w > h { (h / w, 1.0) } else { (1.0, w / h) };
@@ -344,14 +364,10 @@ fn final_status(code: u16) -> bool {
     matches!(code, 403 | 404)
 }
 
-fn room_icon_path(room: &str) -> String {
-    format!("/api/books/{}/icon", room.chars().filter(char::is_ascii_alphanumeric).collect::<String>())
-}
-
 /// You just joined `room` (an invite's yes, the company list's Entrar): an icon refused while you were not in it (a
 /// 403) is asked again.
 pub fn joined(room: &str) {
-    let path = room_icon_path(room);
+    let path = icon_path(room);
     if let Some(m) = IMAGES.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
         m.retain(|(p, _), s| *p != path || !matches!(s, Slot::Failed(_) | Slot::Denied));
     }
@@ -368,6 +384,8 @@ pub fn retry_failed() {
 /// (API path without the query, version)
 type Key = (String, u64);
 static IMAGES: Mutex<Option<HashMap<Key, Slot>>> = Mutex::new(None);
+/// The room colour of each icon fetched (room_tint.rs), worked out on the fetch thread.
+static ICON_TINTS: Mutex<Option<HashMap<Key, Option<&'static str>>>> = Mutex::new(None);
 static QUEUE: OnceLock<Mutex<Sender<(Key, Context)>>> = OnceLock::new();
 /// email (trimmed, lowercased) → picture version, from the room states' `avatars` and /api/me (PersonAvatar's `version`).
 static VERSIONS: Mutex<Option<HashMap<String, u64>>> = Mutex::new(None);
@@ -428,7 +446,13 @@ fn texture(ctx: &Context, path: &str, v: u64) -> Option<TextureHandle> {
         std::thread::spawn(move || {
             for ((path, v), ctx) in rx {
                 let slot = match fetch(&path, v) {
-                    Ok(img) => Slot::Decoded(img),
+                    Ok(img) => {
+                        if path.starts_with("/api/books/") && path.ends_with("/icon") {
+                            let tint = crate::room_tint::of_image(&img);
+                            ICON_TINTS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert((path.clone(), v), tint);
+                        }
+                        Slot::Decoded(img)
+                    }
                     Err(Some(e)) if denied(&e) => Slot::Denied,
                     Err(_) => Slot::Failed(Instant::now()),
                 };
@@ -575,7 +599,7 @@ mod tests {
 
     #[test]
     fn joining_a_room_asks_its_refused_icon_again() {
-        let key = |room: &str| (room_icon_path(room), 9);
+        let key = |room: &str| (icon_path(room), 9);
         IMAGES.lock().unwrap().get_or_insert_with(HashMap::new).extend([(key("joined1"), Slot::Denied), (key("other1"), Slot::Denied)]);
         joined("joined1");
         let g = IMAGES.lock().unwrap();

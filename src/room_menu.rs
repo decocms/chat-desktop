@@ -577,6 +577,7 @@ impl App {
                 && let (Ok(v), Some(room)) = (&r, written.as_deref().and_then(|w| self.rooms.iter_mut().find(|x| x.room_id == w)))
             {
                 room.icon = icon_version(v);
+                room.icon_tint = None; // the old icon's colour: worked out from the new one until /api/me brings it
             }
             if kind == "room_agent_on" {
                 if let Some(room) = written.as_deref().and_then(|w| self.rooms.iter_mut().find(|x| x.room_id == w)) {
