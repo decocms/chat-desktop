@@ -330,6 +330,8 @@ impl App {
             }
         }
         self.company_frame(ctx);
+        // "Ditar texto": its composer gone from the screen, it stops (dictation.rs)
+        self.dict.unseen(ctx.cumulative_pass_nr());
         for (job, r) in self.nav.jobs.drain() {
             match job {
                 // Nova thread's composer (new_thread.rs): its own files

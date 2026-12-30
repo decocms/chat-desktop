@@ -301,6 +301,12 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         n = int(self.headers.get("content-length") or 0)
         raw = self.rfile.read(n)
+        # "Ditar texto" (dictation.rs): the transcription of any WAV, logged with its query and size
+        if re.fullmatch(r"/api/books/[^/?]+/stt\?.*", self.path):
+            log(f"POST {self.path} {self.headers.get('content-type')} {len(raw)} bytes {raw[:4]!r}")
+            if not raw.startswith(b"RIFF"):
+                return self.send(400, {"ok": False, "error": "audio empty or over 4 MB"})
+            return self.send(200, {"ok": True, "text": "texto ditado de teste"})
         # mode review: the cube's Inbox (DECO_SMART=1) is SMART_ID, its room the asks' generic one
         if REVIEW and self.path == "/api/smart-inbox":
             return self.send(200, {"id": SMART_ID})

@@ -17,6 +17,8 @@ on:
       - build.rs
       - src/call/**
       - src/call_ui.rs
+      - src/dictation.rs
+      - bench/dictation.sh
       - examples/call_loopback.rs
       - scripts/webrtc.sh
       - .github/workflows/calls.yml
@@ -101,6 +103,15 @@ jobs:
           EOF
           exe=target/release/examples/call_loopback; [ "$RUNNER_OS" = Windows ] && exe=$exe.exe
           "$exe" --secs 30 --wav tone.wav
+      - name: Dictation's microphone path from the WAV, headless (dictation-engine)
+        timeout-minutes: 2
+        run: |
+          exe=target/release/deco-chat-desktop; [ "$RUNNER_OS" = Windows ] && exe=$exe.exe
+          DECO_CALL_AUDIO=tone.wav "$exe" dictation-engine
+      - name: Dictation in the app against the mock's /stt (bench/dictation.sh, macOS)
+        if: runner.os == 'macOS'
+        timeout-minutes: 6
+        run: DECO_APP=target/release/deco-chat-desktop bench/dictation.sh "$RUNNER_TEMP/dictation"
       - name: Binary size, with and without calls
         run: |
           exe=deco-chat-desktop; [ "$RUNNER_OS" = Windows ] && exe=$exe.exe

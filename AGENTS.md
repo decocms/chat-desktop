@@ -297,6 +297,24 @@ In this repo:
   Checks before a send as the web's submit: uploads done, the reply still there, ≤ 4000 characters; errors in the web's
   words (`outbox::error_text` = composer/model.ts composerError). A failed upload's card has "Tentar novamente" (the
   bytes are kept until the room has the file); ⌘V of files copied in Finder attaches them (arboard `file_list`).
+- `src/dictation.rs`: "Ditar texto" (chat-ux `composer.dictation`; the web's composer/dictation.ts + speech.ts audio
+  path, decocms/chat#1730). From the + menu's "Ditar texto", the mic in the field (the web's mic records a voice message,
+  which the desktop does not have; Android's mic dictates too), or a hold of the space bar in the focused field (350 ms;
+  a tap types its space at once, a hold takes it back and dictates until the bar goes up). Listening, the + is "Descartar
+  ditado" (trash, puts the draft back), then a red dot and the time, no emoji, the mic is the red "Parar de ditar", and
+  "Ouvindo… Escape para parar." under the box; stopped, "Refinando transcrição…" over it while the WAV (16 kHz mono)
+  goes to the server's `POST /api/books/<id>/stt?lang=&prompt=` (Whisper; the prompt is drafts.ts `speechPrompt`: the
+  room, its people, its open threads) as the person (saved session only), and the text lands after the draft as it was
+  (a space between). Never sent by itself; Enter while it listens stops it and sends once the text is in. Esc, typing,
+  another thread or the composer leaving the screen stop it and drop the audio. No microphone: "Sem acesso ao
+  microfone." (the draft kept); else "Não deu para ditar." (snackbar). Timeouts as the web's (20 s to open, 5 s to
+  stop, 20 s to transcribe; past 4 MB it fails). The web shows the words as you speak (the browser's recognizer);
+  here they come once, at the end. The microphone is the calls' (call/media.rs `dictation_capture`: the platform ADM
+  with AEC/NS/AGC and the macOS permission, through two in-process PeerConnections, the received track off so
+  nothing plays), so it needs `--features calls` (every release); without it "Não deu para ditar.". Scripted runs:
+  `DECO_CALL_AUDIO` or silence, never the real mic; `deco-chat-desktop dictation-engine` checks that path headless;
+  `bench/dictation.sh` drives the app against session-mock.py's `/stt`. `DECO_DICTATION_DEMO=listening|refining`
+  draws a state (screenshots.sh `composer-menu`, `dictation`, `dictation-refining`). Tests: `cargo test dictation`.
 - `src/new_thread.rs`: "Nova thread" (decocms/chat#1572/#1577/#1580), one dialog from the Inbox's + menu, a room's +
   and ⌘N (Ctrl+N off a Mac). The Inbox and ⌘N open it with a room picker in the header (Recentes ⌘1–9, Outras salas,
   ⌘↑/⌘↓); a room's + fixes the room. Its field is the room's own composer (composer.rs `composer` with `App::launching`).

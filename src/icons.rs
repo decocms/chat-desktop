@@ -84,6 +84,8 @@ icons! {
     Grid,
     Pin,
     Trash,
+    /// untitled-ui stop-square: "Parar de ditar" (the composer's mic while you dictate, dictation.rs).
+    StopSquare,
     X,
     Pencil,
     Expand,
@@ -286,6 +288,7 @@ impl Icon {
             Icon::Grid => svg!("grid-01"),
             Icon::Pin => svg!("pin-02"),
             Icon::Trash => svg!("trash-01"),
+            Icon::StopSquare => svg!("stop-square"),
             Icon::X => svg!("x"),
             Icon::Pencil => svg!("pencil-01"),
             Icon::Expand => svg!("expand-01"),

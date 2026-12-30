@@ -41,7 +41,7 @@ cp assets/Inter-Regular.ttf assets/Inter-SemiBold.ttf assets/Inter-LICENSE.txt "
 # macOS ask for the microphone (TCC); without it, a request is refused without a prompt.
 MIC_KEY=
 case ",$(printf %s "${APP_FEATURES:-}" | tr " " ,)," in *,calls,*)
-  MIC_KEY='  <key>NSMicrophoneUsageDescription</key><string>O deco.chat usa o microfone nas calls das suas salas.</string>
+  MIC_KEY='  <key>NSMicrophoneUsageDescription</key><string>O deco.chat usa o microfone nas calls das suas salas e para ditar texto.</string>
 ' ;;
 esac
 cat > "$APP/Contents/Info.plist" <<PLIST

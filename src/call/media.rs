@@ -18,7 +18,7 @@
 //! sends a message. The futures (offer, answer, stats) are awaited with `block_on` on the call's thread, on a runtime
 //! of the engine's own (one worker: the file source's 10 ms pump runs there).
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -169,29 +169,10 @@ impl Media for Rtc {
                 e.factory.create_device_audio_track("mic")
             }
             src => {
-                let (rate, pcm) = match src {
-                    Source::File(f) => read_wav(f).map_err(|e| MicDenied(format!("{}: {e:#}", f.display())))?,
-                    _ => (RATE, vec![0i16; RATE as usize / 100]),
-                };
                 e.factory.set_adm_recording_enabled(false);
-                let opts = AudioSourceOptions { echo_cancellation: false, noise_suppression: false, auto_gain_control: false };
-                let source = NativeAudioSource::new(opts, rate, 1, 0);
-                let feed = source.clone();
-                let per = (rate / 100) as usize;
-                self.pump = Some(e.rt.spawn(async move {
-                    let mut tick = tokio::time::interval(Duration::from_millis(10));
-                    let mut pos = 0;
-                    loop {
-                        tick.tick().await;
-                        let chunk: Vec<i16> = (0..per).map(|i| pcm[(pos + i) % pcm.len()]).collect();
-                        pos = (pos + per) % pcm.len();
-                        let frame = AudioFrame { data: chunk.into(), sample_rate: rate, num_channels: 1, samples_per_channel: per as u32 };
-                        if feed.capture_frame(&frame).await.is_err() {
-                            return;
-                        }
-                    }
-                }));
-                e.factory.create_audio_track("mic", source)
+                let (track, pump) = file_track(src, "mic").map_err(MicDenied)?;
+                self.pump = Some(pump);
+                track
             }
         };
         self.track = Some(track);
@@ -421,9 +402,201 @@ impl Media for Rtc {
         self.track = None;
         self.used = None;
         if std::mem::take(&mut self.adm) {
-            let f = &engine().factory;
-            f.set_adm_recording_enabled(false);
-            f.release_platform_adm();
+            release_adm();
+        }
+    }
+}
+
+/// One holder of the platform ADM lets it go; the microphone stops only when nobody holds it (a dictation can outlive
+/// the call, and the call a dictation).
+fn release_adm() {
+    let f = &engine().factory;
+    f.release_platform_adm();
+    if f.platform_adm_ref_count() <= 0 {
+        f.set_adm_recording_enabled(false);
+    }
+}
+
+/// A scripted voice: the WAV (looped) or silence, pushed through a `NativeAudioSource` every 10 ms on the engine's
+/// runtime (the pump, aborted by the caller).
+fn file_track(src: &Source, label: &str) -> std::result::Result<(RtcAudioTrack, tokio::task::JoinHandle<()>), String> {
+    let e = engine();
+    let (rate, pcm) = match src {
+        Source::File(f) => read_wav(f).map_err(|e| format!("{}: {e:#}", f.display()))?,
+        _ => (RATE, vec![0i16; RATE as usize / 100]),
+    };
+    let opts = AudioSourceOptions { echo_cancellation: false, noise_suppression: false, auto_gain_control: false };
+    let source = NativeAudioSource::new(opts, rate, 1, 0);
+    let feed = source.clone();
+    let per = (rate / 100) as usize;
+    let pump = e.rt.spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_millis(10));
+        let mut pos = 0;
+        loop {
+            tick.tick().await;
+            let chunk: Vec<i16> = (0..per).map(|i| pcm[(pos + i) % pcm.len()]).collect();
+            pos = (pos + per) % pcm.len();
+            let frame = AudioFrame { data: chunk.into(), sample_rate: rate, num_channels: 1, samples_per_channel: per as u32 };
+            if feed.capture_frame(&frame).await.is_err() {
+                return;
+            }
+        }
+    });
+    Ok((e.factory.create_audio_track(label, source), pump))
+}
+
+/// Why dictation's microphone gave nothing.
+#[derive(Debug)]
+pub enum DictationError {
+    /// Refused (macOS permission) or no input device: "Sem acesso ao microfone.".
+    Denied(String),
+    /// The engine, or past `max` samples: "Não deu para ditar.".
+    Failed(String),
+}
+
+/// Dictation's microphone (dictation.rs): the calls' own device track (the platform ADM, AEC/NS/AGC, the macOS
+/// permission; scripted runs: `DECO_CALL_AUDIO` or silence, never the real mic) sent through two PeerConnections in
+/// this process (Opus over host candidates, no server: examples/call_loopback.rs), and the receiving side's PCM read at
+/// 16 kHz mono (`NativeAudioStream`): libwebrtc hands the device's audio only to a send stream. The received track is
+/// off (volume 0: the sink still gets the audio, before the mix's gain), so nothing is played, also during a call; with
+/// no call the ADM's playout stays off. `opened` is called with the first audio. `ctl`: 0 records, 1 stops and returns
+/// the samples, 2 drops them (`Ok(None)`). Blocks the calling thread.
+pub fn dictation_capture(scripted: bool, ctl: &AtomicU8, max: usize, opened: &dyn Fn()) -> std::result::Result<Option<Vec<i16>>, DictationError> {
+    use libwebrtc::audio_stream::native::NativeAudioStream;
+    use libwebrtc::peer_connection::TrackEvent;
+    let e = engine();
+    let source = match std::env::var_os("DECO_CALL_AUDIO") {
+        Some(f) if scripted => Source::File(f.into()),
+        _ if scripted => Source::Silence,
+        _ => Source::Device,
+    };
+    let mut adm = false;
+    let mut pump = None;
+    let track = match &source {
+        Source::Device => {
+            mic_permission().map_err(DictationError::Denied)?;
+            let alone = e.factory.platform_adm_ref_count() <= 0;
+            if !e.factory.acquire_platform_adm() {
+                return Err(DictationError::Failed("o dispositivo de áudio não abriu".into()));
+            }
+            adm = true;
+            if e.factory.recording_devices() <= 0 {
+                release_adm();
+                return Err(DictationError::Denied("nenhum microfone".into()));
+            }
+            if alone {
+                e.factory.set_adm_playout_enabled(false); // no call: nothing to play
+            }
+            e.factory.set_adm_recording_enabled(true);
+            e.factory.create_device_audio_track("dictation")
+        }
+        src => {
+            let (track, p) = file_track(src, "dictation").map_err(DictationError::Failed)?;
+            pump = Some(p);
+            track
+        }
+    };
+    let done = |pcs: &[&PeerConnection], pump: Option<tokio::task::JoinHandle<()>>| {
+        for pc in pcs {
+            pc.close();
+        }
+        if let Some(p) = pump {
+            p.abort();
+        }
+        if adm {
+            release_adm();
+        }
+    };
+    let failed = |why: String| DictationError::Failed(why);
+    let config = RtcConfiguration::default(); // host candidates only: both ends are this process
+    let (a, b) = match (e.factory.create_peer_connection(config.clone()), e.factory.create_peer_connection(config)) {
+        (Ok(a), Ok(b)) => (a, b),
+        _ => {
+            done(&[], pump);
+            return Err(failed("PeerConnection".into()));
+        }
+    };
+    let (pcm_tx, pcm_rx) = std::sync::mpsc::channel::<Vec<i16>>();
+    let rt = e.rt.handle().clone();
+    b.on_track(Some(Box::new(move |ev: TrackEvent| {
+        if let MediaStreamTrack::Audio(t) = ev.track {
+            t.set_enabled(false); // never played
+            let tx = pcm_tx.clone();
+            rt.spawn(async move {
+                let mut stream = NativeAudioStream::new(t, crate::dictation::RATE as i32, 1);
+                while let Some(f) = stream.next().await {
+                    if tx.send(f.data.to_vec()).is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    })));
+    // each side's candidates to the other, once both descriptions are set
+    let trickle = |from: &PeerConnection| {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<IceCandidate>();
+        from.on_ice_candidate(Some(Box::new(move |c: IceCandidate| {
+            let _ = tx.send(c);
+        })));
+        rx
+    };
+    let (ca, cb) = (trickle(&a), trickle(&b));
+    let negotiated = (|| -> Result<()> {
+        let init = RtpTransceiverInit { direction: RtpTransceiverDirection::SendOnly, stream_ids: vec!["dictation".into()], send_encodings: vec![] };
+        a.add_transceiver(MediaStreamTrack::Audio(track), init).context("addTransceiver")?;
+        let offer = e.rt.block_on(a.create_offer(OfferOptions::default())).context("createOffer")?;
+        e.rt.block_on(a.set_local_description(offer.clone())).context("a local")?;
+        e.rt.block_on(b.set_remote_description(offer)).context("b remote")?;
+        let answer = e.rt.block_on(b.create_answer(AnswerOptions::default())).context("createAnswer")?;
+        e.rt.block_on(b.set_local_description(answer.clone())).context("b local")?;
+        e.rt.block_on(a.set_remote_description(answer)).context("a remote")?;
+        Ok(())
+    })();
+    if let Err(why) = negotiated {
+        done(&[&a, &b], pump);
+        return Err(failed(format!("{why:#}")));
+    }
+    for (mut rx, to) in [(ca, b.clone()), (cb, a.clone())] {
+        e.rt.spawn(async move {
+            while let Some(c) = rx.recv().await {
+                let _ = to.add_ice_candidate(c).await;
+            }
+        });
+    }
+    let mut pcm: Vec<i16> = Vec::new();
+    let mut heard = false;
+    let mut stopped_at: Option<std::time::Instant> = None;
+    loop {
+        match ctl.load(Ordering::SeqCst) {
+            2 => {
+                done(&[&a, &b], pump);
+                return Ok(None);
+            }
+            // after Parar de ditar, what is still in the pipe (Opus and the jitter buffer) for 200 ms
+            1 if stopped_at.is_none() => stopped_at = Some(std::time::Instant::now()),
+            _ => {}
+        }
+        if stopped_at.is_some_and(|t| t.elapsed() >= Duration::from_millis(200)) {
+            done(&[&a, &b], pump);
+            return Ok(Some(pcm));
+        }
+        match pcm_rx.recv_timeout(Duration::from_millis(20)) {
+            Ok(chunk) => {
+                if !heard {
+                    heard = true;
+                    opened();
+                }
+                pcm.extend_from_slice(&chunk);
+                if pcm.len() > max {
+                    done(&[&a, &b], pump);
+                    return Err(failed("a gravação passou do limite da transcrição".into()));
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                done(&[&a, &b], pump);
+                return Err(failed("o áudio parou".into()));
+            }
         }
     }
 }
@@ -671,5 +844,34 @@ pub fn engine_check() -> Result<()> {
         println!("{line}");
     }
     m.close();
+    Ok(())
+}
+
+/// `deco-chat-desktop dictation-engine`: `dictation_capture` as a scripted run (DECO_CALL_AUDIO or silence) for 1.5 s.
+/// Fails without audio, with less than a second of it, or (with a WAV) when what came out is silence.
+pub fn dictation_check() -> Result<()> {
+    let ctl = std::sync::Arc::new(AtomicU8::new(0));
+    let stop = ctl.clone();
+    let opened = std::sync::Arc::new(AtomicBool::new(false));
+    let seen = opened.clone();
+    let t0 = std::time::Instant::now();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(1500));
+        stop.store(1, Ordering::SeqCst);
+    });
+    let pcm = dictation_capture(true, &ctl, crate::dictation::SAMPLES_MAX, &move || seen.store(true, Ordering::SeqCst))
+        .map_err(|e| anyhow!("{e:?}"))?
+        .ok_or_else(|| anyhow!("no audio"))?;
+    let rms = (pcm.iter().map(|&x| (x as f64 / 32768.0).powi(2)).sum::<f64>() / pcm.len().max(1) as f64).sqrt();
+    let secs = pcm.len() as f64 / crate::dictation::RATE as f64;
+    println!("dictation: opened={} samples={} ({secs:.2} s at 16 kHz) rms={rms:.3} in {:.1} s", opened.load(Ordering::SeqCst), pcm.len(), t0.elapsed().as_secs_f32());
+    if !opened.load(Ordering::SeqCst) || secs < 1.0 {
+        anyhow::bail!("TIMEOUT: less than a second of audio came out");
+    }
+    if std::env::var_os("DECO_CALL_AUDIO").is_some() && rms < 0.01 {
+        anyhow::bail!("the WAV came out as silence");
+    }
+    let wav = crate::dictation::wav(&pcm, crate::dictation::RATE);
+    println!("dictation: WAV {} bytes (server limit {})", wav.len(), crate::dictation::AUDIO_MAX);
     Ok(())
 }
