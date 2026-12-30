@@ -102,6 +102,7 @@ mod native_app;
 mod notices;
 mod snackbar;
 mod notify;
+mod old_hc;
 mod outbox;
 mod pane;
 mod poll_card;
