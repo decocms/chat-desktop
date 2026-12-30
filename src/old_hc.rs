@@ -15,11 +15,14 @@ pub fn dir(own: &Path) -> PathBuf {
     keep_hc(&crate::updater::ps(), &keep, previous.as_deref(), Path::new("/proc")).unwrap_or_else(|| own.into())
 }
 
-/// The pid of a herdr-core that runs (`<path>/hc serve`), from `ps`.
+/// The pid of a herdr-core that runs, from `ps`: `<path>/hc serve`, or on macOS `<path>/hc --hc-launchd <socket>`. There
+/// a herdr-core that an app starts moves itself to a launchd job, and its command line never says `serve`
+/// (herdr-core src/platform/macos_launchd.rs `detach`).
 fn core(ps: &str) -> Option<u32> {
     ps.lines().find_map(|l| {
         let (pid, cmd) = l.trim().split_once(char::is_whitespace)?;
-        let program = cmd.trim().strip_suffix(" serve")?;
+        let cmd = cmd.trim();
+        let program = cmd.strip_suffix(" serve").or_else(|| Some(cmd.split_once(" --hc-launchd ")?.0))?;
         matches!(program.rsplit('/').next(), Some("hc" | "herdr-core")).then(|| pid.parse().ok())?
     })
 }
@@ -64,25 +67,35 @@ mod tests {
         root
     }
     const RUNS: &str = "    7 /sbin/init\n  42 /Users/ana b/Applications/deco.chat.app/Contents/MacOS/hc serve\n  43 /x/hc hold --socket /y.sock\n";
+    /// macOS: the app started it.
+    const LAUNCHD: &str = "  42 /Users/ana b/Applications/deco.chat.app/Contents/MacOS/hc --hc-launchd /tmp/hc-launchd-1-2-3/ready\n  43 /x/hc hold --socket /y.sock\n";
 
     #[test]
     fn the_core_is_the_program_that_serves() {
         assert_eq!(core(RUNS), Some(42));
+        assert_eq!(core(LAUNCHD), Some(42));
+        assert_eq!(core("44 /x/nothc --hc-launchd /tmp/hc-launchd-1-2-3/ready"), None);
         assert_eq!(core("9 /home/a/.local/bin/herdr-core serve"), Some(9));
         assert_eq!(core("43 /x/hc hold --socket /y.sock\n44 /x/nothc serve\n45 vim hc"), None);
     }
 
     #[test]
     fn the_replaced_bundles_hc_stays_while_its_core_runs() {
-        let root = folder("mac");
+        for (name, runs) in [("mac", RUNS), ("mac-launchd", LAUNCHD)] {
+            stays_while_it_runs(name, runs);
+        }
+    }
+
+    fn stays_while_it_runs(name: &str, runs: &str) {
+        let root = folder(name);
         let (keep, prev) = (root.join("old-hc"), root.join("previous.app/Contents/MacOS/hc"));
         std::fs::create_dir_all(prev.parent().unwrap()).unwrap();
         std::fs::write(&prev, b"old").unwrap();
         let no_proc = root.join("no-proc");
-        assert_eq!(keep_hc(RUNS, &keep, Some(&prev), &no_proc), Some(keep.clone()));
+        assert_eq!(keep_hc(runs, &keep, Some(&prev), &no_proc), Some(keep.clone()));
         // the updater deletes the replaced bundle; the next starts still have the copy
         std::fs::remove_dir_all(root.join("previous.app")).unwrap();
-        assert_eq!(keep_hc(RUNS, &keep, Some(&prev), &no_proc), Some(keep.clone()));
+        assert_eq!(keep_hc(runs, &keep, Some(&prev), &no_proc), Some(keep.clone()));
         assert_eq!(std::fs::read(keep.join("hc")).unwrap(), b"old");
         // the core ended: no hc any more
         assert_eq!(keep_hc("7 /sbin/init", &keep, Some(&prev), &no_proc), None);
