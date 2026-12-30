@@ -442,9 +442,15 @@ fn herdr_look(src: &std::path::Path, dest: &std::path::Path, version: &str) -> O
 /// Set before a close that must really quit (the update's reopen, a timed run): otherwise closing hides.
 static QUIT: AtomicBool = AtomicBool::new(false);
 
-/// Closes the window and quits, even with the menu bar icon.
+/// Quits the normal way (eframe saves), even with the menu bar icon. macOS: as ⌘Q, never by closing the window
+/// (mac.rs `terminate_later`).
 pub fn quit(ctx: &egui::Context) {
     QUIT.store(true, Ordering::Relaxed);
+    #[cfg(target_os = "macos")]
+    let _ = ctx;
+    #[cfg(target_os = "macos")]
+    crate::mac::terminate_later();
+    #[cfg(not(target_os = "macos"))]
     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
 }
 
