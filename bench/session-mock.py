@@ -149,7 +149,7 @@ mode midia  : the person's token is good: room.get of r-texto answers rich text 
 
 Usage (bench/session-expiry.sh runs it): python3 -I bench/session-mock.py <port-file> <log-file> <mode>
 """
-import base64, hashlib, json, os, struct, sys, threading, time, zlib
+import base64, hashlib, json, os, re, struct, sys, threading, time, zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote
 
@@ -191,6 +191,11 @@ if REVIEW:
 # mode menus-new: mode menus where Ana made "Sala de teste" (room-expiry) an hour ago, with no icon, and her agent is on
 # there: "Dê uma cara pra esta sala" over its chat and "Ícone da sala" with "Pedir opções" (src/room_icon.rs)
 NEW_ROOM = mode == "menus-new"
+# mode menus-icons: mode menus where room-expiry has a grey icon (no colour) and r-vendas a red one whose colour the
+# server kept (`icon_tint`), for scripts/screenshots.sh `place-grey` and `place-icon`
+ICONS = mode == "menus-icons"
+if ICONS:
+    mode = "menus"
 if NEW_ROOM:
     mode = "menus"
 TEAM = mode == "team"
@@ -656,6 +661,16 @@ class H(BaseHTTPRequestHandler):
         # X's pictures come without the session (tweets.rs asks them as the web's <img>)
         if mode == "midia" and self.path.startswith("/tweet-pic/"):
             raw = png(64, 64) if self.path.endswith("avatar") else png(480, 270)
+            self.send_response(200)
+            self.send_header("content-type", "image/png")
+            self.send_header("content-length", str(len(raw)))
+            self.send_header("connection", "close")
+            self.end_headers()
+            self.wfile.write(raw)
+            self.close_connection = True
+            return
+        if ICONS and re.fullmatch(r"/api/books/[a-z-]*/icon(\?.*)?", self.path):
+            raw = flat_png((226, 88, 34) if "vendas" in self.path else (150, 150, 150))
             self.send_response(200)
             self.send_header("content-type", "image/png")
             self.send_header("content-length", str(len(raw)))
@@ -1492,6 +1507,14 @@ def midia_room(room):
 QUOTE_MD = "# Login por WhatsApp\n\nO código chega por WhatsApp e vale 10 minutos.\n\n- envio: pronto\n- leitura: pronta\n- login: falta\n"
 
 
+def flat_png(rgb, side=64):
+    """A square PNG of one colour."""
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    rows = (b"\0" + bytes(rgb) * side) * side
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", side, side, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
+
+
 def png(w, h):
     """A w×h gradient PNG, no imaging library."""
     rows = b"".join(b"\0" + bytes(c for x in range(w) for c in (40 + x * 180 // w, 90 + y * 120 // h, 200)) for y in range(h))
@@ -1600,6 +1623,9 @@ def menus_me():
         b["favorite_at"] = 1765000000000 if b["id"] == "r-design" else None
         if b["id"] == "r-vendas":
             b["owner"] = "bia@example.test"
+        if ICONS and b["id"] in ("room-expiry", "r-vendas"):
+            b["icon"] = 1
+            b["icon_tint"] = "orange" if b["id"] == "r-vendas" else None
         if NEW_ROOM and b["id"] == "room-expiry":
             b["created_at"] = int(time.time() * 1000) - 3600000
             b["agent_on"] = 1

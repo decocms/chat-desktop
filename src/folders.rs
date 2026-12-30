@@ -41,9 +41,9 @@ pub const OPEN_RADIUS: f32 = 17.0;
 pub const FOLDER_STEP: f32 = 42.0;
 /// The rail with names: the icon column (RAIL_W) and the names beside it.
 pub const WIDE_W: f32 = 232.0;
-/// The window the wide rail needs: it, the 272 sidebar and the room's own least (chat 320 + doc 260). Narrower, the
+/// The window the wide rail needs: it, the threads' box and the room's own least (chat 320 + doc 260). Narrower, the
 /// rail draws its icons and the person's choice waits for a wider window (the sidebar never closes on its own).
-pub const WIDE_MIN_WINDOW: f32 = WIDE_W + 272.0 + 320.0 + 260.0;
+pub const WIDE_MIN_WINDOW: f32 = WIDE_W + crate::place::BOX_COLUMN + 320.0 + 260.0;
 
 /// A rail row's tile centre: the icon column at the row's left (the row's centre while the rail is only icons).
 pub(crate) fn column(row: Rect) -> egui::Pos2 {
@@ -430,7 +430,7 @@ impl App {
     /// its menu, a drag moves it. True while its ✻ turns.
     fn rail_room(&mut self, ui: &mut egui::Ui, r: &RoomRef, row: Rect, star: f32, still: bool, p: &Palette) -> bool {
         let tile = Rect::from_center_size(column(row), Vec2::splat(36.0));
-        let selected = !self.nav.home && self.room_id.as_deref() == Some(&r.room_id);
+        let selected = self.rail_open() == Some(r.room_id.as_str());
         let resp = ui.interact(row, Id::new(("rail_room", &r.room_id)), Sense::click_and_drag());
         self.hits.insert(format!("rail_room_{}", r.title), tile);
         // a muted room's news (its level hid the mark): the tile still shows it has news, the edge pill and the bold name
@@ -553,7 +553,7 @@ impl App {
             n.head = Some(head);
         }
         let sig = signals(rooms);
-        let selected = !self.nav.home && rooms.iter().any(|r| Some(r.room_id.as_str()) == self.room_id.as_deref());
+        let selected = rooms.iter().any(|r| Some(r.room_id.as_str()) == self.rail_open());
         if named {
             // under the tile; open, its rooms carry their own signals and the block is the highlight
             let strong = !open && (sig.unread.as_deref() == Some("human") || sig.waits > 0);

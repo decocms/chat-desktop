@@ -1,5 +1,5 @@
 //! The room sidebar's peek (web decocms/chat#1632 + #1645, Pamela's mock "J evoluída", deco.chat thread 1cc52090).
-//! With the sidebar closed (the top bar's ◧, ⌘\), the pointer resting `IN` on ◧, on the room's name in the top bar or
+//! With a room's threads box closed (its ◧, ⌘\; the Inbox's has no peek), the pointer resting `IN` on ◧, on the room's name in the top bar or
 //! on the chat's left `EDGE` shows the sidebar over the chat (no push), under the top bar. Leaving both closes it after
 //! `GRACE`. A click on ◧ (or ⌘\) pins it open again; picking a thread or Esc closes it. Nothing on ◧ says what is new
 //! while it is closed (Pamela, m6849): the peek is the way to look.
