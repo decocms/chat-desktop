@@ -1476,6 +1476,15 @@ In this repo:
   takes them out of the list. Not live (/mcp polling): no file list, so no reload until reopened.
   "▶ Abrir" stays only when fetching or building the embed fails. Bench states `docapp-light`/`docapp-dark`. Every doc, with
   dashboards or embedded apps too, opens at half the room. Doc pane frame time: ~0.3 ms in release (`DECO_BENCH=1`).
+- App in a message (decocms/chat#1687, chat-ux `chat.message-app-embed`): a message line that is only a marker,
+  `[[app:room/<name>|p|m|g]]` or `[[app:<cid>/<tool>?a=b]]`, outside a ``` fence (`apps::marker_lines`; inside a
+  sentence it stays text) draws the doc's renderer in place (`message_app` → `doc_web` with no size select, the
+  message's width; a native `.json` app the same). Only the chat's 3 newest markers load (`apps::live_embeds`, kept
+  in `embeds_memo` until the room changes); older ones show "Carregar app". A marker's message doesn't fold. A
+  connection's marker, Linux, a failure or a second one of a name already on screen: "▶ Abrir <tool>". A marker
+  scrolled out of the chat fetches nothing and builds no webview until seen. Previews (Inbox, sidebar, notifications:
+  `inbox::preview`, `notify::body`) say "App: <tool>" (`apps::marker_text`), as the server's previewText.
+  Prints: screenshots.sh `message-embed` (mock room `r-embed`); test `apps::tests::message_app_marker_alone_on_its_line`.
 - Calls (join and leave a room's call, two-way audio, mute, shared screens: the others' and mine), as the web's web/features/call against the same
   server: decocms/chat's `/api/books/<id>/call/{join,tracks,answer,close,leave}` as the person (src/calls.ts: the Worker
   holds the Cloudflare Realtime SFU's secret), the room's `call` event (`/realtime` live, for the rooms shown and the
