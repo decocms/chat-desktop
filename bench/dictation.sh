@@ -1,6 +1,7 @@
 #!/bin/bash
 # "Ditar texto" (src/dictation.rs) in the app against bench/session-mock.py's `/stt`: temp homes and fake tokens only,
 # never the person's session or the real microphone (a scripted run's voice is DECO_CALL_AUDIO, a generated tone).
+# Needs a display: CI runs it on Linux under Xvfb (calls.yml); a macOS runner draws no frames.
 #   bench/dictation.sh [out dir]   (default bench/out/dictation; the app in DECO_APP, else target/debug: build it with
 #                                   `--features calls`, or every run says "Não deu para ditar.")
 # Each run clicks through the composer, and the mock's log must have what the app sent and nothing more:
