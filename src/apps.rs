@@ -100,10 +100,11 @@ pub fn split_ref(r: &str) -> (&str, Option<serde_json::Map<String, serde_json::V
     }
 }
 
-/// `[[app:room/<name>]]` or `[[app:room/<name>|m]]` alone on a line: the web's doc marker. Its name may carry the
-/// app's default arguments, `[[app:room/<name>?a=b|m]]` (returned with them: OpenApp splits them off).
-/// ponytail: line-based like md.rs, so a marker inside a code fence also becomes a button.
-pub fn doc_marker(line: &str) -> Option<&str> {
+/// `[[app:<connection>/<tool>]]`, `[[app:room/<name>|m]]` alone on a line (web appMarkers.ts): (connection, tool with
+/// its default arguments, `<tool>?a=b`). The doc's and a message's marker.
+/// ponytail: line-based like md.rs, so in the doc a marker inside a code fence also becomes a button (messages skip
+/// fences: marker_lines).
+pub fn marker(line: &str) -> Option<(&str, &str)> {
     let inner = line.trim().strip_prefix("[[app:")?.strip_suffix("]]")?;
     let (conn, rest) = inner.split_once('/')?;
     let name = match rest.split_once('|') {
@@ -112,7 +113,60 @@ pub fn doc_marker(line: &str) -> Option<&str> {
         None => rest,
     };
     let (bare, args) = split_ref(name);
-    (conn.eq_ignore_ascii_case("room") && valid_name(bare) && args.is_some()).then_some(name)
+    let conn_ok = valid_name(conn) && !conn.contains('.');
+    (conn_ok && valid_name(bare) && args.is_some()).then_some((conn, name))
+}
+
+/// A room app's marker, `[[app:room/<name>?a=b|m]]`: its name with its arguments (OpenApp splits them off). A
+/// connection's marker stays text in the doc.
+pub fn doc_marker(line: &str) -> Option<&str> {
+    marker(line).filter(|(c, _)| c.eq_ignore_ascii_case("room")).map(|(_, n)| n)
+}
+
+/// The lines of a message that are app markers (web messageApps.ts messageAppParts): a marker alone on its line,
+/// outside a ``` / ~~~ fence. A marker inside a sentence or a fence stays text.
+pub fn marker_lines(text: &str) -> Vec<usize> {
+    if !text.contains("[[app:") {
+        return vec![];
+    }
+    let mut fence = false;
+    text.lines()
+        .enumerate()
+        .filter(|(_, l)| {
+            let t = l.trim_start();
+            if t.starts_with("```") || t.starts_with("~~~") {
+                fence = !fence;
+            }
+            !fence && marker(l).is_some()
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// A message's text with each marker line as "App: <tool>" (shared/appMarker.ts appMarkerText): previews and
+/// notifications never show the raw marker.
+pub fn marker_text(text: &str) -> std::borrow::Cow<'_, str> {
+    let lines = marker_lines(text);
+    if lines.is_empty() {
+        return text.into();
+    }
+    text.lines()
+        .enumerate()
+        .map(|(i, l)| match marker(l) {
+            Some((_, name)) if lines.contains(&i) => format!("App: {}", split_ref(name).0),
+            _ => l.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        .into()
+}
+
+/// How many app markers in the chat load live (the newest ones); the others wait for "Carregar app".
+pub const LIVE_EMBEDS: usize = 3;
+
+/// The newest LIVE_EMBEDS markers of `msgs` (id, marker lines; oldest first), as (message id, line index in the text).
+pub fn live_embeds<'a>(msgs: impl DoubleEndedIterator<Item = (i64, &'a [usize])>) -> std::collections::HashSet<(i64, usize)> {
+    msgs.rev().flat_map(|(id, lines)| lines.iter().rev().map(move |&i| (id, i))).take(LIVE_EMBEDS).collect()
 }
 
 /// The marker's height (web DocumentApp.svelte): `|p` 240, `|g` 680, else (`|m`, none) 420.
@@ -711,10 +765,35 @@ mod tests {
         // a doc marker, a pin and a link keep them on the tool; the bridge splits them off
         assert_eq!(doc_marker("[[app:room/chart?org=acme|m]]"), Some("chart?org=acme"));
         assert_eq!(doc_marker("[[app:room/chart?a b]]"), None);
+        // a connection's marker: a message shows it (its "Abrir" button), the doc leaves it as text
+        assert_eq!(marker("[[app:0123456789ab/vendas?mes=12|g]]"), Some(("0123456789ab", "vendas?mes=12")));
+        assert_eq!(doc_marker("[[app:0123456789ab/vendas]]"), None);
+        assert_eq!(marker("[[app:../x]]"), None);
+        assert_eq!(marker("veja [[app:room/x]]"), None);
         assert_eq!(pin_app("a1b2c3d4e5f6/report?org=acme"), Some((Some("a1b2c3d4e5f6".into()), "report?org=acme".into())));
         assert_eq!(pin_app("report?bad"), None);
         let (b, _) = crate::bridge::Bridge::new(Some("a1b2c3d4e5f6".into()), "report?org=acme".into());
         assert_eq!((b.tool.as_str(), b.args.clone()), ("report", json!({"org": "acme"})));
         assert_eq!(app_file(&[], "chart?org=acme"), None);
+    }
+
+    /// decocms/chat#1687: a `[[app:…]]` line alone in a message is an embed; one inside a sentence or a fence is text.
+    #[test]
+    fn message_app_marker_alone_on_its_line() {
+        let text = "Olha o painel:\n[[app:room/painel|p]]\n  [[app:0123456789ab/vendas?mes=12]]  \nveja [[app:room/x]] aqui\n```\n[[app:room/code]]\n```";
+        assert_eq!(marker_lines(text), vec![1, 2]);
+        assert!(marker_lines("veja [[app:room/painel]] aqui").is_empty());
+        assert!(marker_lines("[[app:room/painel]] e mais").is_empty());
+        assert_eq!(marker_text("oi\n[[app:room/painel|g]]"), "oi\nApp: painel");
+        assert_eq!(marker_text("veja [[app:room/x]]"), "veja [[app:room/x]]");
+    }
+
+    #[test]
+    fn newest_three_embeds_load_live() {
+        let msgs = [(1, "[[app:room/a]]"), (2, "texto"), (3, "oi\n[[app:room/b|p]]\n[[app:c1/t]]"), (4, "[[app:room/d|g]]")];
+        let lines: Vec<(i64, Vec<usize>)> = msgs.iter().map(|(id, t)| (*id, marker_lines(t))).collect();
+        let live = live_embeds(lines.iter().map(|(id, l)| (*id, l.as_slice())));
+        assert_eq!(live, [(4, 0), (3, 2), (3, 1)].into_iter().collect());
+        assert!(!live.contains(&(1, 0)), "the 4th newest waits for Carregar app");
     }
 }
