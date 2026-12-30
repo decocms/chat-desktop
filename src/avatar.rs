@@ -227,11 +227,30 @@ fn blur(m: &mut [f32], px: usize, sigma: f32) {
     }
 }
 
+fn icon_path(room: &str) -> String {
+    format!("/api/books/{}/icon", room.chars().filter(char::is_ascii_alphanumeric).collect::<String>())
+}
+
+/// The room colour nearest to a room's icon (room_tint.rs), once the icon is here; asks for it when it is not.
+pub fn room_icon_tint(ctx: &Context, room: &str, v: u64) -> Option<&'static str> {
+    let key = (icon_path(room), v);
+    if let Some(tint) = ICON_TINTS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&key)) {
+        return *tint;
+    }
+    texture(ctx, &key.0, v);
+    None
+}
+
+/// The three colours of a title's marble: its background, first and second parts.
+pub fn marble_colors(title: &str) -> [Color32; 3] {
+    let n = hash_code(title) as u64;
+    [pick(n), pick(n + 1), pick(n + 2)]
+}
+
 /// A room's tile in `rect`, rounded by `radius` (points): its icon (`(room id, version)`) once fetched, else the
 /// marble its title draws (web rooms/RoomAvatar.svelte). True when the icon was drawn.
 pub fn paint_room(ctx: &Context, painter: &Painter, rect: Rect, title: &str, radius: f32, icon: Option<(&str, u64)>) -> bool {
-    let path = |room: &str| format!("/api/books/{}/icon", room.chars().filter(char::is_ascii_alphanumeric).collect::<String>());
-    if let Some(tex) = icon.and_then(|(room, v)| texture(ctx, &path(room), v)) {
+    if let Some(tex) = icon.and_then(|(room, v)| texture(ctx, &icon_path(room), v)) {
         // object-fit: cover, clipped to the rounded square, with the web's hairline so a white logo keeps its edge
         let [w, h] = tex.size().map(|n| n as f32);
         let (sx, sy) = if w > h { (h / w, 1.0) } else { (1.0, w / h) };
@@ -326,6 +345,8 @@ enum Slot {
 /// (API path without the query, version)
 type Key = (String, u64);
 static IMAGES: Mutex<Option<HashMap<Key, Slot>>> = Mutex::new(None);
+/// The room colour of each icon fetched (room_tint.rs), worked out on the fetch thread.
+static ICON_TINTS: Mutex<Option<HashMap<Key, Option<&'static str>>>> = Mutex::new(None);
 static QUEUE: OnceLock<Mutex<Sender<(Key, Context)>>> = OnceLock::new();
 /// email (trimmed, lowercased) → picture version, from the room states' `avatars` and /api/me (PersonAvatar's `version`).
 static VERSIONS: Mutex<Option<HashMap<String, u64>>> = Mutex::new(None);
@@ -389,7 +410,12 @@ fn texture(ctx: &Context, path: &str, v: u64) -> Option<TextureHandle> {
         // one thread for every picture, one request at a time: each (path, version) is fetched once per session
         std::thread::spawn(move || {
             for ((path, v), ctx) in rx {
-                let slot = fetch(&path, v).map_or(Slot::Failed(Instant::now()), Slot::Decoded);
+                let img = fetch(&path, v);
+                if let Some(img) = img.as_ref().filter(|_| path.starts_with("/api/books/") && path.ends_with("/icon")) {
+                    let tint = crate::room_tint::of_image(img);
+                    ICON_TINTS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert((path.clone(), v), tint);
+                }
+                let slot = img.map_or(Slot::Failed(Instant::now()), Slot::Decoded);
                 if let Some(m) = IMAGES.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
                     m.insert((path, v), slot);
                 }

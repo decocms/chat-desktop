@@ -1298,6 +1298,7 @@ fn room_ref(b: &Value, seen: &HashMap<String, i64>, needs: &HashMap<String, u32>
         created_at: b["created_at"].as_f64().filter(|t| *t > 0.0).map(|t| t as i64),
         folder: b["folder"].as_str().unwrap_or("").to_string(),
         tint: b["tint"].as_str().filter(|t| crate::rail::TINTS.contains(t)).map(Into::into),
+        icon_tint: b["icon_tint"].as_str().filter(|t| crate::rail::TINTS.contains(t)).map(Into::into),
         favorite_at: b["favorite_at"].as_f64().filter(|t| *t > 0.0),
         group: crate::groups::is_group_row(b),
         agent_on: crate::api::is_flag(&b["agent_on"]),

@@ -802,6 +802,20 @@ impl Person {
         self.store.call(&self.origin, |token| api_answer(http()?.post(format!("{}{path}", self.origin)).bearer_auth(token).header("content-type", mime).body(body.clone()).send()?))
     }
 
+    /// A room's icon as the person (`/api/books/<id>/icon`, a PNG), with its room colour in `x-icon-tint` for the server to
+    /// keep (room_tint.rs; a server without it ignores the header).
+    pub fn api_post_icon(&mut self, room: &str, png: Vec<u8>) -> Result<Value> {
+        let tint = crate::room_tint::of_bytes(&png);
+        let body = bytes::Bytes::from(png);
+        self.store.call(&self.origin, |token| {
+            let mut req = http()?.post(format!("{}/api/books/{room}/icon", self.origin)).bearer_auth(token).header("content-type", "image/png");
+            if let Some(t) = tint {
+                req = req.header("x-icon-tint", t);
+            }
+            api_answer(req.body(body.clone()).send()?)
+        })
+    }
+
     /// A PUT of raw bytes as the person (an agent's picture: `room-agents/<id>/avatar`).
     pub fn api_put_bytes(&mut self, path: &str, mime: &str, bytes: Vec<u8>) -> Result<Value> {
         let body = bytes::Bytes::from(bytes);
