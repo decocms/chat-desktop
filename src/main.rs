@@ -1017,6 +1017,7 @@ struct App {
     /// A message's app markers (`[[app:…]]` lines): the chat's newest that load live (apps::live_embeds), the older
     /// ones loaded with "Carregar app" (room, message, line), and the webviews laid out this frame (placed in `ui`).
     live_embeds: HashSet<(i64, usize)>,
+    embeds_memo: Option<room_memo::RoomMemo<String, HashSet<(i64, usize)>>>,
     loaded_embeds: HashSet<(String, i64, usize)>,
     msg_webs: Vec<(String, u64, egui::Rect, egui::Rect)>,
     /// The doc's and the messages' webview apps laid out this pass, by name: one webview each, a second is a button.
@@ -1511,6 +1512,7 @@ impl App {
             bench: (0, Duration::ZERO),
             doc_apps: HashMap::new(),
             live_embeds: HashSet::new(),
+            embeds_memo: None,
             loaded_embeds: HashSet::new(),
             msg_webs: vec![],
             laid_out: HashSet::new(),
@@ -9165,16 +9167,18 @@ impl App {
                 }
             }
             loading => {
-                if loading.is_none() {
-                    self.stamp_app(name);
-                    self.doc_apps.insert(name.to_string(), DocApp::Loading);
-                    self.tx.send(Cmd::Spec { room, name: name.to_string(), key: Some(name.to_string()) }).ok();
-                }
-                Frame::new().fill(p.muted).corner_radius(radius::XL).inner_margin(Margin::same(16)).show(ui, |ui| {
+                let idle = loading.is_none();
+                let r = Frame::new().fill(p.muted).corner_radius(radius::XL).inner_margin(Margin::same(16)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.set_min_height(120.0);
                     ui.label(RichText::new(i18n::trf("Carregando {name}…", &[("name", tool)])).size(12.0).color(p.muted_fg));
                 });
+                // a message scrolled out of the chat fetches nothing (and builds no webview: place_doc_web) until seen
+                if idle && ui.is_rect_visible(r.response.rect) {
+                    self.stamp_app(name);
+                    self.doc_apps.insert(name.to_string(), DocApp::Loading);
+                    self.tx.send(Cmd::Spec { room, name: name.to_string(), key: Some(name.to_string()) }).ok();
+                }
             }
         }
     }
@@ -9599,8 +9603,12 @@ impl App {
                         // card counts, what a jump lands on, where footers go
                         let day_of = |m: &Message| dayline::day_in(&m.at, &Local);
                         let rows = notices::fold(&msgs, |a, b| day_of(a) == day_of(b), notices::standalone(&room), |m| asks.line(m));
-                        let marked: Vec<(i64, String)> = msgs.iter().filter(|m| !m.deleted && m.text.contains("[[app:")).map(|m| (m.id, display_text(&m.text))).collect();
-                        self.live_embeds = apps::live_embeds(marked.iter().map(|(id, t)| (*id, t.as_str())));
+                        // the chat's newest app markers (they load live): worked out again only when the room changes
+                        self.live_embeds = room_memo::get(&mut self.embeds_memo, &room, view_epic.clone(), || {
+                            let marked: Vec<(i64, Vec<usize>)> = msgs.iter().filter(|m| !m.deleted && m.text.contains("[[app:")).map(|m| (m.id, apps::marker_lines(&display_text(&m.text)))).collect();
+                            apps::live_embeds(marked.iter().map(|(id, l)| (*id, l.as_slice())))
+                        })
+                        .clone();
                         // your unsent messages at the end of the thread (outbox.rs, web withOutbox), until the room's copy
                         let unsent = self.unsent_rows(&room, &view_epic);
                         // which rows mention you or wait on you, until you answer (rows.rs)
@@ -10524,7 +10532,8 @@ impl App {
                         let track = m.card.as_ref().filter(|_| summary.is_none() && is_vibe && smart_inbox::is_id(&room.room_id) && !m.deleted).and_then(broadcast_track::of);
                         // a long body folds (fold.rs, web MessageFold): its text, card, choices, poll and files
                         // (an app's marker doesn't: its P/M/G height is what was asked)
-                        let fold_on = !self.editing(m.id) && !m.deleted && summary.is_none() && !text.lines().any(|l| apps::marker(l).is_some()) && (!text.is_empty() || !m.files.is_empty() || m.card.is_some() || m.choices.is_some() || m.poll.is_some());
+                        let app_lines = apps::marker_lines(&text); // a substring check unless the message has one
+                        let fold_on = !self.editing(m.id) && !m.deleted && summary.is_none() && app_lines.is_empty() && (!text.is_empty() || !m.files.is_empty() || m.card.is_some() || m.choices.is_some() || m.poll.is_some());
                         let reveal = self.flash.is_some_and(|f| f.id == m.id) || self.jump.as_ref().is_some_and(|j| j.id == m.id);
                         let mut under = Under::Text;
                         // whether the body ends in a card, choices or a poll (web `[data-interactive-state]:last-child`)
@@ -10537,11 +10546,11 @@ impl App {
                                 self.edit_box(ui, m, body_w, p);
                             } else if m.deleted {
                                 ui.label(RichText::new("Mensagem apagada").font(ds::italic(14.0)).color(p.muted_fg));
-                            } else if text.lines().any(|l| apps::marker(l).is_some()) {
+                            } else if !app_lines.is_empty() {
                                 // `[[app:…]]` lines: the app right there (as in the doc), the rest as the text it is
                                 let mut chunk = String::new();
                                 for (i, line) in text.lines().enumerate() {
-                                    if apps::marker(line).is_none() {
+                                    if !app_lines.contains(&i) {
                                         chunk.push_str(line);
                                         chunk.push('\n');
                                         continue;
