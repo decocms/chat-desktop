@@ -11,8 +11,8 @@
 //!    thread and the window's frame), and a helper (this same executable, `--apply-update`, in a session of its own)
 //!    waits for the app and its core to end, swaps the bundles in one step (macOS `renamex_np` RENAME_SWAP: there is no
 //!    moment without an app) and opens the new one with `--updated` (it fades in on its first frame, on the same room).
-//!    herdr-core (`hc`) is never stopped: a version before this one shipped it, and the new CLI closes the agents in it
-//!    before it opens them again. The old bundle stays in the folder as `previous.app`
+//!    herdr-core (`hc`) is never stopped: a version before this one shipped it, and the agents in it stay there until
+//!    they end (old_hc.rs keeps an `hc` for the CLI). The old bundle stays in the folder as `previous.app`
 //!    until nothing runs from it.
 //! - Linux (an AppImage): the same download beside the AppImage; applying is a rename over it, then the new one runs.
 //! - Windows: the .msi is staged; "Reiniciar agora" runs it (`msiexec /passive`) once the app ended, then opens the app.
@@ -510,7 +510,7 @@ pub fn ps() -> String {
 }
 
 /// The processes (from `ps`) that run a program of `app` (its Contents/MacOS), but not `me` and, unless `with_hc`,
-/// not herdr-core (`hc`, which an older version of the app shipped and may still run: the CLI closes the agents in it).
+/// not herdr-core (`hc`, which an older version of the app shipped and may still run, with agents in it: old_hc.rs).
 pub fn leftovers(ps: &str, app: &Path, me: u32, with_hc: bool) -> Vec<u32> {
     let dir = format!("{}/Contents/MacOS/", app.display());
     let hc = format!("{dir}hc");
@@ -741,7 +741,7 @@ pub fn run_helper(args: &[String]) -> i32 {
         wait_until(std::time::Duration::from_secs(5), || !alive(pid));
     }
     // 2. its core and the runner (deco-chat watch …) go too, so the new app's is the only one; hc stays (an
-    // older version's: the new CLI closes the agents in it)
+    // older version's, with agents in it: old_hc.rs)
     if !wait_until(std::time::Duration::from_secs(10), || leftovers(&ps(), &app, me, false).is_empty()) {
         for p in leftovers(&ps(), &app, me, false) {
             signal(p, libc::SIGTERM);

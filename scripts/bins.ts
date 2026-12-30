@@ -4,7 +4,7 @@
 //   checked against the npm registry's integrity hash, then compiled with `bun build --compile` for the target. tray.rs
 //   runs it as the menu bar core (`watch --menu`); on macOS it is also the person's CLI (~/.local/bin/deco-chat links it);
 //   The compiled CLI has Bun in it, so on macOS and Linux it hosts the agents' terminals itself (Bun's PTY) and needs no
-//   other program; an `hc` on PATH is the person's option (`DECO_CHAT_TERMINALS=hc`);
+//   other program; an `hc` on PATH is the person's option that it takes first;
 // - on Windows only, herdr-core (`hc`) from its release, checked against the SHA-256 below, with its licenses and conpty/.
 // .github/workflows/release.yml passes them to scripts/bundle.sh (macOS) or scripts/package.sh (Windows, Linux).
 //   bun scripts/bins.ts [<target triple>] [<CLI version>]
@@ -25,7 +25,7 @@ const TARGETS = {
   "x86_64-pc-windows-msvc": {
     bun: "bun-windows-x64",
     // Still here: an update that takes hc away while agents run in it leaves them running, and nothing on Windows can
-    // tell which processes they are. A release whose CLI closes them first (native by default there) comes before.
+    // tell which processes they are. A release whose CLI opens native terminals there comes before.
     hc: {
       file: "herdr-core-windows-x86_64.zip",
       sha256: "37cae9d6c522e205efcdb55a42d354285f41b8cbb4c6e60fb505b73b151966c9",
@@ -120,10 +120,10 @@ export function checkIntegrity(bytes: Uint8Array, integrity: string, what: strin
   if (got !== want) throw new Error(`${what}: sha512 ${got}, expected ${want}`);
 }
 
-/** Without hc beside it, the CLI must host the terminals itself by default (decocms/chat's cli/terminalHost.ts): with an
- *  older one the core stops at its start on each computer with no hc, and no agent runs. Its help names the option that
- *  came with that default. */
-export const hostsTerminals = (mjs: string) => mjs.includes("[--terminals hc]");
+/** The first CLI that hosts the agents' terminals itself when there is no hc, and keeps an older version's sessions in
+ *  herdr (decocms/chat#1691). With an older one and no hc beside it, no agent runs. */
+const HOSTS_TERMINALS = "1.10.221";
+export const hostsTerminals = (version: string) => Bun.semver.order(version, HOSTS_TERMINALS) >= 0;
 
 async function main() {
   const triple = process.argv[2] || hostTriple();
@@ -132,6 +132,8 @@ async function main() {
   const exe = triple.includes("windows") ? ".exe" : "";
   const version = await cliVersion(process.argv[3] || process.env.DECO_CLI_VERSION || "");
 
+  if (!pin.hc && !hostsTerminals(version))
+    throw new Error(`${CLI_PACKAGE}@${version} needs hc for the agents' terminals, and the app has none for ${triple}: ship ${HOSTS_TERMINALS} or newer`);
   rmSync(out, { recursive: true, force: true });
   mkdirSync(out, { recursive: true });
   const work = mkdtempSync(join(tmpdir(), "deco-bins-"));
@@ -151,8 +153,6 @@ async function main() {
   // The same check as decocms/chat's publish-cli.yml: the built CLI says the version it was published as.
   if (!new TextDecoder().decode(mjs).includes(`VERSION = "${version}"`))
     throw new Error(`${CLI_PACKAGE}@${version}: cli.mjs does not say VERSION = "${version}"`);
-  if (!pin.hc && !hostsTerminals(new TextDecoder().decode(mjs)))
-    throw new Error(`${CLI_PACKAGE}@${version} needs hc for the agents' terminals, and the app has none for ${triple}: ship a newer CLI`);
   run(["bun", "build", cli, "--compile", `--target=${pin.bun}`, "--outfile", join(out, `deco-chat-${triple}${exe}`)]);
   writeFileSync(join(out, "cli-version"), `${version}\n`);
 

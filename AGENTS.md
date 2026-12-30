@@ -38,9 +38,13 @@ standalone "deco.chat Desktop.app" (`v0.x` releases, `release.sh`, its self-upda
   `deco-chat` is the person's CLI), so:
 - **The agents' terminals** (Gimenes, 2026-12-22: the app no longer ships hc). On macOS and Linux the CLI hosts them
   itself: `bun build --compile` puts Bun in it, and Bun has the PTY, so nothing must be installed. An `hc` on PATH is
-  the person's option (`DECO_CHAT_TERMINALS=hc`). `scripts/bins.ts` refuses a CLI that still needs hc for a target
-  without it. Windows still ships hc: when an update takes hc away while agents run in it, nothing there can tell which
-  processes they are, and each agent would run twice. The agents end with the core (an update of the app, "Sair") and
+  the person's, and the CLI takes it first (decocms/chat#1691). `scripts/bins.ts` refuses a CLI older than 1.10.221, which
+  needs hc. An update from a version that shipped hc: the agents in it stay there until they end, and `src/old_hc.rs`
+  keeps an `hc` for the CLI while a herdr-core runs (Linux: a link to the running program; macOS: a copy of the replaced
+  bundle's), because with none the runner opens no agent. Not covered: on macOS the app replaced by hand from the .dmg
+  while agents run in its hc (the runner waits until they end). Windows still ships hc: when an update takes hc away
+  while agents run in it, nothing there can tell which processes they are, and each agent would run twice. Agents in
+  native terminals end with the core (an update of the app, "Sair") and
   open again with their conversation.
 - **A new CLI on npm is a patch release by itself** (Dex, Dec 2026, "B + A"). Every 15 minutes (schedule; also a
   `repository_dispatch` `deco-chat-cli`, and by hand with `mode` cli-patch) `scripts/plan.ts` compares npm's latest
@@ -1192,7 +1196,7 @@ In this repo:
   gone). The menu's logic is the CLI's `watch --menu` (decocms/chat `cli/menu.ts`, the update line included): it
   ships inside the app but is changed and released in decocms/chat (npm), then reaches the app with its next release. No logic of
   its own: it runs the core as a child (`core_command`, the tray's: `DECO_CHAT_TRAY_CORE`, else the `deco-chat` next to
-  the executable as `watch --menu` with `DECO_CHAT_HERDR_DIR` (its folder; on Windows its `hc`) and `DECO_CHAT_TRAY_VERSION` = the bundle's
+  the executable as `watch --menu` with `DECO_CHAT_HERDR_DIR` (`old_hc.rs`; on Windows its folder, with its `hc`) and `DECO_CHAT_TRAY_VERSION` = the bundle's
   CFBundleShortVersionString (the release's version, which the core compares); never `deco-chat tray` from PATH: a build without a
   bundled CLI has no icon, so a dev build beside the installed app is not a second one), draws each JSON line it writes (`{"menu":[{id,label,checked?,enabled?}|{"sep":true}],
   "icon":"on"|"off"}`) with `tray-icon`/`muda` (the crates Tauri uses; the tray's icons `assets/tray-{on,off}.png`, MIT, as

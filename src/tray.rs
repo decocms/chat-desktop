@@ -173,7 +173,7 @@ fn cli() -> Option<Cli> {
 
 /// The core's command (tray/src/main.rs `core_command`): DECO_CHAT_TRAY_CORE's words as they are; else the bundled CLI
 /// as `watch --app` (the menu built here, `own`, and a CLI that has it: `supports_app`) or `watch --menu`, with
-/// DECO_CHAT_HERDR_DIR=<its dir> (on Windows its `hc`) and DECO_CHAT_TRAY_VERSION (`app_version`). Unlike the Tauri tray, never
+/// DECO_CHAT_HERDR_DIR (`old_hc::dir`) and DECO_CHAT_TRAY_VERSION (`app_version`). Unlike the Tauri tray, never
 /// `deco-chat tray` from PATH: the app has its own CLI, and a build without one (`cargo run`, a local
 /// `scripts/bundle.sh` without `APP_CLI`) beside the installed app would be a second icon.
 fn core_command(own: bool) -> Option<Command> {
@@ -191,11 +191,12 @@ fn core_command(own: bool) -> Option<Command> {
     }))
 }
 
-/// The bundled CLI as `watch <mode>`, with DECO_CHAT_HERDR_DIR (its folder: on Windows its `hc`) and DECO_CHAT_TRAY_VERSION.
+/// The bundled CLI as `watch <mode>`, with DECO_CHAT_HERDR_DIR (`old_hc::dir`: on Windows its folder, with its `hc`) and
+/// DECO_CHAT_TRAY_VERSION.
 fn bundled_command(bin: &std::path::Path, mode: &str) -> Option<Command> {
     let dir = bin.parent()?.to_path_buf();
     let mut cmd = Command::new(bin);
-    cmd.args(["watch", mode]).env("DECO_CHAT_HERDR_DIR", &dir).env("DECO_CHAT_TRAY_VERSION", app_version(&dir));
+    cmd.args(["watch", mode]).env("DECO_CHAT_HERDR_DIR", crate::old_hc::dir(&dir)).env("DECO_CHAT_TRAY_VERSION", app_version(&dir));
     Some(cmd)
 }
 
