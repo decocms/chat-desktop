@@ -63,12 +63,15 @@ pub enum Line {
 /// What the foot's card and the panel draw for the update (main.rs `update_card`), from the menu's state.
 #[derive(Clone, Debug, PartialEq)]
 pub enum View {
-    /// A newer version: "Nova versão · Clique pra atualizar" (`id`: the item a click sends).
-    Offer { id: String },
+    /// A newer version: "Nova versão" with "Atualizar" (`id`: the item it sends), and what is new in it (`notes`:
+    /// updater.rs `notes_between`, behind the card's "O que há de novo"; empty: the version in its place).
+    /// `version`: the newer one ("" when not known: the core's menu), under the dialog's title.
+    Offer { id: String, version: String, notes: Vec<crate::updater::Item> },
     /// Downloading: `frac` of it (None while the size is unknown), `verifying` once all of it is here.
-    Downloading { version: String, frac: Option<f32>, got: u64, total: u64, verifying: bool },
+    /// `notes`: what is new in it, as `Offer`'s (the card keeps "O que há de novo").
+    Downloading { version: String, frac: Option<f32>, got: u64, total: u64, verifying: bool, notes: Vec<crate::updater::Item> },
     /// "Pronto · Reiniciar agora", `later` once "Depois" was clicked (the foot's card steps aside; the menu keeps it).
-    Ready { version: String, later: bool },
+    Ready { version: String, later: bool, notes: Vec<crate::updater::Item> },
     Applying,
     /// The download failed: "Tentar de novo".
     Failed,
@@ -142,6 +145,8 @@ pub struct Menu {
     pub staged: String,
     /// "Depois" was clicked on the ready card.
     pub later: bool,
+    /// What is new, release by release (the feed's `notes`, updater.rs), for the card's bullets.
+    pub notes: Vec<crate::updater::Note>,
 }
 
 fn item(id: &str, label: impl Into<String>) -> Item {
@@ -170,6 +175,7 @@ impl Menu {
             verifying: false,
             staged: String::new(),
             later: false,
+            notes: Vec::new(),
         }
     }
 
@@ -275,13 +281,14 @@ impl Menu {
 
     /// A check without a click may start: the scans counter to hand back to `quiet`, or None (a click's check, an
     /// update or a stopped install is on: left alone). After a failed read ("Não deu para ler…") it still runs, so a
-    /// network blip at start doesn't hide updates until the next click.
+    /// network blip at start doesn't hide updates until the next click. With a version staged (its card put off with
+    /// "Depois", or waiting for the next quit) it runs too: a newer release than the staged one is offered again.
     pub fn quiet_start(&self) -> Option<u64> {
         self.quiet_ok().then_some(self.scans)
     }
 
     fn quiet_ok(&self) -> bool {
-        self.idle() || self.line == Line::Failed(Why::Unknown)
+        self.idle() || matches!(self.line, Line::Failed(Why::Unknown) | Line::Staged)
     }
 
     /// The check without a click answered. It only lights "Instalar atualização"; a read that failed changes nothing.
@@ -290,6 +297,17 @@ impl Menu {
             return; // a click's check or an update ran meanwhile: its reads are newer
         }
         let read = latest.filter(|v| !v.is_empty());
+        if self.line == Line::Staged {
+            // a release newer than the staged one: offer it ("Nova versão"), whatever "Depois" said about the staged
+            // one; the same version (or an older read) leaves the staged line and its "Depois" alone
+            if let Some(v) = read.filter(|v| crate::app_update::newer(v, &self.staged)) {
+                self.latest = v;
+                self.line = Line::Checked;
+                self.later = false;
+                self.rest_at = None;
+            }
+            return;
+        }
         let failed = self.line == Line::Failed(Why::Unknown);
         if read.is_none() && failed {
             return; // still no answer: the retry line stays
@@ -376,6 +394,9 @@ impl Menu {
         if !crate::app_update::newer(version, &self.app) {
             return;
         }
+        if self.staged != version {
+            self.later = false; // "Depois" put off that version, not this one
+        }
         self.staged = version.into();
         if !crate::app_update::newer(&self.latest, version) {
             self.latest = version.into();
@@ -385,12 +406,25 @@ impl Menu {
         self.rest_at = None;
     }
 
-    /// The download (or its checks) failed: nothing is staged.
+    /// The download (or its checks) failed. A version staged before it is still there, whole (updater.rs `stage` only
+    /// replaces it with a checked one): back to its "Pronto · Reiniciar agora" (the next quiet check offers the newer
+    /// one again). Else nothing is staged: "Não deu para baixar · Tentar de novo".
     pub fn download_failed(&mut self) {
         if self.line == Line::Downloading {
-            self.line = Line::Failed(Why::Download);
             self.verifying = false;
+            self.line = if self.has_staged() { Line::Staged } else { Line::Failed(Why::Download) };
         }
+    }
+
+    /// A version newer than this app is staged (from this run or an earlier one).
+    fn has_staged(&self) -> bool {
+        !self.staged.is_empty() && crate::app_update::newer(&self.staged, &self.app)
+    }
+
+    /// A normal quit may apply the staged version: it is the line's, or a newer one downloads over it (the staged one
+    /// stays whole until the new one is checked, so it still goes in; the download ends with the app).
+    pub fn apply_on_quit(&self) -> bool {
+        self.line == Line::Staged || (self.line == Line::Downloading && self.has_staged())
     }
 
     /// "Reiniciar agora": the staged version to restart into, or None.
@@ -419,12 +453,18 @@ impl Menu {
     /// What the foot's card and the panel draw for the update now, or None (nothing a click acts on, nothing going on).
     pub fn view(&self) -> Option<View> {
         match self.line {
-            Line::Downloading => Some(View::Downloading { version: self.latest.clone(), frac: self.frac(), got: self.got, total: self.total, verifying: self.verifying }),
-            Line::Staged => Some(View::Ready { version: self.staged.clone(), later: self.later }),
+            Line::Downloading => Some(View::Downloading { version: self.latest.clone(), frac: self.frac(), got: self.got, total: self.total, verifying: self.verifying, notes: self.notes_to(&self.latest) }),
+            Line::Staged => Some(View::Ready { version: self.staged.clone(), later: self.later, notes: self.notes_to(&self.staged) }),
             Line::Applying => Some(View::Applying),
             Line::Failed(Why::Download) => Some(View::Failed),
-            _ => crate::tray::update_item(std::slice::from_ref(&self.update_line())).map(|i| View::Offer { id: i.id.clone() }),
+            _ => crate::tray::update_item(std::slice::from_ref(&self.update_line()))
+                .map(|i| View::Offer { id: i.id.clone(), version: self.latest.clone(), notes: if self.behind() { self.notes_to(&self.latest) } else { Vec::new() } }),
         }
+    }
+
+    /// The bullets of an update from this app to `to` (every version skipped counts), in the UI's language.
+    fn notes_to(&self, to: &str) -> Vec<crate::updater::Item> {
+        crate::updater::notes_between(&self.notes, &self.app, to, crate::i18n::english())
     }
 
     /// Time passes: "Atualizado" goes back to "Procurar atualizações".
@@ -433,5 +473,107 @@ impl Menu {
             self.line = Line::Idle;
             self.rest_at = None;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The app at 1.0.0 with 1.0.1 staged and its card put off with "Depois".
+    fn put_off() -> Menu {
+        let mut m = Menu::new("1.0.0");
+        m.latest = "1.0.1".into();
+        m.line = Line::Checked;
+        assert_eq!(m.click_download().as_deref(), Some("1.0.1"));
+        m.ready("1.0.1");
+        m.click_later();
+        assert_eq!(m.view(), Some(View::Ready { version: "1.0.1".into(), later: true, notes: vec![] }));
+        m
+    }
+
+    #[test]
+    fn a_put_off_version_stays_hidden_and_a_newer_one_is_offered_again() {
+        let now = Instant::now();
+        let mut m = put_off();
+        // the hourly check still runs with a version staged
+        let seen = m.quiet_start().expect("the quiet check runs after \"Depois\"");
+        // the same version again: still put off
+        m.quiet(seen, Some("1.0.1".into()), now);
+        assert_eq!(m.view(), Some(View::Ready { version: "1.0.1".into(), later: true, notes: vec![] }));
+        // a newer one: offered
+        let seen = m.quiet_start().expect("the quiet check runs after \"Depois\"");
+        m.quiet(seen, Some("1.0.2".into()), now);
+        assert_eq!(m.view(), Some(View::Offer { id: "update".into(), version: "1.0.2".into(), notes: vec![] }));
+        assert_eq!(m.click_download().as_deref(), Some("1.0.2"));
+        // once it is staged its card shows ("Depois" was for 1.0.1)
+        m.ready("1.0.2");
+        assert_eq!(m.view(), Some(View::Ready { version: "1.0.2".into(), later: false, notes: vec![] }));
+    }
+
+    #[test]
+    fn a_failed_read_leaves_the_staged_version_put_off() {
+        let mut m = put_off();
+        let seen = m.quiet_start().unwrap();
+        m.quiet(seen, None, Instant::now());
+        assert_eq!(m.view(), Some(View::Ready { version: "1.0.1".into(), later: true, notes: vec![] }));
+    }
+
+    #[test]
+    fn many_versions_behind_offers_and_downloads_only_the_newest() {
+        let now = Instant::now();
+        let mut m = Menu::new("1.11.180");
+        let seen = m.quiet_start().unwrap();
+        m.quiet(seen, Some("1.11.192".into()), now);
+        let line = m.update_line();
+        assert!(line.id == "update" && line.label.ends_with(" · deco.chat 1.11.192"), "{line:?}");
+        assert_eq!(m.click_download().as_deref(), Some("1.11.192"));
+        // an older version staged by an earlier run: the newest is offered over it, not a step through it
+        let mut m = Menu::new("1.11.180");
+        m.ready("1.11.185");
+        let seen = m.quiet_start().unwrap();
+        m.quiet(seen, Some("1.11.192".into()), now);
+        let line = m.update_line();
+        assert!(line.id == "update" && line.label.ends_with(" · deco.chat 1.11.192"), "{line:?}");
+        assert_eq!(m.click_download().as_deref(), Some("1.11.192"));
+        m.ready("1.11.192");
+        assert_eq!(m.click_restart().as_deref(), Some("1.11.192"));
+    }
+
+    /// 1.0.1 staged, put off; 1.0.2 found and its download started.
+    fn newer_downloading() -> Menu {
+        let mut m = put_off();
+        let seen = m.quiet_start().unwrap();
+        m.quiet(seen, Some("1.0.2".into()), Instant::now());
+        assert_eq!(m.click_download().as_deref(), Some("1.0.2"));
+        assert!(m.apply_on_quit(), "a quit while 1.0.2 downloads still applies the staged 1.0.1");
+        m
+    }
+
+    #[test]
+    fn a_newer_download_that_fails_leaves_the_staged_version_appliable() {
+        let mut m = newer_downloading();
+        m.download_failed();
+        assert_eq!(m.view(), Some(View::Ready { version: "1.0.1".into(), later: false, notes: vec![] }));
+        assert!(m.apply_on_quit());
+        assert_eq!(m.click_restart().as_deref(), Some("1.0.1"));
+    }
+
+    #[test]
+    fn a_newer_download_that_succeeds_replaces_the_staged_version() {
+        let mut m = newer_downloading();
+        m.ready("1.0.2");
+        assert_eq!(m.click_restart().as_deref(), Some("1.0.2"));
+    }
+
+    #[test]
+    fn a_failed_download_with_nothing_staged_offers_a_retry() {
+        let mut m = Menu::new("1.0.0");
+        m.latest = "1.0.1".into();
+        m.line = Line::Checked;
+        m.click_download();
+        m.download_failed();
+        assert_eq!(m.view(), Some(View::Failed));
+        assert!(!m.apply_on_quit());
     }
 }

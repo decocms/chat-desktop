@@ -13,6 +13,37 @@ use egui::{Context, Id, LayerId, Order, Pos2};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+/// The frame of an animation that loops for as long as its state lasts (a spinner, an agent's turning ✻, the loading
+/// pulse): one step every `STEP` (~7 fps), each drawn with `stepped(t)`, and the next frame asked for exactly when the
+/// step changes. Each frame lays out and paints the whole window, so a mark that asked for every frame kept the main
+/// thread busy for as long as an agent worked (75–90 % CPU on a 120 Hz screen; 30 fps still cost up to 83 % on Gui's M3
+/// Max, 1.11.206). Input still repaints at once (those frames draw the same step). Only while the window has the focus:
+/// in the background the marks stay where they are and nothing repaints for them (~47 % CPU before, 1.11.206); the
+/// focus coming back repaints and they turn again. Scripted runs drive their own frames (probe.rs sets the focus).
+pub fn loop_frame(ctx: &Context) {
+    if ctx.input(|i| i.focused) {
+        // egui wakes a frame's predicted time before the delay asked: added back, the frame lands on the step (else
+        // it lands just before it, draws the old step again and asks for a second frame at once)
+        let (t, dt) = ctx.input(|i| (i.time, i.predicted_dt as f64));
+        ctx.request_repaint_after(Duration::from_secs_f64((stepped(t) + STEP - t).max(0.0) + dt));
+    }
+}
+
+/// Seconds between two frames of a looping mark.
+pub const STEP: f64 = 0.15;
+
+/// `t` held at the start of its step: what a looping mark draws. A frame woken a few ms before the step (the OS timer
+/// is not exact) draws the next one already, so one step is one frame.
+pub fn stepped(t: f64) -> f64 {
+    ((t + 0.005) / STEP).floor() * STEP
+}
+
+/// The turn of an agent's ✻ at `t`, 0..1: 1/24 of a turn a step. Its 8 spokes look the same every 1/8 turn, so a
+/// bigger step (a whole turn a second is 0.15 a step) would look still or turning back.
+pub fn star_turn(t: f64) -> f32 {
+    ((stepped(t) / STEP).round() as u64 % 24) as f32 / 24.0
+}
+
 /// CSS `ease` = cubic-bezier(.25, .1, .25, 1): tw-animate-css's default (menus, popovers, the dialog's overlay).
 pub const EASE: [f32; 4] = [0.25, 0.1, 0.25, 1.0];
 /// `--vb-ease-out-cubic` = cubic-bezier(.215, .61, .355, 1): the button's color transition.
@@ -253,6 +284,47 @@ pub fn paint_exits(ctx: &Context) {
 /// Forgets `key`'s picture: it closes without an exit (e.g. replaced by another surface in place).
 pub fn forget(ctx: &Context, key: Id) {
     ctx.data_mut(|d| d.get_temp_mut_or_default::<Vec<Afterimage>>(store_id()).retain(|a| a.key != key));
+}
+
+#[cfg(test)]
+mod loop_tests {
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    /// The repaint a frame that draws a looping mark asks for: Some(delay) or None.
+    fn asked(focused: bool) -> Option<Duration> {
+        let ctx = egui::Context::default();
+        let got = Arc::new(Mutex::new(None));
+        let g = got.clone();
+        ctx.set_request_repaint_callback(move |r| *g.lock().unwrap() = Some(r.delay));
+        let input = || egui::RawInput { focused, time: Some(0.0), ..Default::default() };
+        // egui's own first frames ask for more (layout, fonts): settled before the mark
+        for _ in 0..5 {
+            *got.lock().unwrap() = None;
+            ctx.run_ui(input(), |_| {}).textures_delta.clear();
+        }
+        assert_eq!(got.lock().unwrap().take(), None, "settled: nothing asks for a frame");
+        ctx.run_ui(input(), |ui| super::loop_frame(ui.ctx())).textures_delta.clear();
+        got.lock().unwrap().take()
+    }
+
+    /// A looping mark asks for its next step's frame (~150 ms, not 30 fps) in front, and none in the background.
+    #[test]
+    fn loops_in_steps_only_with_the_focus() {
+        let d = asked(true).expect("focused: a frame for the next step");
+        assert!(d >= Duration::from_millis(140) && d <= Duration::from_millis(151), "at a step's start: the next one, not 30 fps: {d:?}");
+        assert_eq!(asked(false), None, "background: no frames for a looping mark");
+    }
+
+    #[test]
+    fn steps_hold_and_turn() {
+        use super::{STEP, star_turn, stepped};
+        assert_eq!(stepped(0.10), 0.0);
+        assert_eq!(stepped(STEP - 0.002), STEP, "woken just before the step: draws it");
+        assert_eq!(star_turn(0.0), 0.0);
+        assert_eq!(star_turn(STEP), 1.0 / 24.0, "a 24th of a turn a step");
+        assert_eq!(star_turn(24.0 * STEP), 0.0, "and round again");
+    }
 }
 
 #[cfg(test)]

@@ -165,7 +165,8 @@ icons! {
     FileText,
     /// A box with its right third split off (layout-right): open beside.
     LayoutRight,
-    /// untitled-ui layout-left (the web's room sidebar toggle): the top bar's ◧ that closes and opens the sidebar.
+    /// untitled-ui layout-left (the web's room sidebar toggle): the top bar's ◧ that closes and opens the sidebar, and the
+    /// rail's names button (⌘⇧D) at its foot.
     LayoutLeft,
     /// untitled-ui align-left (the web's rail names button): the rail's names, not to be read as the sidebar's ◧.
     AlignLeft,
@@ -189,6 +190,8 @@ icons! {
     Home,
     Stars,
     Device,
+    /// untitled-ui image-01: "Enviar imagem" and "Escolher ícone" (room_icon.rs, web RoomIconDialog).
+    Image,
     /// untitled-ui corner-down-right and chevron-up: the Inbox summary's "respondendo" receipt and its "Mostrar menos"
     /// (brief.rs).
     CornerDownRight,
@@ -346,6 +349,7 @@ impl Icon {
             Icon::Home => svg!("home-02"),
             Icon::Stars => svg!("stars-01"),
             Icon::Device => svg!("phone-01"),
+            Icon::Image => svg!("image-01"),
             Icon::CornerDownRight => svg!("corner-down-right"),
             Icon::ChevronUp => svg!("chevron-up"),
             Icon::InfoCircle => svg!("info-circle"),

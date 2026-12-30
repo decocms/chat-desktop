@@ -735,8 +735,8 @@ impl App {
             self.asks.shown = self.asks.shown.take().filter(|s| *s != scope);
             return false;
         }
-        // its keys, when nothing else has them (over the home, the home itself does not count: panels.rs leaves them)
-        let keys = !if self.elsewhere { self.keys_taken(&ctx) } else { self.keys_elsewhere(&ctx) };
+        // its keys, when nothing else has them
+        let keys = !self.keys_elsewhere(&ctx);
         let composer = egui::Id::from("composer");
         let typing = ctx.memory(|m| m.has_focus(composer));
         if typing {

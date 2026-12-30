@@ -25,14 +25,102 @@ use std::path::{Path, PathBuf};
 
 /// The staging folder's name, beside the app (or the AppImage).
 pub const STAGE_DIR: &str = ".deco.chat-update";
+/// Inside it, where a new version downloads and is checked before it replaces the staged one (a version already staged
+/// stays whole and appliable until then).
+const INCOMING: &str = "incoming";
 /// What the folder keeps between launches: the version staged (so a restart later still finds it).
 const STAGED_JSON: &str = "staged.json";
 
-/// The newest release as `/api/tray/latest` gives it (`{version, tag, assets: {<key>: <url>}}`).
+/// The newest release as `/api/tray/latest` gives it (`{version, tag, assets: {<key>: <url>}, notes?}`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Release {
     pub version: String,
     pub assets: HashMap<String, String>,
+    /// What is new, release by release, newest first (the feed's `notes`: the newest releases' `release-notes/<version>.json`
+    /// of this repo, carried by each release's release.json). Empty from an older server: the card looks as before.
+    pub notes: Vec<Note>,
+}
+
+/// One release's bullets for the update card: 1-3 short lines that say why to update, in Portuguese and English, and,
+/// when the release has them, one sentence per line (`pt_desc`/`en_desc`, by position; "" for a line without one) for
+/// "O que há de novo" (Pam, decocms/chat thread 1497d9bb).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Note {
+    pub version: String,
+    pub pt: Vec<String>,
+    pub en: Vec<String>,
+    pub pt_desc: Vec<String>,
+    pub en_desc: Vec<String>,
+}
+
+/// One thing that is new: its line and its sentence ("" when the notes have none).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Item {
+    pub title: String,
+    pub desc: String,
+}
+
+/// The most items "O que há de novo" lists, all the versions skipped included (its list scrolls).
+pub const NOTES_MAX: usize = 12;
+/// Lines per release (release-notes/<version>.json has 1-3).
+const LINES_MAX: usize = 3;
+
+/// The items of an update from `app` to `to`: those of every release above `app` up to `to`, newest first, in English
+/// when `en` (a release without English gives its Portuguese), repeated lines once, at most `NOTES_MAX`.
+pub fn notes_between(notes: &[Note], app: &str, to: &str, en: bool) -> Vec<Item> {
+    let mut picked: Vec<&Note> = notes
+        .iter()
+        .filter(|n| crate::app_update::newer(&n.version, app) && !crate::app_update::newer(&n.version, to))
+        .collect();
+    let key = |v: &str| v.split('.').map(|x| x.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>();
+    picked.sort_by_key(|n| std::cmp::Reverse(key(&n.version)));
+    let mut out: Vec<Item> = Vec::new();
+    for n in picked {
+        let (lines, descs) = if en && !n.en.is_empty() { (&n.en, &n.en_desc) } else { (&n.pt, &n.pt_desc) };
+        for (i, l) in lines.iter().enumerate() {
+            if out.len() < NOTES_MAX && !out.iter().any(|o| &o.title == l) {
+                out.push(Item { title: l.clone(), desc: descs.get(i).cloned().unwrap_or_default() });
+            }
+        }
+    }
+    out
+}
+
+/// The feed's `notes` (`[{version, pt: [..], en: [..], pt_desc?: [..], en_desc?: [..]}]`), what can be read of it: a bad
+/// entry is skipped, never the release. A line left out takes its sentence with it, so the two never shift.
+pub fn notes_of(v: &serde_json::Value) -> Vec<Note> {
+    let clean = |l: Option<&str>| l.map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_default();
+    let lines = |v: &serde_json::Value, d: &serde_json::Value| -> (Vec<String>, Vec<String>) {
+        let ds = d.as_array().cloned().unwrap_or_default();
+        let pairs: Vec<(String, String)> = v
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .enumerate()
+                    .map(|(i, l)| (clean(l.as_str()), clean(ds.get(i).and_then(|d| d.as_str()))))
+                    .filter(|(l, _)| !l.is_empty() && l.chars().count() <= 120)
+                    .take(LINES_MAX)
+                    .map(|(l, d)| (l, if d.chars().count() <= 200 { d } else { String::new() }))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let descs = if pairs.iter().any(|(_, d)| !d.is_empty()) { pairs.iter().map(|(_, d)| d.clone()).collect() } else { Vec::new() };
+        (pairs.into_iter().map(|(l, _)| l).collect(), descs)
+    };
+    v.as_array()
+        .map(|a| {
+            a.iter()
+                .take(50)
+                .filter_map(|n| {
+                    let version = n["version"].as_str()?.trim();
+                    let (pt, pt_desc) = lines(&n["pt"], &n["pt_desc"]);
+                    let (en, en_desc) = lines(&n["en"], &n["en_desc"]);
+                    let note = Note { version: version.to_string(), pt, en, pt_desc, en_desc };
+                    (is_version(version) && !note.pt.is_empty()).then_some(note)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn is_version(v: &str) -> bool {
@@ -51,7 +139,7 @@ pub fn release_of(body: &str) -> Option<Release> {
         .as_object()
         .map(|o| o.iter().filter_map(|(k, u)| Some((k.clone(), u.as_str()?.to_string()))).collect())
         .unwrap_or_default();
-    Some(Release { version: version.to_string(), assets })
+    Some(Release { version: version.to_string(), assets, notes: notes_of(&v["notes"]) })
 }
 
 /// The release file for this computer (setup.sh's names): the .app's tarball on macOS, the AppImage on Linux (only
@@ -152,6 +240,11 @@ impl Plan {
         })
     }
 
+    /// Where a download and its unpacking go until they are checked.
+    pub fn incoming(&self) -> PathBuf {
+        self.dir.join(INCOMING)
+    }
+
     /// The old bundle after a swap, until nothing runs from it.
     pub fn previous(&self) -> PathBuf {
         self.dir.join("previous.app")
@@ -176,6 +269,7 @@ impl Plan {
         let _ = std::fs::remove_file(self.dir.join(STAGED_JSON));
         let _ = std::fs::remove_file(self.dir.join("download.part"));
         let _ = remove_any(&self.dir.join("unpack"));
+        let _ = remove_any(&self.incoming());
         let _ = remove_any(&self.staged());
         self.clear_previous();
     }
@@ -318,30 +412,31 @@ fn executable(f: &Path) -> bool {
     }
 }
 
-/// Gets `version` from `url` into the plan's folder, telling `on` how it goes. Never touches the running app; on a
-/// failure the folder is cleared (no half-staged version stays).
+/// Gets `version` from `url` into the plan's folder, telling `on` how it goes. Never touches the running app. It
+/// downloads and checks in `incoming/`; only a whole, checked version replaces the one staged before (`promote`), so a
+/// failure leaves that one staged and appliable, and clears only `incoming/`.
 pub fn stage(plan: &Plan, version: &str, url: &str, on: &mut dyn FnMut(Step)) -> Result<(), String> {
     let done = stage_inner(plan, version, url, on);
     if done.is_err() {
-        plan.clear();
+        let _ = remove_any(&plan.incoming());
     }
     done
 }
 
 fn stage_inner(plan: &Plan, version: &str, url: &str, on: &mut dyn FnMut(Step)) -> Result<(), String> {
-    plan.clear();
-    std::fs::create_dir_all(&plan.dir).map_err(|e| format!("{}: {e}", plan.dir.display()))?;
+    let incoming = plan.incoming();
+    let _ = remove_any(&incoming);
+    std::fs::create_dir_all(&incoming).map_err(|e| format!("{}: {e}", incoming.display()))?;
     let want = expected_sum(url)?;
-    let part = plan.dir.join("download.part");
+    let part = incoming.join("download.part");
     let got = download(url, &part, on)?;
     on(Step::Verifying);
     if got != want {
         return Err(format!("checksum mismatch: {got}, release says {want}"));
     }
-    let staged = plan.staged();
-    match plan.target {
+    let checked = match plan.target {
         Target::MacApp(_) => {
-            let unpack = plan.dir.join("unpack");
+            let unpack = incoming.join("unpack");
             std::fs::create_dir_all(&unpack).map_err(|e| e.to_string())?;
             let ok = std::process::Command::new("tar")
                 .arg("-xzf")
@@ -358,9 +453,7 @@ fn stage_inner(plan: &Plan, version: &str, url: &str, on: &mut dyn FnMut(Step)) 
             #[cfg(target_os = "macos")]
             let _ = std::process::Command::new("/usr/bin/xattr").args(["-dr", "com.apple.quarantine"]).arg(&app).status();
             verify_app(&app, version)?;
-            std::fs::rename(&app, &staged).map_err(|e| format!("{}: {e}", staged.display()))?;
-            let _ = std::fs::remove_dir_all(&unpack);
-            let _ = std::fs::remove_file(&part);
+            app
         }
         Target::AppImage(_) | Target::Msi(_) => {
             #[cfg(unix)]
@@ -368,13 +461,38 @@ fn stage_inner(plan: &Plan, version: &str, url: &str, on: &mut dyn FnMut(Step)) 
                 use std::os::unix::fs::PermissionsExt;
                 std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
             }
-            std::fs::rename(&part, &staged).map_err(|e| format!("{}: {e}", staged.display()))?;
+            part
         }
-    }
-    let note = serde_json::json!({ "version": version, "sha256": want }).to_string();
-    std::fs::write(plan.dir.join(STAGED_JSON), note).map_err(|e| e.to_string())?;
+    };
+    promote(plan, &checked, version, &want)?;
+    let _ = remove_any(&incoming);
     on(Step::Ready(version.to_string()));
     Ok(())
+}
+
+/// A checked new version (`checked`, in `incoming/`) takes the staged one's place: staged.json is taken away first (so
+/// no moment names one version over the other's file), then one rename (a file: over the old one; a bundle: macOS
+/// RENAME_SWAP, else two renames with the first undone, as `swap`), then staged.json names the new version. On an
+/// error before the rename the old version is still staged as it was.
+pub fn promote(plan: &Plan, checked: &Path, version: &str, sha256: &str) -> Result<(), String> {
+    let staged = plan.staged();
+    let json = plan.dir.join(STAGED_JSON);
+    let old_note = std::fs::read(&json).ok();
+    let _ = std::fs::remove_file(&json);
+    let moved = if checked.is_dir() && staged.exists() {
+        swap(&staged, checked, &plan.incoming().join("replaced"))
+    } else {
+        std::fs::rename(checked, &staged)
+    };
+    if let Err(e) = moved {
+        if let Some(n) = old_note {
+            let _ = std::fs::write(&json, n); // the old version is where it was: staged again
+        }
+        return Err(format!("{}: {e}", staged.display()));
+    }
+    let note = serde_json::json!({ "version": version, "sha256": sha256 }).to_string();
+    let tmp = plan.dir.join(format!("{STAGED_JSON}.tmp"));
+    std::fs::write(&tmp, note).and_then(|_| std::fs::rename(&tmp, &json)).map_err(|e| e.to_string())
 }
 
 // ---- applying ----
@@ -410,7 +528,6 @@ pub fn leftovers(ps: &str, app: &Path, me: u32, with_hc: bool) -> Vec<u32> {
 /// Puts `staged` where `app` is and the old app at `previous`, in one step where the volume can (macOS APFS:
 /// `renamex_np` RENAME_SWAP); else two renames, the first undone if the second fails. Either way there is always a
 /// whole app at `app`.
-#[cfg_attr(not(unix), allow(dead_code))] // the helper's (unix); tested everywhere
 pub fn swap(app: &Path, staged: &Path, previous: &Path) -> std::io::Result<()> {
     let _ = remove_any(previous);
     #[cfg(target_os = "macos")]
@@ -665,4 +782,112 @@ pub fn run_helper(args: &[String]) -> i32 {
 #[cfg(not(unix))]
 pub fn run_helper(_args: &[String]) -> i32 {
     2
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn notes_keep_each_sentence_with_its_line() {
+        let v = serde_json::json!([
+            {"version": "1.2.3", "pt": ["", "Dois", "Três"], "pt_desc": ["zero", "frase dois", 3], "en": ["Two"]},
+            {"version": "1.2.2", "pt": ["Um"], "en": ["One"], "en_desc": ["about one"]},
+        ]);
+        let n = notes_of(&v);
+        assert_eq!(n[0].pt, vec!["Dois", "Três"]);
+        assert_eq!(n[0].pt_desc, vec!["frase dois", ""]);
+        assert!(n[0].en_desc.is_empty());
+        assert!(n[1].pt_desc.is_empty());
+        let pt = notes_between(&n, "1.2.1", "1.2.3", false);
+        assert_eq!(pt.iter().map(|i| i.title.as_str()).collect::<Vec<_>>(), vec!["Dois", "Três", "Um"]);
+        assert_eq!(pt[0].desc, "frase dois");
+        let en = notes_between(&n, "1.2.1", "1.2.3", true);
+        assert_eq!(en, vec![Item { title: "Two".into(), desc: "".into() }, Item { title: "One".into(), desc: "about one".into() }]);
+    }
+
+    /// A loopback server for one release: `SHA256SUMS.txt` with `body`'s sum, then the file, cut after `send` bytes
+    /// of it (its Content-Length still says all of it).
+    fn server(body: &'static [u8], send: usize) -> String {
+        use sha2::Digest;
+        let sum: String = sha2::Sha256::digest(body).iter().map(|b| format!("{b:02x}")).collect();
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for mut c in l.incoming().flatten().take(2) {
+                let mut req = [0u8; 2048];
+                let n = c.read(&mut req).unwrap_or(0);
+                let sums = String::from_utf8_lossy(&req[..n]).contains("SHA256SUMS.txt");
+                let (len, out): (usize, Vec<u8>) = if sums {
+                    let t = format!("{sum}  deco.chat-linux-x86_64.AppImage\n").into_bytes();
+                    (t.len(), t)
+                } else {
+                    (body.len(), body[..send].to_vec())
+                };
+                let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n");
+                let _ = c.write_all(&out);
+            }
+        });
+        format!("http://127.0.0.1:{port}/download/v1.0.2/deco.chat-linux-x86_64.AppImage")
+    }
+
+    /// An AppImage plan in a fresh folder with 1.0.1 staged (its file says "x").
+    fn with_x_staged(name: &str) -> (Plan, PathBuf) {
+        let root = std::env::temp_dir().join(format!("deco-stage-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let app = root.join("deco.chat.AppImage");
+        std::fs::write(&app, b"running").unwrap();
+        let plan = Plan::for_target(Target::AppImage(app), "linux-x86_64.AppImage").unwrap();
+        std::fs::write(plan.staged(), b"x").unwrap();
+        std::fs::write(plan.dir.join(STAGED_JSON), r#"{"version":"1.0.1","sha256":""}"#).unwrap();
+        assert_eq!(plan.staged_version().as_deref(), Some("1.0.1"));
+        (plan, root)
+    }
+
+    #[test]
+    fn a_newer_version_that_fails_mid_download_leaves_the_staged_one_appliable() {
+        let (plan, root) = with_x_staged("fail");
+        let url = server(b"the new version, all of it", 7);
+        assert!(stage(&plan, "1.0.2", &url, &mut |_| {}).is_err());
+        assert_eq!(plan.staged_version().as_deref(), Some("1.0.1"));
+        assert_eq!(std::fs::read(plan.staged()).unwrap(), b"x");
+        assert!(!plan.incoming().exists());
+        // and it still applies
+        apply(&plan, Reopen::No, &root.join("log")).unwrap();
+        assert_eq!(std::fs::read(root.join("deco.chat.AppImage")).unwrap(), b"x");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_newer_version_replaces_the_staged_one_once_checked() {
+        let (plan, root) = with_x_staged("ok");
+        let body: &'static [u8] = b"the new version, all of it";
+        let url = server(body, body.len());
+        let mut steps = vec![];
+        stage(&plan, "1.0.2", &url, &mut |s| steps.push(s)).unwrap();
+        assert_eq!(steps.last(), Some(&Step::Ready("1.0.2".into())));
+        assert_eq!(plan.staged_version().as_deref(), Some("1.0.2"));
+        assert_eq!(std::fs::read(plan.staged()).unwrap(), body);
+        assert!(!plan.incoming().exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn promote_swaps_a_staged_bundle_for_the_checked_one() {
+        let (plan, root) = with_x_staged("bundle");
+        // a bundle (a folder) staged, and a checked one in incoming/
+        std::fs::remove_file(plan.staged()).unwrap();
+        std::fs::create_dir_all(plan.staged()).unwrap();
+        std::fs::write(plan.staged().join("v"), b"1.0.1").unwrap();
+        let checked = plan.incoming().join("unpack/deco.chat.app");
+        std::fs::create_dir_all(&checked).unwrap();
+        std::fs::write(checked.join("v"), b"1.0.2").unwrap();
+        promote(&plan, &checked, "1.0.2", "").unwrap();
+        assert_eq!(std::fs::read(plan.staged().join("v")).unwrap(), b"1.0.2");
+        let note = std::fs::read_to_string(plan.dir.join(STAGED_JSON)).unwrap();
+        assert!(note.contains("\"1.0.2\""), "{note}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

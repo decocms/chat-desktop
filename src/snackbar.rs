@@ -22,7 +22,7 @@
 //!
 //! It is also the one place for the app's other notices (chat-ux warnings pass 2: one notice at a time): a line of
 //! our own (`Kind::Note`: "Copiado", a file too big, "Aguarde os anexos.", 4 s, no button; what the room menu's pill
-//! and the red line under the composer said before) and an undo (`Kind::Undo`: "Thread morta", "Pasta excluída",
+//! and the red line under the composer said before) and an undo (`Kind::Undo`: "Thread deletada", "Pasta excluída",
 //! with "Desfazer", for thread_actions.rs `UNDO`).
 
 use std::time::{Duration, Instant};
@@ -234,7 +234,7 @@ pub fn action_of(method: &str) -> &'static str {
         "pin.del" => "Não deu para desafixar.",
         "epic" => "Não deu para criar a thread.",
         "epic.del" => "Não deu para apagar a thread.",
-        "epic.kill" => "Não deu para matar a thread.",
+        "epic.kill" => "Não deu para deletar a thread.",
         "epic.restore" => "Não deu para desfazer.",
         "epic.rename" => "Não deu para renomear a thread.",
         "epic.status" | "epic.done" => "Não deu para mudar o status da thread.",
@@ -275,9 +275,12 @@ pub fn write_action(kind: &str) -> &'static str {
         "pin" => "Não deu para fixar.",
         "unpin" => "Não deu para desafixar.",
         "rail" | "rail_folder" => "Não deu para salvar a pasta.",
-        "rail_read" | "room_read" => "Não deu para marcar como lida.",
+        "rail_read" | "room_read" | "thread_read" => "Não deu para marcar como lida.",
+        "room_unread" | "thread_unread" => "Não deu para marcar como não lida.",
         "room" => "Não deu para criar a sala.",
-        "room_icon" => "Não deu para trocar o ícone.",
+        "room_icon" | "room_icon_off" => "Não deu para trocar o ícone.",
+        "room_icon_ask" => "Não deu para mandar o pedido ao seu agent.",
+        "room_made_icon" => "A sala foi criada sem ícone. Escolha um em Editar sala.",
         "room_tint" => "Não deu para trocar a cor.",
         "room_favorite" => "Não deu para favoritar a sala.",
         "room_agent_on" => "Não deu para ligar o agent.",
@@ -443,7 +446,7 @@ impl Snackbar {
                     s.text = Some("Não deu para mover a sala.");
                 }
             }
-            "undo" if self.shown.is_none() => self.note(tr("Thread morta").into(), true, now),
+            "undo" if self.shown.is_none() => self.note(tr("Thread deletada").into(), true, now),
             _ => {}
         }
     }
@@ -489,7 +492,7 @@ pub fn paint(ctx: &Context, s: &Snack, composer: Option<Rect>, p: &Palette) -> (
     // Button sm secondary: text-sm medium (14, not a loose 13), secondary bg / hover / text
     let c = crate::ds::colors(ctx);
     let button_font = crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::MEDIUM);
-    let word = if s.retry == Some(Retry::Undo) { tr("Desfazer") } else { tr("Tentar de novo") };
+    let word = if matches!(s.retry, Some(Retry::Undo)) { tr("Desfazer") } else { tr("Tentar de novo") };
     let label = s.retry.as_ref().map(|_| ctx.fonts_mut(|f| f.layout_no_wrap(word.into(), button_font.clone(), c.secondary_foreground)));
     let button_w = label.as_ref().map_or(0.0, |g| g.size().x + 2.0 * BUTTON_PX);
     // everything but the text, then the text in what is left of MAX_W (one line, cut with …)
@@ -555,11 +558,12 @@ const CHIP_ABOVE: f32 = 8.0;
 
 /// Paints the connection's chip, centred over the composer (the window's foot without one): its rect, and whether its
 /// "Tentar de novo" was clicked. Light pill (card, shadow-edge), muted text and icon; "Reconectando…" pulses its icon
-/// (pulse-brightness 1 → 1.15, 1.8 s, none with reduced motion); it fades in over 150 ms.
-pub fn paint_chip(ctx: &Context, chip: Chip, composer: Option<Rect>) -> (Rect, Option<Rect>, bool) {
+/// (pulse-brightness 1 → 1.15, 1.8 s, none with reduced motion); it fades in over 150 ms. `text`: other words for the
+/// state (the Inbox's "Sem conexão · atualizado às HH:MM", smart_inbox.rs `stale_label`).
+pub fn paint_chip(ctx: &Context, chip: Chip, text: Option<&str>, composer: Option<Rect>) -> (Rect, Option<Rect>, bool) {
     let c = crate::ds::colors(ctx);
     let font = crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::MEDIUM);
-    let label = ctx.fonts_mut(|f| f.layout_no_wrap(chip.text().into(), font.clone(), c.muted_foreground));
+    let label = ctx.fonts_mut(|f| f.layout_no_wrap(text.unwrap_or(chip.text()).into(), font.clone(), c.muted_foreground));
     let retry = (chip == Chip::Offline).then(|| {
         let dot = ctx.fonts_mut(|f| f.layout_no_wrap(" · ".into(), font.clone(), c.muted_foreground));
         let word = ctx.fonts_mut(|f| f.layout_no_wrap(tr("Tentar de novo").into(), font.clone(), c.foreground));
@@ -685,13 +689,27 @@ impl crate::App {
             if let Some(left) = self.snack.chip_left(now) {
                 ctx.request_repaint_after(left.max(Duration::from_millis(16)));
             }
-            if let Some(chip) = self.snack.chip(now) {
-                let (rect, retry, clicked) = paint_chip(ctx, chip, anchor);
+            // the Inbox kept from before (or empty) while the server can't be read: the same chip, with when it was
+            // read last; its Tentar de novo asks for the Inbox again too (Pamela m7440)
+            let notice = self.smart_notice();
+            let chip = match (self.snack.chip(now), &notice) {
+                (Some(Chip::Reconnecting | Chip::Connected), _) | (None, None) => self.snack.chip(now),
+                (_, Some(_)) => Some(Chip::Offline),
+                (Some(Chip::Offline), None) => Some(Chip::Offline),
+            };
+            if let Some(chip) = chip {
+                let text = notice.as_deref().filter(|_| chip == Chip::Offline);
+                let (rect, retry, clicked) = paint_chip(ctx, chip, text, anchor);
                 self.hits.insert("conn_chip".into(), rect);
+                if text.is_some() {
+                    self.hits.insert("smart_notice".into(), rect);
+                }
                 if let Some(b) = retry {
                     self.hits.insert("conn_chip_retry".into(), b);
                 }
-                if clicked {
+                if clicked && text.is_some() {
+                    self.landing_retry();
+                } else if clicked {
                     self.snack.reconnect(now);
                     self.tx.send(crate::Cmd::Reconnect).ok();
                     self.tx.send(crate::Cmd::Me).ok();

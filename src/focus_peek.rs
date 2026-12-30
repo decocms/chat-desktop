@@ -134,12 +134,12 @@ impl App {
         } else if line.working {
             // the ✻ turning (animate-spin), still with reduced motion
             let still = ds::motion::reduce_motion();
-            let turn = if still { 0.0 } else { (ui.input(|i| i.time) % 1.0) as f32 * std::f32::consts::TAU };
+            let turn = if still { 0.0 } else { ds::motion::star_turn(ui.input(|i| i.time)) * std::f32::consts::TAU };
             let g = painter.layout_no_wrap("✻".into(), ds::body(ds::weight::REGULAR), c.agent_claude_text);
             let at = pos2(x + 7.0, cy) - g.size() / 2.0;
             painter.add(egui::epaint::TextShape::new(at, g, c.agent_claude_text).with_angle_and_anchor(turn, egui::Align2::CENTER_CENTER));
             if !still {
-                ui.ctx().request_repaint();
+                ds::motion::loop_frame(ui.ctx());
             }
             x += 22.0;
         }

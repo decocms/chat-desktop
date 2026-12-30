@@ -165,10 +165,11 @@ pub(crate) fn level_note(level: Level) -> String {
 }
 
 /// The "+N" chip (Pamela's design): 36 × 28, in the icon column; in an open folder it takes a slot of its own (the
-/// chip and the 10 pt gap above it).
+/// chip and the web's `mt-1.5`, 6 pt, above it, as the folder's rooms: RailQuiet in AppNavigation).
 const MORE_W: f32 = 36.0;
 const MORE_H: f32 = 28.0;
-const MORE_SLOT: f32 = MORE_H + 10.0;
+const MORE_GAP: f32 = 6.0;
+const MORE_SLOT: f32 = MORE_H + MORE_GAP;
 
 /// The rail's writes in the order they were asked (tickets): `App::rail_write`.
 struct Order {
@@ -260,7 +261,8 @@ impl App {
         // quiet rooms wait behind their folder's "+N" or in "Outras salas (N)" (rail.rs `is_active_room`); the shape keeps them all
         let open_room = self.room_id.clone();
         let stars = self.room_menu.stars.clone();
-        let active = |id: &str| by_id.get(id).is_some_and(|r| rail::is_active_room(r, open_room.as_deref(), stars.get(id).copied()));
+        let now = crate::live_ui::now_ms();
+        let active = |id: &str| by_id.get(id).is_some_and(|r| rail::is_active_room(r, open_room.as_deref(), stars.get(id).copied(), now));
         let (drawn, loose_quiet) = rail::visible_roots(&drawn, active);
         let tints: Vec<Option<&str>> = drawn.iter().map(|i| if let Item::Room(id) = i { by_id.get(id.as_str()).and_then(|r| r.tint.as_deref()) } else { None }).collect();
         let runs = rail::runs(&tints);
@@ -352,19 +354,21 @@ impl App {
                         }
                     }
                     if quiet > 0 {
-                        let chip = Rect::from_center_size(pos2(x, head.bottom() + 10.0 + FOLDER_STEP * shown.len() as f32 + MORE_H / 2.0), vec2(MORE_W, MORE_H));
+                        let chip = Rect::from_center_size(pos2(x, head.bottom() + MORE_GAP + FOLDER_STEP * shown.len() as f32 + MORE_H / 2.0), vec2(MORE_W, MORE_H));
                         let name = folder_name(folder.as_ref(), members.first().map(|r| r.title.as_str()));
-                        self.rail_more(&mut inner, Some(id), chip, quiet, &format!("rail_more_{name}"), p);
+                        self.rail_more(&mut inner, Some(id), chip, None, quiet, &format!("rail_more_{name}"), p);
                     }
                 }
             }
         }
         if !loose_quiet.is_empty() {
-            // web AppNavigation's `looseQuiet`: one "Outras salas (N)" that opens ⌘K with only them, each with "Ligar agent"
-            ui.add_space(10.0);
+            // web AppNavigation's `looseQuiet`: one "Outras salas (N)" that opens ⌘K with only them, each with "Ligar agent".
+            // Its `mt-2.5` is the list's own gap (item_spacing, RAIL_GAP): a space added here left it 20 under the last tile
             let (row, _) = ui.allocate_exact_size(vec2(self.rail_ui.width, MORE_H), Sense::hover());
             let chip = Rect::from_center_size(column(row), vec2(MORE_W, MORE_H));
-            if self.rail_more(ui, None, chip, loose_quiet.len(), "rail_more", p) {
+            // with names, the whole row is the chip's, "Outras salas" beside it (the tooltip's words without the count)
+            let named = self.rail_ui.named().then_some(row);
+            if self.rail_more(ui, None, chip, named, loose_quiet.len(), "rail_more", p) {
                 self.nav.search.open_only(loose_quiet);
             }
         }
@@ -378,21 +382,25 @@ impl App {
     /// The "+N" chip (web RailQuiet.svelte): at the end of an open folder (`folder`), a click shows its quiet rooms in
     /// their places and the chip turns into a muted chevron-up that folds them again; at the end of the loose rooms
     /// (`None`) it is "Outras salas (N)", and true = clicked (the caller opens ⌘K with only them). Folded: a dashed
-    /// outline with "+N".
-    fn rail_more(&mut self, ui: &mut egui::Ui, folder: Option<&str>, chip: Rect, quiet: usize, hit: &str, p: &Palette) -> bool {
+    /// outline with "+N". `named`: the rail's row when it shows names, the chip's label beside it ("Outras salas").
+    #[allow(clippy::too_many_arguments)]
+    fn rail_more(&mut self, ui: &mut egui::Ui, folder: Option<&str>, chip: Rect, named: Option<Rect>, quiet: usize, hit: &str, p: &Palette) -> bool {
         let expanded = folder.is_some_and(|f| self.rail_ui.more.contains(f));
-        let resp = ui.interact(chip, Id::new(("rail_more", folder.unwrap_or(""))), Sense::click());
+        let resp = ui.interact(named.unwrap_or(chip), Id::new(("rail_more", folder.unwrap_or(""))), Sense::click());
         let hover = resp.hovered() && self.rail_ui.drag.is_none();
         let painter = ui.painter();
+        if let Some(row) = named {
+            live_ui::rail_name(painter, row, Rect::from_center_size(chip.center(), Vec2::splat(36.0)), tr("Outras salas"), false, false, hover, p);
+        }
         if expanded {
             painter.rect_filled(chip, radius::CONTROL, if hover { p.muted } else { p.sidebar_accent });
             icons::paint(painter, chip, Icon::ChevronUp, 16.0, p.muted_fg);
         } else {
-            if hover {
-                painter.rect_filled(chip, radius::CONTROL, p.sidebar_accent);
-            }
-            crate::agents::dashed_round(painter, chip, radius::CONTROL, Stroke::new(1.0, p.border));
-            let g = painter.layout_no_wrap(format!("+{quiet}"), ds::font(ds::META, ds::weight::MEDIUM), if hover { p.foreground } else { p.muted_fg });
+            // web RailQuiet: `border-dashed border-muted-foreground/50`, no fill, `text-xs font-semibold`; hovered, the border
+            // and "+N" in the sidebar's foreground (with names the row's band is the hover too, rail_name)
+            let ink = if hover { p.foreground } else { p.muted_fg.gamma_multiply(0.5) };
+            crate::agents::dashed_round(painter, chip, radius::CONTROL, Stroke::new(1.0, ink));
+            let g = painter.layout_no_wrap(format!("+{quiet}"), ds::font(ds::META, ds::weight::SEMIBOLD), if hover { p.foreground } else { p.muted_fg });
             painter.galley(chip.center() - g.size() / 2.0, g, p.muted_fg);
         }
         self.hits.insert(hit.into(), chip);

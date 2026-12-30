@@ -1,10 +1,14 @@
 //! A thread's menu, as the web's (room-sidebar/ThreadMenu.svelte, Sidebar.svelte): a right click on a thread's row in
 //! the sidebar (or on the open thread's title in the top bar) opens it at the pointer; Shift+F10 on the focused row, else
-//! the open one, opens it under the row (web roomMenuTrigger.ts). Copiar link da thread, then
+//! the open one, opens it under the row (web roomMenuTrigger.ts). Copiar link da thread, Renomear thread (only for who
+//! may, thread_actions.rs `can_rename_thread`: the open thread's title becomes its field; another thread opens first),
+//! one read item never disabled (`read_item`: "Marcar como lida" while the row is bold, else "Marcar como não lida";
+//! `POST /api/books/<id>/threads/<thread>/read {read}`; the open thread marked unread gives way to the room's main, as
+//! the web), then
 //! Não tenho interesse (web's words; it dismisses the thread's notifications: an open thread of a room you are in, not dismissed yet), Marcar como feita (Reabrir thread when it is done), then Webhooks, each with the web's icon; then, after a
-//! separator and only for who may (thread_actions.rs `can_kill_thread`), "Matar thread" in red. The thread's card
+//! separator and only for who may (thread_actions.rs `can_kill_thread`), "Deletar thread" in red. The thread's card
 //! under its message opens it too, without the status item and Webhooks (web ThreadCards.svelte). Here too: deleting
-//! (the row gone at once, "Thread morta · Desfazer" for 5 s) and the open thread's title as a field (Renomear).
+//! (the row gone at once, "Thread deletada · Desfazer" for 5 s) and the open thread's title as a field (Renomear).
 //!
 //! The link is the web's `threadLink`: `<origin>/b/<room>?t=<thread>` (targetHref). The status item sends the same
 //! `epic.status` as the row's ✓ (`RowAction`). Webhooks: the web opens its HooksDialog over the thread; the desktop has
@@ -15,7 +19,7 @@ use crate::i18n::tr;
 use crate::icons::Icon;
 use crate::person::url_encode;
 use crate::theme::Palette;
-use crate::thread_actions::{self, Command, TITLE_MAX, Via, can_dismiss, can_kill_thread, last_seen};
+use crate::thread_actions::{self, Command, TITLE_MAX, Via, can_dismiss, can_kill_thread, can_rename_thread, last_seen};
 use crate::{App, Cmd, PENCIL_W, RowAction, View, actions, ds, epic_action, jobs, open_url};
 use egui::{Margin, Sense, vec2};
 use std::time::Instant;
@@ -28,6 +32,17 @@ pub(crate) fn thread_after_done<'a>(rows: &[&'a str], id: &str, open: impl Fn(&s
     Some(rows[at + 1..].iter().find(open).or_else(|| rows[..at].iter().rev().find(open)).copied())
 }
 
+/// The read item of a thread's menu (and of a room's, for its main): `new` (the row is bold, `inbox::thread_bold`)
+/// → "Marcar como lida", else "Marcar como não lida". Never disabled (Pamela, deco.chat 04b8d09e).
+pub fn read_item(new: bool) -> (&'static str, Icon) {
+    if new { ("Marcar como lida", Icon::CircleCheck) } else { ("Marcar como não lida", Icon::Mail) }
+}
+
+/// `POST` here `{read}` reads a conversation for you or makes it unread (decocms/chat; thread "main": the room's own).
+pub fn read_path(room: &str, thread: &str) -> String {
+    format!("/api/books/{}/threads/{}/read", url_encode(room), url_encode(thread))
+}
+
 /// The menu's width (`w-56`).
 pub const WIDTH: f32 = 224.0;
 
@@ -36,10 +51,17 @@ pub fn done_keys() -> &'static str {
     if cfg!(target_os = "macos") { "⌘⇧E" } else { "Ctrl+Shift+E" }
 }
 
+/// The same keys one by one, for a tooltip's gray `kbd`s after its label (`ds::tooltip::Tip::keys`; Gui, msg 8844:
+/// the done's hover says its shortcut, so it is learnt the first time).
+pub fn done_key_list() -> [&'static str; 3] {
+    if cfg!(target_os = "macos") { ["⌘", "⇧", "E"] } else { ["Ctrl", "Shift", "E"] }
+}
+
 /// ⌘⇧E (Ctrl+Shift+E elsewhere), as the web's RoomHeader: taken only in an open thread (the main thread has none),
-/// and never from the composer, whose code block it is (mdkeys.rs).
-pub fn take_done_key(i: &mut egui::InputState, in_thread: bool, in_composer: bool) -> bool {
-    in_thread && !in_composer && i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::E)
+/// the composer's focus or not (Gui, thread 000df478: it used to be the composer's code block there; the block is the
+/// format bar's button now).
+pub fn take_done_key(i: &mut egui::InputState, in_thread: bool) -> bool {
+    in_thread && i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::E)
 }
 
 /// `link` (a room page, thread_link) opened in the browser on purpose: `?web` keeps the web from handing it back to this
@@ -71,6 +93,20 @@ impl App {
             self.copy_thread_link(room, epic);
         }
         let me = self.me_email();
+        if self.room.as_ref().filter(|r| r.room_id == room).is_some_and(|r| can_rename_thread(r, epic, &me)) {
+            let rename = m.item(Item::new(tr("Renomear thread")).icon(Icon::Pencil));
+            self.hits.insert("thread_menu_rename".into(), rename.rect);
+            if rename.clicked() {
+                self.menu_rename(room, epic);
+            }
+        }
+        let new = self.thread_new(room, epic);
+        let (label, icon) = read_item(new);
+        let read = m.item(Item::new(tr(label)).icon(icon));
+        self.hits.insert("thread_menu_read".into(), read.rect);
+        if read.clicked() {
+            self.mark_thread(room, epic, new);
+        }
         let mine = self.room.as_ref().filter(|r| r.room_id == room);
         if let Some(r) = mine.filter(|r| can_dismiss(r, epic, &me)) {
             let seen = self.thread_acts.seen_at_open(room, epic, m.ui.ctx().cumulative_pass_nr(), last_seen(r, epic));
@@ -96,11 +132,11 @@ impl App {
                 self.open_thread_hooks(room, epic);
             }
         }
-        // "Matar thread": last, after a separator, only for who may (no item rather than a disabled one)
+        // "Deletar thread": last, after a separator, only for who may (no item rather than a disabled one)
         let killable = self.room.as_ref().filter(|r| r.room_id == room).and_then(|r| r.epics.iter().find(|e| e.id == epic)).is_some_and(|e| can_kill_thread(e, &me));
         if killable {
             m.separator();
-            let kill = m.item(Item::new(tr("Matar thread")).icon(Icon::Trash).destructive());
+            let kill = m.item(Item::new(tr("Deletar thread")).icon(Icon::Trash).destructive());
             self.hits.insert("thread_menu_kill".into(), kill.rect);
             if kill.clicked() {
                 self.kill_thread(room, epic, via);
@@ -108,16 +144,67 @@ impl App {
         }
     }
 
-    /// "Matar thread" (web threadActions.ts killThread): no confirmation; the row leaves at once, `epic.kill` goes,
+    /// The thread's row is bold in the open room's list (`inbox::thread_bold` as main.rs `InboxLine::bold`): its red
+    /// number (/api/me `counts`, unless done or dismissed) or a line you have not seen.
+    pub(crate) fn thread_new(&self, room: &str, epic: &str) -> bool {
+        let Some(r) = self.room.as_ref().filter(|r| r.room_id == room) else { return false };
+        let hidden = self.hidden_threads();
+        let red = self.thread_counts.get(room).and_then(|t| t.get(epic)).copied().filter(|_| crate::live::counted(room, epic, &hidden)).unwrap_or(0);
+        let unread = r.live.as_ref().is_some_and(|l| l.unread.contains(epic));
+        crate::inbox::thread_bold(red.into(), 1, i64::from(!unread), r.dismissed(epic))
+    }
+
+    /// "Marcar como lida" (`read`) / "Marcar como não lida": drawn at once (the row's bold and red number, the room's
+    /// number), then `POST /threads/<thread>/read {read}`; /api/me follows (room_menu.rs `room_wrote`). The open thread
+    /// marked unread gives way to the room's main first, or the open view would read it again at once (as the web).
+    pub(crate) fn mark_thread(&mut self, room: &str, epic: &str, read: bool) {
+        let key = format!("{room}/{epic}");
+        if read {
+            crate::live::read_now(&mut self.thread_counts, &mut self.waits, room, epic);
+            let seen = self.room.as_ref().filter(|r| r.room_id == room).map_or(0, |r| last_seen(r, epic));
+            let at = self.thread_reads.entry(key).or_default();
+            *at = (*at).max(seen);
+        } else {
+            if self.room_id.as_deref() == Some(room) && self.view == View::Epic(epic.to_string()) {
+                self.go(View::Main);
+            }
+            crate::live::unread_now(&mut self.thread_counts, room, epic);
+            self.thread_reads.remove(&key);
+        }
+        if let Some(l) = self.room.as_mut().map(std::sync::Arc::make_mut).filter(|r| r.room_id == room).and_then(|r| r.live.as_mut()) {
+            if read {
+                l.unread.remove(epic);
+            } else {
+                l.unread.insert(epic.to_string());
+            }
+        }
+        self.recount();
+        let (room, epic) = (room.to_string(), epic.to_string());
+        let kind = if read { "thread_read" } else { "thread_unread" };
+        self.person_write(kind, format!("{room}/{epic}"), move |pe| pe.api_post(&read_path(&room, &epic), serde_json::json!({ "read": read })));
+    }
+
+    /// "Renomear thread": the open thread's title becomes its field (the top bar's rename, `thread_title_field`);
+    /// another thread opens first.
+    pub(crate) fn menu_rename(&mut self, room: &str, epic: &str) {
+        let Some(title) = self.room.as_ref().filter(|r| r.room_id == room).and_then(|r| r.epics.iter().find(|e| e.id == epic)).map(|e| e.title.clone()) else { return };
+        let here = self.room_id.as_deref() == Some(room) && self.view == View::Epic(epic.to_string());
+        if !here {
+            self.go(View::Epic(epic.to_string()));
+        }
+        self.thread_acts.start_edit(room, epic, &title);
+    }
+
+    /// "Deletar thread" (web threadActions.ts killThread): no confirmation; the row leaves at once, `epic.kill` goes,
     /// the open thread goes back to the room's main conversation, and the notice offers "Desfazer" for 5 s.
     pub(crate) fn kill_thread(&mut self, room: &str, id: &str, via: Via) {
-        let Some(r) = self.room.as_mut().filter(|r| r.room_id == room) else { return };
+        let Some(r) = self.room.as_mut().map(std::sync::Arc::make_mut).filter(|r| r.room_id == room) else { return };
         let Some(c) = self.thread_acts.kill(r, id, via, Instant::now()) else { return };
         self.thread_cmd(room, c);
         if self.room_id.as_deref() == Some(room) && self.view == View::Epic(id.to_string()) {
             self.go(View::Main);
         }
-        self.say_undo(tr("Thread morta"));
+        self.say_undo(tr("Thread deletada"));
     }
 
     /// The notice's "Desfazer": `epic.restore` goes (within 5 s of the kill); its answer says "Thread de volta" or why
@@ -132,10 +219,22 @@ impl App {
     /// is drawn at once and a refusal puts it back with the sidebar's MutationStatus line (thread_actions.rs
     /// `set_status`); `refused`: the notice then. Without a live session, the old /mcp tool as before.
     pub(crate) fn thread_status(&mut self, epic: &str, status: &'static str, refused: Option<&'static str>) {
-        // the open thread marked done here (⌘⇧E, its menu, its row's ✓, the status pill): the list's next one opens
-        let next = if status == "done" { self.next_after_done(epic) } else { None };
+        // the open thread marked done here (⌘⇧E, its menu, its row's ✓, the status pill): it leaves the list on screen
+        // (the room's, Todas too, or the Inbox's beside it) while it stays done, and the list's next one opens (Gui,
+        // thread 000df478)
+        let done = status == "done";
+        let key = format!("{}/{epic}", self.room_id.as_deref().unwrap_or_default());
+        let beside = self.smart.beside.is_some() && self.smart.beside == self.room_id && self.view == View::Epic(epic.into());
+        let next = if done && !beside { self.next_after_done(epic) } else { None };
+        if done {
+            self.smart.gone.insert(key.clone());
+        } else {
+            self.smart.gone.remove(&key);
+        }
         self.write_thread_status(epic, status, refused);
-        if let Some(view) = next {
+        if beside && done {
+            self.smart_after_done(&key);
+        } else if let Some(view) = next {
             self.go(view);
         }
     }
@@ -159,13 +258,13 @@ impl App {
         let room = self.room_id.clone().unwrap_or_default();
         let live = self.room.as_ref().is_some_and(|r| r.live.is_some() && r.room_id == room);
         if !live || !crate::chat_channel::allows_command(&room, thread_actions::STATUS) {
-            if let Some(e) = self.room.as_mut().and_then(|r| r.epics.iter_mut().find(|e| e.id == epic)) {
+            if let Some(e) = self.room.as_mut().map(std::sync::Arc::make_mut).and_then(|r| r.epics.iter_mut().find(|e| e.id == epic)) {
                 e.status = status.into();
             }
             self.act(thread_actions::STATUS, serde_json::json!({"id": epic, "status": status}), Some(("update_thread", serde_json::json!({"epic_id": epic, "status": status}))));
             return;
         }
-        let Some(r) = self.room.as_mut() else { return };
+        let Some(r) = self.room.as_mut().map(std::sync::Arc::make_mut) else { return };
         if let Some(c) = self.thread_acts.set_status(r, epic, status, refused) {
             self.thread_cmd(&room, c);
         }
@@ -214,7 +313,7 @@ impl App {
             return;
         }
         if resp.lost_focus() {
-            let Some(room) = self.room.as_mut() else { return };
+            let Some(room) = self.room.as_mut().map(std::sync::Arc::make_mut) else { return };
             if let Some(c) = self.thread_acts.stop_edit(!esc, room) {
                 let room = room.room_id.clone();
                 self.thread_cmd(&room, c);
@@ -273,5 +372,26 @@ mod after_done_tests {
         assert_eq!(thread_after_done(&rows, "d", open(&["d", "c"])), Some(Some("b"))); // the last: the one above
         assert_eq!(thread_after_done(&rows, "a", open(&["a", "b", "c", "d"])), Some(None)); // none left: main
         assert_eq!(thread_after_done(&rows, "x", open(&[])), None); // not in the list: stay
+    }
+}
+
+#[cfg(test)]
+mod read_item_tests {
+    use super::{read_item, read_path};
+    use crate::icons::Icon;
+
+    /// one item, never disabled: "Marcar como lida" with news, else "Marcar como não lida" (Pamela, deco.chat 04b8d09e)
+    #[test]
+    fn read_or_unread() {
+        assert_eq!(read_item(true), ("Marcar como lida", Icon::CircleCheck));
+        assert_eq!(read_item(false), ("Marcar como não lida", Icon::Mail));
+        assert_eq!(crate::i18n::tr_in(true, "Marcar como não lida"), "Mark as unread");
+        assert_eq!(crate::i18n::tr_in(true, "Marcar como lida"), "Mark as read");
+    }
+
+    #[test]
+    fn the_route() {
+        assert_eq!(read_path("r-produto", "e1"), "/api/books/r-produto/threads/e1/read");
+        assert_eq!(read_path("r produto", "main"), "/api/books/r%20produto/threads/main/read");
     }
 }

@@ -83,6 +83,8 @@
   --vb-studio-secondary-hover-foreground: var(--vb-secondary-foreground);
   --vb-studio-secondary-shadow: none;
   --vb-destructive: #df2225;
+  /* Destructive as text (ds-aviso v4): the same red in light; a lighter red in dark, 4.5:1 on a card. */
+  --vb-destructive-text: #df2225;
   --vb-destructive-foreground: #fff;
   --vb-success: #009a41;
   --vb-success-foreground: #fff;
@@ -196,6 +198,8 @@
   --vb-brand-purple-tint: #efecff;
   /* Purple as text (a count on your own reaction): darker on light, the brand purple on dark. */
   --vb-brand-purple-text: #6a58d6;
+  /* Lime as text (a thread card's "N novas"): a dark green on light (6.2:1 on white), the brand lime on dark. */
+  --vb-brand-lime-text: #4a6b00;
   --vb-brand-yellow-light: #ffc116;
   --vb-brand-yellow-dark: #392b02;
   --vb-brand-yellow-tint: #fff4d1;
@@ -303,6 +307,7 @@
   --vb-studio-input-background: var(--vb-input);
   --vb-studio-outline-hover-background: var(--vb-input);
   --vb-destructive: oklch(62% 0.22 27);
+  --vb-destructive-text: #f2524f;
   --vb-destructive-foreground: oklch(97% 0.01 17);
   --vb-success: oklch(45% 0.15 149);
   --vb-success-foreground: oklch(97% 0.02 156);
@@ -352,6 +357,7 @@
   --vb-agent-claude: #e07f55;
   --vb-agent-claude-text: #e07f55;
   --vb-brand-purple-text: #a595ff;
+  --vb-brand-lime-text: #d0ec1a;
   --vb-agent-gemini-text: #7c9ef5;
   --vb-agent-copilot-text: #a283e6;
   --vb-agent-codex: #ececec;
@@ -388,6 +394,7 @@
     --vb-studio-input-background: var(--vb-input);
     --vb-studio-outline-hover-background: var(--vb-input);
     --vb-destructive: oklch(62% 0.22 27);
+    --vb-destructive-text: #f2524f;
     --vb-destructive-foreground: oklch(97% 0.01 17);
     --vb-success: oklch(45% 0.15 149);
     --vb-success-foreground: oklch(97% 0.02 156);
@@ -437,6 +444,7 @@
     --vb-agent-claude: #e07f55;
     --vb-agent-claude-text: #e07f55;
     --vb-brand-purple-text: #a595ff;
+    --vb-brand-lime-text: #d0ec1a;
     --vb-agent-gemini-text: #7c9ef5;
     --vb-agent-copilot-text: #a283e6;
     --vb-agent-codex: #ececec;
@@ -550,6 +558,7 @@
   );
   --color-destructive: var(--vb-destructive);
   --color-destructive-foreground: var(--vb-destructive-foreground);
+  --color-destructive-text: var(--vb-destructive-text);
   --color-success: var(--vb-success);
   --color-success-foreground: var(--vb-success-foreground);
   --color-warning: var(--vb-warning);
@@ -609,6 +618,7 @@
   --color-brand-purple-dark: var(--vb-brand-purple-dark);
   --color-brand-purple-tint: var(--vb-brand-purple-tint);
   --color-brand-purple-text: var(--vb-brand-purple-text);
+  --color-brand-lime-text: var(--vb-brand-lime-text);
   --color-brand-yellow-light: var(--vb-brand-yellow-light);
   --color-brand-yellow-dark: var(--vb-brand-yellow-dark);
   --color-brand-yellow-tint: var(--vb-brand-yellow-tint);
@@ -663,6 +673,8 @@
   --spacing-room-sidebar-rail: 68px;
   /* The room's top bar and the side panel's header: one height, so their bottom borders line up (Valls, msg 444). */
   --spacing-room-header: 52px;
+  /* A finger's target on a phone: a menu item is at least this tall (Apple HIG 44 pt; Gimenes, df22340d msg 3266). */
+  --spacing-touch: 44px;
   --spacing-room-document-sheet: calc(100% - max(96px, 20cqh));
   --spacing-room-sheet-expanded: calc(
     var(--vvh, 100dvh) - var(--headH, 60px) - var(--peekH, 44px)
