@@ -417,11 +417,25 @@ pub struct Receipt {
     pub refs: Vec<String>,
     #[serde(default)]
     pub back: Option<String>,
+    /// A batch: what each of its `n` rows needed then, so each comes back on its own (`returned_keys`). Empty on one
+    /// saved before this: it only counts.
+    #[serde(default)]
+    pub rows: Vec<ReceiptRow>,
+}
+
+/// One row of a batch's receipt.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ReceiptRow {
+    pub key: String,
+    #[serde(default)]
+    pub refs: Vec<String>,
+    #[serde(default)]
+    pub back: Option<String>,
 }
 
 impl Receipt {
     pub(crate) fn new(key: &str, title: &str, did: Did) -> Self {
-        Receipt { key: key.into(), title: title.into(), did, n: None, who: None, until: None, at: None, refs: vec![], back: None }
+        Receipt { key: key.into(), title: title.into(), did, n: None, who: None, until: None, at: None, refs: vec![], back: None, rows: vec![] }
     }
 
     /// One row's receipt, stamped with when (`now`) and what needed you then (web SmartBrief `stampOf`).
@@ -432,6 +446,26 @@ impl Receipt {
         };
         Receipt { at: Some(now), refs, back, ..Receipt::new(row.key(), row.title(), did) }
     }
+
+    /// One receipt for a batch ("Concluir todas", "Dispensar N"): it counts each row, and each comes back on its own
+    /// (web batchReceipt).
+    fn batch(key: &str, title: &str, did: Did, rows: Vec<ReceiptRow>, now: i64) -> Self {
+        Receipt { n: Some(rows.len()), at: Some(now), rows, ..Receipt::new(key, title, did) }
+    }
+}
+
+/// What you did with each of `keys`, one receipt a thread: a batch's row as its own (web receiptsOf).
+pub fn receipts_of(receipts: &[Receipt], keys: &[String]) -> Vec<Receipt> {
+    let mut out = vec![];
+    for r in receipts {
+        if r.rows.is_empty() {
+            out.extend(keys.contains(&r.key).then(|| r.clone()));
+        } else {
+            let mine = r.rows.iter().filter(|x| keys.contains(&x.key));
+            out.extend(mine.map(|x| Receipt { at: r.at, refs: x.refs.clone(), back: x.back.clone(), ..Receipt::new(&x.key, "", r.did) }));
+        }
+    }
+    out
 }
 
 /// The clock receipts are stamped with (ms).
@@ -482,7 +516,31 @@ impl Local {
     /// Open again: out of `gone`, its receipt goes (web unsettleLocal).
     pub fn unsettle(&mut self, key: &str) {
         self.gone.retain(|k| k != key);
-        self.receipts.retain(|r| r.key != key);
+        self.forget(&[key.to_string()]);
+    }
+
+    /// What you did with `keys` goes: a batch keeps, and counts, its other rows (web withoutReceipts).
+    fn forget(&mut self, keys: &[String]) {
+        self.receipts.retain_mut(|r| {
+            if r.rows.is_empty() {
+                return !keys.contains(&r.key);
+            }
+            r.rows.retain(|x| !keys.contains(&x.key));
+            r.n = Some(r.rows.len());
+            !r.rows.is_empty()
+        });
+    }
+
+    /// The rows of `keys` leave, with what you did (`receipts`) in place of what you did with them before: a thread
+    /// that came back counts once (web leaveLocal).
+    fn leave(&mut self, keys: &[String], receipts: &[Receipt]) {
+        self.forget(keys);
+        for k in keys {
+            if !self.gone.contains(k) {
+                self.gone.push(k.clone());
+            }
+        }
+        self.receipts.extend(receipts.iter().cloned());
     }
 
     pub fn remember(&mut self, row: Row) {
@@ -508,9 +566,10 @@ pub fn came_back(row: Row, r: &Receipt) -> bool {
 
 /// The keys you acted on (gone) that the summary, built again, has back (web returnedKeys).
 pub fn returned_keys(b: &Brief, local: &Local) -> Vec<String> {
+    let did = receipts_of(&local.receipts, &local.gone);
     triage_rows(b, &[])
         .into_iter()
-        .filter(|row| local.gone.iter().any(|k| k == row.key()) && local.receipts.iter().rev().find(|r| r.key == row.key()).is_some_and(|r| came_back(*row, r)))
+        .filter(|row| did.iter().rev().find(|r| r.key == row.key()).is_some_and(|r| came_back(*row, r)))
         .map(|row| row.key().to_string())
         .collect()
 }
@@ -646,6 +705,8 @@ pub enum Op {
 pub struct Act {
     pub keys: Vec<String>,
     pub receipts: Vec<Receipt>,
+    /// What you had done with these rows before (they came back since): a refusal puts it back.
+    pub before: Vec<Receipt>,
     pub op: Op,
     pub failed: &'static str,
     /// One row's action (not a batch): its "Desfazer" once the server took it.
@@ -703,9 +764,9 @@ impl View {
     /// the server took it (decocms/chat#1763).
     fn act(&mut self, keys: Vec<String>, receipts: Vec<Receipt>, op: Op, failed: &'static str) -> Act {
         self.error = None;
-        self.local.gone.extend(keys.iter().cloned());
-        self.local.receipts.extend(receipts.iter().cloned());
-        Act { keys, receipts, op, failed, row: None }
+        let before = receipts_of(&self.local.receipts, &keys);
+        self.local.leave(&keys, &receipts);
+        Act { keys, receipts, before, op, failed, row: None }
     }
 
     /// One row's action: stamped (`Receipt::of`), remembered, with its "Desfazer".
@@ -715,10 +776,11 @@ impl View {
         Act { row: Some(row.owned()), ..self.act(vec![row.key().into()], vec![receipt], op, failed) }
     }
 
-    /// The server refused: the rows and their receipts come back.
-    pub fn put_back(&mut self, keys: &[String], receipts: &[Receipt]) {
+    /// The server refused: the rows are open again, with what you did with them `before` (web putBackLocal).
+    pub fn put_back(&mut self, keys: &[String], receipts: &[Receipt], before: &[Receipt]) {
         self.local.gone.retain(|k| !keys.contains(k));
         self.local.receipts.retain(|r| !receipts.iter().any(|x| x.key == r.key));
+        self.local.receipts.extend(before.iter().cloned());
     }
 
     pub fn conclude(&mut self, row: Row) -> Act {
@@ -750,7 +812,8 @@ impl View {
             return None;
         }
         let n = rows.len();
-        let receipt = Receipt { n: Some(n), at: Some(now()), ..Receipt::new(&format!("batch:{n}:{batch}"), &sayf(en, "{n} concluídas", &[("n", &n.to_string())]), Did::Done) };
+        let needed = rows.iter().map(|r| ReceiptRow { key: r.key.clone(), refs: vec![], back: None }).collect();
+        let receipt = Receipt::batch(&format!("batch:{n}:{batch}"), &sayf(en, "{n} concluídas", &[("n", &n.to_string())]), Did::Done, needed, now());
         let op = Op::Done(rows.iter().map(|r| DoneRow { book: r.book.clone(), thread: r.thread.clone(), refs: vec![] }).collect());
         Some(self.act(rows.iter().map(|r| r.key.clone()).collect(), vec![receipt], op, "Não deu para concluir."))
     }
@@ -770,7 +833,10 @@ impl View {
             return None;
         }
         let n = rows.len();
-        let receipt = Receipt { n: Some(n), at: Some(now()), ..Receipt::new(&format!("sweep:{n}:{batch}"), &sayf(en, "{n} dispensadas", &[("n", &n.to_string())]), Did::Dismissed) };
+        // a sweep row does not carry its "voltou": its row in "Precisa de você" does
+        let back = |key: &str| b.needs.iter().find(|r| r.key == key).and_then(|r| r.back.clone());
+        let needed = rows.iter().map(|r| ReceiptRow { key: r.key.clone(), refs: r.refs.clone(), back: back(&r.key) }).collect();
+        let receipt = Receipt::batch(&format!("sweep:{n}:{batch}"), &sayf(en, "{n} dispensadas", &[("n", &n.to_string())]), Did::Dismissed, needed, now());
         let op = Op::Dismiss { rows: rows.iter().map(|r| DoneRow { book: r.book.clone(), thread: r.thread.clone(), refs: r.refs.clone() }).collect(), via: "sweep" };
         Some(self.act(rows.iter().map(|r| r.key.clone()).collect(), vec![receipt], op, "Não deu para dispensar."))
     }
@@ -823,11 +889,7 @@ impl View {
 
     /// One row the triage handled: its receipt, in place of one it had (another action on it).
     pub(crate) fn triage_receipt(&mut self, r: Receipt) {
-        if !self.local.gone.contains(&r.key) {
-            self.local.gone.push(r.key.clone());
-        }
-        self.local.receipts.retain(|x| x.key != r.key);
-        self.local.receipts.push(r);
+        self.local.leave(&[r.key.clone()], &[r]);
     }
 
     /// "Voltar ao resumo": the boxes again; "Tudo em dia" is one line from now on.
@@ -887,8 +949,8 @@ impl View {
 
     /// "Lembrar" went: the row leaves with its receipt.
     pub fn reminded(&mut self, key: &str, title: &str, who: &str) {
-        self.local.gone.push(key.into());
-        self.local.receipts.push(Receipt { who: Some(who.into()), at: Some(now()), ..Receipt::new(key, title, Did::Reminded) });
+        let r = Receipt { who: Some(who.into()), at: Some(now()), ..Receipt::new(key, title, Did::Reminded) };
+        self.local.leave(&[key.into()], &[r]);
     }
 
     /// "Trazer de volta" went: out of the list, and back in the summary at once if you dismissed it here.
@@ -1220,7 +1282,7 @@ pub fn ago_at(ts: i64, now: i64) -> String {
 /// What an action sent comes back as.
 enum Sent {
     /// A row action of the summary: its rows come back if it failed; one row's gets its "Desfazer" if it went.
-    Row { view: String, keys: Vec<String>, receipts: Vec<Receipt>, failed: &'static str, row: Option<OwnedRow> },
+    Row { view: String, keys: Vec<String>, receipts: Vec<Receipt>, before: Vec<Receipt>, failed: &'static str, row: Option<OwnedRow> },
     /// Lembrar: its row leaves once it went.
     Remind { view: String, key: String, title: String, who: String },
     /// The triage's reply (triage_focus.rs): the outbox row's answer; the stamp waits for the thread's copy.
@@ -1446,7 +1508,7 @@ impl Briefs {
     }
 
     pub(crate) fn send_act(&mut self, view: &str, a: Act, ctx: &egui::Context) {
-        self.send(Sent::Row { view: view.into(), keys: a.keys, receipts: a.receipts, failed: a.failed, row: a.row }, a.op, ctx);
+        self.send(Sent::Row { view: view.into(), keys: a.keys, receipts: a.receipts, before: a.before, failed: a.failed, row: a.row }, a.op, ctx);
     }
 
     /// The triage's E, S, D or M: sent now; its answer goes to the triage (or to its summary, once it left).
@@ -1846,10 +1908,10 @@ impl App {
         }
         while let Ok((id, ok)) = b.rx.try_recv() {
             match b.sent.remove(&id) {
-                Some(Sent::Row { view, keys, receipts, failed, row }) => {
+                Some(Sent::Row { view, keys, receipts, before, failed, row }) => {
                     if !ok {
                         if let Some(v) = b.views.get_mut(&view) {
-                            v.put_back(&keys, &receipts);
+                            v.put_back(&keys, &receipts, &before);
                             v.error = Some(failed);
                         }
                     } else if let (Some(row), Some(r)) = (row, receipts.first()) {
@@ -3002,6 +3064,36 @@ mod tests {
     }
 
     #[test]
+    fn a_refusal_after_a_batch_keeps_what_you_did_before() {
+        let b = stale();
+        let mut v = View::default();
+        v.merge(&b);
+        // the batch itself refused: all its rows are open, nothing counts
+        let a = sweep_all(&mut v, &b);
+        v.put_back(&a.keys, &a.receipts, &a.before);
+        assert!(v.local.gone.is_empty() && v.local.receipts.is_empty());
+        // e4 came back from a batch, and its next action is refused: the two still count, once each
+        sweep_all(&mut v, &b);
+        let asked = again(&b, |b| b.needs[3].refs.push("d2".into()));
+        v.merge(&asked);
+        let a = v.snooze(Row::Need(&asked.needs[3]), 9);
+        v.put_back(&a.keys, &a.receipts, &a.before);
+        assert_eq!(v.local.gone, ["r/e30"]);
+        assert_eq!(receipt_counts(&v.local.receipts), Counts { dismissed: 2, ..Counts::default() });
+    }
+
+    #[test]
+    fn trazer_de_volta_takes_one_row_out_of_its_batch_and_the_last_takes_the_batch() {
+        let b = stale();
+        let mut v = View::default();
+        sweep_all(&mut v, &b);
+        v.brought_back(&b, "r/e4");
+        assert_eq!((v.local.gone.clone(), done_today(&v.local.receipts)), (vec!["r/e30".to_string()], 1));
+        v.brought_back(&b, "r/e30");
+        assert!(v.local.gone.is_empty() && v.local.receipts.is_empty());
+    }
+
+    #[test]
     fn a_batch_kept_on_disk_comes_back_too_and_one_from_before_only_counts() {
         let b = stale();
         let mut v = View::default();
@@ -3095,7 +3187,7 @@ mod tests {
         assert_eq!(a.op, Op::Dismiss { rows: vec![DoneRow { book: "r".into(), thread: "e1".into(), refs: vec!["a40".into()] }], via: "row" });
         assert_eq!((a.failed, groups(&b, &v.local.gone).needs.len()), ("Não deu para dispensar.", 3));
         assert_eq!(receipt_counts(&v.local.receipts).dismissed, 1);
-        v.put_back(&a.keys, &a.receipts);
+        v.put_back(&a.keys, &a.receipts, &a.before);
         assert!(v.local.gone.is_empty() && v.local.receipts.is_empty());
         // a main's Dispensar clears its waits (run: resolve-many), it keeps its refs
         let a = v.dismiss(Row::Need(&b.needs[2]));
