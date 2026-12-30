@@ -605,15 +605,20 @@ pub fn gone(painter: &egui::Painter, key: &str, h: f32, color: Color32) -> Optio
     crate::avatar::failed(&format!("/api/emoji/{org}/{name}")).then(|| painter.layout_no_wrap(format!(":{name}:"), egui::FontId::proportional(h * 0.8), color))
 }
 
-/// Paints a custom emoji in `rect`: its picture (`/api/emoji/<domain>/<name>`), its `:name:` when it is gone (cut to
-/// `rect`: a caller with room makes `rect` as wide as `gone`), a faint square while it loads. False for any other key.
+/// Paints a custom emoji in `rect`: its picture (`/api/emoji/<domain>/<name>`), its `:name:` when it is gone (smaller
+/// to fit a narrow `rect`: a caller with room makes `rect` as wide as `gone`), a faint square while it loads. False for
+/// any other key.
 pub fn paint_custom(ctx: &Context, painter: &egui::Painter, rect: Rect, key: &str, color: Color32, faint: Color32) -> bool {
     let Some((org, name)) = custom(key) else { return false };
     if crate::avatar::paint_emoji(ctx, painter, rect, &format!("/api/emoji/{org}/{name}")) {
         return true;
     }
     match gone(painter, key, rect.height(), color) {
-        Some(g) => painter.with_clip_rect(rect.expand(1.0).intersect(painter.clip_rect())).galley(rect.center() - g.size() / 2.0, g, color),
+        Some(g) => {
+            let w = g.size().x;
+            let g = if w > rect.width() + 1.0 { gone(painter, key, rect.height() * rect.width() / w, color).unwrap_or(g) } else { g };
+            painter.with_clip_rect(rect.expand(1.0).intersect(painter.clip_rect())).galley(rect.center() - g.size() / 2.0, g, color);
+        }
         None => {
             painter.rect_filled(rect.shrink(1.0), 3.0, faint);
         }

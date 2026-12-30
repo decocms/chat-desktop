@@ -213,7 +213,11 @@ pub fn show(ui: &mut Ui, id: i64, chips: &[Chip], me: &str, add: Option<Add>, st
             let mut own = ui.new_child(egui::UiBuilder::new());
             own.set_clip_rect(painter.clip_rect());
             own.multiply_opacity(opacity);
-            crate::emoji::paint(&own, Rect::from_center_size(at, vec2(gone.unwrap_or(EMOJI), EMOJI) * scale), e);
+            let er = Rect::from_center_size(at, vec2(gone.unwrap_or(EMOJI), EMOJI) * scale);
+            // a removed one's `:name:` in the chip's colour, as its count
+            if !crate::emoji::paint_custom(own.ctx(), own.painter(), er, e, color, own.visuals().faint_bg_color) {
+                crate::emoji::paint(&own, er, e);
+            }
             painter.galley(pos2(r.left() + (PAD + emoji_w + COUNT_GAP) * scale + (count_w - count.size().x) / 2.0, r.center().y - count.size().y / 2.0), count, color);
             if resp.has_focus() && elevation::keyboard_focus(ui.ctx()) {
                 elevation::focus_ring(ui.painter(), r, H / 2.0, ds::colors(ui.ctx()).ring);
