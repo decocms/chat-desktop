@@ -580,8 +580,57 @@ fn opts() -> TextureOptions {
 
 const UV: Rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
 
-/// Paints the emoji in `rect` (colour when Twemoji has it, else the font's glyph).
+/// A company's custom emoji reaction `:<domain>/<name>:` (decocms/chat shared/customEmoji.ts `parseCustomEmoji`):
+/// (domain, name), or None for any other text.
+pub fn custom(key: &str) -> Option<(&str, &str)> {
+    let (org, name) = key.strip_prefix(':')?.strip_suffix(':')?.split_once('/')?;
+    let label = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    let ok = key.len() <= 3 + 253 + 32
+        && org.split('.').count() > 1
+        && org.split('.').all(label)
+        && (1..=32).contains(&name.len())
+        && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_+-".contains(&b));
+    ok.then_some((org, name))
+}
+
+/// What a reaction is called in a tip: `:name:` for a custom emoji (web `reactionLabel`), else the emoji.
+pub fn label(key: &str) -> String {
+    custom(key).map_or_else(|| key.to_string(), |(_, name)| format!(":{name}:"))
+}
+
+/// A custom emoji whose picture is gone (removed, the server answers 404): its `:name:` in `color`, at `h`, as the
+/// web's ReactionEmoji shows it.
+pub fn gone(painter: &egui::Painter, key: &str, h: f32, color: Color32) -> Option<Arc<Galley>> {
+    let (org, name) = custom(key)?;
+    crate::avatar::failed(&format!("/api/emoji/{org}/{name}")).then(|| painter.layout_no_wrap(format!(":{name}:"), egui::FontId::proportional(h * 0.8), color))
+}
+
+/// Paints a custom emoji in `rect`: its picture (`/api/emoji/<domain>/<name>`), its `:name:` when it is gone (smaller
+/// to fit a narrow `rect`: a caller with room makes `rect` as wide as `gone`), a faint square while it loads. False for
+/// any other key.
+pub fn paint_custom(ctx: &Context, painter: &egui::Painter, rect: Rect, key: &str, color: Color32, faint: Color32) -> bool {
+    let Some((org, name)) = custom(key) else { return false };
+    if crate::avatar::paint_emoji(ctx, painter, rect, &format!("/api/emoji/{org}/{name}")) {
+        return true;
+    }
+    match gone(painter, key, rect.height(), color) {
+        Some(g) => {
+            let w = g.size().x;
+            let g = if w > rect.width() + 1.0 { gone(painter, key, rect.height() * rect.width() / w, color).unwrap_or(g) } else { g };
+            painter.with_clip_rect(rect.expand(1.0).intersect(painter.clip_rect())).galley(rect.center() - g.size() / 2.0, g, color);
+        }
+        None => {
+            painter.rect_filled(rect.shrink(1.0), 3.0, faint);
+        }
+    }
+    true
+}
+
+/// Paints the emoji in `rect` (colour when Twemoji has it, else the font's glyph, a custom emoji as `paint_custom`).
 pub fn paint(ui: &Ui, rect: Rect, emoji: &str) {
+    if paint_custom(ui.ctx(), ui.painter(), rect, emoji, ui.visuals().weak_text_color(), ui.visuals().faint_bg_color) {
+        return;
+    }
     let px = rect.width() * ui.ctx().pixels_per_point();
     match whole(emoji).and_then(|id| texture(ui.ctx(), id, px)) {
         Some(t) => {

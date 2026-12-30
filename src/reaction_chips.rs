@@ -188,7 +188,10 @@ pub fn show(ui: &mut Ui, id: i64, chips: &[Chip], me: &str, add: Option<Add>, st
             let digits = who.len().to_string();
             let count_w = ui.painter().layout_no_wrap("0".repeat(digits.len()), font.clone(), color).size().x;
             let count = ui.painter().layout_no_wrap(digits, font, color);
-            let w = 2.0 * PAD + EMOJI_W + COUNT_GAP + count_w;
+            // a removed custom emoji shows its `:name:` (emoji::gone): the chip is as wide as that
+            let gone = crate::emoji::gone(ui.painter(), e, EMOJI, color).map(|g| g.size().x);
+            let emoji_w = gone.map_or(EMOJI_W, |w| w.max(EMOJI_W));
+            let w = 2.0 * PAD + emoji_w + COUNT_GAP + count_w;
             let (slot, _) = ui.allocate_exact_size(vec2(w * open, H), Sense::hover());
             let left = matches!(moving, Some((Move::Gone(_), _)));
             let resp = ui.interact(slot, Id::new(("reaction", id, e)), if left { Sense::hover() } else { Sense::click() });
@@ -205,13 +208,17 @@ pub fn show(ui: &mut Ui, id: i64, chips: &[Chip], me: &str, add: Option<Add>, st
                 (p.muted, if resp.hovered() { p.border } else { Color32::TRANSPARENT })
             };
             painter.rect(r, r.height() / 2.0, fill, Stroke::new(1.0, edge), StrokeKind::Inside);
-            let at = pos2(r.left() + (PAD + EMOJI_W / 2.0) * scale, r.center().y);
+            let at = pos2(r.left() + (PAD + emoji_w / 2.0) * scale, r.center().y);
             // a child of its own, which takes no place in the row: the emoji is drawn with the chip's clip and opacity
             let mut own = ui.new_child(egui::UiBuilder::new());
             own.set_clip_rect(painter.clip_rect());
             own.multiply_opacity(opacity);
-            crate::emoji::paint(&own, Rect::from_center_size(at, Vec2::splat(EMOJI * scale)), e);
-            painter.galley(pos2(r.left() + (PAD + EMOJI_W + COUNT_GAP) * scale + (count_w - count.size().x) / 2.0, r.center().y - count.size().y / 2.0), count, color);
+            let er = Rect::from_center_size(at, vec2(gone.unwrap_or(EMOJI), EMOJI) * scale);
+            // a removed one's `:name:` in the chip's colour, as its count
+            if !crate::emoji::paint_custom(own.ctx(), own.painter(), er, e, color, own.visuals().faint_bg_color) {
+                crate::emoji::paint(&own, er, e);
+            }
+            painter.galley(pos2(r.left() + (PAD + emoji_w + COUNT_GAP) * scale + (count_w - count.size().x) / 2.0, r.center().y - count.size().y / 2.0), count, color);
             if resp.has_focus() && elevation::keyboard_focus(ui.ctx()) {
                 elevation::focus_ring(ui.painter(), r, H / 2.0, ds::colors(ui.ctx()).ring);
             }

@@ -570,7 +570,8 @@ impl App {
         let reacted = |e: &str| m.reactions.as_ref().and_then(|r| r.get(e)).and_then(|w| w.as_array()).is_some_and(|w| w.iter().any(|x| x == &me));
         if can_react {
             for e in toolbar_reactions(m, &me) {
-                let tip = if reacted(&e) { trf("Tirar sua reação {emoji}", &[("emoji", &e)]) } else { trf("Reagir com {emoji}", &[("emoji", &e)]) };
+                let l = crate::emoji::label(&e);
+                let tip = if reacted(&e) { trf("Tirar sua reação {emoji}", &[("emoji", &l)]) } else { trf("Reagir com {emoji}", &[("emoji", &l)]) };
                 items.push((Bar::React(e), tip));
             }
             items.push((Bar::Picker, tr("Mais reações").into()));

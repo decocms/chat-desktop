@@ -258,6 +258,22 @@ pub fn paint_picture(ctx: &Context, painter: &Painter, rect: Rect, path: &str, r
     true
 }
 
+/// A company's custom emoji (`/api/emoji/<domain>/<name>`, web ReactionEmoji.svelte) in `rect`, whole (object-fit:
+/// contain), once fetched. False while it loads or when it is gone (a 404: retried a minute later).
+pub fn paint_emoji(ctx: &Context, painter: &Painter, rect: Rect, path: &str) -> bool {
+    let Some(tex) = texture(ctx, path, 0) else { return false };
+    let [w, h] = tex.size().map(|n| n as f32);
+    let s = (rect.width() / w).min(rect.height() / h);
+    painter.image(tex.id(), Rect::from_center_size(rect.center(), vec2(w * s, h * s)), Rect::from_min_max(Pos2::ZERO, egui::pos2(1.0, 1.0)), Color32::WHITE);
+    true
+}
+
+/// Whether the picture at `path` (version 0) failed to come, the last time it was asked for: a removed custom emoji.
+pub fn failed(path: &str) -> bool {
+    let g = IMAGES.lock().unwrap_or_else(|e| e.into_inner());
+    matches!(g.as_ref().and_then(|m| m.get(&(path.to_string(), 0))), Some(Slot::Failed(_) | Slot::Retrying))
+}
+
 /// An archived room's image (web ArchivedPanel: `h-24 w-full grayscale-60`): its marble as wide as `rect`, cut to the
 /// middle band (`preserveAspectRatio="xMidYMid slice"`), 60 % towards grey. Blurred shapes: 160 px wide is enough.
 pub fn paint_band(ctx: &Context, painter: &Painter, rect: Rect, title: &str, radius: f32) {
@@ -321,6 +337,8 @@ enum Slot {
     Ready(TextureHandle),
     /// Retried a minute later (a brief negative cache: no retry storm, and no picture lost for the session).
     Failed(Instant),
+    /// Fetching again after a failure: still gone for `failed` until the answer comes.
+    Retrying,
 }
 
 /// (API path without the query, version)
@@ -373,7 +391,7 @@ fn texture(ctx: &Context, path: &str, v: u64) -> Option<TextureHandle> {
             map.insert(key, Slot::Ready(t.clone()));
             return Some(t);
         }
-        Some(s @ Slot::Fetching) => {
+        Some(s @ (Slot::Fetching | Slot::Retrying)) => {
             map.insert(key, s);
             return None;
         }
@@ -381,9 +399,13 @@ fn texture(ctx: &Context, path: &str, v: u64) -> Option<TextureHandle> {
             map.insert(key, Slot::Failed(at));
             return None;
         }
-        _ => {}
+        Some(Slot::Failed(_)) => {
+            map.insert(key.clone(), Slot::Retrying);
+        }
+        None => {
+            map.insert(key.clone(), Slot::Fetching);
+        }
     }
-    map.insert(key.clone(), Slot::Fetching);
     let q = QUEUE.get_or_init(|| {
         let (tx, rx) = channel::<(Key, Context)>();
         // one thread for every picture, one request at a time: each (path, version) is fetched once per session
