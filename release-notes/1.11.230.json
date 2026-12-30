@@ -1,0 +1,4 @@
+{
+  "pt": ["No Mac e Linux, os agents não dependem mais do Herdr", "Clicar numa sala na barra mostra as threads dela"],
+  "en": ["On Mac and Linux, agents no longer need Herdr", "Picking a room shows its threads, not the Inbox"]
+}
