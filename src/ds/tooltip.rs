@@ -376,6 +376,8 @@ struct Laid {
     pieces: Vec<(Vec2, Arc<Galley>)>,
     /// The shortcut's `kbd`s: each box (relative to the tooltip) and its key.
     kbds: Vec<(Rect, Arc<Galley>)>,
+    /// A custom emoji lead's picture: its box (relative to the tooltip) and its key.
+    pic: Option<(Rect, String)>,
 }
 
 /// `min-w-5 h-5 px-1`.
@@ -398,8 +400,11 @@ fn job(text: &str, size: f32, line_height: f32, w: u16, color: Color32, wrap: f3
 
 fn lay_out(painter: &Painter, tip: &Tip, p: &Palette, bounds: Rect) -> Laid {
     let outer = tip.max_width.unwrap_or(f32::INFINITY).min(bounds.width());
-    let lead = tip.lead.as_ref().map(|e| painter.layout_job(job(e, text::XL2.size, text::XL2.size, weight::REGULAR, p.background, f32::INFINITY)));
-    let lead_w = lead.as_ref().map_or(0.0, |g| g.size().x + 10.0);
+    // a company's custom emoji leads with its picture, the glyph's size (web ReactionEmoji `size-8`); gone, its `:name:`
+    let pic = tip.lead.clone().filter(|e| crate::emoji::custom(e).is_some() && crate::emoji::gone(painter, e, 1.0, p.background).is_none());
+    let lead = tip.lead.as_ref().filter(|_| pic.is_none()).map(|e| painter.layout_job(job(&crate::emoji::label(e), text::XL2.size, text::XL2.size, weight::REGULAR, p.background, f32::INFINITY)));
+    let lead_size = lead.as_ref().map(|g| g.size()).or(pic.as_ref().map(|_| Vec2::splat(text::XL2.size)));
+    let lead_w = lead_size.map_or(0.0, |s| s.x + 10.0);
     let max = (outer - 2.0 * PAD.x - lead_w).max(24.0);
     let (size, lh) = (text::XS.size, text::XS.line_height);
     let mut lines = vec![];
@@ -414,11 +419,16 @@ fn lay_out(painter: &Painter, tip: &Tip, p: &Palette, bounds: Rect) -> Laid {
     let keys: Vec<Arc<Galley>> = tip.keys.iter().map(|k| painter.layout_no_wrap(k.clone(), egui::FontId::monospace(text::XS.size), theme::mix(p.foreground, p.background, 0.7))).collect();
     let key_w = |g: &Arc<Galley>| (g.size().x + 8.0).max(KBD.x);
     let keys_w = if keys.is_empty() { 0.0 } else { 6.0 + keys.iter().map(key_w).sum::<f32>() + 2.0 * (keys.len() - 1) as f32 };
-    let inner_h = text_h.max(lead.as_ref().map_or(0.0, |g| g.size().y)).max(if keys.is_empty() { 0.0 } else { KBD.y });
+    let inner_h = text_h.max(lead_size.map_or(0.0, |s| s.y)).max(if keys.is_empty() { 0.0 } else { KBD.y });
     let mut pieces = vec![];
     let mut x = PAD.x;
-    if let Some(g) = lead {
-        pieces.push((vec2(x, tip.pad_y + (inner_h - g.size().y) / 2.0), g));
+    let mut pic_at = None;
+    if let Some(s) = lead_size {
+        let at = vec2(x, tip.pad_y + (inner_h - s.y) / 2.0);
+        match lead {
+            Some(g) => pieces.push((at, g)),
+            None => pic_at = pic.map(|e| (Rect::from_min_size(at.to_pos2(), s), e)),
+        }
         x += lead_w;
     }
     let mut y = tip.pad_y + (inner_h - text_h) / 2.0;
@@ -434,7 +444,7 @@ fn lay_out(painter: &Painter, tip: &Tip, p: &Palette, bounds: Rect) -> Laid {
         kx = r.right() + 2.0;
         kbds.push((r, g));
     }
-    Laid { size: vec2((x + text_w + keys_w + PAD.x).ceil(), (inner_h + 2.0 * tip.pad_y).ceil()), pieces, kbds }
+    Laid { size: vec2((x + text_w + keys_w + PAD.x).ceil(), (inner_h + 2.0 * tip.pad_y).ceil()), pieces, kbds, pic: pic_at }
 }
 
 fn paint_laid(painter: &Painter, pl: &Placement, laid: &Laid, p: &Palette) {
@@ -442,6 +452,9 @@ fn paint_laid(painter: &Painter, pl: &Placement, laid: &Laid, p: &Palette) {
     painter.rect_filled(pl.rect, radius::LG, p.foreground);
     for (at, g) in &laid.pieces {
         painter.galley(pl.rect.min + *at + vec2(0.0, half_leading(g)), g.clone(), p.background);
+    }
+    if let Some((r, e)) = &laid.pic {
+        crate::emoji::paint_custom(painter.ctx(), painter, r.translate(pl.rect.min.to_vec2()), e, p.background, theme::mix(p.foreground, p.background, 0.2));
     }
     // rounded-sm border-[#fff]/20 bg-[#fff]/10: the box's text colour over the inverted box
     for (r, g) in &laid.kbds {

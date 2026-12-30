@@ -363,7 +363,7 @@ fn places(yours: bool, can: Can) -> (Vec<Bar>, Vec<&'static str>) {
 
 /// Emoji in a tooltip line: without the presentation selector (the font draws the bare glyph).
 fn glyph(e: &str) -> String {
-    crate::emoji::label(e).replace('\u{fe0f}', "")
+    e.replace('\u{fe0f}', "")
 }
 
 /// The web's toolbarReactions: the three quick ones, then any other you gave.
