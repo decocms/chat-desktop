@@ -557,17 +557,36 @@ In this repo:
   (red past a day for decidir); a row that came back after a dismissal adds "↶ voltou: <motivo>" (`Need.back`: mention,
   agent, review, task, reminder, broadcast). A click opens the thread beside the Inbox's list. On hover, or on the row
   J/K focused: Concluir (E), Adiar até amanhã 9h (S) and Dispensar até precisar de você (D) on what needs you, ✓ (E) and
-  Não fechar (M) on what looks done, each with its key in the tooltip. Every action goes to the server at once (no
-  Desfazer; `View::act`): the row leaves now, a refusal brings it back with "Não deu para concluir./adiar./dispensar./
-  manter aberta.". Dispensar is the room command `thread.dismiss {id, private: true, via: row|triage|sweep, client_id}`
+  Não fechar (M) on what looks done, each with its key in the tooltip. Every action goes to the server at once (`View::act`):
+  the row leaves now, a refusal brings it back with "Não deu para concluir./adiar./dispensar./manter aberta.". One
+  row's Concluir, Adiar, Dispensar or Manter aberta (here and in the triage) has 5 s of "Desfazer" (decocms/chat#1763,
+  chat-ux inbox.brief-undo; `brief_undo`, web UndoBar: bg muted, hairline, shadow-lg at the card's foot, centred on the
+  item over the triage, not on its thread; drawn apart from the snackbar because the web's is apart too): "Concluída ·
+  <título>" and "Desfazer Z"; Z, ⌘Z or Ctrl+Z when no field has the keys (Shift and Alt never). Only the last action;
+  none for a reply, a reminder, a batch or a room's main. Its way back (`undo_step`/`undo_op`): Concluir → `epic.status
+  doing` (the waits it cleared stay cleared, as on the web), Dispensar → `thread.undismiss {via: "undo"}`, Adiar →
+  snooze `{until: now, undo: true}`, Manter → keep `{undo: true}`; the item is open again (on screen in the triage). A
+  refusal: "Não deu para desfazer." with "Tentar de novo" and ✕ for 10 s. "N dispensadas · ver" (chat-ux
+  inbox.brief-dismissed; eye-off) at the foot of "Precisa de você" (alone, no box, when it is empty) and "Ver as
+  dispensadas" after "O que vem agora" in "Tudo em dia" open "Dispensadas hoje" in place: the summary's `dismissed`
+  plus what you dismissed here, minus what came back (`dismissed_list`), each row "Sala · dispensada há X" and "Trazer
+  de volta" (`thread.undismiss {via: "list"}`; the row comes back as "voltou: você trouxe de volta", back `restored`;
+  then the summary is built again). Dispensar is the room command `thread.dismiss {id, private: true, via: row|triage|sweep, client_id}`
   (yours only, no line in the room; the server brings it back when someone needs you there); a room's main has no
   dismissal, so its waits are cleared (`resolve-many` with the row's refs). "Dispensar N paradas…" at the foot of
   "Precisa de você", only when the summary has `sweep` rows, opens a list in place: each row checked, with why ("você
   leu e seguiu em frente", "a conversa seguiu sem você", "quem pediu já resolveu"); Cancelar, or "Dispensar N" (one
   receipt; rows past the card's 12 leave the count too). The triage is a focus mode (`src/triage_focus.rs`;
   decocms/chat#1618, #1643, #1648, chat-ux inbox.triage-focus): an `egui::Area` over the room's card (sidebar and chat;
-  the rail stays), drawn right after the rail so its keys come first. Top: "Triagem" · ‹ one dot per item, of one colour
-  (handled and current filled, the current one wider) "k de n" › · "esc Sair". Left: room · what to do (and "voltou: …"
+  the rail stays), drawn right after the rail so its keys come first. Top: "Triagem" · ‹ "Feito hoje: N · N esperando" › ·
+  "esc Sair" (a continuous queue, decocms/chat#1763, chat-ux inbox.triage-continuous: no dots, no "k de n"). While it
+  is open the summary is built again (`POST /api/smart-inbox/brief`: on open, each minute, 1.5 s after each action;
+  brief_tick also reads the open Inbox's copy of the card, so it works with the message off screen): a thread with a new
+  ask, or a newer line, after you acted on it (`came_back`) is open again, next (`grow_queue`), with "voltou: nova
+  resposta"; new rows join next too; rows that left the summary still show with their stamp (`Focus.rows`). "Feito
+  hoje" counts the summary's receipts (`done_today`), which the triage's actions join at once; the newest summary's
+  local state is kept on this device (`store`, data dir `deco-chat-desktop/inbox-brief.json`, like the web's
+  localStorage), so another device starts at 0. Left: room · what to do (and "voltou: …"
   while open) and the stamp of what you did there ("concluída", "adiada", "mantida aberta", "respondida", "dispensada até
   precisar de você"), the title (a click opens the thread), "Resumo da thread" (the thread doc's **Agora:** paragraph,
   else the row's line) and "Arquivos" (its pull requests repo#n and files, 2 columns); under it E Concluir, S Adiar
@@ -587,11 +606,11 @@ In this repo:
   thread (leaving), Esc closes the reply or the menu first, then leaves; after the last open item it leaves by itself
   (450 ms). E, S, D and M go to the server at once; the stamp shows once it took them ("Não deu para salvar." if not).
   Another action on a handled item first takes back what the routes let go of (a done thread opens again with
-  `epic.status doing`, a snooze ends now); after D only E is left. Leaving: the summary shows its end in place, no
-  snackbar: "Tudo em dia" (Dex, `assets/inbox/dex-relax.webp` from decocms/chat, "X de Y triados em M min", the counts,
-  "O que vem agora." and "Voltar ao resumo"), one line once seen (`Local.end_seen`: after leaving the Inbox or "Voltar ao
-  resumo"); stopped midway, "X de Y · faltam N", the rows left one per line, "Feito: …" and "Continuar (N)" (T; `Local.last`
-  keeps the first start for "X de Y"). Routes: `POST /api/smart-inbox/triage/thread {book_id, thread}` (the item on
+  `epic.status doing`, a snooze ends now); after D only E is left. Leaving: when nothing waits, "Tudo em dia" in place, no
+  snackbar (Dex, `assets/inbox/dex-relax.webp` from decocms/chat, "Feito hoje: N", the counts, "O que vem agora." and
+  "Voltar ao resumo"), one line once seen (`Local.end_seen`: after leaving the Inbox or "Voltar ao resumo"); a row that
+  arrives since takes the summary back. Esc, "Sair" or opening the thread midway: the summary as it is, whose button is
+  "Continuar triagem" (T) with "Feito hoje: N · N esperando" (no "X de Y · faltam N" card any more). Routes: `POST /api/smart-inbox/triage/thread {book_id, thread}` (the item on
   screen and the next one, once per triage; the messages as the room sends them, read by live.rs `preview_room`, ids
   moved by `ID_SHIFT` so egui's per-message state never meets the Inbox's own rows) and `POST /api/smart-inbox/triage`
   (≤ 20 items: `summary`, `prs`, `files`). The phone's sheet, long press and swipe are the web's only.
@@ -601,7 +620,8 @@ In this repo:
   fechar / M: not offered as done again until a newer line), `room.command thread.dismiss` (private).
   Local state is per message and per run (the web's is per tab). Its words are in brief.rs `COPY` (not i18n.rs: the
   count phrases are also keys of #232's foot line). `DECO_BRIEF=triage|triage-top|triage-done|triage-back|triage-dismiss|
-  triage-snooze|triage-reply|end|end-all|end-line|sweep|focus|remind|gap` opens it in that state; screenshots `brief*`
+  triage-snooze|triage-reply|triage-undo|triage-answered|end|end-all|end-line|sweep|focus|remind|gap|undo|undo-fail|
+  dismissed` opens it in that state; screenshots `brief*`
   (session-mock.py `smart`, whose room ends with the summary).
 - The Inbox is one conversation, "chat" (`src/inbox_chat.rs`; Pamela, Dec 2026; decocms/chat#1379, mock chat-inbox-v3).
   chat's notices are written in the Inbox itself (decocms/chat#1460, one Inbox; the legacy channels `ch` + 20 hex stay
