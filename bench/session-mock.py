@@ -654,8 +654,9 @@ class H(BaseHTTPRequestHandler):
             self.wfile.write(raw)
             self.close_connection = True
             return
-        # the archived rooms' icons (menus_archived: Vendas 2025 for everyone, Site antigo only for you)
-        if mode == "menus" and self.path.split("?")[0] in ("/api/books/a-vendas/icon", "/api/books/a-site/icon"):
+        # the archived rooms' icons (menus_archived: Vendas 2025 for everyone, Site antigo only for you; the app asks with
+        # the id's letters and digits only)
+        if mode == "menus" and self.path.split("?")[0] in ("/api/books/avendas/icon", "/api/books/asite/icon"):
             raw = png(64, 64)
             self.send_response(200)
             self.send_header("content-type", "image/png")
