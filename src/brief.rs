@@ -2883,6 +2883,140 @@ mod tests {
         assert!(!came_back(Row::Need(&n), &Receipt { at: None, ..r }));
     }
 
+    /// `brief()` with an ask on e4, which "Dispensar N paradas…" offers too (with e30, past the card).
+    fn stale() -> Brief {
+        let mut b = brief();
+        b.needs[3].refs = vec!["d1".into()];
+        b.sweep[0].refs = vec!["d1".into()];
+        b
+    }
+
+    /// `b` built again, with `change`.
+    fn again(b: &Brief, change: impl FnOnce(&mut Brief)) -> Brief {
+        let mut b = Brief { at: b.at + 1, ..b.clone() };
+        change(&mut b);
+        b
+    }
+
+    fn sweep_all(v: &mut View, b: &Brief) -> Act {
+        v.open_sweep(b);
+        v.confirm_sweep(b, false, 7).expect("rows to dismiss")
+    }
+
+    #[test]
+    fn a_new_ask_after_dispensar_n_brings_back_that_row_only() {
+        let b = stale();
+        let mut v = View::default();
+        v.merge(&b);
+        sweep_all(&mut v, &b);
+        // the same rows again, or the ask you had then already settled: nothing comes back
+        let same = again(&b, |_| ());
+        assert_eq!(v.merge(&same), Some(vec![]));
+        let settled = again(&same, |b| b.needs[3].refs.clear());
+        assert_eq!(v.merge(&settled), Some(vec![]));
+        // a new ask on e4: it alone is open again, with "voltou: nova resposta"
+        let asked = again(&settled, |b| b.needs[3].refs = vec!["d1".into(), "d2".into()]);
+        assert_eq!(v.merge(&asked), Some(vec!["r/e4".into()]));
+        assert_eq!((v.local.gone.clone(), v.local.answered.clone()), (vec!["r/e30".to_string()], vec!["r/e4".to_string()]));
+        assert_eq!(done_today(&v.local.receipts), 2, "what you did still counts");
+        // then the other one, by itself (it was past the card)
+        let both = again(&asked, |b| {
+            let e30 = Need { key: "r/e30".into(), thread: "e30".into(), refs: vec!["f1".into()], ..b.needs[0].clone() };
+            b.needs.push(e30);
+        });
+        assert_eq!(v.merge(&both), Some(vec!["r/e30".into()]));
+    }
+
+    #[test]
+    fn a_new_voltou_after_dispensar_n_brings_it_back_and_the_one_it_had_does_not() {
+        let mut b = stale();
+        b.needs[3].back = Some("agent".into());
+        let mut v = View::default();
+        v.merge(&b);
+        sweep_all(&mut v, &b);
+        let same = again(&b, |_| ());
+        assert_eq!(v.merge(&same), Some(vec![]));
+        let called = again(&same, |b| b.needs[3].back = Some("mention".into()));
+        assert_eq!(v.merge(&called), Some(vec!["r/e4".into()]));
+    }
+
+    #[test]
+    fn a_newer_line_or_an_ask_after_concluir_todas_brings_back_that_row_only() {
+        let b = brief();
+        let mut v = View::default();
+        v.merge(&b);
+        v.conclude_all(&b, false, 1).expect("three rows");
+        let same = again(&b, |_| ());
+        assert_eq!(v.merge(&same), Some(vec![]));
+        let line = again(&same, |b| b.done[0].since = now() + 60_000);
+        assert_eq!(v.merge(&line), Some(vec!["r/e5".into()]));
+        // e6 needs you now
+        let ask = again(&line, |b| {
+            let e6 = b.done.remove(1);
+            let need = Need { key: e6.key, thread: e6.thread, refs: vec!["g1".into()], ..b.needs[0].clone() };
+            b.needs.push(need);
+        });
+        assert_eq!(v.merge(&ask), Some(vec!["r/e6".into()]));
+        assert_eq!(v.local.gone, ["r/e8"]);
+        assert_eq!(done_today(&v.local.receipts), 3);
+    }
+
+    #[test]
+    fn a_thread_settled_again_counts_once_in_feito_hoje() {
+        let b = stale();
+        let mut v = View::default();
+        v.merge(&b);
+        // after a batch: two threads, then one of them again
+        sweep_all(&mut v, &b);
+        let asked = again(&b, |b| b.needs[3].refs.push("d2".into()));
+        v.merge(&asked);
+        v.conclude(Row::Need(&asked.needs[3]));
+        assert_eq!(receipt_counts(&v.local.receipts), Counts { done: 1, dismissed: 1, ..Counts::default() });
+        // after an action of its own
+        v.snooze(Row::Need(&asked.needs[0]), 9);
+        let more = again(&asked, |b| b.needs[0].refs.push("a41".into()));
+        assert_eq!(v.merge(&more), Some(vec!["r/e1".into()]));
+        v.conclude(Row::Need(&more.needs[0]));
+        assert_eq!(receipt_counts(&v.local.receipts), Counts { done: 2, dismissed: 1, ..Counts::default() });
+        // "Lembrar" twice
+        v.reminded("r/e7", "Webhook", "Bia");
+        v.local.gone.retain(|k| k != "r/e7");
+        v.reminded("r/e7", "Webhook", "Bia");
+        assert_eq!(done_today(&v.local.receipts), 4);
+    }
+
+    #[test]
+    fn desfazer_on_a_row_that_came_back_from_a_batch_leaves_the_others_settled() {
+        let b = stale();
+        let mut v = View::default();
+        v.merge(&b);
+        assert!(sweep_all(&mut v, &b).row.is_none(), "a batch has no Desfazer");
+        let asked = again(&b, |b| b.needs[3].refs.push("d2".into()));
+        v.merge(&asked);
+        assert!(v.conclude(Row::Need(&asked.needs[3])).row.is_some());
+        // "Desfazer" (brief_tick, Sent::Undo): e4 is open, e30 is not
+        v.local.unsettle("r/e4");
+        assert_eq!((v.local.gone.clone(), done_today(&v.local.receipts)), (vec!["r/e30".to_string()], 1));
+        let same = again(&asked, |_| ());
+        assert_eq!(v.merge(&same), Some(vec![]));
+    }
+
+    #[test]
+    fn a_batch_kept_on_disk_comes_back_too_and_one_from_before_only_counts() {
+        let b = stale();
+        let mut v = View::default();
+        sweep_all(&mut v, &b);
+        let text = serde_json::to_string(&v.local.receipts).unwrap();
+        let mut kept = View { local: Local { gone: v.local.gone.clone(), receipts: serde_json::from_str(&text).unwrap(), ..Local::default() }, ..View::default() };
+        let asked = again(&b, |b| b.needs[3].refs.push("d2".into()));
+        assert_eq!(kept.merge(&asked), Some(vec!["r/e4".into()]));
+        // saved by an older version: it loads and counts, its rows stay out
+        let old = json!([{"key": "sweep:2:1", "title": "2 dispensadas", "did": "Dismissed", "n": 2, "who": null, "until": null, "at": 1, "refs": [], "back": null}]);
+        let mut old = View { local: Local { gone: vec!["r/e4".into(), "r/e30".into()], receipts: serde_json::from_value(old).unwrap(), ..Local::default() }, ..View::default() };
+        assert_eq!(old.merge(&asked), Some(vec![]));
+        assert_eq!(done_today(&old.local.receipts), 2);
+    }
+
     #[test]
     fn the_queue_takes_fresh_keys_right_after_the_item_on_screen() {
         let k = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
