@@ -6828,12 +6828,8 @@ impl App {
                     live_ui::rail_name(ui.painter(), home_row, tile, cube_name, self.cube > 0, self.inbox_place(), home_resp.hovered(), p);
                 }
                 ui.painter().add(cube::callback(egui::Rect::from_center_size(home_c, Vec2::splat(48.0)), &self.spin, ui.visuals().dark_mode));
-                // the Inbox is the place: its ring, round and purple, and the open tile's bar on the edge
+                // the Inbox is the place: the open tile's bar on the edge
                 if self.inbox_place() {
-                    let tile = egui::Rect::from_center_size(home_c, Vec2::splat(36.0));
-                    if !named {
-                        place::rail_ring(ui.painter(), tile, Some(place::INBOX_TINT), true, p);
-                    }
                     live_ui::rail_mark(ui.painter(), egui::Rect::from_min_size(pos2(full.left(), home_c.y - 12.0), vec2(3.0, 24.0)), p.foreground);
                 }
                 if self.cube > 0 {
@@ -7051,7 +7047,7 @@ impl App {
     }
 
     /// The place is the Inbox (web `inboxPlace`): its landing, its own chat, a thread open beside its list, a DM or a group.
-    /// The rail's ring is on the cube then, and the top bar starts with the Inbox.
+    /// The rail's open mark is on the cube then, and the top bar starts with the Inbox.
     pub(crate) fn inbox_place(&self) -> bool {
         self.nav.home || self.smart_sidebar_here() || self.room_id.as_deref().is_some_and(|id| self.is_conversation(id))
     }

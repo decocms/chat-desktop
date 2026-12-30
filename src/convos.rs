@@ -226,9 +226,6 @@ impl App {
                 let strong = r.unread.as_deref() == Some("human") || r.waits > 0;
                 live_ui::rail_name(ui.painter(), row_of(tile), tile, &r.title, strong && !selected, selected, resp.hovered(), p);
             }
-            if !named && self.rail_open() == Some(r.room_id.as_str()) {
-                crate::place::rail_ring(ui.painter(), tile, crate::room_tint::shown(ui.ctx(), r), false, p);
-            }
             crate::avatar::paint_room(ui.ctx(), ui.painter(), tile, &r.title, 11.0, r.icon.map(|v| (r.room_id.as_str(), v)));
             // the room's marks as its rail tile draws them: the news pill, the red waits count, the call, the ✻;
             // the room on screen: the rail's selected bar

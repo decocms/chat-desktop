@@ -504,16 +504,15 @@ In this repo:
   only) on every click, as the web's open does: it answers your Inbox room's id (`si` + 20 hex) and asks your agents for
   the day's review there (server side, at most once a day). With the id known (kept in the account's `cache`) the room
   opens at once and the POST still goes, whatever it answers (see "No Inbox to open" below). The place is named once, in the
-  top bar (`src/place.rs`, web PlacePill + RailRing, decocms/chat#1784, Pamela, deco.chat thread a2bc8406; it replaced the
+  top bar (`src/place.rs`, web PlacePill, decocms/chat#1784, Pamela, deco.chat thread a2bc8406; it replaced the
   sidebar's "C · topo" header of #1770): a pill (32 high, radius 10, its 20 px icon with a 2 px ring at 50 %, a 14 % wash;
-  no colour: the muted fill, no ring), and the same colour as a 3 px ring 3 px out of its tile on the rail (`rail_ring`,
-  not with names on the rail). The Inbox's places (`App::inbox_place`: the Inbox, a thread beside its list, a DM, a
-  group, the landing) put the ring, round and purple, on the cube and none on a room, and their bar starts "Inbox › sala ›
+  no colour: the muted fill, no ring), and on the rail only the open tile's bar on the edge (`rail_mark`: no ring, Pamela). The Inbox's places (`App::inbox_place`: the Inbox, a thread beside its list, a DM, a
+  group, the landing) put that bar on the cube and none on a room, and their bar starts "Inbox › sala ›
   thread" with only Inbox in a pill (`bar_start`). A room's colour (`src/room_tint.rs`, a port of the web's
   shared/roomTint.ts tested against values the web's function gave, fixtures/room_tint.json): the member's pick, else
   `icon_tint` of /api/me (optional: an older server has none), else the colour nearest to the icon's, worked out here
   when the icon is fetched, else its marble's; an uploaded icon sends its own in `x-icon-tint` (`api_post_icon`). Prints:
-  screenshots.sh `place-room`, `place-plain`, `place-icon`, `place-grey`, `place-thread`, `smart`, `inbox-closed`; `cargo test place::
+  screenshots.sh `place-room`, `place-plain`, `place-icon`, `place-grey`, `place-folder`, `place-thread`, `smart`, `inbox-closed`; `cargo test place::
   room_tint::`. In that room: the sidebar's pills are Pra você, DMs, Não lidas N, Esperando você N and Abertas
   (`smart_nav`, also in a DM or group once the Inbox is known; version B, list_pills.rs). Each is main.rs `filter_chip`,
   the web's FilterChip at its desktop size: 26 high (`PILL_H`), 11 px, 8 either side, the chosen one inverted, 4 apart;

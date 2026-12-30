@@ -1,6 +1,6 @@
-//! Where you are, once (web room-shell/PlacePill, app-navigation/tints.ts `placePill`, RailRing, room-layout/threadsBox,
+//! Where you are, once (web room-shell/PlacePill, app-navigation/tints.ts `placePill`, room-layout/threadsBox,
 //! decocms/chat#1784; Pamela, deco.chat thread a2bc8406, mock "sidebar-box"): the top bar's pill (the place's icon, ringed
-//! in its colour, and its name on a wash of it), the same ring around the open tile on the rail, the threads' box under the
+//! in its colour, and its name on a wash of it), the threads' box under the
 //! bar, and a thread row's icon. The Inbox is the cube, round and purple; a room has its own colour (room_tint.rs).
 
 use crate::ds::radius;
@@ -34,31 +34,22 @@ pub fn box_palette(p: &Palette) -> Palette {
     Palette { sidebar: p.background, ..*p }
 }
 
-/// How a place shows its colour: the pill's wash (14 %), the ring around its icon (50 %, none without a colour) and the
-/// rail's ring (50 %, else the hairline's grey).
+/// How a place shows its colour: the pill's wash (14 %), the ring around its icon (50 %, none without a colour).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Look {
     pub wash: Color32,
     pub ring: Option<Color32>,
-    pub rail: Color32,
 }
 
 pub fn look(tint: Option<&str>, p: &Palette) -> Look {
     match crate::rail::tint_color(tint) {
-        Some(c) => Look { wash: c.gamma_multiply(0.14), ring: Some(c.gamma_multiply(0.5)), rail: c.gamma_multiply(0.5) },
-        None => Look { wash: p.muted, ring: None, rail: p.border },
+        Some(c) => Look { wash: c.gamma_multiply(0.14), ring: Some(c.gamma_multiply(0.5)) },
+        None => Look { wash: p.muted, ring: None },
     }
 }
 
 /// The Inbox's colour.
 pub const INBOX_TINT: &str = "purple";
-
-/// The open place's ring on the rail: 3 px of its colour, 3 px out of its 36 px tile; round on the cube.
-pub fn rail_ring(painter: &egui::Painter, tile: Rect, tint: Option<&str>, round: bool, p: &Palette) {
-    let r = tile.expand(6.0);
-    let corner = if round { r.width() / 2.0 } else { 16.0 };
-    painter.rect_stroke(r, corner, Stroke::new(3.0, look(tint, p).rail), StrokeKind::Inside);
-}
 
 pub enum Icon<'a> {
     Cube,
@@ -169,9 +160,9 @@ mod tests {
     fn a_place_wears_its_colour_and_a_grey_one_has_no_ring() {
         let p = crate::theme::LIGHT;
         let orange = crate::ds::tokens::LIGHT.room_tint_orange;
-        assert_eq!(look(Some("orange"), &p), Look { wash: orange.gamma_multiply(0.14), ring: Some(orange.gamma_multiply(0.5)), rail: orange.gamma_multiply(0.5) });
+        assert_eq!(look(Some("orange"), &p), Look { wash: orange.gamma_multiply(0.14), ring: Some(orange.gamma_multiply(0.5)) });
         for none in [None, Some("teal")] {
-            assert_eq!(look(none, &p), Look { wash: p.muted, ring: None, rail: p.border });
+            assert_eq!(look(none, &p), Look { wash: p.muted, ring: None });
         }
     }
 
@@ -202,16 +193,6 @@ mod tests {
             // a short name that fits stays, however little room there is
             assert!(pill_width(ui, "RH", 70.0, &p) > PILL_ICON_ONLY);
         });
-    }
-
-    #[test]
-    fn the_rails_ring_is_3_px_3_out_of_the_tile() {
-        let p = crate::theme::LIGHT;
-        let tile = Rect::from_min_size(pos2(20.0, 20.0), Vec2::splat(36.0));
-        let s = shapes(|ui| rail_ring(ui.painter(), tile, Some("purple"), true, &p));
-        let (r, stroke) = strokes(&s)[0];
-        // inside `r`: 6 out less its own 3 leaves the 3 px gap
-        assert_eq!((r, stroke.width, stroke.color), (tile.expand(6.0), 3.0, crate::ds::tokens::LIGHT.room_tint_purple.gamma_multiply(0.5)));
     }
 
     #[test]
