@@ -1445,7 +1445,7 @@ In this repo:
   ui/initialize (host context: theme, locale, time zone, user, room, toolInfo, compose; changes as
   host-context-changed), tool-input/tool-result after `initialized`, tools/list + tools/call (`deco_chat_*` and old
   `vibebook_*`: read answers from the room at once; post / add_task / task_status / call_connection ask "Este app quer
-  …, como você:" in egui above the webview, then go as the person by `room.command` or /api; metrics as GETs),
+  …, como você:" in egui above the webview, then go as the person by `room.command` or /api; metrics as GETs, `metric_path`: growth's `segment`/`since` and `deco_chat_external_people` as the web's, names and e-mails that are never logged or cached),
   ui/message (a draft into the composer, or a post, asked), ui/open-link (http(s), asked, browser),
   ui/update-model-context (connection apps), ui/request-display-mode, ping, the old `{vbEmbed}` send. A connection app's
   tools/call goes to its own connection (as the web). 16 pending calls, 16 questions. An app whose HTML or webview
