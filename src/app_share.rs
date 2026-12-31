@@ -84,8 +84,8 @@ pub(crate) fn share_links(origin: &str, room: &str, tool: &str, public: Option<&
 }
 
 /// The menu's width: its longest hint ("Só o app, para qualquer pessoa com o link") on one line between the icons.
-const MENU_W: f32 = sp(84.0);
-/// The menu's side padding: `px-3`, as the web's.
+const MENU_W: f32 = sp(88.0);
+/// The menu's padding: `p-3`, as the web's.
 const MENU_PAD: f32 = sp(3.0);
 /// The rows' side padding (Button's `px-3` with an icon): the titles start at the rows' icons.
 const ROW_PAD: f32 = sp(3.0);
@@ -229,7 +229,7 @@ impl App {
         let mut change = None;
         let mut copy = None;
         let _ = Popover::toggle(&response)
-            .configure(|p| p.align(Align::End).side(Side::Bottom, 6.0).width(Some(MENU_W)).pad(egui::vec2(MENU_PAD, sp(4.0))))
+            .configure(|p| p.align(Align::End).side(Side::Bottom, 6.0).width(Some(MENU_W)).pad(egui::Vec2::splat(MENU_PAD)))
             .show(|ui| {
                 let muted = crate::ds::colors(ui.ctx()).muted_foreground;
                 // `gap-1` between the rows (web `grid gap-1`); a title adds 4 of its own: `mb-2` as the web's

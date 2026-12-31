@@ -199,7 +199,7 @@ pub fn show<R>(ctx: &Context, id: Id, anchor: Anchor, surface: &Surface, add: im
 mod tests {
     use super::*;
 
-    // The app's Compartilhar from its card in the chat, in the smallest window (900 × 560): 340 fit neither under nor over
+    // The app's Compartilhar from its card in the chat, in the smallest window (900 × 560): a 340 high one fit neither under nor over
     // the card, and the menu was cut at the window's foot.
     #[test]
     fn a_panel_with_room_on_neither_side_stays_whole() {
