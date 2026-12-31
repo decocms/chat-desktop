@@ -1841,4 +1841,16 @@ mod pick_tests {
         let body = &src[start..start + src[start..].find("\n    }\n").expect("its end")];
         assert!(body.contains("self.smart.room_picked();"), "open_room must call smart.room_picked (the room's own sidebar)");
     }
+
+    /// Gui, Dec 30 2026: in a thread opened from the Inbox, a click on the room's name in the top bar (the crumb) went
+    /// to the room's main with `go(View::Main)`, so the Inbox's list stayed beside it. The crumb goes to the room as the
+    /// rail does, through `open_room` (which lets the list go): its click is read from main.rs, as above.
+    #[test]
+    fn the_room_crumb_in_a_thread_opens_the_room() {
+        let src = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/main.rs")).unwrap();
+        let start = src.find("if self.room_crumb(ui, false, ").expect("main.rs: the crumb's click in a thread");
+        let body = &src[start..start + src[start..].find("\n                                }\n").expect("its end")];
+        assert!(body.contains("self.open_room("), "the crumb's click must go through open_room (the room's own sidebar), not go(View::Main): {body}");
+        assert!(!body.contains("self.go(View::Main)"), "go(View::Main) keeps the Inbox's list beside the room: {body}");
+    }
 }

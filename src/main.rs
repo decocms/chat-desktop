@@ -8592,8 +8592,12 @@ impl App {
                                 let name_room = (ui.available_width() - 4.0 - CHEVRON_W - title_min - around - 4.0).min(bar.width() * CRUMB_SHARE);
                                 if self.room_crumb(ui, false, name_room, p) {
                                     // always this room's main chat (back() is the browser's history: it went to the place
-                                    // before, a thread of another room); a step back can undo
-                                    self.go(View::Main);
+                                    // before, a thread of another room); a step back can undo. Through open_room, as the
+                                    // rail: from a thread beside the Inbox's list it is the room, with its own threads (Gui,
+                                    // Dec 30 2026: go(View::Main) kept the Inbox's list beside the room's main)
+                                    if let Some(id) = self.room_id.clone() {
+                                        self.open_room(&id);
+                                    }
                                 }
                                 chevron(ui, p);
                                 ui.add_space(4.0);
