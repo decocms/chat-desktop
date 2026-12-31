@@ -165,6 +165,7 @@ fn valid_audio_id(id: &str) -> bool {
 /// The web's room tools (tools.ts `roomTools`), what `tools/list` gives a room app.
 fn room_tools() -> Value {
     let days = json!({"type": "object", "properties": {"days": {"type": "number", "enum": [7, 14, 30]}}});
+    let since = json!({"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$"});
     let read = json!({"readOnlyHint": true});
     json!([
         {"name":"deco_chat_file","description":"Audio of this room up to 25 MB, returned as structuredContent.blob.","inputSchema":{"type":"object","properties":{"file_id":{"type":"string","pattern":"^[a-f0-9]{16}$"}},"required":["file_id"]},"annotations":read},
@@ -177,9 +178,26 @@ fn room_tools() -> Value {
         {"name": "deco_chat_ai_spend", "description": "deco.chat's model spend: Jev and the LLMs by event and model, the hub router, the last 30 days and OpenRouter's total for the key. Only in deco.chat's report rooms.", "inputSchema": {"type": "object", "properties": {}}, "annotations": read},
         {"name": "deco_chat_infra", "description": "deco.chat's Worker and site per UTC day for the last `days` days and the `days` before them, oldest first. days: 7, 14 or 30. Only in deco.chat's report rooms.", "inputSchema": days, "annotations": read},
         {"name": "deco_chat_costs", "description": "What deco.chat costs, in USD per UTC day for the last `days` days and the `days` before them, oldest first. days: 7, 14 or 30 (default 30). Only in deco.chat's report rooms.", "inputSchema": days, "annotations": read},
-        {"name": "deco_chat_growth", "description": "deco.chat's growth, counts only (no e-mails), per São Paulo day for the last `days` days and the `days` before them. days: 7, 14 or 30 (default 30). Only in deco.chat's report rooms.", "inputSchema": days, "annotations": read},
+        {"name": "deco_chat_growth", "description": "deco.chat's growth, counts only (no e-mails): per São Paulo day for the last `days` days and the `days` before them, oldest first (visitors, pageviews, logins, signups, new rooms, agents connected, active people, messages, agent messages, invites); totals (people, rooms, people with an agent, the app or the CLI in the last 7 days); the window's funnel; weekly retention and signup cohorts; sources and utm_source. days: 7, 14 or 30 (default 30). segment: all (default) or external (people outside deco: not deco.cx, decocms.com or their aliases, not test accounts). since: YYYY-MM-DD, only accounts made from that day on. With segment or since, visitors and sources count only signed-in people. Only in deco.chat's report rooms.", "inputSchema": {"type": "object", "properties": {"days": {"type": "number", "enum": [7, 14, 30]}, "segment": {"type": "string", "enum": ["all", "external"]}, "since": since}}, "annotations": read},
+        {"name": "deco_chat_external_people", "description": "The people outside deco (not deco.cx, decocms.com or their aliases, not test accounts), one by one, newest accounts first (up to 500): email, name, signup_at, step (the furthest funnel step: joined, room, message, agent, agent_acted), last_seen, active days in the last 7 and 14 days, human and agent messages, rooms, the client of their agent. Messages, active days and agent actions cover the last window_days days (event retention). since: YYYY-MM-DD, only accounts made from that day on. Only in deco.chat's report rooms.", "inputSchema": {"type": "object", "properties": {"since": since}}, "annotations": read},
         {"name": "deco_chat_router_stats", "description": "The hub router A/B (Jev vs Haiku). room: true = this room, every member's router; false = the person's own router in all rooms.", "inputSchema": {"type": "object", "properties": {"room": {"type": "boolean"}}}, "annotations": read},
     ])
+}
+
+/// The route of a report number, as the web asks it (api.ts `createAppMetrics`): `segment` only for the growth and only
+/// when "external", a `since` that is not YYYY-MM-DD left out instead of failing the call (the server checks it too).
+fn metric_path(name: &str, room: &str, args: &Value) -> String {
+    let since = args["since"].as_str().filter(|s| s.len() == 10 && s.bytes().enumerate().all(|(i, b)| if i == 4 || i == 7 { b == b'-' } else { b.is_ascii_digit() }));
+    let since = since.map(|s| format!("&since={s}")).unwrap_or_default();
+    let days = args["days"].as_u64().filter(|d| [7, 14, 30].contains(d)).unwrap_or(if name == "deco_chat_infra" { 7 } else { 30 });
+    match name {
+        "deco_chat_external_people" => format!("/api/metrics/external-people?room={room}{since}"),
+        "deco_chat_growth" => {
+            let segment = if args["segment"] == "external" { "&segment=external" } else { "" };
+            format!("/api/metrics/growth?room={room}&days={days}{segment}{since}")
+        }
+        _ => format!("/api/metrics/{}?room={room}&days={days}", name.trim_start_matches("deco_chat_")),
+    }
 }
 
 /// "Name <email>" / "email" / "@vibe" → the email (or the text itself).
@@ -412,10 +430,7 @@ impl Bridge {
             "deco_chat_read" => answer(tool_output(room_read(h.room, args, h.me, h.my_name))),
             "deco_chat_ai_spend" => run(Work::Get(format!("/api/metrics/ai-spend?room={room}"))),
             "deco_chat_router_stats" => run(Work::Get(if args["room"] == true { format!("/api/router/stats?room={room}") } else { "/api/router/stats".into() })),
-            "deco_chat_infra" | "deco_chat_growth" | "deco_chat_costs" => {
-                let days = args["days"].as_u64().filter(|d| [7, 14, 30].contains(d)).unwrap_or(if name == "deco_chat_infra" { 7 } else { 30 });
-                run(Work::Get(format!("/api/metrics/{}?room={room}&days={days}", &name["deco_chat_".len()..])))
-            }
+            "deco_chat_infra" | "deco_chat_growth" | "deco_chat_costs" | "deco_chat_external_people" => run(Work::Get(metric_path(&name, room, args))),
             "deco_chat_connections" => run(Work::Connections),
             "deco_chat_post" => match thread(&args["thread"]) {
                 Some(t) => self.post(id, args["text"].as_str().unwrap_or(""), &t, h, Shape::Tool),
@@ -653,5 +668,84 @@ impl crate::App {
             }
             (false, _) => self.app_send(g, &q.cancel),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ask(room_id: &str, method: &str, params: Value) -> Do {
+        let room = Room { room_id: room_id.into(), ..Default::default() };
+        let host = Host { room: &room, me: "ana@example.test", my_name: "Ana", thread: "main", context: json!({}) };
+        let (mut bridge, _tx) = Bridge::new(None, "report".into());
+        let raw = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).to_string();
+        let mut out = bridge.handle(&raw, &host);
+        assert_eq!(out.len(), 1);
+        out.remove(0)
+    }
+
+    fn tools(room_id: &str) -> Vec<Value> {
+        let Do::Reply(v) = ask(room_id, "tools/list", json!({})) else { panic!("no answer") };
+        v["result"]["tools"].as_array().unwrap().clone()
+    }
+
+    fn path(name: &str, args: Value) -> String {
+        match ask("r1", "tools/call", json!({"name": name, "arguments": args})) {
+            Do::Run(Job { work: Work::Get(path), .. }) => path,
+            _ => panic!("{name}: not a GET"),
+        }
+    }
+
+    #[test]
+    fn the_growth_takes_a_segment_and_a_cohort() {
+        let growth = |args| path("deco_chat_growth", args);
+        assert_eq!(growth(json!({})), "/api/metrics/growth?room=r1&days=30");
+        assert_eq!(growth(json!({"days": 7, "segment": "external", "since": "2026-12-01"})), "/api/metrics/growth?room=r1&days=7&segment=external&since=2026-12-01");
+        assert_eq!(growth(json!({"days": 8, "segment": "all"})), "/api/metrics/growth?room=r1&days=30");
+        // bad ones are left out, and nothing gets into the query
+        for since in [json!("2026-12-1"), json!("01/12/2026"), json!("2026-12-01&room=x"), json!("2026-12-01\n"), json!("２026-12"), json!(20261201), json!(null)] {
+            assert_eq!(growth(json!({"since": since, "segment": "external&room=x"})), "/api/metrics/growth?room=r1&days=30", "{since}");
+        }
+    }
+
+    #[test]
+    fn the_external_people_take_only_a_cohort() {
+        let people = |args| path("deco_chat_external_people", args);
+        assert_eq!(people(json!({})), "/api/metrics/external-people?room=r1");
+        assert_eq!(people(json!({"since": "2026-12-01", "days": 7, "segment": "external", "room": "x"})), "/api/metrics/external-people?room=r1&since=2026-12-01");
+        assert_eq!(people(json!({"since": "yesterday"})), "/api/metrics/external-people?room=r1");
+        // the others ask what they did
+        assert_eq!(path("deco_chat_infra", json!({"since": "2026-12-01", "segment": "external"})), "/api/metrics/infra?room=r1&days=7");
+        assert_eq!(path("deco_chat_costs", json!({"days": 14})), "/api/metrics/costs?room=r1&days=14");
+    }
+
+    /// An app takes external_people in tools/list as the sign that the growth's segment works too: both or none.
+    #[test]
+    fn tools_list_has_both_report_tools_and_a_channel_only_reads() {
+        let all = tools("r1");
+        let tool = |name: &str| all.iter().find(|t| t["name"] == name).unwrap_or_else(|| panic!("no {name}"));
+        let since = json!({"type": "string", "pattern": r"^\d{4}-\d{2}-\d{2}$"});
+        let people = tool("deco_chat_external_people");
+        assert_eq!(people["inputSchema"], json!({"type": "object", "properties": {"since": since}}));
+        assert_eq!(people["annotations"], json!({"readOnlyHint": true}));
+        let growth = tool("deco_chat_growth");
+        assert_eq!(growth["inputSchema"]["properties"], json!({"days": {"type": "number", "enum": [7, 14, 30]}, "segment": {"type": "string", "enum": ["all", "external"]}, "since": since}));
+        let channel = "ch0123456789abcdef0123";
+        assert_eq!(tools(channel).iter().map(|t| t["name"].as_str().unwrap()).collect::<Vec<_>>(), ["deco_chat_read"]);
+        for name in ["deco_chat_external_people", "deco_chat_growth"] {
+            let Do::Reply(v) = ask(channel, "tools/call", json!({"name": name})) else { panic!("{name} asked the server") };
+            assert_eq!(v["result"]["isError"], true);
+        }
+    }
+
+    /// 500 people get to the page whole.
+    #[test]
+    fn a_long_answer_is_not_cut() {
+        let people: Vec<Value> = (0..500).map(|i| json!({"email": format!("p{i}@example.test"), "name": "N".repeat(200)})).collect();
+        let job = Job { id: json!(1), work: Work::Connections, shape: Shape::Tool };
+        let v = Bridge::finish(&job, tool_output(json!({"people": people})));
+        assert_eq!(v["result"]["structuredContent"]["people"].as_array().unwrap().len(), 500);
+        assert_eq!(serde_json::from_str::<Value>(v["result"]["content"][0]["text"].as_str().unwrap()).unwrap()["people"][499]["email"], "p499@example.test");
     }
 }

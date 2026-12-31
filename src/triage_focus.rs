@@ -2,8 +2,8 @@
 //! chat-ux inbox.triage-focus, mock v8, Pamela in thread 2ab5c1c0): one item at a time over the room and its sidebar,
 //! the rail still beside it.
 //!
-//! - Top: "Triagem" at the left; ‹ dots › "k de n" in the middle (no item names; a dot per item, of one colour: handled
-//!   and current filled, the current one wider, mock v5); "esc Sair" at the right.
+//! - Top: "Triagem" at the left; ‹ "Feito hoje: N · N esperando" › in the middle (a continuous queue: what gets a new
+//!   answer while it is open joins it, next, with "voltou: nova resposta"; decocms/chat#1763); "esc Sair" at the right.
 //! - Centre: the room and what to do ("Vendas · revisar"), the stamp of what you did ("concluída", "adiada"…), the title
 //!   (a click opens the thread), "Resumo da thread" (the thread doc's **Agora:** paragraph from the server, else the
 //!   summary's own line) and "Arquivos" (the pull requests the thread names, its files). Under it: E Concluir, S Adiar
@@ -16,13 +16,13 @@
 //! - Keys: E, S, R, D, M, J/K and ← → (K goes back: the item keeps its stamp, and another action can take its place), ↵
 //!   opens the thread, Esc closes the reply or the menu first, then leaves. When nothing open is left, it leaves by itself
 //!   (450 ms).
-//! - E, S, D and M go to the server at once, as a reply does (no "Desfazer" at the end on any platform: Pamela, m7349). The
+//! - E, S, D and M go to the server at once, as a reply does, with 5 s of "Desfazer" (brief.rs `brief_undo`). The
 //!   item gets its stamp and the triage goes on once the server took it; a failure says "Não deu para salvar." on that
 //!   item, and it stays open. Another action on a handled item first takes back what the server lets go of: a done
 //!   thread opens again (`epic.status doing`), a snooze ends (`until` now); a kept one or a reply stays as it is. A
 //!   dismissed one can only still be concluded.
-//! - The exit: back to the chat. The summary shows its end in place ("Tudo em dia", or "X de Y · faltam N"); no
-//!   snackbar.
+//! - The exit: back to the chat. The summary shows "Tudo em dia" in place when nothing waits, else itself with
+//!   "Continuar triagem"; no snackbar.
 //!
 //! The phone's sheet and its swipe are the web's only (no phone here). The pure parts (`Focus`'s moves, `next_open`,
 //! `monday_at9`, `summary`, `suggestions`) are unit-tested below. `DECO_BRIEF=triage|triage-top|
@@ -30,7 +30,7 @@
 //! `brief-triage*`, `brief-end*`).
 
 use crate::App;
-use crate::brief::{self, Brief, Did, DoneRow, Op, Receipt, Row, say, sayf};
+use crate::brief::{self, Brief, Did, DoneRow, Op, OwnedRow, Receipt, Row, say, sayf};
 use crate::ds::{self, radius};
 use crate::icons::{self, Icon};
 use crate::theme::Palette;
@@ -115,6 +115,11 @@ pub struct Focus {
     pub leave_at: Option<Instant>,
     /// The reply field's height last frame.
     field_h: f32,
+    /// The rows of the queue as the summary had them: one you settled leaves the summary built again, and the triage
+    /// still shows it with its stamp.
+    rows: std::collections::HashMap<String, OwnedRow>,
+    /// Came back with a new answer after you acted on them (brief.rs `came_back`): "voltou: nova resposta".
+    pub answered: Vec<String>,
 }
 
 /// E, S, D or M on an item, sent at once: its receipt once the server took it.
@@ -122,6 +127,8 @@ pub struct Focus {
 pub struct Save {
     pub receipt: Receipt,
     pub op: Op,
+    /// The item, for its "Desfazer".
+    pub row: Option<OwnedRow>,
 }
 
 /// What the exit gives the summary (brief.rs `View::exit_triage`): every item handled, as it was left (all sent).
@@ -207,10 +214,12 @@ pub fn stamp(did: Did, en: bool) -> (Icon, &'static str) {
 impl Focus {
     /// "Triar agora": the queue as it is now (what needs you, then what looks done, then what is stuck). None: empty.
     pub fn start(view: &str, b: &Brief, gone: &[String], today: NaiveDate) -> Option<Focus> {
-        let keys: Vec<String> = brief::triage_rows(b, gone).iter().map(|r| r.key().to_string()).collect();
+        let queue = brief::triage_rows(b, gone);
+        let keys: Vec<String> = queue.iter().map(|r| r.key().to_string()).collect();
         if keys.is_empty() {
             return None;
         }
+        let rows = queue.iter().map(|r| (r.key().to_string(), r.owned())).collect();
         Some(Focus {
             view: view.into(),
             brief: std::rc::Rc::new(b.clone()),
@@ -229,17 +238,73 @@ impl Focus {
             error: None,
             leave_at: None,
             field_h: 0.0,
+            rows,
+            answered: vec![],
         })
+    }
+
+    /// The row of a key: the summary's as it is now, else as it was when it joined the queue.
+    pub fn row_of(&self, key: &str) -> Option<Row<'_>> {
+        brief::row(&self.brief, key).or_else(|| self.rows.get(key).map(|r| r.row()))
     }
 
     /// The item on screen.
     pub fn row(&self) -> Option<Row<'_>> {
-        brief::row(&self.brief, self.keys.get(self.at)?)
+        self.row_of(self.keys.get(self.at)?)
     }
 
     /// The item after the one on screen (its thread is read ahead).
     pub fn next_row(&self) -> Option<Row<'_>> {
-        brief::row(&self.brief, self.keys.get(self.at + 1)?)
+        self.row_of(self.keys.get(self.at + 1)?)
+    }
+
+    /// One receipt per item handled here (its last action).
+    pub fn receipts(&self) -> &[Receipt] {
+        &self.receipts
+    }
+
+    /// "N esperando": the items still open, the one on screen included.
+    pub fn waiting(&self) -> usize {
+        self.keys.iter().filter(|k| !self.did.iter().any(|(d, _)| d == *k)).count()
+    }
+
+    /// The summary built again (the continuous queue, web mergeBrief + growQueue): what came back (`back`) is open again
+    /// with "voltou: nova resposta", and it and the summary's new rows go right after the item on screen. When nothing
+    /// was open and it was about to leave, it stays, on the next one.
+    pub fn merge(&mut self, b: &Brief, back: &[String], gone: &[String], now: Instant) {
+        self.brief = std::rc::Rc::new(b.clone());
+        for k in back {
+            self.did.retain(|(d, _)| d != k);
+            self.receipts.retain(|r| r.key != *k);
+            self.unsaved.retain(|u| u != k);
+            if !self.answered.contains(k) {
+                self.answered.push(k.clone());
+            }
+        }
+        let rows = brief::triage_rows(b, gone);
+        let fresh: Vec<String> = rows.iter().map(|r| r.key().to_string()).filter(|k| !self.keys.contains(k) || back.contains(k)).collect();
+        for r in rows.iter().filter(|r| fresh.iter().any(|k| k == r.key())) {
+            self.rows.insert(r.key().to_string(), r.owned());
+        }
+        if fresh.is_empty() {
+            return;
+        }
+        (self.keys, self.at) = brief::grow_queue(&self.keys, self.at, &fresh);
+        if self.leave_at.take().is_some() {
+            self.advance(now);
+        }
+    }
+
+    /// "Desfazer" went: the item is open again, on screen.
+    pub fn unsettle(&mut self, key: &str) {
+        self.did.retain(|(d, _)| d != key);
+        self.receipts.retain(|r| r.key != key);
+        self.unsaved.retain(|u| u != key);
+        if let Some(i) = self.keys.iter().position(|k| k == key) {
+            self.at = i;
+            self.fresh();
+        }
+        self.leave_at = None;
     }
 
     /// What you did to item `i` here.
@@ -309,10 +374,11 @@ impl Focus {
             Some(b) => Op::Many(vec![b, op]),
             None => op,
         };
-        let receipt = Receipt { until: until.filter(|_| did == Did::Snoozed), ..Receipt::new(&key, row.title(), did) };
+        let receipt = Receipt { until: until.filter(|_| did == Did::Snoozed), ..Receipt::of(row, did, now_ms) };
+        let owned = row.owned();
         self.unsaved.retain(|k| *k != key);
         self.saving.push(key);
-        self.outbox.push(Save { receipt, op });
+        self.outbox.push(Save { receipt, op, row: Some(owned) });
         self.snooze = Snooze::Closed;
         self.error = None;
         true
@@ -350,9 +416,10 @@ impl Focus {
 
     /// Your reply's copy is in the thread: the item gets "respondida" (the triage stays on it a beat).
     pub fn reply_landed(&mut self, key: &str) {
-        let Some(row) = brief::row(&self.brief, key) else { return };
+        let Some(row) = self.row_of(key) else { return };
+        let r = Receipt::of(row, Did::Replied, brief::now());
         self.receipts.retain(|x| x.key != key);
-        self.receipts.push(Receipt::new(key, row.title(), Did::Replied));
+        self.receipts.push(r);
         self.did.retain(|(k, _)| k != key);
         self.did.push((key.into(), Did::Replied));
     }
@@ -592,7 +659,7 @@ impl App {
             }
         }
         // the thread of the item on screen and of the next one; the Agora paragraphs of the whole queue (one request)
-        let queue: Vec<(String, String)> = f.keys.iter().filter_map(|k| brief::row(&f.brief, k)).map(|r| (r.book().to_string(), r.thread().to_string())).collect();
+        let queue: Vec<(String, String)> = f.keys.iter().filter_map(|k| f.row_of(k)).map(|r| (r.book().to_string(), r.thread().to_string())).collect();
         self.brief.preview.want_peeks(&queue, ctx);
         if let Some(r) = f.row() {
             self.brief.preview.want(r.book(), r.thread(), r.room(), ctx);
@@ -625,14 +692,15 @@ impl App {
                 let tg = ui.painter().layout_no_wrap(say(en, "Triagem").into(), ds::font(13.0, ds::weight::REGULAR), p.muted_fg);
                 ui.painter().galley(pos2(head.left() + 40.0, head.center().y - tg.size().y / 2.0), tg, p.muted_fg);
                 {
+                    // ‹ Feito hoje: N · N esperando › (a continuous queue: no dots, no "k de n"; decocms/chat#1763)
                     let n = f.keys.len();
-                    let pos = sayf(en, "{i} de {n}", &[("i", &(f.at + 1).to_string()), ("n", &n.to_string())]);
-                    let pg = ui.painter().layout_no_wrap(pos, ds::font(13.0, ds::weight::REGULAR), p.muted_fg);
-                    // one colour (mock v5): handled and current filled, the current one wider
-                    let dot_w = ((head.width() - 480.0) / n.max(1) as f32 - 4.0).clamp(6.0, 16.0);
-                    let cur_w = (dot_w * 1.75).min(28.0);
-                    let dots_w = (n.max(1) - 1) as f32 * (dot_w + 4.0) + cur_w;
-                    let total = 28.0 + 10.0 + dots_w + 10.0 + pg.size().x + 10.0 + 28.0;
+                    let done = self.brief.views.get(&f.view).map_or(0, |v| brief::done_today(&v.local.receipts));
+                    let mut job = LayoutJob::default();
+                    job.append(&sayf(en, "Feito hoje: {n}", &[("n", &done.to_string())]), 0.0, TextFormat::simple(ds::font(13.0, ds::weight::REGULAR), p.foreground));
+                    job.append(" · ", 0.0, TextFormat::simple(ds::font(13.0, ds::weight::REGULAR), p.muted_fg));
+                    job.append(&sayf(en, "{n} esperando", &[("n", &f.waiting().to_string())]), 0.0, TextFormat::simple(ds::font(13.0, ds::weight::REGULAR), p.muted_fg));
+                    let pg = ui.fonts_mut(|fo| fo.layout_job(job));
+                    let total = 28.0 + 10.0 + pg.size().x + 10.0 + 28.0;
                     let mut x = head.center().x - total / 2.0;
                     let cy = head.center().y;
                     let (r, prev) = round(ui, pos2(x + 14.0, cy), Icon::ChevronLeft, f.at > 0, "prev", say(en, "Anterior (K)"), p);
@@ -641,29 +709,6 @@ impl App {
                         f.go(f.at - 1);
                     }
                     x += 38.0;
-                    let mut go_to = None;
-                    for i in 0..n {
-                        let dw = if i == f.at { cur_w } else { dot_w };
-                        let hit = Rect::from_min_size(pos2(x, cy - 6.0), vec2(dw, 12.0));
-                        let resp = ui.interact(hit, Id::new(("triage_dot", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-                        let c = if i == f.at || f.did_at(i).is_some() {
-                            p.foreground
-                        } else if resp.hovered() {
-                            p.subtle_fg
-                        } else {
-                            p.accent
-                        };
-                        ui.painter().rect_filled(Rect::from_center_size(hit.center(), vec2(dw, 4.0)), radius::FULL, c);
-                        if resp.clicked() {
-                            go_to = Some(i);
-                        }
-                        x += dw + 4.0;
-                    }
-                    self.hits.insert("triage_dots".into(), Rect::from_min_max(pos2(x - dots_w - 4.0, cy - 6.0), pos2(x - 4.0, cy + 6.0)));
-                    if let Some(i) = go_to {
-                        f.go(i);
-                    }
-                    x += 6.0;
                     let pr = Rect::from_min_size(pos2(x, cy - pg.size().y / 2.0), pg.size());
                     ui.painter().galley(pr.min, pg, p.muted_fg);
                     self.hits.insert("triage_position".into(), pr);
@@ -694,8 +739,9 @@ impl App {
                 let aside = Rect::from_min_max(pos2(body.right() - aside_w, body.top()), body.max);
                 let main = Rect::from_min_max(body.min, pos2(aside.left(), body.bottom()));
                 ui.painter().vline(aside.left(), aside.y_range(), Stroke::new(1.0, p.border));
-                let brief = f.brief.clone();
-                let Some(row) = f.keys.get(f.at).and_then(|k| brief::row(&brief, k)) else { return };
+                let rows_kept = f.keys.get(f.at).and_then(|k| f.row_of(k)).map(|r| r.owned());
+                let Some(kept) = rows_kept else { return };
+                let row = kept.row();
                 let did = f.did_at(f.at);
                 let (book, thread, title) = (row.book().to_string(), row.thread().to_string(), row.title().to_string());
                 // ---- the keys under the item, laid out first: E S R D M and the quiet line, in rows when narrow ----
@@ -745,10 +791,15 @@ impl App {
                     let hx = tile.right() + 8.0;
                     let hw = hg.size().x;
                     ui.painter().galley(pos2(hx, hr.center().y - hg.size().y / 2.0), hg, p.muted_fg);
-                    // a thread that came back: "↶ voltou: seu agent pede ok", while it is open here
-                    if let (Row::Need(n), None) = (row, did)
-                        && let Some(reason) = n.back.as_deref().and_then(|b| brief::back_text(b, en))
-                    {
+                    // a thread that came back: "↶ voltou: nova resposta" (back with a new answer while you triage), or
+                    // "↶ voltou: seu agent pede ok", while it is open here
+                    let answered = f.answered.iter().any(|k| k == row.key());
+                    let reason = match row {
+                        _ if answered => Some(say(en, "nova resposta")),
+                        Row::Need(n) => n.back.as_deref().and_then(|b| brief::back_text(b, en)),
+                        _ => None,
+                    };
+                    if let (Some(reason), None) = (reason, did) {
                         let cg = line(ui, format!("{}: {reason}", say(en, "voltou")), ds::font(11.0, ds::weight::REGULAR), p.link, (x0 + w - (hx + hw + 8.0) - 21.0).max(10.0));
                         let pill = Rect::from_min_size(pos2(hx + hw + 8.0, hr.center().y - 8.0), vec2(cg.size().x + 21.0, 16.0));
                         ui.painter().rect_filled(pill, radius::FULL, p.link.gamma_multiply(0.15));
@@ -1038,7 +1089,7 @@ impl App {
         let error = self.error.take();
         let focus = std::mem::take(&mut self.focus_composer);
         let room_id = std::mem::replace(&mut self.room_id, Some(book.to_string()));
-        let open = picked.map(|r| std::mem::replace(&mut self.room, r));
+        let open = picked.map(|r| std::mem::replace(&mut self.room, r.map(std::sync::Arc::new)));
         let top = ui.cursor().top();
         (self.launching, self.triage_composing) = (true, true);
         self.composer(ui, p);
@@ -1139,6 +1190,12 @@ impl App {
             if !self.outbox.has(&w.client) {
                 w.landed = Some(now);
                 f.reply_landed(&w.key);
+                // "Feito hoje" counts it at once; a reply has no "Desfazer", and the one before it goes
+                if let (Some(v), Some(r)) = (self.brief.views.get_mut(&f.view), f.receipts().iter().find(|r| r.key == w.key)) {
+                    v.triage_receipt(r.clone());
+                }
+                self.brief.undo = None;
+                self.brief.refresh_soon();
             } else {
                 ctx.request_repaint_after(std::time::Duration::from_millis(250));
             }
@@ -1162,9 +1219,10 @@ impl App {
         let view = f.view.clone();
         self.brief.reply_scope = None;
         self.brief.reply_wait = None;
+        let b = f.brief.clone();
         let x = f.exit();
         if let Some(v) = self.brief.views.get_mut(&view) {
-            v.exit_triage(x, crate::live_ui::now_ms());
+            v.exit_triage(&b, x);
         }
         if let Some((book, thread)) = open {
             self.smart.beside = (thread != "main").then(|| book.clone());
@@ -1451,13 +1509,79 @@ mod tests {
         assert_eq!(x.gone, ["r/e1", "r/e2", "r/e5"]);
         assert_eq!(x.receipts[1].until, Some(1));
         let mut v = crate::brief::View::default();
-        v.exit_triage(x, 0);
-        assert!(v.local.end);
+        v.exit_triage(&brief(), x);
+        // e7 still waits: no "Tudo em dia", the summary with "Continuar triagem"
+        assert!(!v.local.end);
         assert_eq!(v.local.receipts.len(), 3);
         // nothing done: no end
         let mut v = crate::brief::View::default();
-        v.exit_triage(focus().exit(), 0);
+        v.exit_triage(&brief(), focus().exit());
         assert!(!v.local.end);
+        // everything handled: "Tudo em dia"
+        let mut f = focus();
+        for _ in 0..4 {
+            press(&mut f, FKey::E, 1, 2);
+        }
+        let mut v = crate::brief::View::default();
+        v.exit_triage(&brief(), f.exit());
+        assert!(v.local.end);
+    }
+
+    #[test]
+    fn the_queue_grows_with_what_came_back_and_new_rows_next_and_stays_when_it_was_leaving() {
+        let mut f = focus();
+        let now = Instant::now();
+        // e1 done (an ask a40 then); on e2 now
+        press(&mut f, FKey::E, 1, 2);
+        assert_eq!(f.at, 1);
+        // built again: e1 has a new ask, and a new row e9 joined
+        let mut b = brief();
+        b.needs[0].refs.push("a41".into());
+        b.needs.push(serde_json::from_value(json!({"key": "r/e9", "book": "r", "room": "Vendas", "thread": "e9", "title": "Novo", "since": 0, "verb": "reply"})).unwrap());
+        let mut v = crate::brief::View::default();
+        for r in f.receipts() {
+            v.triage_receipt(r.clone());
+        }
+        v.merge(&brief());
+        let back = v.merge(&b).expect("a newer summary");
+        assert_eq!(back, ["r/e1"]);
+        f.merge(&b, &back, &v.local.gone, now);
+        // both right after the item on screen; e1 open again with "voltou: nova resposta"
+        assert_eq!(f.keys, ["r/e2", "r/e1", "r/e9", "r/e5", "r/e7"]);
+        assert_eq!((f.at, f.did_at(1), f.answered.as_slice()), (0, None, &["r/e1".to_string()][..]));
+        assert_eq!(f.waiting(), 5);
+        // everything handled: it was leaving; a new row keeps it open, on that row
+        let mut f = focus();
+        for _ in 0..4 {
+            press(&mut f, FKey::E, 1, 2);
+        }
+        assert!(f.leave_at.is_some());
+        let mut b = brief();
+        b.stuck.push(serde_json::from_value(json!({"key": "r/e8", "book": "r", "room": "Produto", "thread": "e8", "title": "Outra", "since": 0})).unwrap());
+        let gone: Vec<String> = f.keys.clone();
+        f.merge(&b, &[], &gone, now);
+        assert!(f.leave_at.is_none());
+        assert_eq!(f.row().map(|r| r.key()), Some("r/e8"));
+        // a settled row that left the summary still shows with its stamp
+        let empty: Brief = serde_json::from_value(json!({"day": "d", "at": 0, "needs": [], "done": [], "stuck": [], "total": {"needs": 0, "done": 0, "stuck": 0}})).unwrap();
+        f.merge(&empty, &[], &gone, now);
+        f.go(0);
+        assert_eq!((f.row().map(|r| r.title().to_string()), f.did_at(0)), (Some("Plano do Q1".into()), Some(Did::Done)));
+    }
+
+    #[test]
+    fn an_undo_opens_the_item_again_on_screen() {
+        let mut f = focus();
+        press(&mut f, FKey::E, 1, 2);
+        press(&mut f, FKey::D, 1, 2);
+        assert_eq!(f.at, 2);
+        // the save carries its row, for "Desfazer"
+        f.key(FKey::M, 1, 2, 50);
+        assert_eq!(f.outbox[0].row.as_ref().map(|r| r.row().key().to_string()), Some("r/e5".into()));
+        f.all_saved(Instant::now());
+        f.unsettle("r/e1");
+        assert_eq!((f.at, f.did_at(0), f.leave_at), (0, None, None));
+        assert_eq!(f.receipts().iter().map(|r| r.key.as_str()).collect::<Vec<_>>(), ["r/e2", "r/e5"]);
     }
 
     #[test]

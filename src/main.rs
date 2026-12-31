@@ -1,6 +1,7 @@
 // Windows release builds open no console window (the Tauri tray did the same); debug builds keep it for the logs.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod access;
+mod room_memo;
 mod welcome_prompt;
 mod agent_queue;
 mod runner;
@@ -33,6 +34,7 @@ mod chart;
 mod chat_channel;
 mod company;
 mod cube;
+mod place;
 mod dayline;
 mod composer;
 mod convo_search;
@@ -100,6 +102,7 @@ mod native_app;
 mod notices;
 mod snackbar;
 mod notify;
+mod old_hc;
 mod outbox;
 mod pane;
 mod poll_card;
@@ -126,6 +129,8 @@ mod recent;
 mod room_archived;
 mod resume;
 mod room_menu;
+mod room_icon;
+mod room_tint;
 mod rooms;
 mod rows;
 mod settings;
@@ -913,7 +918,12 @@ struct App {
     /// Picking messages to copy or forward, and a forward on its way to a composer (forward.rs).
     forward: forward::Forward,
     room_id: Option<String>,
-    room: Option<Room>,
+    room: Option<std::sync::Arc<Room>>,
+    /// The sidebar's thread lines, the acks' work and a thread's footers, kept while the room and their inputs stay
+    /// the same (room_memo.rs): worked out on every frame they took most of it in a room of ~2,000 threads.
+    lines_memo: Option<room_memo::RoomMemo<LinesKey, Vec<InboxLine>>>,
+    works_memo: Option<room_memo::RoomMemo<i64, Vec<(live::Ack, live_ui::Work, Vec<String>)>>>,
+    footers_memo: Option<room_memo::RoomMemo<(String, i64), HashMap<i64, live_ui::Footer>>>,
     /// Whether each room's live connection was up when last seen (outbox.live_again fires on false → true).
     room_connected: HashMap<String, bool>,
     /// Every visited room (memory LRU + disk), drawn on the click's frame while the socket refreshes it (rooms.rs).
@@ -960,7 +970,7 @@ struct App {
     smart: smart_inbox::Smart,
     /// The Tema control's choice ("auto", "light", "dark"), kept in eframe storage.
     theme: String,
-    /// The room sidebar is shown (false: closed with the top bar's ◧ or ⌘\, kept in eframe storage).
+    /// The threads' box is open, in the rooms and the Inbox alike (false: closed with its ◧ or ⌘\, kept in eframe storage).
     /// `DECO_SIDEBAR=closed` closes it for a scripted run.
     sidebar_open: bool,
     /// Closed, the sidebar shows over the chat while the pointer rests on ◧, the room's name or the chat's left edge
@@ -1003,6 +1013,14 @@ struct App {
     bench: (u32, Duration),
     /// The doc's inline apps (`[[app:room/<name>]]` with an `apps/<name>.json`), by name, for the open room.
     doc_apps: HashMap<String, DocApp>,
+    /// A message's app markers (`[[app:…]]` lines): the chat's newest that load live (apps::live_embeds), the older
+    /// ones loaded with "Carregar app" (room, message, line), and the webviews laid out this frame (placed in `ui`).
+    live_embeds: HashSet<(i64, usize)>,
+    embeds_memo: Option<room_memo::RoomMemo<String, HashSet<(i64, usize)>>>,
+    loaded_embeds: HashSet<(String, i64, usize)>,
+    msg_webs: Vec<(String, u64, egui::Rect, egui::Rect)>,
+    /// The doc's and the messages' webview apps laid out this pass, by name: one webview each, a second is a button.
+    laid_out: HashSet<String>,
     /// (room, app name) → the id of the room's newest `apps/<name>.json|html` when that app was loaded (pane or doc):
     /// a live state with another id (a re-upload) loads it again (`reload_changed_apps`).
     app_files: HashMap<(String, String), Option<String>>,
@@ -1057,6 +1075,9 @@ struct App {
     resumed: Option<(String, String)>,
     /// The deploy cards at a thread's end dismissed on this device, oldest first (live_ui.rs `prod_dismiss_key`).
     prod_dismissed: Vec<String>,
+    /// The "Dê uma cara pra esta sala" banners closed on this computer (room_icon.rs `hide_hint`; outlives a sign-out,
+    /// as the web's localStorage `vb.roomIconHint`).
+    icon_hints: Vec<String>,
     /// chat's summaries of the day in the smart Inbox: their triage, receipts and actions held for "Desfazer" (brief.rs).
     brief: brief::Briefs,
     /// The tracking cards of your broadcasts in the smart Inbox (broadcast_track.rs).
@@ -1119,6 +1140,8 @@ struct App {
     older_armed: bool,
     /// An offset for the message list's next pass (older messages came in above: the place you read, kept).
     msg_offset: Option<f32>,
+    /// The wheel left over last pass with the pointer on the message list (`wheel_left`): the list takes it this pass.
+    wheel_left: f32,
     /// The message list's content height last frame (V1: a short conversation is padded down to the composer).
     msg_content_h: f32,
     /// The floating day pill over the message list while it scrolls (dayline.rs).
@@ -1377,7 +1400,7 @@ impl App {
         let room_id = std::env::var("DECO_ROOM").ok().or(cache.room_id);
         let mut rooms_cache = rooms::Rooms::new(&cache.me, cache_on());
         let me_before = cache.me.clone();
-        let room = room_id.as_deref().and_then(|id| rooms_cache.take(id));
+        let room = room_id.as_deref().and_then(|id| rooms_cache.take(id)).map(Arc::new);
         // its copy from disk first: the first read resumes from it (only what changed comes)
         if let Some(r) = &room {
             send_saved(&tx, r);
@@ -1439,6 +1462,9 @@ impl App {
             room_id,
             room,
             room_connected: HashMap::new(),
+            lines_memo: None,
+            works_memo: None,
+            footers_memo: None,
             cache: rooms_cache,
             offline: false,
             unreachable: false,
@@ -1485,6 +1511,11 @@ impl App {
             native: None,
             bench: (0, Duration::ZERO),
             doc_apps: HashMap::new(),
+            live_embeds: HashSet::new(),
+            embeds_memo: None,
+            loaded_embeds: HashSet::new(),
+            msg_webs: vec![],
+            laid_out: HashSet::new(),
             app_files: HashMap::new(),
             side_seen: None,
             open_side_done: 0,
@@ -1506,7 +1537,9 @@ impl App {
             notice: None,
             older_armed: false,
             msg_offset: None,
+            wheel_left: 0.0,
             prod_dismissed: kept().and_then(|s| eframe::get_value(s, PROD_DISMISSED_KEY)).unwrap_or_default(),
+            icon_hints: cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, room_icon::HINT_KEY)).unwrap_or_default(),
             room_views: kept().and_then(|s| eframe::get_value(s, ROOM_VIEWS_KEY)).unwrap_or_default(),
             last_convo: kept().and_then(|s| eframe::get_value(s, resume::CONVO_KEY)).unwrap_or_default(),
             resumed: None,
@@ -1736,6 +1769,8 @@ impl App {
         // 2026-12-21, resume.rs; web #1514 and #1522 opened main); the room on screen goes to its main thread (a step
         // back can undo). A DM, a group and the Inbox open on main, as a link to a room does (open_at).
         let shown = !self.nav.home && self.room_id.as_deref() == Some(id);
+        // its own sidebar, the room open beside the Inbox's list too (a DM, a group and the Inbox keep the Inbox's)
+        self.smart.room_picked();
         // the room under the home keeps the thread it showed (enter_room keeps the others' as they leave)
         if let Some(r) = self.room_id.clone() {
             self.room_views.insert(r, view_key(&self.view));
@@ -1830,7 +1865,7 @@ impl App {
         self.focus_composer = true;
         // your DM with @chat (welcome.rs) lives here: no request goes out with its id
         if id == welcome::DM_ID {
-            self.room = self.welcome_dm_room();
+            self.room = self.welcome_dm_room().map(Arc::new);
             return;
         }
         self.tx.send(Cmd::Room(id.to_string())).ok();
@@ -1914,15 +1949,15 @@ impl App {
         // and a jump or its highlight: ids restart in each room, so either would land on another message there
         (self.jump, self.flash, self.landing, self.anchor) = (None, None, None, None);
         if let Some(old) = self.room.take() {
-            self.cache.put(old, true);
+            self.cache.put(Arc::unwrap_or_clone(old), true);
         }
-        self.room = self.cache.take(id);
+        self.room = self.cache.take(id).map(Arc::new);
         // its copy from memory or disk goes first (open_room sends the `Room` after): the first read resumes from it
         if let Some(r) = &self.room {
             send_saved(&self.tx, r);
         }
         // a snapshot, not a connection: nothing is sent on it until the room's socket hands the room back
-        if let Some(l) = self.room.as_mut().and_then(|r| r.live.as_mut()) {
+        if let Some(l) = self.room.as_mut().map(Arc::make_mut).and_then(|r| r.live.as_mut()) {
             l.connected = false;
         }
     }
@@ -2435,7 +2470,7 @@ impl App {
                         }
                         self.cache = rooms::Rooms::new(&e, cache_on());
                         if self.room.is_none() {
-                            self.room = self.room_id.as_deref().and_then(|id| self.cache.take(id)); // the account is known now
+                            self.room = self.room_id.as_deref().and_then(|id| self.cache.take(id)).map(Arc::new); // the account is known now
                             if let Some(r) = &self.room {
                                 send_saved(&self.tx, r);
                             }
@@ -2588,7 +2623,7 @@ impl App {
                     if let Some(s) = self.stepped.as_mut().filter(|s| s.room == r.room_id) {
                         s.fresh = true;
                     }
-                    self.room = Some(r);
+                    self.room = Some(Arc::new(r));
                     self.error = None;
                     self.reload_changed_apps();
                     self.composer_demo();
@@ -2626,7 +2661,7 @@ impl App {
                         self.room_for_you.dismissed(&room, failed.is_none(), Instant::now());
                         self.inbox_dismiss_answered(&room, &id, if failed.is_none() { Ok(revision) } else { Err(()) });
                     }
-                    let open = self.room.as_mut();
+                    let open = self.room.as_mut().map(Arc::make_mut);
                     if let Some(text) = self.thread_acts.answered(&room, &method, &id, failed, &error, open, Instant::now()) {
                         self.say(i18n::tr(text));
                     }
@@ -3824,6 +3859,7 @@ fn pin_target(pin: &serde_json::Value, room: &Room) -> PinTarget {
 }
 
 /// One thread's row in the room's inbox (web room-sidebar/inbox.ts `inboxRows`), worked out from the loaded messages.
+#[derive(Clone)]
 struct InboxLine {
     id: String,
     title: String,
@@ -3858,6 +3894,7 @@ impl InboxLine {
     }
 }
 
+#[derive(Clone)]
 enum LastWho {
     You,
     Name(String),
@@ -4224,25 +4261,40 @@ impl App {
         !self.inbox_query.trim().is_empty()
     }
 
-    /// A list's top bar (web list-pills/ListTopBar, version B): the search field (`sidebar_search_field`) the bar's
-    /// whole width, then + (32, rounded-lg, muted until hover) when `plus`. `bar`: the bar's row (12 in from the
-    /// sidebar's edges). Answers whether the search has words, and +'s response.
+    /// The first row of the threads' box (web list-pills/ListTopBar, decocms/chat#1784): the search field
+    /// (`sidebar_search_field`), then + (when `plus`) and ◧, 32 px each, muted until hover; no hairline under it. `bar`: the
+    /// row, inside the box's padding. Answers whether the search has words and +'s response.
     pub(crate) fn list_top_bar(&mut self, ui: &mut egui::Ui, bar: egui::Rect, label: &str, plus: Option<(&str, &str)>, p: &Palette) -> (bool, Option<egui::Response>) {
         let h = 32.0;
-        let plus_r = egui::Rect::from_center_size(pos2(bar.right() - h / 2.0, bar.center().y), Vec2::splat(h));
-        let right = if plus.is_some() { plus_r.left() - 6.0 } else { bar.right() };
-        let field = egui::Rect::from_min_max(pos2(bar.left(), bar.center().y - h / 2.0), pos2(right, bar.center().y + h / 2.0));
-        let searching = self.sidebar_search_field(ui, field, label, p);
-        let resp = plus.map(|(hit, tip)| {
-            let r = ui.interact(plus_r, egui::Id::new(("list_new", hit)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-            if r.hovered() {
-                ui.painter().rect_filled(plus_r, radius::LG, p.sidebar_accent);
+        let button = |ui: &mut egui::Ui, right: f32, id: egui::Id, icon: Icon| {
+            let r = egui::Rect::from_center_size(pos2(right - h / 2.0, bar.center().y), Vec2::splat(h));
+            let resp = ui.interact(r, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            if resp.hovered() {
+                ui.painter().rect_filled(r, radius::LG, p.sidebar_accent);
             }
-            icons::paint(ui.painter(), egui::Rect::from_center_size(plus_r.center(), Vec2::splat(16.0)), Icon::Plus, 16.0, if r.hovered() { p.foreground } else { p.muted_fg });
-            self.hits.insert(hit.into(), plus_r);
+            if resp.has_focus() {
+                ds::elevation::focus_ring(ui.painter(), r, radius::LG, ds::colors(ui.ctx()).ring);
+            }
+            icons::paint(ui.painter(), egui::Rect::from_center_size(r.center(), Vec2::splat(16.0)), icon, 16.0, if resp.hovered() { p.foreground } else { p.muted_fg });
+            resp
+        };
+        // ◧ closes the box; in the peek (threads_peek.rs) it pins it open
+        let tip = i18n::tr(if self.peeking { "Fixar a barra aberta" } else { "Recolher threads" });
+        let toggle = button(ui, bar.right(), egui::Id::new("box_toggle"), Icon::LayoutLeft);
+        ds::name(&toggle, tip);
+        self.hits.insert("sidebar_toggle".into(), toggle.rect);
+        let mut right = toggle.rect.left();
+        if toggle.ds_tip(Tip::new(tip).keys(sidebar_keys())).clicked() {
+            self.sidebar_open = self.peeking;
+        }
+        let plus = plus.map(|(hit, tip)| {
+            let r = button(ui, right, egui::Id::new(("list_new", hit)), Icon::Plus);
+            right = r.rect.left();
+            self.hits.insert(hit.into(), r.rect);
             r.ds_tooltip(tip)
         });
-        (searching, resp)
+        let field = egui::Rect::from_min_max(pos2(bar.left(), bar.center().y - h / 2.0), pos2(right - 6.0, bar.center().y + h / 2.0));
+        (self.sidebar_search_field(ui, field, label, p), plus)
     }
 }
 
@@ -4483,6 +4535,9 @@ thread_local! {
     /// How many times `line_mentions` and `line_preview` parsed a text (the regression test of their memo).
     static PARSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
+
+/// What `inbox_lines` reads besides the room: you, your handles, the threads waiting on you, the ones you are sending to.
+type LinesKey = (String, Vec<String>, Vec<String>, Vec<(String, i64)>);
 
 fn inbox_lines(room: &Room, me: &str, handles: &[String], waiting: &std::collections::HashSet<&str>, sending: &HashMap<String, i64>) -> Vec<InboxLine> {
     let unread = room.live.as_ref().map(|l| &l.unread);
@@ -4744,11 +4799,11 @@ fn fade_left(painter: &egui::Painter, rect: egui::Rect, ink: Color32) {
 /// InboxRow: `px-3 py-2.5 gap-2.5`, a 32 px face (`face` paints it), the title (14/20, 500; 600 when strong) and its
 /// time (12), the last line (14, muted, "Name:" and "✓✓ Você:" at 500 in the same muted ink, as WhatsApp), the signal at its end
 /// and an optional 2 px bar. 14 px where the web has 13/12 (Rafael, desktop's call: the web's read small here). The highlight sits inset 4 × 2, rounded-lg (selected `sidebar-accent`, hover at 70%).
-fn inbox_item(ui: &mut egui::Ui, it: &Item, face: impl FnOnce(&egui::Painter, egui::Rect), p: &Palette) -> egui::Response {
+fn inbox_item(ui: &mut egui::Ui, it: &Item, face: impl FnOnce(&place::RowFace), p: &Palette) -> egui::Response {
     inbox_item_at(ui, it, "", face, p)
 }
 
-fn inbox_item_at(ui: &mut egui::Ui, it: &Item, place: &str, face: impl FnOnce(&egui::Painter, egui::Rect), p: &Palette) -> egui::Response {
+fn inbox_item_at(ui: &mut egui::Ui, it: &Item, place: &str, face: impl FnOnce(&place::RowFace), p: &Palette) -> egui::Response {
     let w = ui.available_width();
     // 14 px text (Rafael: the web's 13/12 read small here): two 20 pt lines 2 apart, py 10; the bar 6 under
     let h = 62.0;
@@ -4756,10 +4811,10 @@ fn inbox_item_at(ui: &mut egui::Ui, it: &Item, place: &str, face: impl FnOnce(&e
     ds::name(&resp, &it.title);
     // the pointer on the row or on its hover action (drawn over it after, so the row itself is no longer hovered)
     let hovered = resp.hovered() || (it.action && ui.rect_contains_pointer(row));
-    if it.selected {
-        ui.painter().rect_filled(row.shrink2(vec2(4.0, 2.0)), radius::LG, p.sidebar_accent);
-    } else if hovered {
-        ui.painter().rect_filled(row.shrink2(vec2(4.0, 2.0)), radius::LG, p.sidebar_accent.gamma_multiply(0.7));
+    // the row's own fill, which the rings of its face take too
+    let bg = if it.selected { p.sidebar_accent } else if hovered { theme::mix(p.sidebar, p.sidebar_accent, 0.7) } else { p.sidebar };
+    if it.selected || hovered {
+        ui.painter().rect_filled(row.shrink2(vec2(4.0, 2.0)), radius::LG, bg);
     }
     let (x0, x1, top) = (row.left() + 12.0, row.right() - 12.0, row.top() + 10.0);
     // the parity check's regions (bench/parity.checks.ts): the row (web [data-inbox-row]), its face, time, title, preview
@@ -4770,7 +4825,7 @@ fn inbox_item_at(ui: &mut egui::Ui, it: &Item, place: &str, face: impl FnOnce(&e
     if it.done {
         face_painter.multiply_opacity(DONE_FACE_OPACITY);
     }
-    face(&face_painter, egui::Rect::from_min_size(pos2(x0, top), Vec2::splat(32.0)));
+    face(&place::RowFace { painter: &face_painter, solid: ui.painter(), rect: egui::Rect::from_min_size(pos2(x0, top), Vec2::splat(32.0)), bg });
     let tx = x0 + 42.0;
     // the title line: h-5, the time at its end
     let mut tend = x1;
@@ -5036,7 +5091,7 @@ fn news_signal(r: &RoomRef) -> (Signal, bool) {
 /// A thread's row in the room's inbox. Its tooltip (the title, then the keys of `digit`, its place among the first
 /// rows, which show on its face while the pointer is on it: digits.rs) waits 400 ms. On hover its task count (or, without one,
 /// that spot) gives way to ✓ (mark done) or, in Done, to reopen; a click there does not open the thread.
-fn inbox_row(ui: &mut egui::Ui, e: &InboxLine, selected: bool, digit: Option<usize>, level: mute::Level, hits: &mut HashMap<String, egui::Rect>, p: &Palette) -> (RowHit, egui::Response) {
+fn inbox_row(ui: &mut egui::Ui, e: &InboxLine, room: (&str, &str, Option<u64>), selected: bool, digit: Option<usize>, level: mute::Level, hits: &mut HashMap<String, egui::Rect>, p: &Palette) -> (RowHit, egui::Response) {
     let strong = e.bold() && !selected;
     let count = row_count(e);
     let signal = row_signal(e, level);
@@ -5059,9 +5114,7 @@ fn inbox_row(ui: &mut egui::Ui, e: &InboxLine, selected: bool, digit: Option<usi
         action: row_action(e).is_some(),
         quiet: false,
     };
-    let resp = inbox_item(ui, &it, |painter, r| {
-        avatar::paint(painter.ctx(), painter, r, &e.face);
-    }, p);
+    let resp = inbox_item(ui, &it, |f| place::paint_row_icon(f, room, &e.face), p);
     hits.entry("epic_row".into()).or_insert(resp.rect);
     hits.insert(format!("epic_row_{}", e.id), resp.rect); // each row by its thread (probe steps: rclick:epic_row_<id>)
     let row = resp.rect;
@@ -5209,11 +5262,20 @@ fn header_icon_button(ui: &mut egui::Ui, icon: Icon, p: &Palette, tip: &str) -> 
     )
 }
 
-/// The top bar's ◧: the bar's IconButton (32, ghost), its glyph at 60 % of the muted ink until hovered (quiet chrome); the
-/// tooltip names what it does and its keys (⌘\).
-fn sidebar_toggle(ui: &mut egui::Ui, open: bool, p: &Palette) -> egui::Response {
-    let label = i18n::tr(if open { "Fechar barra lateral" } else { "Abrir barra lateral" });
-    ui.add(ds::button::Button::icon(Icon::LayoutLeft, label).size(ds::button::Size::Icon).tip(Tip::new(label).keys(sidebar_keys())).color(p.muted_fg).hover(p.accent, p.foreground))
+/// The top bar's ◧ while the threads' box is closed (open, it is in the box's first row): the bar's IconButton (32,
+/// ghost), quiet until hovered; the tooltip names what it does and its keys (⌘\).
+fn sidebar_toggle(ui: &mut egui::Ui, tip: bool, p: &Palette) -> egui::Response {
+    let label = i18n::tr("Mostrar threads");
+    let button = ds::button::Button::icon(Icon::LayoutLeft, label).size(ds::button::Size::Icon).color(p.muted_fg).hover(p.accent, p.foreground);
+    ui.add(if tip { button.tip(Tip::new(label).keys(sidebar_keys())) } else { button.no_tip() })
+}
+
+/// The top bar's › between two places (chevron-right 14, subtle), and the room it takes with the gap after it.
+const CHEVRON_W: f32 = 14.0 + 4.0;
+
+fn chevron(ui: &mut egui::Ui, p: &Palette) {
+    let (r, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+    icons::paint(ui.painter(), r, Icon::ChevronRight, 14.0, p.subtle_fg);
 }
 
 /// The top bar's ← and → after ◧: their width with the bar's gaps.
@@ -5376,12 +5438,15 @@ impl eframe::App for App {
             panel::register(ui.ctx(), &self.panel.model);
         }
         ds::elevation::track_keyboard_focus(ui.ctx()); // :focus-visible, read by every DS button this pass
+        self.laid_out.clear();
         md::clear_on_click(ui.ctx()); // a click clears the text selected in messages, as on any desktop app
         #[cfg(windows)]
         win::remember_window(frame); // the taskbar's number goes on this window (notify.rs → win.rs `taskbar_badge`)
         self.frame(ui, frame);
+        self.wheel_left = wheel_left(ui.ctx(), self.hits.get("messages").map(|r| r.expand2(vec2(CHAT_GUTTER, 0.0))));
         ds::motion::paint_exits(ui.ctx()); // menus, popovers and dialogs closed this pass leave in their own time
         ds::elevation::paint_focus_fallback(ui.ctx()); // the ring on a hand-drawn control reached with the keyboard
+        self.place_msg_webs(ui.ctx(), frame);
         self.sweep_doc_apps(ui.ctx().cumulative_frame_nr());
         self.time_frames(ui.ctx(), t0.elapsed());
     }
@@ -5406,6 +5471,7 @@ impl eframe::App for App {
             eframe::set_value(storage, onboarding::KEY, &self.onb.seen);
             eframe::set_value(storage, welcome::DM_KEY, &self.onb.dm);
             eframe::set_value(storage, room_start::KEY, &self.room_start.seen);
+            eframe::set_value(storage, room_icon::HINT_KEY, &self.icon_hints);
             // the device's, not the account's (a sign-out keeps it, as the theme)
             storage.set_string(folders::WIDE_KEY, if self.rail_ui.wide { "1" } else { "0" }.into());
             storage.set_string(LANG_KEY, i18n::chosen().into());
@@ -5455,7 +5521,7 @@ impl eframe::App for App {
             storage.set_string(SIDEBAR_KEY, if self.sidebar_open { "0" } else { "1" }.into());
             save_pane(self, storage);
         }
-        self.cache.save(self.room.as_ref());
+        self.cache.save(self.room.as_deref());
         self.comp.save(storage, &self.draft, self.acts.reply);
         if cache_on() {
             eframe::set_value(storage, OUTBOX_KEY, &self.outbox);
@@ -5600,9 +5666,14 @@ impl App {
             tray::hide(ctx);
         }
         // without an icon (the core runs but the menu bar refused it) a hidden window could not come back: close quits
-        if ctx.input(|i| i.viewport().close_requested()) && !tray::quitting() && t.has_icon() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            tray::hide(ctx);
+        if ctx.input(|i| i.viewport().close_requested()) && !tray::quitting() {
+            if t.has_icon() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                tray::hide(ctx);
+            } else if cfg!(target_os = "macos") {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                tray::quit(ctx); // as ⌘Q (mac.rs `terminate_later`)
+            }
         }
     }
 
@@ -5799,6 +5870,8 @@ impl App {
         ui.painter().rect_filled(surface, radius::SURFACE, p.background);
         // "Triar agora": its focus mode over the room and its sidebar, the rail beside it; first, so its keys are its own
         self.triage_focus(ui.ctx(), surface, &p);
+        // its 5 s "Desfazer" (brief.rs), over the triage too
+        self.brief_undo(ui.ctx(), surface, &p);
         let ui = &mut ui.new_child(egui::UiBuilder::new().id_salt("room").max_rect(surface.shrink(1.0)));
         // a file expanded (web paneFocus) takes the whole room, its sidebar and bar too
         let file_full = self.nav.full && self.show_doc && matches!(self.nav.side, Some(panels::Side::File(_))) && !self.nav.home;
@@ -5811,18 +5884,10 @@ impl App {
         if !self.nav.home && ctx.memory(|m| m.top_modal_layer()).is_none() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::ALT, Key::B)) {
             self.toggle_panel();
         }
-        // ⌘\ (Ctrl+\): closes or opens the room sidebar, from anywhere in a room (a text field has no use for it)
-        if !self.nav.home && ctx.memory(|m| m.top_modal_layer()).is_none() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Backslash)) {
+        // ⌘\ (Ctrl+\): closes or opens the threads' box, a room's or the Inbox's (a text field has no use for it)
+        if ctx.memory(|m| m.top_modal_layer()).is_none() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Backslash)) {
             self.sidebar_open = !self.sidebar_open;
         }
-        if !file_full && !app_full && !stage_full {
-            let o = ui.opacity();
-            ui.set_opacity(o * dm_in);
-            self.sidebar(ui, &p);
-            ui.set_opacity(o);
-        }
-        // what is right of the sidebar: the room's top bar and chat on the left, the side panel's column on the right
-        let area = ui.available_rect_before_wrap();
         let mut handle = None;
         // a DM has no doc (web RoomHeader: no Doc or Pessoas there): its pane shows only what ⋮ opens (People left
         // open in a room doesn't follow you into a DM, whose bar has no button to close it)
@@ -5830,6 +5895,16 @@ impl App {
         // the official chat channel (chat_channel.rs) has no doc: its column shows only a file, an app or search
         let channel_pane = !self.chat_channel_open() || self.app.is_some() || matches!(self.nav.side, Some(panels::Side::File(_) | panels::Side::Search));
         let panel = (self.show_doc && !dm_doc && channel_pane) || self.launcher;
+        // what is right of the threads' box: the chat, and the side panel's column. The top bar runs over the box and the
+        // chat. What takes the whole room (web paneFocus: a file, an app, the stage or the doc expanded) hides the box.
+        let mut area = ui.available_rect_before_wrap();
+        let inner = area;
+        if !file_full && !app_full && !stage_full && !(panel && self.doc_hides_chat()) {
+            let o = ui.opacity();
+            ui.set_opacity(o * dm_in);
+            area.min.x += self.sidebar(ui, inner, &p);
+            ui.set_opacity(o);
+        }
         // the column fades and moves 24 px open and shut (web #1435: translate and opacity only, 200 ms, ease-out; at
         // once with reduced motion, and not on the first frame). Its width is taken at once on open and kept until it
         // is gone on close, so the chat changes its width once per toggle, not on each frame.
@@ -5870,25 +5945,29 @@ impl App {
         let mut rest = left;
         self.card_beside = !file_full && !app_full && !stage_full && self.room_in_view() && self.room_id.is_some() && card_fits(area.width());
         if !file_full && !app_full && !stage_full && left.width() > 1.0 {
-            let mut bar_ui = ui.new_child(egui::UiBuilder::new().id_salt("room_bar").max_rect(left));
+            let over = egui::Rect::from_min_max(inner.min, left.max);
+            let mut bar_ui = ui.new_child(egui::UiBuilder::new().id_salt("room_bar").max_rect(over));
             if welcome_dm {
                 self.welcome_dm_bar(&mut bar_ui, &p);
             } else {
                 self.top_bar(&mut bar_ui, &p);
             }
-            rest = bar_ui.available_rect_before_wrap();
+            rest.min.y = bar_ui.available_rect_before_wrap().top();
+        } else if area.left() > inner.left() + 1.0 {
+            // the call's stage with the chat hidden: the box stays, and the bar over it only says where you are
+            self.box_bar(ui, egui::Rect::from_min_max(inner.min, pos2(area.left(), inner.top() + place::BAR_H)), &p);
         }
-        // the sidebar's peek (threads_threads_peek.rs): closed with ◧ or ⌘\, it shows over the chat (no push), under the top bar, while the
-        // pointer rests on ◧, on the room's name or on the chat's left edge
-        let peek_here = !self.sidebar_open && !file_full && !app_full && !stage_full && !welcome_dm && !self.nav.home && self.room_id.is_some() && left.width() > 272.0 && !self.dialog_up(&ctx);
+        // the box's peek (threads_peek.rs), a room's only (web: the Inbox has none): closed with ◧ or ⌘\, it shows over the
+        // chat (no push), under the top bar, while the pointer rests on ◧, on the room's name or on the chat's left edge
+        let peek_here = !self.sidebar_open && !file_full && !app_full && !stage_full && !welcome_dm && !self.inbox_place() && self.room_id.is_some() && left.width() > place::BOX_COLUMN && !self.dialog_up(&ctx);
         if peek_here {
-            let shown = egui::Rect::from_min_max(pos2(left.left(), rest.top()), pos2(left.left() + 272.0, left.bottom()));
+            let shown = place::box_rect(inner, 1.0);
             let edge = egui::Rect::from_min_max(pos2(left.left(), rest.top()), pos2(left.left() + threads_peek::EDGE, left.bottom()));
             let at = ctx.input(|i| i.pointer.hover_pos());
             let on = |r: Option<&egui::Rect>| at.is_some_and(|q| r.is_some_and(|r| r.contains(q)));
             let trigger = on(self.hits.get("sidebar_toggle")) || on(self.hits.get("room_home")) || on(self.hits.get("room_heading")) || on(Some(&edge));
             // on it, or on what it opened (the agents' popover, a row's menu)
-            let inside = self.threads_peek.is_open() && (on(Some(&shown)) || self.picker.open || egui::Popup::is_any_open(&ctx));
+            let inside = self.threads_peek.is_open() && (on(Some(&shown.expand(place::BOX_GAP))) || self.picker.open || egui::Popup::is_any_open(&ctx));
             if let Some(wait) = self.threads_peek.tick(Instant::now(), trigger, inside) {
                 ctx.request_repaint_after(wait);
             }
@@ -6158,9 +6237,9 @@ impl App {
         }
         let me = self.me.clone();
         let (room, cache) = (&self.room, &self.cache);
-        self.panel.refresh(ctx, self.live, &me, || (room.iter().chain(cache.list()).cloned().collect(), cache.dir()));
+        self.panel.refresh(ctx, self.live, &me, || (room.as_deref().into_iter().chain(cache.list()).cloned().collect(), cache.dir()));
         let mut online: std::collections::HashSet<&str> = Default::default();
-        for l in self.room.iter().chain(self.cache.list()).filter_map(|r| r.live.as_ref()).filter(|l| l.connected) {
+        for l in self.room.as_deref().into_iter().chain(self.cache.list()).filter_map(|r| r.live.as_ref()).filter(|l| l.connected) {
             online.extend(l.online.iter().map(String::as_str));
         }
         online.retain(|e| !e.eq_ignore_ascii_case(&me));
@@ -6328,7 +6407,7 @@ impl App {
                     "messages_scroll" | "messages_scroll_left" | "messages_scroll_right" => self.msg_scroll,
                     "older_keeps_place" => self.room.as_ref().map_or(0, |r| r.messages.iter().filter(|m| m.epic_id.as_deref().unwrap_or("main") == thread).count()) as f32,
                     "task_toggle" => task_done as u8 as f32,
-                    name => live_ui::probe_before(name, self.room.as_ref(), &thread).unwrap_or(self.doc_w),
+                    name => live_ui::probe_before(name, self.room.as_deref(), &thread).unwrap_or(self.doc_w),
                 };
                 if p.name == "thread_back_button" {
                     // a thread of another room before this one (the bug: ← went there, not to this room's main chat)
@@ -6614,7 +6693,7 @@ impl App {
                 None => return,
                 Some(v) => v,
             },
-            other => match live_ui::probe_verdict(other, self.room.as_ref(), &thread, p.before, &self.hits, self.frames_loaded > 1500) {
+            other => match live_ui::probe_verdict(other, self.room.as_deref(), &thread, p.before, &self.hits, self.frames_loaded > 1500) {
                 None => return, // waiting on the socket
                 Some(Some(v)) => v,
                 // not a live check: the composer and navigation checks (panels.rs)
@@ -6655,7 +6734,7 @@ impl App {
         self.hits.insert("rail_me".into(), r);
         let name = if self.my_name.is_empty() { self.me.clone() } else { self.my_name.clone() };
         // an expired session is not online either, and says why (not the network)
-        let online = live_ui::you_online(self.room.as_ref(), &self.me, self.offline || self.expired);
+        let online = live_ui::you_online(self.room.as_deref(), &self.me, self.offline || self.expired);
         let status = i18n::tr(if self.expired && !self.offline {
             "Sessão expirada"
         } else if online {
@@ -6750,9 +6829,13 @@ impl App {
                 let home_resp = ui.interact(home, egui::Id::new("rail_home"), Sense::click());
                 if named {
                     let tile = egui::Rect::from_center_size(home_c, Vec2::splat(36.0));
-                    live_ui::rail_name(ui.painter(), home_row, tile, cube_name, self.cube > 0, false, home_resp.hovered(), p);
+                    live_ui::rail_name(ui.painter(), home_row, tile, cube_name, self.cube > 0, self.inbox_place(), home_resp.hovered(), p);
                 }
                 ui.painter().add(cube::callback(egui::Rect::from_center_size(home_c, Vec2::splat(48.0)), &self.spin, ui.visuals().dark_mode));
+                // the Inbox is the place: the open tile's bar on the edge
+                if self.inbox_place() {
+                    live_ui::rail_mark(ui.painter(), egui::Rect::from_min_size(pos2(full.left(), home_c.y - 12.0), vec2(3.0, 24.0)), p.foreground);
+                }
                 if self.cube > 0 {
                     let tile = egui::Rect::from_center_size(home_c, Vec2::splat(36.0));
                     self.hits.insert("cube_count".into(), live_ui::count_badge(ui.painter(), tile.max + vec2(2.0, 2.0), self.cube, p));
@@ -6838,7 +6921,7 @@ impl App {
                     if resp.clicked() {
                         match key {
                             "names" => self.toggle_rail_names(ui.ctx()),
-                            "new" => self.nav.dialog = Some(panels::Dialog::NewRoom { text: String::new() }),
+                            "new" => self.nav.dialog = Some(panels::Dialog::NewRoom { text: String::new(), icon: None }),
                             "search" => self.nav.search.open(),
                             // its menu above
                             _ => {}
@@ -6926,56 +7009,114 @@ impl App {
             });
     }
 
-    /// The web's room sidebar (room-sidebar/Sidebar.svelte, navigation/EpicTree.svelte): the room's name on a 52 px
-    /// bar (it opens the main thread), Mine / Open / Done over the threads (owner = you; not done; done), one row per
-    /// thread (owner's face, title, task bar, status), "Fixados", and at the foot a card with your agent and you.
-    /// Closed (the top bar's ◧, ⌘\): it slides out to the left (egui's collapsible panel, the DS's float time; none
-    /// with reduced motion) and the chat takes its width.
-    fn sidebar(&mut self, ui: &mut egui::Ui, p: &Palette) {
-        let mut open = self.sidebar_open;
-        egui::Panel::left("sidebar")
-            .exact_size(272.0)
-            .resizable(false)
-            .frame(Frame::new().fill(p.sidebar).inner_margin(Margin { left: 0, right: 1, top: 0, bottom: 0 }))
-            .show_separator_line(false)
-            .show_collapsible(ui, &mut open, |ui| self.sidebar_body(ui, p));
+    /// The threads' box beside the chat (web Sidebar in room-layout/threadsBox, decocms/chat#1784), in the surface's inside
+    /// (`inner`): the width its column takes, 0 while it is closed (its ◧, the top bar's, ⌘\).
+    fn sidebar(&mut self, ui: &mut egui::Ui, inner: egui::Rect, p: &Palette) -> f32 {
+        let t = self.box_shown(ui.ctx());
+        if t <= 0.0 {
+            return 0.0;
+        }
+        self.threads_box(ui, inner, t, |app, ui, p| app.sidebar_body(ui, p), p);
+        (place::BOX_COLUMN * t).round()
     }
 
-    /// The sidebar over the chat (threads_peek.rs, web decocms/chat#1632 "B · hover"): the same sidebar in a card under the top
-    /// bar, the surface's corner at its foot, a border and shadow-lg; it pushes nothing.
+    /// How much of the threads' box shows (0..1), one state for the rooms and the Inbox: it slides for the DS's float time,
+    /// or not at all with reduced motion.
+    pub(crate) fn box_shown(&self, ctx: &egui::Context) -> f32 {
+        ctx.animate_bool_with_easing(egui::Id::new("threads_box"), self.sidebar_open, ds::motion::ease_out_cubic)
+    }
+
+    /// The box in the surface's inside (`inner`), with what `body` draws in it.
+    pub(crate) fn threads_box(&mut self, ui: &mut egui::Ui, inner: egui::Rect, shown: f32, body: impl FnOnce(&mut Self, &mut egui::Ui, &Palette), p: &Palette) {
+        let rect = place::box_rect(inner, shown);
+        let mut ui = ui.new_child(egui::UiBuilder::new().id_salt("threads_box").max_rect(rect.shrink(1.0)));
+        ui.set_clip_rect(rect.intersect(inner));
+        place::paint_box(ui.painter(), rect, p);
+        body(self, &mut ui, &place::box_palette(p));
+    }
+
+    /// The box over the chat (threads_peek.rs, web decocms/chat#1632 "B · hover"): the same box in the same place, with
+    /// shadow-lg; it pushes nothing.
     fn sidebar_peek(&mut self, ctx: &egui::Context, shown: egui::Rect, p: &Palette) {
         egui::Area::new(egui::Id::new("sidebar_peek")).order(egui::Order::Middle).fixed_pos(shown.min).constrain(false).show(ctx, |ui| {
-            let corners = egui::CornerRadius { nw: 0, ne: 0, sw: radius::SURFACE as u8, se: radius::XL as u8 };
             ui.painter().add(egui::Shape::Vec(ds::elevation::outer(shown, radius::XL, &ds::elevation::SHADOW_LG)));
-            ui.painter().rect_filled(shown, corners, p.sidebar);
+            place::paint_box(ui.painter(), shown, p);
             ui.allocate_exact_size(shown.size(), Sense::hover());
-            let mut body = ui.new_child(egui::UiBuilder::new().id_salt("sidebar_peek_body").max_rect(shown));
+            let mut body = ui.new_child(egui::UiBuilder::new().id_salt("sidebar_peek_body").max_rect(shown.shrink(1.0)));
             body.set_clip_rect(shown);
             self.peeking = true;
-            self.sidebar_body(&mut body, p);
+            self.sidebar_body(&mut body, &place::box_palette(p));
             self.peeking = false;
-            ui.painter().rect_stroke(shown, corners, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
         });
+    }
+
+    /// The place is the Inbox (web `inboxPlace`): its landing, its own chat, a thread open beside its list, a DM or a group.
+    /// The rail's open mark is on the cube then, and the top bar starts with the Inbox.
+    pub(crate) fn inbox_place(&self) -> bool {
+        self.nav.home || self.smart_sidebar_here() || self.room_id.as_deref().is_some_and(|id| self.is_conversation(id))
+    }
+
+    /// The open room as the rail marks it: none while the place is the Inbox.
+    pub(crate) fn rail_open(&self) -> Option<&str> {
+        self.room_id.as_deref().filter(|_| !self.inbox_place())
+    }
+
+    /// The start of every top bar, left to right in `ui`: ◧ while the threads' box is closed, ← →, and the Inbox's pill
+    /// when the place is the Inbox, with › after it when something follows (`more`).
+    pub(crate) fn bar_start(&mut self, ui: &mut egui::Ui, more: bool, p: &Palette) {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        if !self.sidebar_open {
+            // no tooltip over the open peek: it would cover the search
+            let toggle = sidebar_toggle(ui, !self.threads_peek.is_open(), p);
+            self.hits.insert("sidebar_toggle".into(), toggle.rect);
+            if toggle.clicked() {
+                self.sidebar_open = true;
+            }
+        }
+        // ← → after it: back and forward (as ⌘[ ⌘] / Alt+← →, the mouse's buttons)
+        let (can_back, can_fwd) = (self.can_back(), self.history.can_forward(&self.place()));
+        if history_button(ui, true, can_back, p).clicked() {
+            self.back();
+        }
+        if history_button(ui, false, can_fwd, p).clicked() {
+            self.forward();
+        }
+        if self.inbox_place() {
+            let w = place::pill_width(ui, "Inbox", place::PILL_MAX, p);
+            let (r, _) = ui.allocate_exact_size(vec2(w, place::PILL_H), Sense::hover());
+            place::paint_pill(ui, r, place::PILL_MAX, &place::Pill { title: "Inbox", tint: Some(place::INBOX_TINT), icon: place::Icon::Cube }, p);
+            self.hits.insert("inbox_pill".into(), r);
+            if more {
+                chevron(ui, p);
+            }
+        }
+    }
+
+    /// The top bar where only the box shows under it: the bar's start and the room's pill.
+    fn box_bar(&mut self, ui: &mut egui::Ui, bar: egui::Rect, p: &Palette) {
+        ui.painter().hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0, p.border));
+        window_drag(ui, bar, "top_drag");
+        let mut ui = ui.new_child(egui::UiBuilder::new().id_salt("box_bar").max_rect(bar.shrink2(vec2(13.0, 0.0))).layout(Layout::left_to_right(Align::Center)));
+        ui.set_clip_rect(bar);
+        let inbox = self.inbox_place();
+        self.bar_start(&mut ui, false, p);
+        if !inbox {
+            self.room_crumb(&mut ui, true, 0.0, p);
+        }
     }
 
     /// What the sidebar draws in `ui.max_rect()`: in its panel, or over the chat in the peek (threads_peek.rs).
     fn sidebar_body(&mut self, ui: &mut egui::Ui, p: &Palette) {
-        // web w-[272px] border-r: 271 of content and one hairline after it (the card's outline is the other
-        // edges); painted on the layer, past the content's clip. The peek's card has its own border, and no window
-        // drag (it sits under the top bar).
+        // the box inside its hairline (place.rs)
         let full = ui.max_rect();
         self.hits.insert(if self.peeking { "sidebar_peek" } else { "sidebar" }.into(), full);
-        let (l, r) = (full.left() + 9.0, full.right() - 8.0);
-        if !self.peeking {
-            ui.ctx().layer_painter(ui.layer_id()).vline(full.right() + 0.5, full.y_range(), Stroke::new(1.0, p.border));
-            window_drag(ui, egui::Rect::from_min_size(full.min - vec2(0.0, 8.0), vec2(full.width(), 8.0)), "sidebar_drag");
-        }
+        let (l, r) = (full.left() + place::BOX_PAD, full.right() - place::BOX_PAD);
         // a room never seen: its frame with the name the rail knows, skeleton rows for its threads
         let loading = self.room.is_none();
         let Some(room) = self.room.clone().or_else(|| {
             let id = self.room_id.clone()?;
             let title = self.rooms.iter().find(|r| r.room_id == id).map(|r| r.title.clone()).unwrap_or_default();
-            Some(Room { room_id: id, title, ..Default::default() })
+            Some(Arc::new(Room { room_id: id, title, ..Default::default() }))
         }) else {
             // no room open: the home's foot with the update card and the invites when they are up, where a
             // room's foot has them
@@ -7029,7 +7170,14 @@ impl App {
             .collect();
         let waiting: std::collections::HashSet<&str> = self.waits.iter().filter(|w| w.book_id == room.room_id).map(|w| w.thread.as_str()).collect();
         let hidden = self.hidden_threads();
-        let mut lines = inbox_lines(&room, &me, &handles, &waiting, &sending_at(&self.outbox, &room.room_id));
+        let sending = sending_at(&self.outbox, &room.room_id);
+        let key = {
+            let mut waits: Vec<String> = waiting.iter().map(|w| w.to_string()).collect();
+            let mut sent: Vec<(String, i64)> = sending.iter().map(|(t, at)| (t.clone(), *at)).collect();
+            (waits.sort(), sent.sort());
+            (me.clone(), handles.clone(), waits, sent)
+        };
+        let mut lines = room_memo::get(&mut self.lines_memo, &room, key, || inbox_lines(&room, &me, &handles, &waiting, &sending)).clone();
         if let Some(counts) = self.thread_counts.get(&room.room_id) {
             for l in lines.iter_mut() {
                 l.needs_you = counts.get(&l.id).copied().filter(|_| live::counted(&room.room_id, &l.id, &hidden)).unwrap_or(0);
@@ -7090,10 +7238,11 @@ impl App {
         // in this room when you are in it), then the pills Pra você, Todas, Não lidas N and Fixados (the room's
         // pinned items in the list's place: no pin button, no ⇅)
         let was_searching = self.inbox_search;
-        let (bl, br) = (full.left() + 12.0, full.right() - 12.0);
-        let bar = egui::Rect::from_min_max(pos2(bl, full.top()), pos2(br, full.top() + 52.0));
+        let (bl, br) = (l, r);
+        let bar = egui::Rect::from_min_max(pos2(bl, full.top() + place::BOX_PAD), pos2(br, full.top() + place::BOX_PAD + 32.0));
         let member = is_member(&room.members, &me);
         let (searching, plus) = self.list_top_bar(ui, bar, i18n::tr("Buscar na sala"), member.then_some(("room_new_thread", i18n::tr("Nova thread"))), p);
+        let bar_end = bar.bottom() + 8.0;
         // the room's + opens Nova thread with the room fixed (web RoomNewThread → NewThreadLauncher)
         if plus.as_ref().is_some_and(|r| r.clicked()) {
             self.open_new_thread(new_thread::Target::Room { room: room.room_id.clone(), title: room.title.clone() });
@@ -7110,7 +7259,7 @@ impl App {
             self.convo_search_frame(ui.ctx());
         }
         self.inbox_search = searching;
-        let pills_row = egui::Rect::from_min_max(pos2(bl, bar.bottom()), pos2(br, bar.bottom() + PILL_H));
+        let pills_row = egui::Rect::from_min_max(pos2(bl, bar_end), pos2(br, bar_end + PILL_H));
         let pill_keys = list_pills::room_pills(true);
         if !pill_keys.contains(&self.filter) {
             self.filter = "all";
@@ -7152,7 +7301,7 @@ impl App {
             self.call_panel(ui, egui::Rect::from_min_max(pos2(l, foot.top() - call_h), pos2(r, foot.top() - 8.0)), p);
         }
         let foot_top = foot.top() - call_h;
-        let mut list_top = if searching { bar.bottom() + 4.0 } else { pills_row.bottom() + 8.0 };
+        let mut list_top = if searching { bar_end + 4.0 } else { pills_row.bottom() + 8.0 };
         if loading {
             // the rows the list will draw (web InboxList: InboxSkeleton, 7 rows of InboxRow's shape), not the
             // old thread tree's (decocms/chat 88c30e5a: the skeleton showed an older sidebar than the room's)
@@ -7385,6 +7534,7 @@ impl App {
                 }
             }
             let level = self.notify.level(&room.room_id);
+            let room_icon = company::room_icon(&room.room_id, &self.rooms, &self.company.rooms, &self.invites.list);
             // a row whose place changed slides there (web InboxList's flipList); another room, chip or search does not
             let (flip, origin, layer) = (egui::Id::new("sidebar_flip"), ui.min_rect().top(), ui.layer_id());
             flip::Flip::begin(ui.ctx(), flip, &format!("{}\n{filter}\n{searching}\n{query}", room.room_id));
@@ -7392,7 +7542,7 @@ impl App {
                 let digit = (!searching && n < digits::ROWS).then_some(n);
                 let dy = flip::Flip::row(ui.ctx(), flip, &e.id, ui.cursor().top() - origin);
                 let mark = flip::Flip::mark(ui.ctx(), layer);
-                let (hit, resp) = inbox_row(ui, e, open.as_deref() == Some(e.id.as_str()), digit, level, &mut self.hits, p);
+                let (hit, resp) = inbox_row(ui, e, (&room.room_id, &room.title, room_icon), open.as_deref() == Some(e.id.as_str()), digit, level, &mut self.hits, p);
                 flip::Flip::shift(ui.ctx(), layer, mark, dy);
                 match hit {
                     RowHit::None => {}
@@ -7444,7 +7594,7 @@ impl App {
     /// only knows DM contacts, a room's list only who looks at that room.
     pub(crate) fn online_now(&self) -> HashSet<String> {
         let mut on: HashSet<String> = self.online.iter().map(|e| e.to_lowercase()).collect();
-        for l in self.room.iter().chain(self.cache.list()).filter_map(|r| r.live.as_ref()).filter(|l| l.connected) {
+        for l in self.room.as_deref().into_iter().chain(self.cache.list()).filter_map(|r| r.live.as_ref()).filter(|l| l.connected) {
             on.extend(l.online.iter().map(|e| e.to_lowercase()));
         }
         on
@@ -7457,41 +7607,19 @@ impl App {
     /// Você:", "claude:", or the other person's text alone) and one signal (@, waits on you, unread count). Bold while
     /// it has a signal or is unread. A click opens that DM.
     pub(crate) fn dm_nav(&mut self, ui: &mut egui::Ui, area: egui::Rect, current: Option<&str>, p: &Palette) {
-        let head = egui::Rect::from_min_max(area.min, pos2(area.right(), area.top() + 52.0));
-        let list = egui::Rect::from_min_max(pos2(area.left(), head.bottom() + 12.0), area.max);
-        let list = self.welcome_dm_row(ui, list, p); // your DM with @chat, first (welcome.rs)
-        self.dm_nav_head(ui, area, p);
-        self.dm_nav_in(ui, list, current, true, "", p);
-    }
-
-    /// DmNav's header: "Mensagens diretas" and + (Nova mensagem), its rule.
-    fn dm_nav_head(&mut self, ui: &mut egui::Ui, area: egui::Rect, p: &Palette) {
-        let painter = ui.painter().clone();
-        let ptr = egui::CursorIcon::PointingHand;
-        let head = egui::Rect::from_min_max(area.min, pos2(area.right(), area.top() + 52.0));
-        // an open DM or group: 🔍 is the bar's last button (decocms/chat#1414), + before it
-        let convo = !self.nav.home && self.room_id.as_deref().is_some_and(|id| self.is_conversation(id));
-        if convo && self.inbox_search {
-            self.sidebar_search_open(ui, area, head, p);
-            painter.hline(area.x_range(), head.bottom() - 0.5, Stroke::new(1.0, p.border));
-            return;
-        }
-        painter.text(pos2(area.left() + 16.0, head.center().y), egui::Align2::LEFT_CENTER, i18n::tr("Mensagens diretas"), ds::body(ds::weight::SEMIBOLD), p.foreground);
-        let search_r = egui::Rect::from_center_size(pos2(area.right() - 12.0 - 15.0, head.center().y), Vec2::splat(30.0));
-        if convo {
-            self.sidebar_search_button(ui, search_r, true, p);
-        }
-        let plus = egui::Rect::from_center_size(pos2(if convo { search_r.left() - 2.0 - 12.0 } else { area.right() - 20.0 }, head.center().y), Vec2::splat(24.0));
-        let pr = ui.interact(plus, egui::Id::new("home_new_dm"), Sense::click()).on_hover_cursor(ptr).ds_tooltip_side(i18n::tr("Nova mensagem"), Side::Bottom, 0.0);
-        if pr.hovered() {
-            painter.rect_filled(plus, radius::FULL, p.accent);
-        }
-        icons::paint(&painter, plus, Icon::Plus, 16.0, p.foreground);
-        self.hits.insert("new_dm".into(), plus);
-        if pr.clicked() {
+        let bar = egui::Rect::from_min_max(area.min + Vec2::splat(place::BOX_PAD), pos2(area.right() - place::BOX_PAD, area.top() + place::BOX_PAD + 32.0));
+        let was_searching = self.inbox_search;
+        let (searching, plus) = self.list_top_bar(ui, bar, i18n::tr("Buscar na conversa"), Some(("new_dm", i18n::tr("Nova mensagem"))), p);
+        if plus.is_some_and(|r| r.clicked()) {
             self.nav.dialog = Some(panels::Dialog::NewDm { query: String::new(), to: None, text: String::new(), picked: Default::default() });
         }
-        painter.hline(area.x_range(), head.bottom() - 0.5, Stroke::new(1.0, p.border));
+        if searching || was_searching {
+            self.sidebar_search_sync(ui.ctx(), searching);
+        }
+        self.inbox_search = searching;
+        let list = egui::Rect::from_min_max(pos2(area.left(), bar.bottom() + 8.0), area.max);
+        let list = self.welcome_dm_row(ui, list, p); // your DM with @chat, first (welcome.rs)
+        self.dm_nav_in(ui, list, current, true, "", p);
     }
 
     /// DmNav's list in `list`: the Caixa de entrada row (`inbox_row`; not in the Inbox's sidebar, where the cube is
@@ -7583,18 +7711,19 @@ impl App {
                 };
                 let on = is_self || online.contains(&email.to_lowercase()); // live::presence lowercases
                 if let Some(g) = group {
-                    let resp = inbox_item(ui, &it, |painter, rect| avatar::paint_group(painter.ctx(), painter, rect, &g.faces(), p.sidebar), p);
+                    let resp = inbox_item(ui, &it, |f| avatar::paint_group(f.painter.ctx(), f.painter, f.rect, &g.faces(), f.bg), p);
                     let names = g.names();
                     return if names.is_empty() || names == title { resp } else { resp.ds_tip(Tip::new(title).meta(names).side(Side::Right, 6.0).max_width(256.0).delay(400)) };
                 }
                 if inbox_chat::is_owner_only(id) {
-                    return inbox_item(ui, &it, |painter, rect| inbox_chat::face(painter.ctx(), painter, rect, id), p);
+                    return inbox_item(ui, &it, |f| inbox_chat::face(f.painter.ctx(), f.painter, f.rect, id), p);
                 }
-                let resp = inbox_item(ui, &it, |painter, rect| {
+                let resp = inbox_item(ui, &it, |f| {
+                    let (painter, rect) = (f.painter, f.rect);
                     avatar::paint(painter.ctx(), painter, rect, email);
-                    // PresenceDot: size-2 at -0.5 from the corner, a 2 px ring of the sidebar
+                    // PresenceDot: size-2 at -0.5 from the corner, a 2 px ring of the row's fill
                     let c = rect.right_bottom() - vec2(2.0, 2.0);
-                    painter.circle_filled(c, 6.0, p.sidebar);
+                    painter.circle_filled(c, 6.0, f.bg);
                     painter.circle_filled(c, 4.0, if on { p.brand } else { p.subtle_fg });
                 }, p);
                 // names and photos can be anyone's (Gui #7256): the row tells whose email it is
@@ -8335,6 +8464,7 @@ impl App {
         let conversation = channel || peer.is_some() || group.is_some();
         // a room's thread (beside the Inbox's list too) while the room is not read yet: its status is not known, its
         // slot is (web #1474)
+        let inbox = self.inbox_place();
         let loading_thread = self.room.is_none() && matches!(self.view, View::Epic(_)) && !conversation && !self.in_smart();
         let mut act = None;
         egui::Panel::top("top")
@@ -8357,15 +8487,16 @@ impl App {
                 let compact = bar_compact(bar.width());
                 // the status pill is the first of the bar's buttons on the right (web #1459, Gimenes msg 3102): not after the title
                 let after_title = if renamable { PENCIL_W } else { 0.0 } + if room_search { 8.0 + self.convo_search_w(ui.ctx()) } else { 0.0 };
-                // What the left side needs at least: ◧, the room's tile alone, ›, the owner's face and the title's first
-                // 12 characters (a thread), or the room's heading's (its main chat). The room's name gives way first
-                // (room_crumb), then the room's actions go into "…" (room_actions), so the title is never squeezed
-                // to a few letters under the status (Pamela, deco.chat 56a6e498 m5863).
-                let left_min = 36.0
+                // What the left side needs at least: ◧ (the box closed), ← →, the Inbox's pill and its › (its places), the
+                // room's icon alone, › and the title's first 12 characters (a thread), or the room's pill (its main chat).
+                // The room's name gives way first (room_crumb), then the room's actions go into "…" (room_actions), so the
+                // title is never squeezed to a few letters under the status (Pamela, deco.chat 56a6e498 m5863).
+                let left_min = if self.sidebar_open { 0.0 } else { 36.0 }
                     + HISTORY_W
+                    + if inbox { place::pill_width(ui, "Inbox", place::PILL_MAX, p) + 4.0 + CHEVRON_W } else { 0.0 }
                     + match &epic {
-                        Some(e) => (20.0 + 4.0) + (14.0 + 4.0) + (24.0 + 4.0 + 4.0) + title_min_w(ui, &e.title) + after_title + 8.0,
-                        None => 20.0 + 4.0 + title_min_w(ui, &room_title) + 4.0 + 28.0,
+                        Some(e) => (if inbox { 20.0 } else { place::PILL_ICON_ONLY }) + 4.0 + CHEVRON_W + title_min_w(ui, &e.title) + after_title + 8.0,
+                        None => place::PILL_AROUND + title_min_w(ui, &room_title) + 4.0,
                     };
                 // the status' slot, drawn after the actions (right to left), and what came between them last frame (the
                 // browser, the call's pill)
@@ -8453,38 +8584,26 @@ impl App {
                         // the status or the buttons
                         let left = ui.max_rect().intersect(ui.clip_rect());
                         ui.set_clip_rect(left);
-                        // ◧ first in the bar: closes the sidebar, or opens it again (web room-sidebar's layout-left; ⌘\).
-                        // Quieter than the bar's other icons until the pointer is on it.
-                        let toggle = sidebar_toggle(ui, self.sidebar_open, p);
-                        self.hits.insert("sidebar_toggle".into(), toggle.rect);
-                        if toggle.clicked() {
-                            self.sidebar_open = !self.sidebar_open;
-                        }
-                        // ← → after it: back and forward (as ⌘[ ⌘] / Alt+← →, the mouse's buttons)
-                        let (can_back, can_fwd) = (self.can_back(), self.history.can_forward(&self.place()));
-                        if history_button(ui, true, can_back, p).clicked() {
-                            self.back();
-                        }
-                        if history_button(ui, false, can_fwd, p).clicked() {
-                            self.forward();
-                        }
+                        self.bar_start(ui, true, p);
                         match &epic {
                             Some(e) => {
-                                let owner = person(e.owner.as_deref().unwrap_or("")).1;
-                                // web RoomBarTitle `crumb`: no ← on a computer; the room's icon and name, muted, link back
-                                // to its main chat, then › (chevron-right 14, subtle), then the thread
+                                // web RoomBarTitle `crumb`: the room links back to its main chat, then › (chevron-right 14,
+                                // subtle), then the thread, with no face (its row shows who opened it, decocms/chat#1784)
                                 // the room's name: at most CRUMB_SHARE of the bar, and only what the title's first 12
-                                // characters leave (› 18, the face 32, the tile 24 and the gap after the crumb)
+                                // characters leave (› 18, the room's icon and what is around its name)
                                 let title_min = title_min_w(ui, &e.title) + after_title + 8.0;
-                                let name_room = (ui.available_width() - 4.0 - 18.0 - 32.0 - title_min - 24.0 - 4.0).min(bar.width() * CRUMB_SHARE);
+                                let around = if inbox { 20.0 + 4.0 + 4.0 } else { place::PILL_AROUND };
+                                let name_room = (ui.available_width() - 4.0 - CHEVRON_W - title_min - around - 4.0).min(bar.width() * CRUMB_SHARE);
                                 if self.room_crumb(ui, false, name_room, p) {
                                     // always this room's main chat (back() is the browser's history: it went to the place
-                                    // before, a thread of another room); a step back can undo
-                                    self.go(View::Main);
+                                    // before, a thread of another room); a step back can undo. Through open_room, as the
+                                    // rail: from a thread beside the Inbox's list it is the room, with its own threads (Gui,
+                                    // Dec 30 2026: go(View::Main) kept the Inbox's list beside the room's main)
+                                    if let Some(id) = self.room_id.clone() {
+                                        self.open_room(&id);
+                                    }
                                 }
-                                let (chev, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-                                icons::paint(ui.painter(), chev, Icon::ChevronRight, 14.0, p.subtle_fg);
-                                face(ui, &owner, 24.0);
+                                chevron(ui, p);
                                 ui.add_space(4.0);
                                 let room_id = self.room_id.clone();
                                 let editing = self.thread_acts.editing.as_ref().is_some_and(|x| x.id == e.id);
@@ -8579,43 +8698,76 @@ impl App {
         }
     }
 
-    /// The room's name in the top bar (web RoomBarTitle): its tile (RoomAvatar xs, 20) and its name, 14 px. In a thread
-    /// (`main` false) the name is muted, up to 224 px (`max-w-56`), bold while the main chat is unread, with the warning
-    /// pencil when the main chat has a draft, and a click goes to the main chat (true). In the main chat it is the
-    /// heading: 14/500 in the foreground, no link. In a thread `room` is the most its name may take: it truncates first
-    /// when the bar is short, and under `CRUMB_NAME_MIN` only the tile is left, the name in its tooltip (the thread's
-    /// title keeps its room).
+    /// The room in the top bar, once (web RoomBarTitle, decocms/chat#1784): its pill (place.rs), or, in an Inbox's place
+    /// (the pill there is the Inbox's), its icon and its name, muted. In a thread (`main` false) a click goes to the main
+    /// chat (true), the warning pencil after it says the main chat has a draft, and `room` is the most its name may take:
+    /// it truncates first when the bar is short, and under `CRUMB_NAME_MIN` only the icon is left, the name in its tooltip
+    /// (the thread's title keeps its room). In the main chat it is the heading, no link.
     fn room_crumb(&mut self, ui: &mut egui::Ui, main: bool, room: f32, p: &Palette) -> bool {
         let Some(id) = self.room_id.clone() else { return false };
         let title = self.room_title();
-        let icon = self.rooms.iter().find(|x| x.room_id == id).and_then(|x| x.icon);
+        let listed = self.rooms.iter().find(|x| x.room_id == id).cloned();
+        let icon = company::room_icon(&id, &self.rooms, &self.company.rooms, &self.invites.list);
+        let pill = !self.inbox_place();
         let unread = !main && self.room.as_ref().and_then(|r| r.live.as_ref()).is_some_and(|l| l.unread.contains("main"));
         let draft = !main && self.comp.unsent(&id, "main").is_some();
-        let (weight, ink) = if main {
-            (ds::weight::MEDIUM, p.foreground)
-        } else if unread {
-            (ds::weight::BOLD, p.muted_fg)
-        } else {
-            (ds::weight::REGULAR, p.muted_fg)
+        let pen_w = if draft { 4.0 + 14.0 } else { 0.0 };
+        // the pill's whole width, or the plain name's
+        let max = if main { ui.available_width() } else if pill { room + place::PILL_AROUND - pen_w } else { (place::PILL_MAX - 20.0 - 8.0 - pen_w).min(room) };
+        let tile_only = !pill && max < CRUMB_NAME_MIN;
+        let ink = p.muted_fg;
+        let g = (!pill).then(|| {
+            let mut job = egui::text::LayoutJob::simple_singleline(if tile_only { String::new() } else { title.clone() }, ds::body(if unread { ds::weight::BOLD } else { ds::weight::REGULAR }), ink);
+            job.wrap = egui::text::TextWrapping::truncate_at_width(max);
+            ui.fonts_mut(|f| f.layout_job(job))
+        });
+        let body_w = match &g {
+            None => place::pill_width(ui, &title, max, p),
+            Some(_) if tile_only => 20.0,
+            Some(g) => 20.0 + 4.0 + g.size().x + 4.0,
         };
-        let max = if main { (ui.available_width() - 28.0).max(40.0) } else { (224.0_f32 - 20.0 - 8.0 - if draft { 14.0 } else { 0.0 }).min(room) };
-        // a thread's bar too short for a bit of the name: the tile alone
-        let tile_only = !main && max < CRUMB_NAME_MIN;
-        let mut job = egui::text::LayoutJob::simple_singleline(if tile_only { String::new() } else { title.clone() }, ds::body(weight), ink);
-        job.wrap = egui::text::TextWrapping::truncate_at_width(max);
-        let g = ui.fonts_mut(|f| f.layout_job(job));
-        // the tile, px-1 around the name, the pencil
-        let w = if tile_only { 20.0 + if draft { 4.0 + 14.0 } else { 0.0 } } else { 20.0 + 4.0 + g.size().x + 4.0 + if draft { 14.0 } else { 0.0 } };
-        let sense = if main { Sense::hover() } else { Sense::click() };
-        let (r, resp) = ui.allocate_exact_size(vec2(w, 24.0), sense);
-        let tile = egui::Rect::from_min_size(pos2(r.left(), r.center().y - 10.0), Vec2::splat(20.0));
-        avatar::paint_room(ui.ctx(), ui.painter(), tile, &self.room_title(), radius::MD, icon.map(|v| (id.as_str(), v)));
-        let name_at = pos2(tile.right() + 4.0, r.center().y - g.size().y / 2.0);
-        let name_end = if tile_only { tile.right() } else { name_at.x + g.size().x };
-        let hover = !main && resp.hovered();
-        ui.painter().galley(name_at, g, if hover { p.foreground } else { ink });
+        let size = vec2(body_w + pen_w, if pill { place::PILL_H } else { 24.0 });
+        let (r, resp) = if main {
+            // the heading: a drag still moves the window (as the bar around it), a right click opens the room's menu
+            let (r, _) = ui.allocate_exact_size(size, Sense::hover());
+            (r, window_drag(ui, r, "room_heading"))
+        } else {
+            ui.allocate_exact_size(size, Sense::click())
+        };
+        // a right click (Shift+F10 when it has the focus) on the room's name opens the rail's room menu (web
+        // RoomBarTitle `onmenu`, Pamela's mock 4, msg 10221): a room of your rail, not a DM, a group or the room beside
+        // the Inbox's list
+        let beside = self.smart.beside.as_deref() == Some(id.as_str());
+        if let Some(listed) = listed.as_ref().filter(|_| !beside) {
+            ds::menu::ContextMenu::new(&resp).kind(ds::menu::Kind::Dropdown).width(room_menu::WIDTH).keys(false).show(|m| self.room_menu_items(m, listed, false, false, p));
+        }
+        let body = egui::Rect::from_min_size(r.min, vec2(body_w, r.height()));
+        let named = match g {
+            None => {
+                let tint = match &listed {
+                    Some(x) => room_tint::shown(ui.ctx(), x),
+                    // a room not on your list (opened by a link, or from the company's): its icon's, else its marble's
+                    None => match icon {
+                        Some(v) => avatar::room_icon_tint(ui.ctx(), &id, v),
+                        None => room_tint::of_marble(&title),
+                    },
+                };
+                self.hits.insert("place_pill".into(), body);
+                place::paint_pill(ui, body, max, &place::Pill { title: &title, tint, icon: place::Icon::Room { id: &id, icon } }, p)
+            }
+            Some(g) => {
+                let tile = egui::Rect::from_min_size(pos2(r.left(), r.center().y - 10.0), Vec2::splat(20.0));
+                avatar::paint_room(ui.ctx(), ui.painter(), tile, &title, radius::MD, icon.map(|v| (id.as_str(), v)));
+                let ink = if !main && resp.hovered() { p.foreground } else { ink };
+                ui.painter().galley_with_override_text_color(pos2(tile.right() + 4.0, r.center().y - g.size().y / 2.0), g, ink);
+                !tile_only
+            }
+        };
+        if resp.has_focus() {
+            ds::elevation::focus_ring(ui.painter(), body, 10.0, ds::colors(ui.ctx()).ring);
+        }
         if draft {
-            let pen = egui::Rect::from_center_size(pos2(name_end + 4.0 + 7.0, r.center().y), Vec2::splat(14.0));
+            let pen = egui::Rect::from_center_size(pos2(r.right() - 7.0, r.center().y), Vec2::splat(14.0));
             icons::paint(ui.painter(), pen, Icon::Pencil, 14.0, p.warning);
         }
         if main {
@@ -8624,7 +8776,7 @@ impl App {
         }
         self.hits.insert("thread_back".into(), r);
         self.hits.insert("room_home".into(), r);
-        let tip = if tile_only { format!("{title} · {}", i18n::tr("Voltar pra sala principal")) } else { i18n::tr("Voltar pra sala principal").to_string() };
+        let tip = if named { i18n::tr("Voltar pra sala principal").to_string() } else { format!("{title} · {}", i18n::tr("Voltar pra sala principal")) };
         resp.on_hover_cursor(egui::CursorIcon::PointingHand).ds_tooltip(tip).clicked()
     }
 
@@ -8833,12 +8985,12 @@ impl App {
                                         ui.add_space(6.0);
                                     }
                                     // ponytail: one webview per name, so a second marker of the same app is a button
-                                    Some(DocApp::Web(a, _)) if !webs.iter().any(|w: &(String, u64, egui::Rect, egui::Rect)| w.0 == name) => {
+                                    Some(DocApp::Web(a, _)) if self.laid_out.insert(name.to_string()) => {
                                         let g = a.generation;
                                         if std::env::var("DECO_DOC_APP").is_ok_and(|n| n == name) {
                                             ui.scroll_to_rect(egui::Rect::from_min_size(ui.cursor().min, egui::vec2(1.0, 1.0)), Some(egui::Align::TOP));
                                         }
-                                        let (size, panel, rect) = self.doc_web(ui, name, line, g, p);
+                                        let (size, panel, rect) = self.doc_web(ui, name, line, g, true, p);
                                         if panel {
                                             open = Some(name.to_string());
                                         }
@@ -8932,9 +9084,10 @@ impl App {
     /// A doc's HTML app as the web's DocumentApp: edge to edge, a rule above and below, a muted 40 pt bar (its name, the
     /// height select, open in the Apps panel), the app's question when it asks, then its frame (240 / 420 / 680 pt).
     /// Returns (a new size, open in the pane, the frame's rect); the webview goes there after the doc (place_doc_web).
-    fn doc_web(&mut self, ui: &mut egui::Ui, name: &str, line: &str, g: u64, p: &Palette) -> (Option<char>, bool, egui::Rect) {
-        ui.add_space(12.0); // my-3
-        let x = ui.clip_rect().x_range(); // -mx-4: the doc's whole width
+    /// In a message (`in_doc` false): the message's width, no height select (who posted it changes it by editing).
+    fn doc_web(&mut self, ui: &mut egui::Ui, name: &str, line: &str, g: u64, in_doc: bool, p: &Palette) -> (Option<char>, bool, egui::Rect) {
+        ui.add_space(if in_doc { 12.0 } else { 6.0 }); // my-3
+        let x = if in_doc { ui.clip_rect().x_range() } else { ui.max_rect().x_range() }; // -mx-4: the doc's whole width
         let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
         let head = egui::Rect::from_x_y_ranges(x, bar.y_range());
         let painter = ui.painter().clone();
@@ -8952,6 +9105,9 @@ impl App {
         let label = sizes.iter().find(|s| s.0 == cur).map_or("", |s| i18n::tr(s.1));
         let select = egui::Rect::from_min_max(pos2(open.min.x - 92.0, open.min.y), pos2(open.min.x - 8.0, open.max.y));
         ui.scope_builder(egui::UiBuilder::new().max_rect(select).layout(Layout::right_to_left(Align::Center)), |ui| {
+            if !in_doc {
+                return;
+            }
             egui::ComboBox::from_id_salt(("doc_app_size", name)).selected_text(RichText::new(label).size(12.0)).width(76.0).show_ui(ui, |ui| {
                 for (s, l) in sizes {
                     ui.selectable_value(&mut pick, s, i18n::tr(l));
@@ -8964,7 +9120,7 @@ impl App {
         let (frame, _) = ui.allocate_exact_size(vec2(ui.available_width(), apps::doc_height(line)), Sense::hover());
         let rect = egui::Rect::from_x_y_ranges(x, frame.y_range());
         painter.hline(x, rect.max.y, Stroke::new(1.0, p.border));
-        ui.add_space(12.0);
+        ui.add_space(if in_doc { 12.0 } else { 6.0 });
         ((pick != cur).then_some(pick), panel, rect)
     }
 
@@ -8978,6 +9134,7 @@ impl App {
         a.shown = ctx.cumulative_frame_nr();
         let want = show.unwrap_or(egui::Rect::NOTHING);
         if let (Some(v), Some(c)) = (&a.view, &a.clip) {
+            c.cover(apps::scroll_cover(ctx));
             if (a.rect, a.visible) != (rect, want) {
                 c.place(v, rect, show, zoom);
                 (a.rect, a.visible) = (rect, want);
@@ -8999,6 +9156,105 @@ impl App {
                 eprintln!("doc app {name}: {e}");
                 self.doc_apps.insert(name.into(), DocApp::Missing);
             }
+        }
+    }
+
+    /// A message's text around its app markers: an agent's as Markdown, a person's as they wrote it.
+    fn message_text(&mut self, ui: &mut egui::Ui, text: &str, agent: bool, p: &Palette) {
+        let text = text.trim_matches('\n');
+        if text.trim().is_empty() {
+        } else if agent {
+            md::chat(ui, text, p);
+        } else {
+            md::person(ui, text, p);
+        }
+    }
+
+    /// A message's `[[app:…]]` line (line `i` of message `id`), drawn as the doc draws it: a room app's native view
+    /// or webview at the marker's height (P/M/G); a connection's app, a room app with no webview (Linux, a failure)
+    /// or a second one of the same name: "▶ Abrir". Past the chat's newest LIVE_EMBEDS: "Carregar app" first.
+    fn message_app(&mut self, ui: &mut egui::Ui, id: i64, i: usize, line: &str, p: &Palette) {
+        let (Some((conn, name)), Some(room)) = (apps::marker(line), self.room_id.clone()) else { return };
+        let tool = apps::split_ref(name).0;
+        let abrir = |ui: &mut egui::Ui| {
+            ui.add_space(4.0);
+            let b = ui.add(ds::button::Button::new(format!("▶ Abrir {tool}")).variant(ds::button::Variant::Outline).size(ds::button::Size::Sm));
+            ui.add_space(4.0);
+            b.clicked()
+        };
+        // ponytail: no connection webview inline (the doc has none either): it opens in the Apps pane
+        if !conn.eq_ignore_ascii_case("room") {
+            self.hits.insert("message_app_open".into(), ui.cursor());
+            if abrir(ui) {
+                self.open_app_in(Some(conn.to_string()), name);
+            }
+            return;
+        }
+        let key = (room.clone(), id, i);
+        if !self.live_embeds.contains(&(id, i)) && !self.loaded_embeds.contains(&key) {
+            let mut load = false;
+            Frame::new().fill(p.muted).corner_radius(radius::XL).inner_margin(Margin::same(12)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(tool).font(semibold(14.0)).color(p.foreground));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let b = ui.add(ds::button::Button::new(i18n::tr("Carregar app")).variant(ds::button::Variant::Outline).size(ds::button::Size::Sm));
+                        self.hits.insert("message_app_load".into(), b.rect);
+                        load = b.clicked();
+                    });
+                });
+            });
+            if load {
+                self.loaded_embeds.insert(key);
+            }
+            return;
+        }
+        match self.doc_apps.get_mut(name) {
+            Some(DocApp::App(a)) => {
+                ui.add_space(6.0);
+                let calls = a.ui(ui, p);
+                for c in calls {
+                    self.tx.send(Cmd::Tool(c, Some(name.to_string()))).ok();
+                }
+                ui.add_space(6.0);
+            }
+            // ponytail: one webview per name (as the doc), so a second one on screen is a button
+            Some(DocApp::Web(a, _)) if self.laid_out.insert(name.to_string()) => {
+                let g = a.generation;
+                let (_, panel, rect) = self.doc_web(ui, name, line, g, false, p);
+                if panel {
+                    self.open_app(name);
+                }
+                self.hits.insert("message_app".into(), rect);
+                self.msg_webs.push((name.to_string(), g, rect, ui.clip_rect()));
+            }
+            Some(DocApp::Missing | DocApp::Web(..)) => {
+                if abrir(ui) {
+                    self.open_app(name);
+                }
+            }
+            loading => {
+                let idle = loading.is_none();
+                let r = Frame::new().fill(p.muted).corner_radius(radius::XL).inner_margin(Margin::same(16)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.set_min_height(120.0);
+                    ui.label(RichText::new(i18n::trf("Carregando {name}…", &[("name", tool)])).size(12.0).color(p.muted_fg));
+                });
+                // a message scrolled out of the chat fetches nothing (and builds no webview: place_doc_web) until seen
+                if idle && ui.is_rect_visible(r.response.rect) {
+                    self.stamp_app(name);
+                    self.doc_apps.insert(name.to_string(), DocApp::Loading);
+                    self.tx.send(Cmd::Spec { room, name: name.to_string(), key: Some(name.to_string()) }).ok();
+                }
+            }
+        }
+    }
+
+    /// The webviews of the apps messages laid out this frame, over their rects (as the doc's, place_doc_web).
+    fn place_msg_webs(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
+        for (name, g, rect, clip) in std::mem::take(&mut self.msg_webs) {
+            self.app_bridge(ctx, g, rect);
+            self.place_doc_web(ctx, frame, &name, rect, clip);
         }
     }
 
@@ -9218,7 +9474,9 @@ impl App {
             .as_ref()
             .map(|l| l.acks.iter().map(|a| mention::AckSeen { email: a.email.clone(), name: a.name.clone().or_else(|| a.agent.clone()).unwrap_or_default(), status: a.status.clone(), msg_id: a.msg_id, note: a.note.clone(), ts: a.ts }).collect())
             .unwrap_or_default();
-        let threads = acks.iter().filter_map(|a| room.messages.iter().find(|m| m.id == a.msg_id).map(|m| (m.id, m.epic_id.clone().unwrap_or_else(|| "main".into())))).collect();
+        // one pass over the messages, not one per ack (acks × messages every frame in a big room)
+        let acked: HashSet<i64> = acks.iter().map(|a| a.msg_id).collect();
+        let threads = room.messages.iter().filter(|m| acked.contains(&m.id)).map(|m| (m.id, m.epic_id.clone().unwrap_or_else(|| "main".into()))).collect();
         mention::set_room_agents(self.nav.agents.as_ref().filter(|(r, _)| *r == room.room_id).map(|(_, v)| v), &self.me_email(), acks, threads);
         md::set_epics(&room.room_id, room.epics.iter().map(|e| (e.id.clone(), e.title.clone()))); // `#e<id>` links
         // a link to one of the room's files is its chip with the file's name (web rich-text/links.ts `fileTarget`, over
@@ -9314,6 +9572,8 @@ impl App {
         // the welcome's end (landing.rs): "Sua sala está pronta"
         // archived for everyone (room_archived.rs, web RoomScene): who and when on top, with Restaurar
         self.archived_banner(ui, p);
+        // a room you made a moment ago with no icon (room_icon.rs, web RoomIconHint): "Dê uma cara pra esta sala"
+        self.room_icon_hint(ui, &room.room_id, view_epic == "main", p);
         self.room_start_card(ui, &room, view_epic == "main", p);
         self.room_welcome(ui.ctx(), &room, p);
         self.landing_dialog(ui.ctx(), &room, p);
@@ -9376,6 +9636,7 @@ impl App {
                     .auto_shrink(false)
                     .stick_to_bottom(true)
                     .content_margin(Margin::symmetric(CHAT_GUTTER as i8, 0));
+                let left = std::mem::take(&mut self.wheel_left);
                 if let Some(y) = self.msg_offset.take() {
                     area = area.vertical_scroll_offset(y);
                 }
@@ -9410,6 +9671,12 @@ impl App {
                         // card counts, what a jump lands on, where footers go
                         let day_of = |m: &Message| dayline::day_in(&m.at, &Local);
                         let rows = notices::fold(&msgs, |a, b| day_of(a) == day_of(b), notices::standalone(&room), |m| asks.line(m));
+                        // the chat's newest app markers (they load live): worked out again only when the room changes
+                        self.live_embeds = room_memo::get(&mut self.embeds_memo, &room, view_epic.clone(), || {
+                            let marked: Vec<(i64, Vec<usize>)> = msgs.iter().filter(|m| !m.deleted && m.text.contains("[[app:")).map(|m| (m.id, apps::marker_lines(&display_text(&m.text)))).collect();
+                            apps::live_embeds(marked.iter().map(|(id, l)| (*id, l.as_slice())))
+                        })
+                        .clone();
                         // your unsent messages at the end of the thread (outbox.rs, web withOutbox), until the room's copy
                         let unsent = self.unsent_rows(&room, &view_epic);
                         // which rows mention you or wait on you, until you answer (rows.rs)
@@ -9444,7 +9711,9 @@ impl App {
                         let me = self.me.clone();
                         let seen_at = msgs.iter().rev().find(|m| !(m.by_agent && person(&m.from).1 == me)).map(|m| m.id);
                         // Live: every agent's acks and receipts (web messageFooters) instead of your own agent's face.
-                        let mut footers = live_ui::footers(&room, &view_epic);
+                        // worked out again when the room changes, or a second later (an agent's "doing" goes stale)
+                        let sec = live_ui::now_ms() / 1000;
+                        let mut footers = room_memo::get(&mut self.footers_memo, &room, (view_epic.clone(), sec), || live_ui::footers(&room, &view_epic)).clone();
                         // "Pedir de novo" on its way waits; an agent of yours that is off here gets "Ligar <agent>"
                         let agents = self.nav.agents.as_ref().filter(|(r, _)| *r == room.room_id).map(|(_, v)| v);
                         live_ui::mark_resume(
@@ -9452,7 +9721,7 @@ impl App {
                             |id| self.answers.values().any(|(r, c)| *r == room.room_id && c["reply_to"].as_i64() == Some(id)),
                             |ack| agents.and_then(|v| agents::own_row(v, &me, ack)).is_some_and(|(_, _, on)| !on),
                         );
-                        let works = live_ui::works(&room, live_ui::now_ms());
+                        let works = room_memo::get(&mut self.works_memo, &room, sec, || live_ui::works(&room, live_ui::now_ms())).clone();
                         // a jump's message: the row that holds it (a hidden notice's is the row it sits under)
                         let target = reveal.and_then(|id| rows.iter().position(|r| r.holds(id)));
                         // the rows that pop in (arrive.rs): yours by client_id, so the room's copy goes on from the unsent row
@@ -9721,6 +9990,7 @@ impl App {
                             ui.scroll_to_cursor_animation(Some(egui::Align::BOTTOM), animation);
                             self.to_bottom = false;
                         }
+                        take_wheel_left(ui, left);
                     });
                 // the home's item's room is its own view in the worker (live.rs `work`), the open room's another
                 if room.live.as_ref().is_some_and(|l| l.thread != view_epic) {
@@ -10330,7 +10600,9 @@ impl App {
                         // a broadcast's tracking card in your smart Inbox (broadcast_track.rs): drawn in place of its card
                         let track = m.card.as_ref().filter(|_| summary.is_none() && is_vibe && smart_inbox::is_id(&room.room_id) && !m.deleted).and_then(broadcast_track::of);
                         // a long body folds (fold.rs, web MessageFold): its text, card, choices, poll and files
-                        let fold_on = !self.editing(m.id) && !m.deleted && summary.is_none() && (!text.is_empty() || !m.files.is_empty() || m.card.is_some() || m.choices.is_some() || m.poll.is_some());
+                        // (an app's marker doesn't: its P/M/G height is what was asked)
+                        let app_lines = apps::marker_lines(&text); // a substring check unless the message has one
+                        let fold_on = !self.editing(m.id) && !m.deleted && summary.is_none() && app_lines.is_empty() && (!text.is_empty() || !m.files.is_empty() || m.card.is_some() || m.choices.is_some() || m.poll.is_some());
                         let reveal = self.flash.is_some_and(|f| f.id == m.id) || self.jump.as_ref().is_some_and(|j| j.id == m.id);
                         let mut under = Under::Text;
                         // whether the body ends in a card, choices or a poll (web `[data-interactive-state]:last-child`)
@@ -10343,6 +10615,19 @@ impl App {
                                 self.edit_box(ui, m, body_w, p);
                             } else if m.deleted {
                                 ui.label(RichText::new("Mensagem apagada").font(ds::italic(14.0)).color(p.muted_fg));
+                            } else if !app_lines.is_empty() {
+                                // `[[app:…]]` lines: the app right there (as in the doc), the rest as the text it is
+                                let mut chunk = String::new();
+                                for (i, line) in text.lines().enumerate() {
+                                    if !app_lines.contains(&i) {
+                                        chunk.push_str(line);
+                                        chunk.push('\n');
+                                        continue;
+                                    }
+                                    self.message_text(ui, &std::mem::take(&mut chunk), agent || is_vibe, p);
+                                    self.message_app(ui, m.id, i, line, p);
+                                }
+                                self.message_text(ui, &chunk, agent || is_vibe, p);
                             } else if agent || is_vibe {
                                 md::chat(ui, &text, p);
                             } else if !text.is_empty() {
@@ -10583,7 +10868,7 @@ impl App {
         if let Some(thread) = mark_done {
             // a broadcast's Marcar como feito / Ciente from its card in the DM (web ThreadCards, decocms/chat#1449): the
             // same command as the thread's card, the card done at once; the room's copy confirms it or brings it back
-            if let Some(e) = self.room.as_mut().and_then(|r| r.epics.iter_mut().find(|e| e.id == thread)) {
+            if let Some(e) = self.room.as_mut().map(Arc::make_mut).and_then(|r| r.epics.iter_mut().find(|e| e.id == thread)) {
                 e.status = "done".into();
             }
             self.act("epic.status", json!({"id": thread, "status": "done", "via": "broadcast"}), None);
@@ -10701,7 +10986,7 @@ impl App {
         if mark_done {
             // the recipient's Feito/Ciente: the thread done, as a person (the server refuses it from their agent, so no
             // /mcp fallback); the card turns to Feito at once
-            if let Some(e) = self.room.as_mut().and_then(|r| r.epics.iter_mut().find(|e| e.id == thread)) {
+            if let Some(e) = self.room.as_mut().map(Arc::make_mut).and_then(|r| r.epics.iter_mut().find(|e| e.id == thread)) {
                 e.status = "done".into();
             }
             self.act("epic.status", json!({"id": thread, "status": "done", "via": "broadcast"}), None);
@@ -11602,6 +11887,23 @@ fn foot_pad(view_h: f32, content_h: f32) -> f32 {
     if content_h <= 0.0 { 0.0 } else { (view_h - content_h).max(0.0) }
 }
 
+/// The wheel no scroll area took this pass, with the pointer on the message list `list`: something over the list held
+/// the pointer (a row's hover bar, the "Visto por" popover that opens on the faces, a menu), its layer on top, so the
+/// list's ScrollArea let the wheel go and the scroll stopped dead under it (Gui, Dec 2026). The list takes it next pass,
+/// as a page scrolls on under a popover; a popover that scrolls itself keeps its wheel. Never under a dialog.
+fn wheel_left(ctx: &egui::Context, list: Option<egui::Rect>) -> f32 {
+    let over = ctx.pointer_hover_pos().is_some_and(|q| list.is_some_and(|r| r.contains(q)));
+    if !over || ctx.memory(|m| m.top_modal_layer()).is_some() { 0.0 } else { ctx.input(|i| i.smooth_scroll_delta.y) }
+}
+
+/// The list (its content's `ui`, after its rows) takes `wheel_left`'s wheel. Last: a scroll area drawn in a row (the
+/// "Visto por" popover's list) would take it first; and as a scroll delta, so a list stuck to its end lets go.
+fn take_wheel_left(ui: &egui::Ui, left: f32) {
+    if left != 0.0 {
+        ui.scroll_with_delta_animation(vec2(0.0, left), egui::style::ScrollAnimation::none());
+    }
+}
+
 /// Same rule as web/features/chat/model.ts: same author, kind and tag, < 5 min, not a reply.
 fn continues(a: &Message, b: &Message) -> bool {
     let close = match (local_time(&a.at), local_time(&b.at)) {
@@ -12061,5 +12363,47 @@ mod doc_app_tests {
         let vis = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(10.0, 10.0));
         assert_eq!(take_when_shown(Some(vis), &mut html), Some((vis, "<h1>Saúde e custos</h1>".to_string())));
         assert!(html.is_none());
+    }
+}
+
+#[cfg(test)]
+mod wheel_tests {
+    use super::{take_wheel_left, vec2, wheel_left};
+
+    /// Gui, Dec 2026: scrolling the chat, the list stopped dead once a popover over it (the "Visto por" faces' popover,
+    /// a row's hover bar) came under the pointer. The wheel nothing took goes to the list on the next pass.
+    #[test]
+    fn the_wheel_over_a_popover_on_the_list_scrolls_the_list() {
+        let ctx = egui::Context::default();
+        let at = egui::pos2(200.0, 200.0);
+        let (mut left, mut list, mut last) = (0.0, egui::Rect::NOTHING, 0.0);
+        let mut pass = |events: Vec<egui::Event>| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 400.0))), events, ..Default::default() };
+            let mut full = ctx.run_ui(input, |ui| {
+                // the list at its end, as a room opens, as main.rs draws it
+                let out = egui::ScrollArea::vertical().stick_to_bottom(true).show(ui, |ui| {
+                    ui.allocate_space(vec2(300.0, 2000.0));
+                    // a popover drawn from a row, with a list of its own (the "Visto por" faces')
+                    egui::Area::new(egui::Id::new("popover")).order(egui::Order::Foreground).fixed_pos(at - vec2(50.0, 50.0)).show(ui.ctx(), |ui| {
+                        egui::ScrollArea::vertical().max_height(100.0).show(ui, |ui| ui.allocate_space(vec2(100.0, 100.0)));
+                    });
+                    take_wheel_left(ui, std::mem::take(&mut left));
+                });
+                (list, last) = (out.inner_rect, out.state.offset.y);
+            });
+            full.textures_delta.clear();
+            left = wheel_left(&ctx, Some(list));
+            last
+        };
+        pass(vec![egui::Event::PointerMoved(at)]);
+        let end = pass(vec![]);
+        assert!(end > 1000.0, "the list starts at its end: {end}");
+        let wheel = |phase, dy| egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, dy), phase, modifiers: Default::default() };
+        pass(vec![wheel(egui::TouchPhase::Start, 0.0)]);
+        for _ in 0..5 {
+            pass(vec![wheel(egui::TouchPhase::Move, 6.0)]);
+        }
+        let offset = pass(vec![wheel(egui::TouchPhase::End, 0.0)]);
+        assert!(end - offset > 20.0, "the list scrolled up under the popover: {end} → {offset}");
     }
 }

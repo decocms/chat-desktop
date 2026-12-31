@@ -345,6 +345,7 @@ impl App {
                         self.rooms.push(RoomRef { room_id: id.clone(), title: room.title.clone(), icon: room.icon, ..Default::default() });
                     }
                     self.company.rooms.retain(|r| r.id != id);
+                    crate::avatar::joined(&id);
                     self.tx.send(Cmd::Me).ok();
                     self.tx.send(Cmd::Inbox).ok();
                 } else {

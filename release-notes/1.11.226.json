@@ -1,4 +1,4 @@
 {
-  "pt": ["Apps grandes (mais de 2 MB) abrem no Windows"],
-  "en": ["Big apps (over 2 MB) open on Windows"]
+  "pt": ["Salas com milhares de threads bem mais leves", "Menos CPU com a janela parada numa sala grande"],
+  "en": ["Rooms with thousands of threads much lighter", "Less CPU with the window idle on a big room"]
 }

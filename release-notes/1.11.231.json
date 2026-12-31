@@ -1,0 +1,4 @@
+{
+  "pt": ["Triagem contínua: o que recebe resposta volta à fila", "Desfazer por 5 s no resumo do Inbox (tecla Z)", "Veja as dispensadas de hoje e traga de volta"],
+  "en": ["Continuous triage: new answers come back to the queue", "Undo for 5 s in the Inbox summary (Z key)", "See today's dismissed threads and bring them back"]
+}

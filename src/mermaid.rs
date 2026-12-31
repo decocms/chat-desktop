@@ -38,7 +38,7 @@ pub fn svg(source: &str, p: &Palette) -> anyhow::Result<String> {
 }
 
 /// The app's Inter for the labels (no system fonts: the same letters as the rest of the app).
-fn fonts() -> &'static resvg::usvg::FontdbResolver {
+pub(crate) fn fonts() -> &'static resvg::usvg::FontdbResolver {
     static FONTS: OnceLock<resvg::usvg::FontdbResolver> = OnceLock::new();
     FONTS.get_or_init(|| {
         resvg::usvg::FontdbResolver::new(|| {

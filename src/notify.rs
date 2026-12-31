@@ -772,7 +772,7 @@ fn title(m: &Message, room: &Room) -> String {
 
 /// One line of the message for the banner's body.
 pub(crate) fn body(text: &str) -> String {
-    let flat = display_text(text).split_whitespace().collect::<Vec<_>>().join(" ");
+    let flat = crate::apps::marker_text(&display_text(text)).split_whitespace().collect::<Vec<_>>().join(" ");
     match flat.char_indices().nth(180) {
         Some((i, _)) => format!("{}…", &flat[..i]),
         None if flat.is_empty() => "…".into(),

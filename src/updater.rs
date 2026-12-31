@@ -11,7 +11,8 @@
 //!    thread and the window's frame), and a helper (this same executable, `--apply-update`, in a session of its own)
 //!    waits for the app and its core to end, swaps the bundles in one step (macOS `renamex_np` RENAME_SWAP: there is no
 //!    moment without an app) and opens the new one with `--updated` (it fades in on its first frame, on the same room).
-//!    herdr-core (`hc`, the Claudes' terminals) is never stopped. The old bundle stays in the folder as `previous.app`
+//!    herdr-core (`hc`) is never stopped: a version before this one shipped it, and the agents in it stay there until
+//!    they end (old_hc.rs keeps an `hc` for the CLI). The old bundle stays in the folder as `previous.app`
 //!    until nothing runs from it.
 //! - Linux (an AppImage): the same download beside the AppImage; applying is a rename over it, then the new one runs.
 //! - Windows: the .msi is staged; "Reiniciar agora" runs it (`msiexec /passive`) once the app ended, then opens the app.
@@ -40,45 +41,71 @@ pub struct Release {
     pub notes: Vec<Note>,
 }
 
-/// One release's bullets for the update card: 1-3 short lines that say why to update, in Portuguese and English.
+/// One release's bullets for the update card: 1-3 short lines that say why to update, in Portuguese and English, and,
+/// when the release has them, one sentence per line (`pt_desc`/`en_desc`, by position; "" for a line without one) for
+/// "O que há de novo" (Pam, decocms/chat thread 1497d9bb).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Note {
     pub version: String,
     pub pt: Vec<String>,
     pub en: Vec<String>,
+    pub pt_desc: Vec<String>,
+    pub en_desc: Vec<String>,
 }
 
-/// The most bullets the card shows, all the versions skipped included.
-pub const NOTES_MAX: usize = 3;
+/// One thing that is new: its line and its sentence ("" when the notes have none).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Item {
+    pub title: String,
+    pub desc: String,
+}
 
-/// The bullets for an update from `app` to `to`: those of every release above `app` up to `to`, newest first, in English
+/// The most items "O que há de novo" lists, all the versions skipped included (its list scrolls).
+pub const NOTES_MAX: usize = 12;
+/// Lines per release (release-notes/<version>.json has 1-3).
+const LINES_MAX: usize = 3;
+
+/// The items of an update from `app` to `to`: those of every release above `app` up to `to`, newest first, in English
 /// when `en` (a release without English gives its Portuguese), repeated lines once, at most `NOTES_MAX`.
-pub fn notes_between(notes: &[Note], app: &str, to: &str, en: bool) -> Vec<String> {
+pub fn notes_between(notes: &[Note], app: &str, to: &str, en: bool) -> Vec<Item> {
     let mut picked: Vec<&Note> = notes
         .iter()
         .filter(|n| crate::app_update::newer(&n.version, app) && !crate::app_update::newer(&n.version, to))
         .collect();
     let key = |v: &str| v.split('.').map(|x| x.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>();
     picked.sort_by_key(|n| std::cmp::Reverse(key(&n.version)));
-    let mut out: Vec<String> = Vec::new();
+    let mut out: Vec<Item> = Vec::new();
     for n in picked {
-        let lines = if en && !n.en.is_empty() { &n.en } else { &n.pt };
-        for l in lines {
-            if out.len() < NOTES_MAX && !out.contains(l) {
-                out.push(l.clone());
+        let (lines, descs) = if en && !n.en.is_empty() { (&n.en, &n.en_desc) } else { (&n.pt, &n.pt_desc) };
+        for (i, l) in lines.iter().enumerate() {
+            if out.len() < NOTES_MAX && !out.iter().any(|o| &o.title == l) {
+                out.push(Item { title: l.clone(), desc: descs.get(i).cloned().unwrap_or_default() });
             }
         }
     }
     out
 }
 
-/// The feed's `notes` (`[{version, pt: [..], en: [..]}]`), what can be read of it: a bad entry is skipped, never the
-/// release.
+/// The feed's `notes` (`[{version, pt: [..], en: [..], pt_desc?: [..], en_desc?: [..]}]`), what can be read of it: a bad
+/// entry is skipped, never the release. A line left out takes its sentence with it, so the two never shift.
 pub fn notes_of(v: &serde_json::Value) -> Vec<Note> {
-    let lines = |v: &serde_json::Value| -> Vec<String> {
-        v.as_array()
-            .map(|a| a.iter().filter_map(|l| l.as_str()).map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|l| !l.is_empty() && l.chars().count() <= 120).take(NOTES_MAX).collect())
-            .unwrap_or_default()
+    let clean = |l: Option<&str>| l.map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_default();
+    let lines = |v: &serde_json::Value, d: &serde_json::Value| -> (Vec<String>, Vec<String>) {
+        let ds = d.as_array().cloned().unwrap_or_default();
+        let pairs: Vec<(String, String)> = v
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .enumerate()
+                    .map(|(i, l)| (clean(l.as_str()), clean(ds.get(i).and_then(|d| d.as_str()))))
+                    .filter(|(l, _)| !l.is_empty() && l.chars().count() <= 120)
+                    .take(LINES_MAX)
+                    .map(|(l, d)| (l, if d.chars().count() <= 200 { d } else { String::new() }))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let descs = if pairs.iter().any(|(_, d)| !d.is_empty()) { pairs.iter().map(|(_, d)| d.clone()).collect() } else { Vec::new() };
+        (pairs.into_iter().map(|(l, _)| l).collect(), descs)
     };
     v.as_array()
         .map(|a| {
@@ -86,7 +113,9 @@ pub fn notes_of(v: &serde_json::Value) -> Vec<Note> {
                 .take(50)
                 .filter_map(|n| {
                     let version = n["version"].as_str()?.trim();
-                    let note = Note { version: version.to_string(), pt: lines(&n["pt"]), en: lines(&n["en"]) };
+                    let (pt, pt_desc) = lines(&n["pt"], &n["pt_desc"]);
+                    let (en, en_desc) = lines(&n["en"], &n["en_desc"]);
+                    let note = Note { version: version.to_string(), pt, en, pt_desc, en_desc };
                     (is_version(version) && !note.pt.is_empty()).then_some(note)
                 })
                 .collect()
@@ -481,8 +510,7 @@ pub fn ps() -> String {
 }
 
 /// The processes (from `ps`) that run a program of `app` (its Contents/MacOS), but not `me` and, unless `with_hc`,
-/// not herdr-core (`hc`: the Claudes' terminals run in it; the helper never stops it, it restarts it after the swap:
-/// `restart_hc`).
+/// not herdr-core (`hc`, which an older version of the app shipped and may still run, with agents in it: old_hc.rs).
 pub fn leftovers(ps: &str, app: &Path, me: u32, with_hc: bool) -> Vec<u32> {
     let dir = format!("{}/Contents/MacOS/", app.display());
     let hc = format!("{dir}hc");
@@ -495,62 +523,6 @@ pub fn leftovers(ps: &str, app: &Path, me: u32, with_hc: bool) -> Vec<u32> {
             (pid != me && cmd.starts_with(&dir) && (with_hc || !is_hc)).then_some(pid)
         })
         .collect()
-}
-
-/// Whether `ps` shows herdr-core running from `app`'s own `hc` (the core or its holders). Only then does the swap leave
-/// a core whose build is gone: hc tells builds apart by the file (dev, inode, mtime, size), so after the swap the old
-/// core starts `hc hold` from the same path, now the new binary, and refuses it ("holder build … is not current"); the
-/// runner then gets "no holder" for every new terminal. An hc from elsewhere (on PATH, `DECO_CHAT_HC`: the CLI's
-/// `findHc` takes those first) is not the app's to restart.
-#[cfg_attr(not(unix), allow(dead_code))] // the helper's (unix); Windows checks in its script (`msi_script`)
-pub fn runs_app_hc(ps: &str, app: &Path) -> bool {
-    let hc = format!("{}/Contents/MacOS/hc", app.display());
-    ps.lines().any(|l| {
-        let cmd = l.trim().split_once(char::is_whitespace).map_or("", |(_, c)| c.trim_start());
-        cmd == hc || cmd.starts_with(&format!("{hc} "))
-    })
-}
-
-/// How long `hc server restart` may take (it returns once the old core has exited; herdr-core waits up to 30 s).
-#[cfg(unix)]
-const HC_RESTART_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);
-
-/// After the swap: `<app>/Contents/MacOS/hc server restart` (the new hc), so the core runs the new build and takes the
-/// new holders; the Claudes' terminals keep running (herdr-core: "programs keep running"). Only when `runs_app_hc`;
-/// never blocks the update: a failure or `HC_RESTART_LIMIT` is noted and the reopen goes on. What it did, for the log.
-#[cfg(unix)]
-fn restart_hc(app: &Path, ps: &str) -> String {
-    if !runs_app_hc(ps, app) {
-        return "hc: none runs from the app, nothing to restart".into();
-    }
-    let hc = app.join("Contents/MacOS/hc");
-    if !executable(&hc) {
-        return format!("hc: {} is not there, not restarted", hc.display());
-    }
-    let child = std::process::Command::new(&hc)
-        .args(["server", "restart"])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn();
-    let mut child = match child {
-        Ok(c) => c,
-        Err(e) => return format!("hc: server restart failed to start: {e}"),
-    };
-    let mut status = None;
-    wait_until(HC_RESTART_LIMIT, || {
-        status = child.try_wait().ok().flatten();
-        status.is_some()
-    });
-    match status {
-        Some(s) if s.success() => "hc: server restarted on the new build".into(),
-        Some(s) => format!("hc: server restart ended with {s}"),
-        None => {
-            let _ = child.kill();
-            let _ = child.wait();
-            format!("hc: server restart took over {} s: left as it is", HC_RESTART_LIMIT.as_secs())
-        }
-    }
 }
 
 /// Puts `staged` where `app` is and the old app at `previous`, in one step where the volume can (macOS APFS:
@@ -668,9 +640,9 @@ pub fn apply(plan: &Plan, reopen: Reopen, log: &Path) -> std::io::Result<()> {
 #[cfg_attr(not(unix), allow(dead_code))]
 const WAIT_THEN_RUN: &str = r#"p=$1; shift; i=0; while kill -0 "$p" 2>/dev/null && [ $i -lt 150 ]; do sleep 0.2; i=$((i+1)); done; exec "$@""#;
 
-/// Windows: wait for the app, install the .msi without questions (its own progress window), restart the app's `hc`
-/// when it still runs (as `restart_hc` on macOS: the installed hc.exe is another file now; at most 20 s), open the
-/// app again.
+/// Windows: wait for the app, install the .msi without questions (its own progress window), restart the app's `hc` when
+/// it still runs (herdr-core tells builds apart by the file, and the installed hc.exe is another file now: the old core
+/// refuses the new holders, and each new terminal fails; at most 20 s), open the app again.
 pub fn msi_script(pid: u32, msi: &Path, exe: &Path) -> String {
     let q = |p: &Path| p.display().to_string().replace('\'', "''");
     // beside the exe (by hand: a Windows path read on any system, for the test)
@@ -768,8 +740,8 @@ pub fn run_helper(args: &[String]) -> i32 {
         signal(pid, libc::SIGTERM);
         wait_until(std::time::Duration::from_secs(5), || !alive(pid));
     }
-    // 2. its core and the runner (deco-chat watch …) go too, so the new app's is the only one; hc stays (the Claudes'
-    // terminals), and is restarted on the new build after the swap (step 3)
+    // 2. its core and the runner (deco-chat watch …) go too, so the new app's is the only one; hc stays (an
+    // older version's, with agents in it: old_hc.rs)
     if !wait_until(std::time::Duration::from_secs(10), || leftovers(&ps(), &app, me, false).is_empty()) {
         for p in leftovers(&ps(), &app, me, false) {
             signal(p, libc::SIGTERM);
@@ -793,7 +765,6 @@ pub fn run_helper(args: &[String]) -> i32 {
     if ok {
         let _ = std::fs::remove_file(staged.parent().unwrap_or(Path::new("/")).join(STAGED_JSON));
         note(&format!("apply: {} is the new version", app.display()));
-        note(&format!("apply: {}", restart_hc(&app, &ps())));
     } else {
         note("apply: the staged app is not whole: the app stays as it was");
     }
@@ -817,6 +788,24 @@ pub fn run_helper(_args: &[String]) -> i32 {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn notes_keep_each_sentence_with_its_line() {
+        let v = serde_json::json!([
+            {"version": "1.2.3", "pt": ["", "Dois", "Três"], "pt_desc": ["zero", "frase dois", 3], "en": ["Two"]},
+            {"version": "1.2.2", "pt": ["Um"], "en": ["One"], "en_desc": ["about one"]},
+        ]);
+        let n = notes_of(&v);
+        assert_eq!(n[0].pt, vec!["Dois", "Três"]);
+        assert_eq!(n[0].pt_desc, vec!["frase dois", ""]);
+        assert!(n[0].en_desc.is_empty());
+        assert!(n[1].pt_desc.is_empty());
+        let pt = notes_between(&n, "1.2.1", "1.2.3", false);
+        assert_eq!(pt.iter().map(|i| i.title.as_str()).collect::<Vec<_>>(), vec!["Dois", "Três", "Um"]);
+        assert_eq!(pt[0].desc, "frase dois");
+        let en = notes_between(&n, "1.2.1", "1.2.3", true);
+        assert_eq!(en, vec![Item { title: "Two".into(), desc: "".into() }, Item { title: "One".into(), desc: "about one".into() }]);
+    }
 
     /// A loopback server for one release: `SHA256SUMS.txt` with `body`'s sum, then the file, cut after `send` bytes
     /// of it (its Content-Length still says all of it).

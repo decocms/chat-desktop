@@ -609,11 +609,6 @@ impl App {
         let n = items.len();
         let size = vec2(4.0 + n as f32 * 30.0 + if split > 0 { 9.0 } else { 0.0 } + 2.0, TOOLBAR_H);
         let rect = Rect::from_min_size(anchor - vec2(size.x, 0.0), size);
-        // A scroll with the pointer over the bar: leave it out this frame, so the message list under it takes the scroll
-        // (its layer on top held the pointer, and the list stopped scrolling under it).
-        if ui.input(|i| i.smooth_scroll_delta != Vec2::ZERO || i.events.iter().any(|e| matches!(e, egui::Event::MouseWheel { .. }))) && ui.ctx().pointer_hover_pos().is_some_and(|q| rect.contains(q)) {
-            return rect;
-        }
         let mut act = None;
         let more_open = self.acts.more.is_some_and(|x| x.0 == m.id);
         // Middle: over the list, under every popover and menu (Foreground: "Visto por", the picker, ⋯, cards)
@@ -1374,7 +1369,7 @@ impl App {
         use crate::TaskAct::*;
         match act {
             Toggle(id, done) => {
-                if let Some(t) = self.room.as_mut().and_then(|r| r.epics.iter_mut().find(|e| e.id == epic)).and_then(|e| e.tasks.iter_mut().find(|t| t.id == id)) {
+                if let Some(t) = self.room.as_mut().map(std::sync::Arc::make_mut).and_then(|r| r.epics.iter_mut().find(|e| e.id == epic)).and_then(|e| e.tasks.iter_mut().find(|t| t.id == id)) {
                     t.done = done;
                 }
                 let mcp = ("set_task_status", json!({"task_id": id, "status": if done { "done" } else { "todo" }}));
@@ -1388,13 +1383,13 @@ impl App {
                 self.act("task.assign", json!({"id": id, "owner": owner}), None);
             }
             Due(id, due) => {
-                if let Some(t) = self.room.as_mut().and_then(|r| r.epics.iter_mut().find(|e| e.id == epic)).and_then(|e| e.tasks.iter_mut().find(|t| t.id == id)) {
+                if let Some(t) = self.room.as_mut().map(std::sync::Arc::make_mut).and_then(|r| r.epics.iter_mut().find(|e| e.id == epic)).and_then(|e| e.tasks.iter_mut().find(|t| t.id == id)) {
                     t.due = (!due.is_empty()).then(|| due.clone());
                 }
                 self.act("task.assign", json!({"id": id, "due": due}), None);
             }
             Del(id) => {
-                if let Some(e) = self.room.as_mut().and_then(|r| r.epics.iter_mut().find(|e| e.id == epic)) {
+                if let Some(e) = self.room.as_mut().map(std::sync::Arc::make_mut).and_then(|r| r.epics.iter_mut().find(|e| e.id == epic)) {
                     e.tasks.retain(|t| t.id != id);
                 }
                 self.act("task.del", json!({"id": id}), None);

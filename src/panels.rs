@@ -53,7 +53,9 @@ pub enum Side {
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Dialog {
-    NewRoom { text: String },
+    /// "Nova sala": what it is and with whom, and the icon picked in "Escolher ícone · opcional" (room_icon.rs), which
+    /// uploads once the room is made.
+    NewRoom { text: String, icon: Option<crate::room_icon::Pick> },
     /// "Nova mensagem": who (from your rooms, or an email), then the first message; or the people picked for a
     /// group conversation (groups.rs, a chip each).
     NewDm { query: String, to: Option<String>, text: String, picked: crate::groups::Pick },
@@ -496,7 +498,14 @@ impl App {
                                     }
                                 }
                                 "room" | "dm" => {
-                                    self.nav.dialog = None;
+                                    // the icon picked in "Nova sala" goes up right after the room is made
+                                    let icon = match self.nav.dialog.take() {
+                                        Some(Dialog::NewRoom { icon, .. }) if kind == "room" => icon,
+                                        _ => None,
+                                    };
+                                    if let (Some(pick), Some(id)) = (icon, v["id"].as_str()) {
+                                        self.upload_new_room_icon(id, pick);
+                                    }
                                     self.tx.send(Cmd::Inbox).ok();
                                     match v["id"].as_str() {
                                         Some(id) => {
@@ -563,7 +572,7 @@ impl App {
         self.snackbar(ctx, p);
     }
 
-    /// The core (the bundled CLI's `watch` and its herdr-core `hc`) ended right after it started (tray.rs `core_end`):
+    /// The core (the bundled CLI's `watch`) ended right after it started (tray.rs `core_end`):
     /// the app used to quit without a word. Now the window stays with why, "Tentar de novo" (the core starts again) and
     /// "Sair" (paper cut 16). `DECO_CORE_FAIL_DEMO=<why>` draws it.
     pub(crate) fn core_failed_dialog(&mut self, ctx: &egui::Context, p: &Palette) {
@@ -774,13 +783,28 @@ impl App {
     pub(crate) fn home(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let full = ui.max_rect();
         self.hits.insert("home".into(), full);
-        let painter = ui.painter().clone();
-        let side = egui::Rect::from_min_max(full.min, pos2(full.left() + 272.0, full.bottom()));
-        painter.rect_filled(side, egui::CornerRadius { nw: 16, sw: 16, ne: 0, se: 0 }, p.sidebar);
-        painter.vline(side.right(), side.y_range(), Stroke::new(1.0, p.border));
-        let (l, r) = (side.left() + 9.0, side.right() - 8.0);
+        // the room's own frame (main.rs): the top bar over the threads' box and the page
+        let bar = egui::Rect::from_min_size(full.min, vec2(full.width(), crate::place::BAR_H));
+        ui.painter().hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0, p.border));
+        crate::window_drag(ui, bar, "home_drag");
+        let mut start = ui.new_child(egui::UiBuilder::new().id_salt("home_bar").max_rect(bar.shrink2(vec2(13.0, 0.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        self.bar_start(&mut start, false, p);
+        let shown = self.box_shown(ui.ctx());
+        if shown > 0.0 {
+            self.threads_box(ui, full, shown, |app, ui, p| app.home_box(ui, p), p);
+        }
+        if let Some(landing) = self.smart.landing {
+            let pane = egui::Rect::from_min_max(pos2(full.left() + crate::place::BOX_COLUMN * shown, bar.bottom()), full.max);
+            self.landing_view(ui, pane, landing, p);
+        }
+    }
+
+    /// The landing's threads box: the Inbox's list, the update card and the invites at its foot.
+    fn home_box(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        let side = ui.max_rect();
+        let (l, r) = (side.left() + crate::place::BOX_PAD, side.right() - crate::place::BOX_PAD);
         let update = self.foot_update();
-        let foot = cards_foot_rect(ui.ctx(), l, r, full.bottom(), update.as_ref(), self.foot_cards_height());
+        let foot = cards_foot_rect(ui.ctx(), l, r, side.bottom(), update.as_ref(), self.foot_cards_height());
         self.smart_nav(ui, egui::Rect::from_min_max(side.min, pos2(side.right(), foot.top() - 8.0)), p);
         let row = cards_foot(ui, foot, "home_update_row", update.as_ref(), p);
         self.foot_cards(ui, foot.left(), foot.right(), foot.top() + update_space(ui.ctx(), update.as_ref(), foot.width()), p);
@@ -789,10 +813,6 @@ impl App {
             if let Some(id) = clicked {
                 self.foot_update_click(&id);
             }
-        }
-        if let Some(landing) = self.smart.landing {
-            let pane = egui::Rect::from_min_max(pos2(side.right(), full.top()), full.max);
-            self.landing_view(ui, pane, landing, p);
         }
     }
 
@@ -1497,6 +1517,10 @@ impl App {
     // ---- dialogs ----
 
     fn dialogs(&mut self, ctx: &egui::Context, p: &Palette) {
+        // "Ícone da sala" opened from "Nova sala" takes its place until it closes (one dialog, one Esc)
+        if self.room_menu.icon.as_ref().is_some_and(|i| i.room.is_none()) {
+            return;
+        }
         let Some(mut d) = self.nav.dialog.take() else { return };
         let mut close = false;
         let (title, about) = match &d {
@@ -1510,7 +1534,7 @@ impl App {
             ui.spacing_mut().item_spacing.y = 0.0;
             match &mut d {
                 // web AppNavigationDialogs "create": Nova sala, its help, "O que é e com quem?", Cancelar / Criar
-                Dialog::NewRoom { text } => {
+                Dialog::NewRoom { text, icon } => {
                     ui.label(RichText::new(tr("O que é e com quem?")).font(semibold(crate::ds::text::SM.size)).color(p.foreground));
                     ui.add_space(8.0);
                     // Enter creates, Shift+Enter breaks the line (the web's onkeydown): taken before the field sees it
@@ -1522,8 +1546,13 @@ impl App {
                             i.events.len() != n
                         });
                     let r = field(ui, text, tr("Ex.: Lançamento do site, com a bia@empresa.com"), "new_room", 4);
-                    if !r.has_focus() && text.is_empty() {
+                    if !r.has_focus() && text.is_empty() && self.room_menu.icon.is_none() {
                         r.request_focus();
+                    }
+                    // "Escolher ícone · opcional" (mock 4): one low row; it opens "Ícone da sala" with no room yet
+                    ui.add_space(12.0);
+                    if self.new_room_icon_row(ui, icon.as_ref(), p) {
+                        self.room_menu.icon = Some(crate::room_icon::IconDialog::draft(text));
                     }
                     let mut create = enter;
                     dialog::actions(ui, |ui| {

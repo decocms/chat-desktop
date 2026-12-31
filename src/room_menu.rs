@@ -18,12 +18,12 @@ use crate::ds::input;
 use crate::ds::menu::{Item as MenuItem, MenuUi};
 use crate::ds::tooltip::DsTooltip;
 use crate::i18n::{tr, trf};
-use crate::icons::{self, Icon};
+use crate::icons::Icon;
 use crate::mute::{self, Level};
 use crate::rail;
 use crate::theme::Palette;
 use crate::{App, Cmd, avatar};
-use egui::{Rect, Sense, Stroke, Vec2, vec2};
+use egui::{Rect, Sense, Stroke, Vec2};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
@@ -36,7 +36,7 @@ pub struct RoomMenuUi {
     pub dialog: Option<RoomDialog>,
     /// "Editar sala…" on a room that wasn't open: its dialog opens once the room is.
     edit_after_open: Option<String>,
-    /// DECO_NAV (screenshots): a state held open, `search:<query>`, `menu:<id>`, `edit:<id>`, `archive:<id>`, `leave:<id>`, `delete:<id>`, `copied:<id>`, `guide:`, `company:`.
+    /// DECO_NAV (screenshots): a state held open, `search:<query>`, `menu:<id>`, `edit:<id>`, `icon:<id>`, `archive:<id>`, `leave:<id>`, `delete:<id>`, `copied:<id>`, `guide:`, `company:`.
     pub hold: Option<(String, String)>,
     /// The rail's 📖 asked `/guide`, not answered yet.
     guide_wait: bool,
@@ -48,6 +48,8 @@ pub struct RoomMenuUi {
     /// Restaurar in an archived room's banner or composer (room_archived.rs): on its way, or why it didn't go.
     pub restoring: bool,
     pub restore_issue: Option<String>,
+    /// "Ícone da sala" (room_icon.rs), over "Editar sala…" or "Nova sala" when one of them opened it.
+    pub icon: Option<crate::room_icon::IconDialog>,
 }
 
 impl RoomMenuUi {
@@ -83,12 +85,12 @@ impl RoomMenuUi {
 /// DECO_NAV kinds: a rail menu held open (no wait once its room is listed), a dialog, notice or ⌘K it opens (waits
 /// until room_overlays opens it and drops the hold).
 const HELD_MENUS: [&str; 3] = ["menu", "menu-move", "menu-notify"];
-const HELD_DIALOGS: [&str; 8] = ["edit", "archive", "leave", "delete", "copied", "search", "guide", "company"];
+const HELD_DIALOGS: [&str; 9] = ["edit", "icon", "archive", "leave", "delete", "copied", "search", "guide", "company"];
 
 pub enum RoomDialog {
     /// `tint_was`: the rail's tint before the last pick, put back if the server refuses it. `focus`: the name field
     /// asks for the keys once, when the dialog opens.
-    Edit { id: String, name: String, busy: bool, error: Option<String>, icon_busy: bool, tint_busy: bool, tint_was: Option<String>, focus: bool },
+    Edit { id: String, name: String, busy: bool, error: Option<String>, tint_busy: bool, tint_was: Option<String>, focus: bool },
     Archive { id: String, dm: bool, busy: bool, error: Option<String> },
     Leave { id: String, busy: bool, error: Option<String> },
     /// "Apagar sala": its owner deletes the room for everyone.
@@ -170,9 +172,14 @@ pub fn delete_room(pe: &mut crate::person::Person, id: &str) -> anyhow::Result<V
     delete_answer(status, &body).map(|()| json!({ "id": id })).map_err(anyhow::Error::msg)
 }
 
+/// `POST /api/books/<id>/icon`'s answer (RoomIconResult `{ok, icon}`): the new version, none when it was taken off.
+fn icon_version(v: &Value) -> Option<u64> {
+    v["icon"].as_f64().filter(|n| *n > 0.0).map(|n| n as u64)
+}
+
 /// The writes whose answers `room_wrote` takes (panels.rs nav_frame hands them over).
 pub fn answers(kind: &str) -> bool {
-    matches!(kind, "room_read" | "room_tint" | "room_favorite" | "room_agent_on" | "room_icon" | "room_title" | "room_restore") || drops_room(kind) || reads(kind)
+    matches!(kind, "room_read" | "room_tint" | "room_favorite" | "room_agent_on" | "room_icon" | "room_icon_off" | "room_icon_ask" | "room_made_icon" | "room_title" | "room_restore") || drops_room(kind) || reads(kind)
 }
 
 /// The writes of a conversation's read state (`POST /api/books/<id>/threads/<thread>/read {read}`): the room's main
@@ -466,7 +473,7 @@ impl App {
             return;
         }
         let name = self.rooms.iter().chain(self.groups.iter().map(|g| &g.room)).find(|r| r.room_id == id).map(|r| r.title.clone()).unwrap_or_default();
-        self.room_menu.dialog = Some(RoomDialog::Edit { id: id.into(), name, busy: false, error: None, icon_busy: false, tint_busy: false, tint_was: None, focus: true });
+        self.room_menu.dialog = Some(RoomDialog::Edit { id: id.into(), name, busy: false, error: None, tint_busy: false, tint_was: None, focus: true });
     }
 
     pub(crate) fn copy_link(&mut self, id: &str) {
@@ -524,8 +531,18 @@ impl App {
             eprintln!("{kind}: {e}");
         }
         let err = r.as_ref().err().map(|e| issue(e, crate::snackbar::write_action(kind)));
+        // "Ícone da sala" (room_icon.rs): its saves, the request to your agent, the switch it turned on
+        let icon_dialog = self.room_icon_wrote(kind, &r);
         match (kind, self.room_menu.dialog.as_mut()) {
-            ("room_icon", Some(RoomDialog::Edit { icon_busy, error, .. })) => (*icon_busy, *error) = (false, err.clone()),
+            _ if icon_dialog && kind != "room_agent_on" => {}
+            // "Ligar agent" from the icon dialog: its row says it when no agent of yours was found
+            ("room_agent_on", _) if icon_dialog => {}
+            // "Nova sala"'s icon that did not go up: the room stays without one (web madeWith)
+            ("room_made_icon", _) => {
+                if err.is_some() {
+                    self.say(tr("A sala foi criada sem ícone. Escolha um em Editar sala."));
+                }
+            }
             ("room_tint", Some(RoomDialog::Edit { id, tint_busy, error, tint_was, .. })) => {
                 (*tint_busy, *error) = (false, err.clone());
                 // refused (403, no network): the rail goes back to the tint it had
@@ -554,6 +571,14 @@ impl App {
         }
         if ok {
             let written = written_room(&r);
+            // the answer's version (`{ok, icon}`): the new icon at once, in "Editar sala…", the bar and the rail, not at
+            // /api/me's next read
+            if matches!(kind, "room_icon" | "room_icon_off" | "room_made_icon")
+                && let (Ok(v), Some(room)) = (&r, written.as_deref().and_then(|w| self.rooms.iter_mut().find(|x| x.room_id == w)))
+            {
+                room.icon = icon_version(v);
+                room.icon_tint = None; // the old icon's colour: worked out from the new one until /api/me brings it
+            }
             if kind == "room_agent_on" {
                 if let Some(room) = written.as_deref().and_then(|w| self.rooms.iter_mut().find(|x| x.room_id == w)) {
                     room.agent_on = true;
@@ -614,6 +639,10 @@ impl App {
                     self.room_menu.hold = None;
                     self.ask_edit(&id);
                 }
+                "icon" => {
+                    self.room_menu.hold = None;
+                    self.open_room_icon(&id);
+                }
                 "archive" => (self.room_menu.hold, self.room_menu.dialog) = (None, Some(RoomDialog::Archive { dm: id.starts_with("dm"), id, busy: false, error: None })),
                 "leave" => (self.room_menu.hold, self.room_menu.dialog) = (None, Some(RoomDialog::Leave { id, busy: false, error: None })),
                 "delete" => (self.room_menu.hold, self.room_menu.dialog) = (None, Some(RoomDialog::Delete { id, busy: false, error: None })),
@@ -631,9 +660,14 @@ impl App {
             }
         }
         self.room_dialog(ctx, p);
+        self.room_icon_dialog(ctx, p);
     }
 
     fn room_dialog(&mut self, ctx: &egui::Context, p: &Palette) {
+        // "Ícone da sala" opened from "Editar sala…" takes its place until it closes (one dialog, one Esc)
+        if self.room_menu.icon.as_ref().is_some_and(|i| i.room.is_some()) {
+            return;
+        }
         let Some(mut d) = self.room_menu.dialog.take() else { return };
         // the room not (yet) in the lists (/api/me on its way, or between two reads): keep the dialog for the next frame
         let Some(room) = self.rooms.iter().chain(self.dms.iter().map(|(r, _)| r)).chain(self.groups.iter().map(|g| &g.room)).find(|r| r.room_id == d.id()).cloned() else {
@@ -642,50 +676,33 @@ impl App {
         };
         let mut close = false;
         let modal = match &mut d {
-            RoomDialog::Edit { id, name, busy, error, icon_busy, tint_busy, tint_was, focus } => {
+            RoomDialog::Edit { id, name, busy, error, tint_busy, tint_was, focus } => {
                 let m = Dialog::new("room_edit").title(tr("Editar sala")).show(ctx, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                // the icon (ImagePicker: a click picks an image; "Tirar ícone" when it has one)
+                // the icon's row (web AppNavigationDialogs `iconField`, mock 4): the icon, "Ícone" and a line, then
+                // "Trocar ícone" / "Escolher ícone", which opens "Ícone da sala" (room_icon.rs) in its place
                 ui.horizontal(|ui| {
-                    let (cell, resp) = ui.allocate_exact_size(Vec2::splat(48.0), Sense::click());
-                    let resp = resp.ds_tooltip(tr("Trocar ícone")).on_hover_cursor(egui::CursorIcon::PointingHand);
-                    avatar::paint_room(ui.ctx(), ui.painter(), cell, &room.title, 14.0, room.icon.map(|v| (room.room_id.as_str(), v)));
-                    if *icon_busy {
-                        ui.painter().rect_filled(cell, crate::ds::radius::XL, p.foreground.gamma_multiply(0.5));
-                    }
-                    // the camera badge: size-5, -1 off the corner, background + border + shadow-xs
-                    let badge = Rect::from_center_size(cell.right_bottom() - vec2(6.0, 6.0), Vec2::splat(20.0));
-                    let grow = if resp.hovered() { 1.1 } else { 1.0 };
-                    let badge = Rect::from_center_size(badge.center(), badge.size() * grow);
-                    ui.painter().circle_filled(badge.center(), badge.width() / 2.0, p.background);
-                    ui.painter().circle_stroke(badge.center(), badge.width() / 2.0 - 0.5, Stroke::new(1.0, p.border));
-                    icons::paint(ui.painter(), badge, Icon::Camera, 11.0, p.foreground);
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    let (cell, _) = ui.allocate_exact_size(Vec2::splat(48.0), Sense::hover());
+                    let r = crate::ds::avatar::radius(crate::ds::avatar::Shape::Square, crate::ds::avatar::Size::Lg);
+                    avatar::paint_room(ui.ctx(), ui.painter(), cell, &room.title, r, room.icon.map(|v| (room.room_id.as_str(), v)));
                     self.hits.insert("room_edit_icon".into(), cell);
-                    if resp.clicked() && !*icon_busy {
-                        let picked = crate::pick::files().into_iter().next();
-                        if let Some(path) = picked {
-                            match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| icon_png(&b)) {
-                                Ok(png) => {
-                                    (*icon_busy, *error) = (true, None);
-                                    let id = id.clone();
-                                    self.person_write("room_icon", format!("{id} png"), move |pe| pe.api_post_bytes(&format!("/api/books/{id}/icon"), "image/png", png));
-                                }
-                                Err(e) => {
-                                    eprintln!("room icon: {e}");
-                                    *error = Some(tr("Não deu para abrir a imagem.").into());
-                                }
-                            }
+                    let open = Button::new(tr(if room.icon.is_some() { "Trocar ícone" } else { "Escolher ícone" })).leading(Icon::Image).variant(Variant::Outline).size(crate::ds::button::Size::Sm);
+                    let bw = open.measure(ui).x;
+                    ui.vertical(|ui| {
+                        ui.set_width((ui.available_width() - bw - 12.0).max(80.0));
+                        ui.add_space(5.0);
+                        ui.label(egui::RichText::new(tr("Ícone")).font(crate::ds::body(crate::ds::weight::MEDIUM)).color(p.foreground));
+                        let line = if room.icon.is_some() { "Todos da sala veem este ícone" } else { "Sem ícone por enquanto" };
+                        ui.label(egui::RichText::new(tr(line)).size(crate::ds::text::XS.size).color(p.muted_fg));
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let b = ui.add(open);
+                        self.hits.insert("room_icon_open".into(), b.rect);
+                        if b.clicked() {
+                            self.room_menu.icon = Some(crate::room_icon::IconDialog::room(id));
                         }
-                    }
-                    if room.icon.is_some() {
-                        ui.add_space(12.0);
-                        let off = ui.add(Button::new(tr("Tirar ícone")).variant(Variant::Ghost).size(crate::ds::button::Size::Sm).enabled(!*icon_busy));
-                        if off.clicked() {
-                            *icon_busy = true;
-                            let id = id.clone();
-                            self.person_write("room_icon", format!("{id} {{}}"), move |pe| pe.api_post(&format!("/api/books/{id}/icon"), json!({})));
-                        }
-                    }
+                    });
                 });
                 ui.add_space(12.0);
                 // Cor: a click applies it (TintPicker)
@@ -915,5 +932,16 @@ mod archive_tests {
         assert_eq!(archive_body(true, true), json!({"archived": true, "scope": "room"}));
         assert_eq!(archive_body(true, false), json!({"archived": true}));
         assert_eq!(archive_body(false, true), json!({"archived": false, "scope": "room"}));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    #[test]
+    fn the_icon_answer_gives_the_new_version() {
+        assert_eq!(super::icon_version(&json!({"ok": true, "icon": 1766000000123_i64})), Some(1766000000123));
+        assert_eq!(super::icon_version(&json!({"ok": true, "icon": null})), None, "taken off: the marble");
     }
 }
