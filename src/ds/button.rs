@@ -135,7 +135,7 @@ pub fn look(v: Variant, hover: bool, selected: bool, c: &Colors, dark: bool) -> 
             };
             Look { fill, fg, edge: true }
         }
-        Variant::Ghost | Variant::Menu => if hover { l(c.accent, c.accent_foreground) } else { l(none, c.foreground) },
+        Variant::Ghost | Variant::Menu => if hover || selected && v == Variant::Menu { l(c.accent, c.accent_foreground) } else { l(none, c.foreground) },
         Variant::GhostDestructive => if hover { l(c.accent, c.destructive) } else { l(none, c.muted_foreground) },
         Variant::Destructive => {
             let rest = if dark { c.destructive.gamma_multiply(0.7) } else { c.destructive };
@@ -197,6 +197,8 @@ pub struct Button {
     icon_size: f32,
     /// A key after the label, in a `<kbd>` (`rounded border border-current/30 px-1 text-[11px] leading-4`).
     kbd: Option<String>,
+    /// A muted second line under the label (`description`).
+    description: Option<String>,
 }
 
 impl Button {
@@ -226,6 +228,7 @@ impl Button {
             glyph: ICON,
             icon_size: ICON,
             kbd: None,
+            description: None,
         }
     }
 
@@ -280,6 +283,15 @@ impl Button {
         self
     }
 
+    /// A menu row with a muted second line under its label (web ShareButton's rows: the label `font-medium` over
+    /// `text-xs text-muted-foreground`), spaced as the DS's other two-line row (`command::Size::Lg`: gap 12, `rounded-lg`):
+    /// `px-3 py-2`, `gap-3` beside the icons, `gap-0.5` between the lines. The leading icon is centered on both lines
+    /// and the trailing one sits at the right edge.
+    pub fn description(mut self, text: impl Into<String>) -> Self {
+        self.description = Some(text.into());
+        self
+    }
+
     /// A trailing 16 px icon (a menu trigger's chevron).
     pub fn trailing(mut self, icon: Icon) -> Self {
         self.trailing = Some(icon);
@@ -306,6 +318,12 @@ impl Button {
     /// A richer tooltip than the label (a shortcut's keys: `Tip::keys`).
     pub fn tip(mut self, tip: Tip) -> Self {
         self.tip = Some(tip);
+        self
+    }
+
+    /// No tooltip, an icon button's label's included (it stays the accessible name): what the button opened is under it.
+    pub fn no_tip(mut self) -> Self {
+        self.tip = None;
         self
     }
 
@@ -377,7 +395,7 @@ impl Button {
 
     fn galley(&self, ui: &Ui, color: Color32) -> Arc<Galley> {
         let t = self.size.text();
-        let w = if self.variant == Variant::Menu { weight::REGULAR } else { weight::MEDIUM };
+        let w = if self.variant == Variant::Menu && self.description.is_none() { weight::REGULAR } else { weight::MEDIUM };
         let mut job = LayoutJob::single_section(
             self.label.clone(),
             TextFormat { font_id: font(t.size, w), color, line_height: Some(t.line_height), extra_letter_spacing: t.tracking_em * t.size, ..Default::default() },
@@ -390,6 +408,29 @@ impl Button {
         ui.painter().layout_job(job)
     }
 
+    /// What a screen reader says: the label, then the description.
+    fn spoken(&self) -> String {
+        match &self.description {
+            Some(d) => format!("{}, {d}", self.label),
+            None => self.label.clone(),
+        }
+    }
+
+    /// Between the icons and the text.
+    fn gap(&self) -> f32 {
+        if self.description.is_some() { DESCRIPTION_GAP } else { self.size.gap() }
+    }
+
+    fn description_galley(&self, ui: &Ui, color: Color32) -> Option<Arc<Galley>> {
+        let d = self.description.as_ref()?;
+        let t = text::XS;
+        let job = LayoutJob::single_section(
+            d.clone(),
+            TextFormat { font_id: font(t.size, weight::REGULAR), color, line_height: Some(t.line_height), extra_letter_spacing: t.tracking_em * t.size, ..Default::default() },
+        );
+        Some(ui.painter().layout_job(job))
+    }
+
     /// The button's size for its content.
     pub fn measure(&self, ui: &Ui) -> Vec2 {
         let h = self.size.height();
@@ -398,15 +439,18 @@ impl Button {
         }
         let g = self.galley(ui, Color32::WHITE);
         let has_icon = self.icon.is_some() || self.trailing.is_some();
-        let mut w = 2.0 * self.size.pad(has_icon) + g.size().x;
+        let text_w = g.size().x.max(self.description_galley(ui, Color32::WHITE).map_or(0.0, |d| d.size().x));
+        let mut w = 2.0 * self.size.pad(has_icon) + text_w;
         for _ in self.icon.iter().chain(self.trailing.iter()) {
-            w += self.icon_size + self.size.gap();
+            w += self.icon_size + self.gap();
         }
         if let Some(k) = self.kbd_galley(ui) {
             w += self.size.gap() + k.size().x + 8.0;
         }
         // `h-auto min-h-*`: the line's own padding (py) around however many lines the label takes
         let h = if self.min_height > 0.0 { h.max(self.min_height).max(g.size().y + self.min_height - self.size.text().line_height) } else { h };
+        // `py-2` around the label's line, `gap-0.5` and the description's
+        let h = if self.description.is_some() { 2.0 * DESCRIPTION_PAD_Y + self.size.text().line_height + DESCRIPTION_LINE_GAP + text::XS.line_height } else { h };
         vec2(w.ceil().max(self.min_width), h)
     }
 
@@ -427,8 +471,8 @@ impl Button {
             }
             None => ui.allocate_exact_size(size, sense),
         };
-        let label = self.label.clone();
-        resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, &label));
+        let spoken = self.spoken();
+        resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, &spoken));
         if !ui.is_rect_visible(rect) {
             return resp;
         }
@@ -453,7 +497,7 @@ impl Button {
         let mut fg = rest.fg.lerp_to_gamma(hov.fg, t);
         let pressed = enabled && !self.passive && resp.is_pointer_button_down_on() || self.pin == Some(Pin::Pressed);
         let r = if pressed && !reduce { rect.translate(vec2(0.0, 1.0)) } else { rect };
-        let radius = r.height() / 2.0;
+        let radius = if self.description.is_some() { super::radius::LG } else { r.height() / 2.0 };
         let mut painter = ui.painter().clone();
         match self.backdrop.filter(|_| !enabled) {
             Some(bg) => (fill, fg) = (faded(fill, bg), faded(fg, bg)),
@@ -470,6 +514,21 @@ impl Button {
         if self.icon_only || self.size.is_icon() {
             if let Some(i) = self.icon {
                 icons::paint(&painter, Rect::from_center_size(r.center(), Vec2::splat(self.glyph)), i, self.glyph, fg);
+            }
+        } else if let Some(d) = self.description_galley(ui, c.muted_foreground) {
+            let g = label_galley;
+            let ic = self.icon_size;
+            let pad = self.size.pad(true);
+            let mut x = r.left() + pad;
+            if let Some(i) = self.icon {
+                icons::paint(&painter, Rect::from_min_size(pos2(x, r.center().y - ic / 2.0), Vec2::splat(ic)), i, ic, fg);
+                x += ic + self.gap();
+            }
+            let top = r.top() + DESCRIPTION_PAD_Y;
+            painter.galley(pos2(x, top), g, fg);
+            painter.galley(pos2(x, top + self.size.text().line_height + DESCRIPTION_LINE_GAP), d, c.muted_foreground);
+            if let Some(i) = self.trailing {
+                icons::paint(&painter, Rect::from_min_size(pos2(r.right() - pad - ic, r.center().y - ic / 2.0), Vec2::splat(ic)), i, ic, fg);
             }
         } else {
             let g = label_galley;
@@ -506,6 +565,13 @@ impl Button {
         resp
     }
 }
+
+/// `py-2`: above the label and under the description of a row with a `description`.
+const DESCRIPTION_PAD_Y: f32 = super::sp(2.0);
+/// `gap-0.5`: between the label and its `description`.
+const DESCRIPTION_LINE_GAP: f32 = super::sp(0.5);
+/// `gap-3`: between a two-line row's icons and its text (`command::Size::Lg`'s).
+const DESCRIPTION_GAP: f32 = super::sp(3.0);
 
 /// `[&_svg:not([class*='size-'])]:size-4`.
 pub const ICON: f32 = 16.0;

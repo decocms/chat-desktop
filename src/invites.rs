@@ -274,7 +274,16 @@ impl App {
                 self.tx.send(crate::Cmd::Me).ok();
                 let open = match &key {
                     Key::Room(id) => {
+                        // a yes: on the rail now, with its icon, as onboarding's join; /api/me brings the rest of it
+                        if let Some(i) = self.invites.list.iter().find(|i| i.book_id == *id).filter(|_| yes)
+                            && !self.rooms.iter().any(|r| r.room_id == *id)
+                        {
+                            self.rooms.push(crate::api::RoomRef { room_id: id.clone(), title: i.title.clone(), icon: i.icon, ..Default::default() });
+                        }
                         self.invites.list.retain(|i| i.book_id != *id);
+                        if yes {
+                            crate::avatar::joined(id);
+                        }
                         Some(id.clone())
                     }
                     Key::Dm(email) => {

@@ -196,7 +196,7 @@ impl App {
         };
         let row = Rect::from_min_size(area.min, vec2(area.width(), 62.0));
         let mut rui = ui.new_child(egui::UiBuilder::new().id_salt("chat_pinned").max_rect(row));
-        let resp = crate::inbox_item(&mut rui, &it, |painter, rect| picture(painter.ctx(), painter, rect, radius::LG), p);
+        let resp = crate::inbox_item(&mut rui, &it, |f| picture(f.painter.ctx(), f.painter, f.rect, radius::LG), p);
         // the pin after the title (web InboxRow `pinned`): the title is the row's 14 px, medium or bold
         let font = crate::ds::body(if it.strong { crate::ds::weight::BOLD } else { crate::ds::weight::MEDIUM });
         let tw = ui.painter().layout_no_wrap(NAME.into(), font, p.foreground).size().x;

@@ -1694,6 +1694,7 @@ impl App {
                                     job.wrap.max_width = wrap;
                                     ui.fonts_mut(|f| f.layout_job(job))
                                 };
+                                let hint = one_line_hint(&box_hint, |t| ui.painter().layout_no_wrap(t.to_owned(), field_font.clone(), p.muted_fg).size().x <= w - 12.0);
                                 let mut buf = ViewBuf { draft: &mut self.draft, view, tokens: tokens.clone(), fix: None };
                                 // FIELD: max-h-64 (256 px) on a computer, then it scrolls inside
                                 // (the scroll area takes the field's height of the last frame, up to 256: egui's own
@@ -1712,7 +1713,7 @@ impl App {
                                 let pills = ui.painter().add(egui::Shape::Noop);
                                 let out = egui::TextEdit::multiline(&mut buf)
                                     .id(id)
-                                    .hint_text(RichText::new(box_hint.as_str()).font(field_font.clone()).line_height(Some(FIELD_LINE)))
+                                    .hint_text(RichText::new(hint).font(field_font.clone()).line_height(Some(FIELD_LINE)))
                                     .font(field_font.clone())
                                     // egui 0.36 takes the padding from the frame when one is given (margin() is then ignored)
                                     .frame(Frame::NONE.inner_margin(pad))
@@ -3012,11 +3013,36 @@ fn clipboard_png() -> Option<Vec<u8>> {
     Some(out.into_inner())
 }
 
+/// The field's placeholder on one line, in a narrow chat too: whole, else without its "…", else cut.
+fn one_line_hint(hint: &str, fits: impl Fn(&str) -> bool) -> String {
+    let stem = hint.trim_end_matches('…');
+    if let Some(whole) = [hint, stem].into_iter().find(|t| fits(t)) {
+        return whole.to_owned();
+    }
+    let mut cut = stem.to_owned();
+    while cut.pop().is_some() {
+        let t = format!("{}…", cut.trim_end());
+        if fits(&t) {
+            return t;
+        }
+    }
+    String::new()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::unconfirmed::{CONFIRM, Outcome, Phase};
     use serde_json::json;
+
+    #[test]
+    fn the_placeholder_stays_on_one_line() {
+        let within = |n: usize| move |t: &str| t.chars().count() <= n;
+        assert_eq!(one_line_hint("Mensagem…", within(9)), "Mensagem…");
+        assert_eq!(one_line_hint("Mensagem…", within(8)), "Mensagem");
+        assert_eq!(one_line_hint("Fale com @claude…", within(10)), "Fale com…", "no space before the cut");
+        assert_eq!(one_line_hint("Mensagem…", within(0)), "");
+    }
 
     #[test]
     fn mention_list_shows_and_inserts_the_rosters_handle() {

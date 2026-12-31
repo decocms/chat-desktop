@@ -588,7 +588,7 @@ impl App {
                     if off.clicked() {
                         (d.removing, d.issue) = (true, None);
                         let id = r.room_id.clone();
-                        self.person_write("room_icon_off", id.clone(), move |pe| pe.api_post(&format!("/api/books/{id}/icon"), json!({})).map(|_| json!({ "id": id })));
+                        self.person_write("room_icon_off", id.clone(), move |pe| pe.api_post(&format!("/api/books/{id}/icon"), json!({})).map(|v| json!({ "id": id, "icon": v["icon"] })));
                     }
                 }
             });
@@ -630,7 +630,7 @@ impl App {
                 Some(r) => {
                     (d.saving, d.issue) = (true, None);
                     let (id, png) = (r.room_id.clone(), pick.png.clone());
-                    self.person_write("room_icon", id.clone(), move |pe| pe.api_post_bytes(&format!("/api/books/{id}/icon"), "image/png", png).map(|_| json!({ "id": id })));
+                    self.person_write("room_icon", id.clone(), move |pe| pe.api_post_icon(&id, png).map(|v| json!({ "id": id, "icon": v["icon"] })));
                 }
                 // Nova sala: kept until the room is made
                 None => {
@@ -753,7 +753,7 @@ impl App {
         let me = self.me_email();
         hide_hint(&mut self.icon_hints, &me, id);
         let (id, png) = (id.to_string(), pick.png);
-        self.person_write("room_made_icon", id.clone(), move |pe| pe.api_post_bytes(&format!("/api/books/{id}/icon"), "image/png", png).map(|_| json!({ "id": id })));
+        self.person_write("room_made_icon", id.clone(), move |pe| pe.api_post_icon(&id, png).map(|v| json!({ "id": id, "icon": v["icon"] })));
     }
 }
 

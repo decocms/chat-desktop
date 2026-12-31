@@ -1325,6 +1325,7 @@ fn room_ref(b: &Value, seen: &HashMap<String, i64>, needs: &HashMap<String, u32>
         created_at: b["created_at"].as_f64().filter(|t| *t > 0.0).map(|t| t as i64),
         folder: b["folder"].as_str().unwrap_or("").to_string(),
         tint: b["tint"].as_str().filter(|t| crate::rail::TINTS.contains(t)).map(Into::into),
+        icon_tint: b["icon_tint"].as_str().filter(|t| crate::rail::TINTS.contains(t)).map(Into::into),
         favorite_at: b["favorite_at"].as_f64().filter(|t| *t > 0.0),
         group: crate::groups::is_group_row(b),
         agent_on: crate::api::is_flag(&b["agent_on"]),
@@ -2367,6 +2368,7 @@ impl<F: Fn(Out)> Worker<F> {
                 None => Instant::now(),
             });
             self.call_due = self.call_room.as_ref().map(|_| Instant::now()); // and the call's events
+            crate::avatar::retry_failed(); // icons and photos that failed while it was down (not a 403/404)
             // live events are not logged: what was read before this socket may have missed some
             for v in self.shown().filter(|v| v.wire.is_some()) {
                 v.reread();
