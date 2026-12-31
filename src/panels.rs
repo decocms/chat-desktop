@@ -574,6 +574,7 @@ impl App {
         self.feedback_ui(ctx, p);
         self.room_overlays(ctx, p);
         self.snackbar(ctx, p);
+        crate::ds::dialog::drop_unused_paste(ctx);
     }
 
     /// The core (the bundled CLI's `watch`) ended right after it started (tray.rs `core_end`):
