@@ -192,7 +192,8 @@ if REVIEW:
 # there: "Dê uma cara pra esta sala" over its chat and "Ícone da sala" with "Pedir opções" (src/room_icon.rs)
 NEW_ROOM = mode == "menus-new"
 # mode menus-icons: mode menus where room-expiry has a grey icon (no colour) and r-vendas a red one whose colour the
-# server kept (`icon_tint`), for scripts/screenshots.sh `place-grey` and `place-icon`
+# server kept (`icon_tint`), and two archived rooms have one, for scripts/screenshots.sh `place-grey`, `place-icon` and
+# `archived`
 ICONS = mode == "menus-icons"
 if ICONS:
     mode = "menus"
@@ -1608,11 +1609,14 @@ def menus_archived():
     org = [("a-vendas", "Vendas 2025", "bia@example.test", "Bia Souza", "bia@example.test,caio@example.test,dani@example.test", False, 12),
            ("a-lancamento", "Lançamento", "ana@example.test", "Ana Lima", "ana@example.test,bia@example.test", True, 2)]
     mine = [("a-offsite", "Offsite", "caio@example.test", "Caio Teste", "ana@example.test", True, 5)]
+    # mode menus-icons: one archived for everyone and one only for you have an icon (an optional field there)
+    icons = {"a-vendas": 3, "a-site": 4} if ICONS else {}
     forall = lambda rs: [{"id": i, "title": t, "folder": None, "summary": None, "updated_at": now, "archived_at": now - d * 86400000,
-                          "members": m, "archived_by": by, "archived_by_name": name, "member": member, "icon": None}
+                          "members": m, "archived_by": by, "archived_by_name": name, "member": member, "icon": icons.get(i)}
                          for i, t, by, name, m, member, d in rs if MENUS_RESTORED.get(i, 1) > 0]
     return {"books": [{"id": i, "title": t, "folder": None, "summary": s, "updated_at": now, "archived_at": now - d * 86400000,
-                       "members": "ana@example.test", "dm": dm, "group": False} for i, t, s, d, dm in rows if MENUS_RESTORED.get(i, 1) > 0],
+                       "members": "ana@example.test", "dm": dm, "group": False, **({"icon": icons[i]} if i in icons else {})}
+                      for i, t, s, d, dm in rows if MENUS_RESTORED.get(i, 1) > 0],
             "org": forall(org), "rooms": forall(mine), "domain": "example.test"}
 
 
@@ -2021,6 +2025,11 @@ def threads_room():
             "members": [ana, bia, caio], "names": NAMES, "online": [ana], "doc": "", "full": ["e1", "main"],
             # only an agent wrote there: a bold title, no mark; THREADS_UNREAD=e2,e3,e4 for more (bench/thread-stays.sh)
             "unread": os.environ.get("THREADS_UNREAD", "e2").split(","),
+            # THREADS_PINS=1: two links and a live page pinned (bench/pins-top.sh: the Fixados block over the threads)
+            "pins": [{"id": "p1", "kind": "link", "ref": "https://example.com/briefing", "title": "Briefing", "author": ana},
+                     {"id": "p2", "kind": "link", "ref": "https://github.com/example/site", "title": "Repositório do site", "author": ana},
+                     {"id": "p3", "kind": "live", "ref": "https://example.com/llms.txt", "title": "Página de teste", "author": ana}]
+                    if os.environ.get("THREADS_PINS") else [],
             "dismissedThreads": sorted(THREADS_DISMISSED)}  # as the room's state says them (Book.dismissedThreads)
 
 

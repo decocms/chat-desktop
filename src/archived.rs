@@ -32,7 +32,8 @@ const UNCONFIRMED: &str = "unconfirmed";
 
 /// One archived room (shared/schemas.ts ArchivedRoom, ArchivedForAll). `chat`: a DM or a group conversation.
 /// `archived_by` and `archived_by_name`: who archived it for everyone (empty in `books`); `member`: you are in it (true
-/// in `books`); `members`: how many are.
+/// in `books`); `members`: how many are; `icon`: the room icon's version (`/api/books/<id>/icon?v=`; none: the marble;
+/// absent from `books` on servers before Dec 2026).
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Room {
     pub id: String,
@@ -44,6 +45,7 @@ pub struct Room {
     pub archived_by_name: String,
     pub member: bool,
     pub members: usize,
+    pub icon: Option<u64>,
 }
 
 /// `GET /api/archived` (shared/schemas.ts ArchivedResult): `books` archived only for you (DMs, groups and the rooms
@@ -79,6 +81,7 @@ pub fn parse(v: &Value) -> Listed {
             archived_by_name: b["archived_by_name"].as_str().unwrap_or_default().to_string(),
             member: b["member"].as_bool().unwrap_or(true),
             members,
+            icon: b["icon"].as_f64().filter(|v| *v > 0.0).map(|v| v as u64),
         })
     };
     let list = |k: &str| v[k].as_array().map(|a| a.iter().filter_map(one).collect()).unwrap_or_default();
@@ -320,7 +323,7 @@ impl App {
                 elevation::paint_outer(&painter, card, radius::SURFACE, &edge);
                 painter.rect_filled(card, radius::SURFACE, p.card);
                 let av = Rect::from_center_size(pos2(card.left() + 16.0 + 20.0, card.center().y), vec2(40.0, 40.0));
-                crate::avatar::paint_room(ui.ctx(), &painter, av, &room.title, radius::LG, None);
+                crate::avatar::paint_room(ui.ctx(), &painter, av, &room.title, radius::LG, room.icon.map(|v| (room.id.as_str(), v)));
                 let tx = av.right() + 12.0;
                 let mut ty = card.center().y - (tg.size().y + bg.size().y) / 2.0;
                 ty += put(ui, pos2(tx, ty), tg);
@@ -455,6 +458,17 @@ mod tests {
         assert_eq!((l.books.len(), l.org.len(), l.rooms.len(), l.domain.as_str()), (2, 1, 1, "x.com"));
         assert!(l.books[1].chat && !l.books[0].chat);
         assert_eq!((l.org[0].members, l.org[0].member, l.org[0].archived_by_name.as_str()), (2, false, "Bia Souza"));
+    }
+
+    #[test]
+    fn reads_the_icon_when_there_is_one() {
+        let l = listed();
+        assert_eq!((l.org[0].icon, l.rooms[0].icon, l.books[0].icon), (None, None, None), "null or absent (an older server's `books`): the marble");
+        let l = parse(&json!({
+            "books": [{"id": "r1", "title": "Antiga", "archived_at": 5, "icon": 1766000000000_i64}],
+            "org": [{"id": "o1", "title": "Vendas", "archived_at": 7, "icon": 42}]
+        }));
+        assert_eq!((l.books[0].icon, l.org[0].icon), (Some(1766000000000), Some(42)));
     }
 
     #[test]

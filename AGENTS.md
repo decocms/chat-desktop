@@ -262,7 +262,7 @@ In this repo:
   stay still (the bench's web runs with reduced motion).
 - `src/avatar.rs`: people as the web's PersonAvatar: the photo (`/api/avatar/<email>?v=<version>`, versions from the room
   state's `avatars` and /api/me) once fetched, else the generated face; room icons the same way. One fetch thread,
-  memory + disk cache (`~/Library/Caches/deco-chat-desktop/images/`), 1-minute negative cache. Live only (read_room has no versions).
+  memory + disk cache (`~/Library/Caches/deco-chat-desktop/images/`), a 403 or 404 is never asked again for that version, any other failure after a minute or when `/realtime` reconnects. Live only (read_room has no versions).
 - `src/native_app.rs`: native apps, a JSON UI spec (the web card catalog + json-render state/bindings/inputs/actions)
   drawn by egui, no webview. Built-in specs in `apps/*.json`; callTool is limited to read-only tools.
   Message cards use the same engine (`NativeApp::from_card` + `card_ui`, web CardView, chat #663/#666): one per message
@@ -575,7 +575,7 @@ In this repo:
   in one is not following its threads; an agent's reaction is not following either, server side), newest first (no unread part on top, thread 000df478); unread counts are on the rows; DMs is always by time. Both tabs show +. A row opens beside the list (`Smart.beside`: the
   sidebar stays while that room is open; the room picked by itself, on the rail, a list, the switcher or ⌘K, takes its own
   sidebar back, the room already beside the list too: `Smart::room_picked` in main.rs `open_room`, as the web's rail link
-  drops `?inbox=1`; prints: screenshots.sh `inbox-room-beside`, `inbox-room-picked`, `inbox-room-picked-again`) and keeps its place while open (`hold_open`, web holdOpen.ts); a thread's
+  drops `?inbox=1`; the room's name in the top bar of such a thread too, through `open_room`; prints: screenshots.sh `inbox-room-beside`, `inbox-room-picked`, `inbox-room-picked-again`, `inbox-room-crumb`) and keeps its place while open (`hold_open`, web holdOpen.ts); a thread's
   unsent draft takes its last line ("Rascunho: …", `LastWho::Draft`, composer.rs `unsent`). Switching tabs slides the
   list in from the tab's side, 12 pt, 200 ms, fading (none with reduced motion). Not here yet: the phone's foot bar
   (no phone), the review's action buttons (the web has none either).
@@ -616,7 +616,8 @@ In this repo:
   is open the summary is built again (`POST /api/smart-inbox/brief`: on open, each minute, 1.5 s after each action;
   brief_tick also reads the open Inbox's copy of the card, so it works with the message off screen): a thread with a new
   ask, or a newer line, after you acted on it (`came_back`) is open again, next (`grow_queue`), with "voltou: nova
-  resposta"; new rows join next too; rows that left the summary still show with their stamp (`Focus.rows`). "Feito
+  resposta"; a batch's receipt keeps what each of its rows needed (`Receipt.rows`), so each comes back on its own, and a
+  thread settled again counts once (decocms/chat#1798); new rows join next too; rows that left the summary still show with their stamp (`Focus.rows`). "Feito
   hoje" counts the summary's receipts (`done_today`), which the triage's actions join at once; the newest summary's
   local state is kept on this device (`store`, data dir `deco-chat-desktop/inbox-brief.json`, like the web's
   localStorage), so another device starts at 0. Left: room · what to do (and "voltou: …"
@@ -1081,10 +1082,17 @@ In this repo:
   esperando você" (muted) and, with open threads, a pill (row accent at 70%, full on hover, focusable) with up to 3
   faces of the last people / agents / bots who wrote in them (the creator when none of a thread is loaded;
   `open_threads`) and "N threads abertas"; a click (or Enter) opens Todas. Probe hit `for_you_open_threads`; shots
-  `for-you-*` (session-mock.py `foryou`). Then 📌 ("Fixados") and, always last, 🔍 ("Buscar na sala (/)"; "/" opens it too)
+  `for-you-*` (session-mock.py `foryou`). Then, always last, 🔍 ("Buscar na sala (/)"; "/" opens it too)
   that opens "Buscar threads e mensagens" over the bar (`sidebar_search_field`, shared with the Inbox's and a DM's bar:
   🔍 and only the close ×, no "Limpar busca" ×, web decocms/chat#1415; it filters the rows by title and the chat's
-  messages; Esc or × closes). 📌 slides Fixados open under the bar (header + "Fixar um link", the pins, a rule). Fixados is all there is of pins
+  messages; Esc or × closes). The room's pins are the Fixados block on top of the list, under every pill (no Fixados
+  pill; Gui, deco.chat b1e9be13fb69 thread 88ee3af0, m12181: B as Pamela made it, m12117; web InboxList): a header
+  "⌄ Fixados N" with + on its right, the pins, and a rule 12 px in on each side, on the list's own background. A click
+  on the header closes it to "› Fixados N" and opens it again; it starts open and this device keeps the rooms where you
+  closed it (eframe storage `room_pins_closed`, an account key; `DECO_ROOM_PINS=closed` closes it everywhere for a run;
+  hit `pins_toggle`). The pins are not in the list's scroll: many open pins push the threads down until you close it.
+  `bench/pins-top.sh [theme]` fails when the probe `pins_top` does not see the first pin over the first thread, or sees a
+  Fixados pill (mock `threads` with `THREADS_PINS=1`). Fixados is all there is of pins
   (no top bar pane): + opens the "Fixar um link" dialog (link and optional name, `panels::Dialog::Pin`), a click opens
   the pin (an app or file beside the chat, a link in the browser), a right click its menu (open, Copiar link,
   Desafixar; probes `pins_panel`, `pins_unpin`).
@@ -1468,13 +1476,15 @@ In this repo:
   cards and pins) and a room connection's MCP apps (pins `<cid>/<tool>`) open in a WKWebView over the doc pane (crate
   `wry`, child of eframe's window). Their files load as the person over HTTP like the web (`files.get` by
   `room.command`, then `GET /api/books/<id>/files/<fid>`; a connection app's `GET …/connections/<cid>/ui?tool=`), the CLI's /mcp
-  only as fallback; native `apps/*.json` and `data/*.json` the same way. Untrusted: null origin, no token, no
-  navigation or new windows. The only way out is the MCP Apps host (SEP-1865, as web/features/apps): an init script
+  only as fallback; native `apps/*.json` and `data/*.json` the same way. Untrusted: an origin of its own per opening
+  (`decoapp://<random>.localhost/`, `http://decoapp.<random>.localhost/` on WebView2; the scheme serves that page and
+  nothing else, so two apps never share storage; not an HTML string, which WebView2 refuses over 2 MB), no token, no
+  navigation off its page or new windows, IPC only from its origin. The only way out is the MCP Apps host (SEP-1865, as web/features/apps): an init script
   sends the page's `parent.postMessage` JSON-RPC over wry IPC and answers come back as `message` events from `parent`.
   ui/initialize (host context: theme, locale, time zone, user, room, toolInfo, compose; changes as
   host-context-changed), tool-input/tool-result after `initialized`, tools/list + tools/call (`deco_chat_*` and old
   `vibebook_*`: read answers from the room at once; post / add_task / task_status / call_connection ask "Este app quer
-  …, como você:" in egui above the webview, then go as the person by `room.command` or /api; metrics as GETs),
+  …, como você:" in egui above the webview, then go as the person by `room.command` or /api; metrics as GETs, `metric_path`: growth's `segment`/`since` and `deco_chat_external_people` as the web's, names and e-mails that are never logged or cached),
   ui/message (a draft into the composer, or a post, asked), ui/open-link (http(s), asked, browser),
   ui/update-model-context (connection apps), ui/request-display-mode, ping, the old `{vbEmbed}` send. A connection app's
   tools/call goes to its own connection (as the web). 16 pending calls, 16 questions. An app whose HTML or webview

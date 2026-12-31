@@ -735,9 +735,12 @@ const ROOM_VIEWS_KEY: &str = resume::VIEWS_KEY;
 /// eframe storage: the deploy cards dismissed with their × (`App::prod_dismissed`, live_ui.rs `prod_dismiss_key`), as
 /// the web's localStorage `vb.prod.dismissed.<email>`.
 const PROD_DISMISSED_KEY: &str = "prod_dismissed";
-/// What eframe storage keeps of one account: its recent places, rail, folders open, Ctrl+Tab order, rooms' views, unsent messages and
-/// dismissed deploy cards (removed on a sign-out).
-const ACCOUNT_KEYS: [&str; 10] = [recent::KEY, CACHE_KEY, folders::OPEN_KEY, switcher::MRU_KEY, ROOM_VIEWS_KEY, resume::CONVO_KEY, OUTBOX_KEY, convos::KEY, convos::SLOTS_KEY, PROD_DISMISSED_KEY];
+/// eframe storage: the rooms whose "Fixados" block you closed (`App::room_pins_closed`), as the web's localStorage
+/// `vb:room-pins-closed`.
+const ROOM_PINS_CLOSED_KEY: &str = "room_pins_closed";
+/// What eframe storage keeps of one account: its recent places, rail, folders open, Ctrl+Tab order, rooms' views, unsent messages,
+/// dismissed deploy cards and closed Fixados blocks (removed on a sign-out).
+const ACCOUNT_KEYS: [&str; 11] = [recent::KEY, CACHE_KEY, folders::OPEN_KEY, switcher::MRU_KEY, ROOM_VIEWS_KEY, resume::CONVO_KEY, OUTBOX_KEY, convos::KEY, convos::SLOTS_KEY, PROD_DISMISSED_KEY, ROOM_PINS_CLOSED_KEY];
 
 /// What the next launch draws before the network answers: the rail and which room was open, for the account they
 /// belong to (the rooms themselves are in rooms.rs's disk cache).
@@ -1079,6 +1082,9 @@ struct App {
     resumed: Option<(String, String)>,
     /// The deploy cards at a thread's end dismissed on this device, oldest first (live_ui.rs `prod_dismiss_key`).
     prod_dismissed: Vec<String>,
+    /// The rooms whose "Fixados" block on top of the thread list you closed on this device, oldest first (open by
+    /// default; web InboxList `closedPins`).
+    room_pins_closed: Vec<String>,
     /// The "Dê uma cara pra esta sala" banners closed on this computer (room_icon.rs `hide_hint`; outlives a sign-out,
     /// as the web's localStorage `vb.roomIconHint`).
     icon_hints: Vec<String>,
@@ -1144,6 +1150,8 @@ struct App {
     older_armed: bool,
     /// An offset for the message list's next pass (older messages came in above: the place you read, kept).
     msg_offset: Option<f32>,
+    /// The wheel left over last pass with the pointer on the message list (`wheel_left`): the list takes it this pass.
+    wheel_left: f32,
     /// The message list's content height last frame (V1: a short conversation is padded down to the composer).
     msg_content_h: f32,
     /// The floating day pill over the message list while it scrolls (dayline.rs).
@@ -1541,7 +1549,13 @@ impl App {
             notice: None,
             older_armed: false,
             msg_offset: None,
+            wheel_left: 0.0,
             prod_dismissed: kept().and_then(|s| eframe::get_value(s, PROD_DISMISSED_KEY)).unwrap_or_default(),
+            room_pins_closed: std::env::var("DECO_ROOM_PINS")
+                .ok()
+                .filter(|v| v == "closed")
+                .map(|_| vec!["*".to_string()])
+                .unwrap_or_else(|| kept().and_then(|s| eframe::get_value(s, ROOM_PINS_CLOSED_KEY)).unwrap_or_default()),
             icon_hints: cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, room_icon::HINT_KEY)).unwrap_or_default(),
             room_views: kept().and_then(|s| eframe::get_value(s, ROOM_VIEWS_KEY)).unwrap_or_default(),
             last_convo: kept().and_then(|s| eframe::get_value(s, resume::CONVO_KEY)).unwrap_or_default(),
@@ -4308,11 +4322,10 @@ impl App {
 }
 
 /// Which pill shows a row (web InboxList, version B): Pra você its rows, Todas every thread, done ones too, Não lidas
-/// the threads with something new for you (list_pills.rs), Fixados none (the pinned items take the list's place).
+/// the threads with something new for you (list_pills.rs).
 fn inbox_passes(r: &InboxLine, room: &Room, filter: &str) -> bool {
     match filter {
         "you" => r.for_you,
-        "pins" => false,
         _ => list_pills::shows(list_pills::room_filter(filter), &line_facts(r, room)),
     }
 }
@@ -5452,6 +5465,7 @@ impl eframe::App for App {
         #[cfg(windows)]
         win::remember_window(frame); // the taskbar's number goes on this window (notify.rs → win.rs `taskbar_badge`)
         self.frame(ui, frame);
+        self.wheel_left = wheel_left(ui.ctx(), self.hits.get("messages").map(|r| r.expand2(vec2(CHAT_GUTTER, 0.0))));
         ds::motion::paint_exits(ui.ctx()); // menus, popovers and dialogs closed this pass leave in their own time
         ds::elevation::paint_focus_fallback(ui.ctx()); // the ring on a hand-drawn control reached with the keyboard
         self.place_msg_webs(ui.ctx(), frame);
@@ -5544,6 +5558,7 @@ impl eframe::App for App {
             eframe::set_value(storage, ROOM_VIEWS_KEY, &views);
             eframe::set_value(storage, resume::CONVO_KEY, &self.last_convo);
             eframe::set_value(storage, PROD_DISMISSED_KEY, &self.prod_dismissed);
+            eframe::set_value(storage, ROOM_PINS_CLOSED_KEY, &self.room_pins_closed);
             storage.set_string(convos::PINS_CLOSED_KEY, if self.convos.closed { "1" } else { "0" }.into());
         }
         self.notify.save(storage);
@@ -7169,7 +7184,7 @@ impl App {
             return;
         }
         // The inbox (web room-sidebar/InboxList + InboxRow): the top bar and its pills (version B), then one
-        // two-line row per thread, or the pinned items under Fixados; only the rows scroll.
+        // two-line row per thread, under the Fixados block; only the rows scroll.
         let me = self.me.clone();
         let handles: Vec<String> = [self.my_name.split(' ').next().unwrap_or(""), me.split('@').next().unwrap_or("")]
             .iter()
@@ -7243,8 +7258,8 @@ impl App {
         self.chip_landing.land(&room.room_id, loading || scope_loading || scope_failed, &mut self.filter);
         let landed_on = self.filter;
         // version B (web list-pills, decocms/chat#1564): the top bar (the search, always open, and + Nova thread
-        // in this room when you are in it), then the pills Pra você, Todas, Não lidas N and Fixados (the room's
-        // pinned items in the list's place: no pin button, no ⇅)
+        // in this room when you are in it), then the pills Pra você, Todas and Não lidas N (no pin button, no ⇅);
+        // the room's pinned items are the Fixados block on top of the list, under every pill
         let was_searching = self.inbox_search;
         let (bl, br) = (l, r);
         let bar = egui::Rect::from_min_max(pos2(bl, full.top() + place::BOX_PAD), pos2(br, full.top() + place::BOX_PAD + 32.0));
@@ -7268,7 +7283,7 @@ impl App {
         }
         self.inbox_search = searching;
         let pills_row = egui::Rect::from_min_max(pos2(bl, bar_end), pos2(br, bar_end + PILL_H));
-        let pill_keys = list_pills::room_pills(true);
+        let pill_keys = list_pills::ROOM_PILLS;
         if !pill_keys.contains(&self.filter) {
             self.filter = "all";
         }
@@ -7281,8 +7296,7 @@ impl App {
                     let (label, tip) = match *key {
                         "you" => ("Pra você", "Threads que esperam por você"),
                         "all" => ("Todas", "Todas as threads da sala, feitas também"),
-                        "unread" => ("Não lidas", "Só as threads com novidade para você"),
-                        _ => ("Fixados", "Os itens fixados da sala"),
+                        _ => ("Não lidas", "Só as threads com novidade para você"),
                     };
                     Pill { key, label: i18n::tr(label), tip: i18n::tr(tip), count: (*key == "unread").then_some(unread) }
                 })
@@ -7297,7 +7311,11 @@ impl App {
             let key = self.filter;
             self.chip_landing.pick(&room.room_id, key, &mut self.filter);
         }
-        let pins_open = self.filter == "pins";
+        // the room's pinned items on top of the list, under every pill (Gui, deco.chat b1e9be13fb69 thread 88ee3af0,
+        // m12181: B as Pamela made it, m12117; web InboxList): a "Fixados N" header that opens and closes the block,
+        // on the list's own background, a rule 12 px in on each side under it while it is open. Open by default; this
+        // device keeps the rooms where you closed it (`room_pins_closed`; "*" = every room, DECO_ROOM_PINS=closed).
+        let pins_open = !self.room_pins_closed.iter().any(|r| r == &room.room_id || r == "*");
         // the foot: your agent, in a muted card (you are on the rail's foot, decocms/chat#1632)
         // the update row (tray.rs) goes on top of it: 48 + 2
         let update_h = panels::update_space(ui.ctx(), self.foot_update().as_ref(), r - l) + self.foot_cards_height();
@@ -7320,11 +7338,28 @@ impl App {
             skeleton::inbox_rows(&ui.painter().with_clip_rect(span), span.left(), span.right(), list_top, rows, ink);
             return;
         }
-        // Fixados (PinnedItems): a "Fixados" header (h-7 px-3, + "Fixar um link"), the pins, a rule under
-        if pins_open && !searching {
-            let hr = egui::Rect::from_min_max(pos2(full.left(), list_top), pos2(full.right(), list_top + 28.0));
+        // Fixados (PinnedItems): a header (h-8 px-3: ⌄/› "Fixados N", + "Fixar um link"), the pins, a rule under.
+        // ponytail: the pins are not in the list's scroll; 20 open pins push the threads down until you close the block.
+        if !searching {
+            let hr = egui::Rect::from_min_max(pos2(full.left(), list_top), pos2(full.right(), list_top + 32.0));
             let ptr = egui::CursorIcon::PointingHand;
-            ui.painter().text(pos2(bl, hr.center().y), egui::Align2::LEFT_CENTER, i18n::tr("Fixados"), ds::body(ds::weight::MEDIUM), p.muted_fg);
+            let toggle = egui::Rect::from_min_max(hr.min, pos2(br - 30.0, hr.max.y));
+            let t = ui.interact(toggle, egui::Id::new("pins_toggle"), Sense::click()).on_hover_cursor(ptr);
+            self.hits.insert("pins_toggle".into(), toggle);
+            if t.clicked() {
+                if pins_open {
+                    self.room_pins_closed.push(room.room_id.clone());
+                    let n = self.room_pins_closed.len();
+                    self.room_pins_closed.drain(..n.saturating_sub(300));
+                } else {
+                    self.room_pins_closed.retain(|r| r != &room.room_id && r != "*");
+                }
+            }
+            let ink = if t.hovered() { p.foreground } else { p.muted_fg };
+            let chevron = egui::Rect::from_center_size(pos2(bl + 7.0, hr.center().y), Vec2::splat(14.0));
+            icons::paint(ui.painter(), chevron, if pins_open { Icon::ChevronDown } else { Icon::ChevronRight }, 14.0, ink);
+            let label = if room.pins.is_empty() { i18n::tr("Fixados").to_string() } else { format!("{}  {}", i18n::tr("Fixados"), room.pins.len()) };
+            ui.painter().text(pos2(chevron.right() + 6.0, hr.center().y), egui::Align2::LEFT_CENTER, label, ds::font(13.0, ds::weight::REGULAR), ink);
             let add = egui::Rect::from_center_size(pos2(br - 13.0, hr.center().y), Vec2::splat(26.0));
             let a = ui.interact(add, egui::Id::new("pins_add"), Sense::click()).on_hover_cursor(ptr).ds_tooltip(i18n::tr("Fixar um link"));
             if a.hovered() {
@@ -7338,7 +7373,7 @@ impl App {
             }
             let (mut open_app, mut open_file, mut unpin) = (None, None, None);
             let mut y = hr.bottom();
-            for (i, pin) in room.pins.iter().enumerate() {
+            for (i, pin) in room.pins.iter().enumerate().filter(|_| pins_open) {
                 // as the web's: a 32 pt tile (globe / repo / the app's marble), the name over its detail, 14 px
                 let row = egui::Rect::from_min_max(pos2(full.left(), y), pos2(full.right(), y + 60.0));
                 y += 60.0;
@@ -7428,15 +7463,18 @@ impl App {
                     ui.painter().galley(pos2(tx, cy - g.size().y / 2.0), g, ink);
                 }
             }
-            if room.pins.is_empty() {
+            if room.pins.is_empty() && pins_open {
                 let row = egui::Rect::from_min_max(pos2(full.left(), y), pos2(full.right(), y + 24.0));
                 y += 24.0;
                 ui.painter().text(pos2(bl, row.center().y), egui::Align2::LEFT_CENTER, i18n::tr("Fixar site, repo ou app"), ds::body(ds::weight::REGULAR), p.muted_fg);
             }
-            // mb-1.5 border-b pb-1.5
-            y += 6.0;
-            ui.painter().hline(full.left()..=full.right(), y, Stroke::new(1.0, p.border));
-            list_top = y + 7.0;
+            // open: my-1 h-px bg-border mx-3 (the list's own padding, bl..br)
+            if pins_open {
+                y += 4.0;
+                ui.painter().hline(bl..=br, y, Stroke::new(1.0, p.border));
+                y += 5.0;
+            }
+            list_top = y;
             if let Some((conn, tool)) = open_app {
                 self.open_app_in(conn, &tool);
             }
@@ -7482,7 +7520,7 @@ impl App {
                 if searching && !query.is_empty() {
                     return inbox::fold(&r.title).contains(&query);
                 }
-                inbox_passes(r, &room, filter) || (held == Some(r.id.as_str()) && filter != "pins")
+                inbox_passes(r, &room, filter) || held == Some(r.id.as_str())
             })
             // marked done here: out of the list while it stays done, Todas too (Gui, thread 000df478); the search
             // still finds it
@@ -7524,7 +7562,7 @@ impl App {
                 let (b, _) = ui.allocate_exact_size(vec2(mid.width(), 68.0), Sense::hover());
                 self.hits.insert("for_you_error".into(), b); // probes: the failure line
                 ui.painter().text(b.center(), egui::Align2::CENTER_CENTER, i18n::tr("Não deu para carregar as threads."), ds::font(13.0, ds::weight::REGULAR), p.muted_fg);
-            } else if rows.is_empty() && filter != "pins" {
+            } else if rows.is_empty() {
                 let (b, _) = ui.allocate_exact_size(vec2(mid.width(), 68.0), Sense::hover());
                 let msg = if room.epics.is_empty() {
                     "Nenhuma conversa ainda"
@@ -7542,7 +7580,7 @@ impl App {
                 }
             }
             let level = self.notify.level(&room.room_id);
-            let room_icon = self.rooms.iter().find(|r| r.room_id == room.room_id).and_then(|r| r.icon);
+            let room_icon = company::room_icon(&room.room_id, &self.rooms, &self.company.rooms, &self.invites.list);
             // a row whose place changed slides there (web InboxList's flipList); another room, chip or search does not
             let (flip, origin, layer) = (egui::Id::new("sidebar_flip"), ui.min_rect().top(), ui.layer_id());
             flip::Flip::begin(ui.ctx(), flip, &format!("{}\n{filter}\n{searching}\n{query}", room.room_id));
@@ -8604,8 +8642,12 @@ impl App {
                                 let name_room = (ui.available_width() - 4.0 - CHEVRON_W - title_min - around - 4.0).min(bar.width() * CRUMB_SHARE);
                                 if self.room_crumb(ui, false, name_room, p) {
                                     // always this room's main chat (back() is the browser's history: it went to the place
-                                    // before, a thread of another room); a step back can undo
-                                    self.go(View::Main);
+                                    // before, a thread of another room); a step back can undo. Through open_room, as the
+                                    // rail: from a thread beside the Inbox's list it is the room, with its own threads (Gui,
+                                    // Dec 30 2026: go(View::Main) kept the Inbox's list beside the room's main)
+                                    if let Some(id) = self.room_id.clone() {
+                                        self.open_room(&id);
+                                    }
                                 }
                                 chevron(ui, p);
                                 ui.add_space(4.0);
@@ -8711,7 +8753,7 @@ impl App {
         let Some(id) = self.room_id.clone() else { return false };
         let title = self.room_title();
         let listed = self.rooms.iter().find(|x| x.room_id == id).cloned();
-        let icon = listed.as_ref().and_then(|x| x.icon);
+        let icon = company::room_icon(&id, &self.rooms, &self.company.rooms, &self.invites.list);
         let pill = !self.inbox_place();
         let unread = !main && self.room.as_ref().and_then(|r| r.live.as_ref()).is_some_and(|l| l.unread.contains("main"));
         let draft = !main && self.comp.unsent(&id, "main").is_some();
@@ -8750,8 +8792,11 @@ impl App {
             None => {
                 let tint = match &listed {
                     Some(x) => room_tint::shown(ui.ctx(), x),
-                    // a room not on your list (opened by a link): its marble's
-                    None => room_tint::of_marble(&title),
+                    // a room not on your list (opened by a link, or from the company's): its icon's, else its marble's
+                    None => match icon {
+                        Some(v) => avatar::room_icon_tint(ui.ctx(), &id, v),
+                        None => room_tint::of_marble(&title),
+                    },
                 };
                 self.hits.insert("place_pill".into(), body);
                 place::paint_pill(ui, body, max, &place::Pill { title: &title, tint, icon: place::Icon::Room { id: &id, icon } }, p)
@@ -9135,6 +9180,7 @@ impl App {
         a.shown = ctx.cumulative_frame_nr();
         let want = show.unwrap_or(egui::Rect::NOTHING);
         if let (Some(v), Some(c)) = (&a.view, &a.clip) {
+            c.cover(apps::scroll_cover(ctx));
             if (a.rect, a.visible) != (rect, want) {
                 c.place(v, rect, show, zoom);
                 (a.rect, a.visible) = (rect, want);
@@ -9636,6 +9682,7 @@ impl App {
                     .auto_shrink(false)
                     .stick_to_bottom(true)
                     .content_margin(Margin::symmetric(CHAT_GUTTER as i8, 0));
+                let left = std::mem::take(&mut self.wheel_left);
                 if let Some(y) = self.msg_offset.take() {
                     area = area.vertical_scroll_offset(y);
                 }
@@ -9989,6 +10036,7 @@ impl App {
                             ui.scroll_to_cursor_animation(Some(egui::Align::BOTTOM), animation);
                             self.to_bottom = false;
                         }
+                        take_wheel_left(ui, left);
                     });
                 // the home's item's room is its own view in the worker (live.rs `work`), the open room's another
                 if room.live.as_ref().is_some_and(|l| l.thread != view_epic) {
@@ -11885,6 +11933,23 @@ fn foot_pad(view_h: f32, content_h: f32) -> f32 {
     if content_h <= 0.0 { 0.0 } else { (view_h - content_h).max(0.0) }
 }
 
+/// The wheel no scroll area took this pass, with the pointer on the message list `list`: something over the list held
+/// the pointer (a row's hover bar, the "Visto por" popover that opens on the faces, a menu), its layer on top, so the
+/// list's ScrollArea let the wheel go and the scroll stopped dead under it (Gui, Dec 2026). The list takes it next pass,
+/// as a page scrolls on under a popover; a popover that scrolls itself keeps its wheel. Never under a dialog.
+fn wheel_left(ctx: &egui::Context, list: Option<egui::Rect>) -> f32 {
+    let over = ctx.pointer_hover_pos().is_some_and(|q| list.is_some_and(|r| r.contains(q)));
+    if !over || ctx.memory(|m| m.top_modal_layer()).is_some() { 0.0 } else { ctx.input(|i| i.smooth_scroll_delta.y) }
+}
+
+/// The list (its content's `ui`, after its rows) takes `wheel_left`'s wheel. Last: a scroll area drawn in a row (the
+/// "Visto por" popover's list) would take it first; and as a scroll delta, so a list stuck to its end lets go.
+fn take_wheel_left(ui: &egui::Ui, left: f32) {
+    if left != 0.0 {
+        ui.scroll_with_delta_animation(vec2(0.0, left), egui::style::ScrollAnimation::none());
+    }
+}
+
 /// Same rule as web/features/chat/model.ts: same author, kind and tag, < 5 min, not a reply.
 fn continues(a: &Message, b: &Message) -> bool {
     let close = match (local_time(&a.at), local_time(&b.at)) {
@@ -12354,5 +12419,47 @@ mod doc_app_tests {
         let vis = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(10.0, 10.0));
         assert_eq!(take_when_shown(Some(vis), &mut html), Some((vis, "<h1>Saúde e custos</h1>".to_string())));
         assert!(html.is_none());
+    }
+}
+
+#[cfg(test)]
+mod wheel_tests {
+    use super::{take_wheel_left, vec2, wheel_left};
+
+    /// Gui, Dec 2026: scrolling the chat, the list stopped dead once a popover over it (the "Visto por" faces' popover,
+    /// a row's hover bar) came under the pointer. The wheel nothing took goes to the list on the next pass.
+    #[test]
+    fn the_wheel_over_a_popover_on_the_list_scrolls_the_list() {
+        let ctx = egui::Context::default();
+        let at = egui::pos2(200.0, 200.0);
+        let (mut left, mut list, mut last) = (0.0, egui::Rect::NOTHING, 0.0);
+        let mut pass = |events: Vec<egui::Event>| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 400.0))), events, ..Default::default() };
+            let mut full = ctx.run_ui(input, |ui| {
+                // the list at its end, as a room opens, as main.rs draws it
+                let out = egui::ScrollArea::vertical().stick_to_bottom(true).show(ui, |ui| {
+                    ui.allocate_space(vec2(300.0, 2000.0));
+                    // a popover drawn from a row, with a list of its own (the "Visto por" faces')
+                    egui::Area::new(egui::Id::new("popover")).order(egui::Order::Foreground).fixed_pos(at - vec2(50.0, 50.0)).show(ui.ctx(), |ui| {
+                        egui::ScrollArea::vertical().max_height(100.0).show(ui, |ui| ui.allocate_space(vec2(100.0, 100.0)));
+                    });
+                    take_wheel_left(ui, std::mem::take(&mut left));
+                });
+                (list, last) = (out.inner_rect, out.state.offset.y);
+            });
+            full.textures_delta.clear();
+            left = wheel_left(&ctx, Some(list));
+            last
+        };
+        pass(vec![egui::Event::PointerMoved(at)]);
+        let end = pass(vec![]);
+        assert!(end > 1000.0, "the list starts at its end: {end}");
+        let wheel = |phase, dy| egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, dy), phase, modifiers: Default::default() };
+        pass(vec![wheel(egui::TouchPhase::Start, 0.0)]);
+        for _ in 0..5 {
+            pass(vec![wheel(egui::TouchPhase::Move, 6.0)]);
+        }
+        let offset = pass(vec![wheel(egui::TouchPhase::End, 0.0)]);
+        assert!(end - offset > 20.0, "the list scrolled up under the popover: {end} → {offset}");
     }
 }

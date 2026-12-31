@@ -1,0 +1,4 @@
+{
+  "pt": ["Thread resolvida em lote volta se pedirem algo novo", "“Feito hoje” conta cada thread uma vez só"],
+  "en": ["A thread settled in a batch returns on a new request", "“Done today” counts each thread only once"]
+}
