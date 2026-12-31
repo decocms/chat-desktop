@@ -215,8 +215,9 @@ pub fn signin_url(origin: &str, room: &str, cid: &str) -> String {
 pub fn fetch_app(c: &Client, origin: &str, room: &str, conn: Option<&str>, name: &str) -> Result<(String, serde_json::Value)> {
     let name = split_ref(name).0;
     let Some(cid) = conn else {
-        // ponytail: ~2 MB at most; raise when real apps get bigger.
-        let html = room_text(c, origin, room, &format!("apps/{name}.html"), 2_000_000)?;
+        // 25 MB at most, as an app's audio (person.rs app_audio): the HTML is served from `decoapp://` (`open`), so
+        // WebView2's 2 MB NavigateToString limit no longer applies
+        let html = room_text(c, origin, room, &format!("apps/{name}.html"), 25 * 1024 * 1024)?;
         return Ok((html, json!({"name": name, "title": name, "inputSchema": {"type": "object"}})));
     };
     let path = format!("/api/books/{room}/connections/{cid}/ui?tool={}", crate::person::url_encode(name));
@@ -452,16 +453,22 @@ fn web_context() -> wry::WebContext {
 }
 
 /// A WKWebView as a subview of eframe's own window (no second window, no browser engine of ours).
-/// HTML loads with a null origin: it can't read deco.chat cookies or call our APIs with a session. The only way out
-/// is the MCP Apps bridge (src/bridge.rs): the page's `parent.postMessage` of JSON-RPC goes to `ipc` as text, and
-/// the host's answers come back as `message` events (`reply`).
+/// The HTML is served from `decoapp://<random>.localhost/` (`APP_SCHEME`), an origin of this opening alone: it can't
+/// read deco.chat cookies or call our APIs with a session, and two apps (or two openings of one) never share storage.
+/// Not `with_html`: WebView2's NavigateToString refuses a string over 2 MB (0x80070057), so a big app never opened on
+/// Windows. The only way out is the MCP Apps bridge (src/bridge.rs): the page's `parent.postMessage` of JSON-RPC goes
+/// to `ipc` as text, and the host's answers come back as `message` events (`reply`).
 /// Windows: WebView2 (the Edge runtime Windows 10/11 ship). Linux: none (`nowebview`).
 #[cfg(not(target_os = "linux"))]
 pub fn open(parent: &impl HasWindowHandle, html: String, r: Rect, ipc: Sender<String>, ctx: egui::Context) -> wry::Result<WebView> {
+    let host = format!("{}.localhost", crate::actions::hex_id(32));
+    let url = scheme_url(APP_SCHEME, &host, "/");
+    let html = html.into_bytes();
     let mut web = web_context();
     let (links, wake) = (ipc.clone(), ctx.clone());
     WebViewBuilder::new_with_web_context(&mut web)
-        .with_html(html)
+        .with_custom_protocol(APP_SCHEME.into(), move |_, req| app_page(&host, &html, req.uri()))
+        .with_url(&url)
         .with_bounds(r)
         // the web's AppFrame `allow="autoplay"`: a room app's audio or video (its room's files through deco_chat_file,
         // the site's songs at https://www.decocms.com) plays without a click in the frame
@@ -469,16 +476,18 @@ pub fn open(parent: &impl HasWindowHandle, html: String, r: Rect, ipc: Sender<St
         .with_incognito(true)
         .with_devtools(false)
         .with_initialization_script(crate::bridge::INIT_JS)
-        .with_ipc_handler(move |req| {
-            // ponytail: 1 MB per message; the host checks everything else (bridge.rs)
-            if req.body().len() <= 1_000_000 && ipc.send(req.into_body()).is_ok() {
-                ctx.request_repaint();
+        .with_ipc_handler({
+            let url = url.clone();
+            move |req| {
+                // only from this opening's origin (a frame of another origin inside the app is not the app); ponytail:
+                // 1 MB per message; the host checks everything else (bridge.rs)
+                if req.uri().to_string().starts_with(&url) && req.body().len() <= 1_000_000 && ipc.send(req.into_body()).is_ok() {
+                    ctx.request_repaint();
+                }
             }
         })
-        .with_navigation_handler({
-            let first = std::cell::Cell::new(true);
-            move |url| html_nav(&first, &url)
-        })
+        // its own page (or an anchor in it), else only about: (srcdoc frames); links and redirects stay put
+        .with_navigation_handler(move |to| own_page(&url, &to) || to.starts_with("about:"))
         // `<a target="_blank">` and window.open: no window here, the bridge's ui/open-link instead (asked, then the
         // browser; http/https only), as the web's popup of a connection app opens a browser tab
         .with_new_window_req_handler(move |url, _| {
@@ -538,13 +547,34 @@ impl BuildChild for WebViewBuilder<'_> {
     }
 }
 
-/// `open`'s navigations: the first is the HTML string itself, then only about: (srcdoc frames); links and redirects
-/// stay put. The first is let through whatever its URL: WKWebView loads the string at about:blank, but WebView2's
-/// NavigateToString starts at `data:text/html;charset=utf-8;base64,…`, and refusing it left every room app blank on
-/// Windows.
+/// The scheme a room app's HTML is served from (`open`), one host per opening.
 #[cfg(not(target_os = "linux"))]
-fn html_nav(first: &std::cell::Cell<bool>, url: &str) -> bool {
-    first.replace(false) || url.starts_with("about:")
+const APP_SCHEME: &str = "decoapp";
+
+/// `open`'s scheme handler: this opening's page at `/` of its own host, and nothing else (another path, another
+/// opening's host: 404). No files, no network.
+#[cfg(not(target_os = "linux"))]
+fn app_page(host: &str, html: &[u8], uri: &wry::http::Uri) -> wry::http::Response<std::borrow::Cow<'static, [u8]>> {
+    let res = wry::http::Response::builder();
+    if uri.host() == Some(host) && uri.path() == "/" {
+        res.header("Content-Type", "text/html; charset=utf-8").body(std::borrow::Cow::Owned(html.to_vec()))
+    } else {
+        res.status(404).body(std::borrow::Cow::Borrowed(&[][..]))
+    }
+    .unwrap_or_default()
+}
+
+/// A custom scheme's URL as its webview sees it: wry serves `<scheme>://<host><path>` as is on macOS and as
+/// `http://<scheme>.<host><path>` on Windows (WebView2). A `.localhost` host keeps it a secure context there.
+#[cfg(not(target_os = "linux"))]
+fn scheme_url(scheme: &str, host: &str, path: &str) -> String {
+    if cfg!(windows) { format!("http://{scheme}.{host}{path}") } else { format!("{scheme}://{host}{path}") }
+}
+
+/// `to` is the page at `url`, or an anchor in it.
+#[cfg(not(target_os = "linux"))]
+fn own_page(url: &str, to: &str) -> bool {
+    to.strip_prefix(url).is_some_and(|rest| rest.is_empty() || rest.starts_with('#'))
 }
 
 /// A live pin's site (web LiveFrame's `<iframe sandbox="allow-scripts allow-forms allow-same-origin allow-popups"
@@ -596,11 +626,10 @@ pub fn ranged(bytes: &[u8], range: Option<&str>) -> (u16, Option<String>, Vec<u8
 #[cfg(not(target_os = "linux"))]
 const FILE_SCHEME: &str = "decofile";
 
-/// The file's URL in its webview: wry serves custom schemes as `decofile://localhost/…` on macOS and as
-/// `http://decofile.localhost/…` on Windows (WebView2).
+/// The file's URL in its webview (`scheme_url`).
 #[cfg(not(target_os = "linux"))]
 fn file_url() -> String {
-    if cfg!(windows) { format!("http://{FILE_SCHEME}.localhost/file") } else { format!("{FILE_SCHEME}://localhost/file") }
+    scheme_url(FILE_SCHEME, "localhost", "/file")
 }
 
 /// A message's HTML page or PDF in a webview, as the web's `<iframe sandbox="allow-scripts">`: its bytes from a
@@ -656,7 +685,7 @@ pub fn open_file(parent: &impl HasWindowHandle, bytes: Arc<Vec<u8>>, mime: &str,
             }
         })
         // its own URL, or an anchor in it (a report's table of contents)
-        .with_navigation_handler(|url| url.strip_prefix(&file_url()).is_some_and(|rest| rest.is_empty() || rest.starts_with('#')))
+        .with_navigation_handler(|url| own_page(&file_url(), &url))
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
         .build_child(parent)
 }
@@ -782,6 +811,22 @@ mod tests {
         assert_eq!(ranged(&b, Some("bytes=10-")), (416, Some("bytes */10".into()), vec![]));
         assert_eq!(ranged(&b, Some("bytes=0-1,4-5")).0, 200);
         assert_eq!(ranged(&b, Some("items=0-1")).0, 200);
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn an_app_is_served_only_its_own_page() {
+        let at = |u: &str| app_page("ab12.localhost", b"<p>hi", &u.parse().unwrap());
+        let ok = at("decoapp://ab12.localhost/");
+        assert_eq!(ok.status(), 200);
+        assert_eq!(ok.body().as_ref(), b"<p>hi");
+        for other in ["decoapp://ab12.localhost/x", "decoapp://cd34.localhost/", "decoapp://localhost/"] {
+            assert_eq!(at(other).status(), 404, "{other}");
+        }
+        let url = scheme_url(APP_SCHEME, "ab12.localhost", "/");
+        assert!(own_page(&url, &url) && own_page(&url, &format!("{url}#top")));
+        assert!(!own_page(&url, &format!("{url}x")) && !own_page(&url, &scheme_url(APP_SCHEME, "cd34.localhost", "/")));
+        assert!(!own_page(&url, "https://example.com/"));
     }
 
     #[test]
