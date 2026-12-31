@@ -215,8 +215,9 @@ pub fn signin_url(origin: &str, room: &str, cid: &str) -> String {
 pub fn fetch_app(c: &Client, origin: &str, room: &str, conn: Option<&str>, name: &str) -> Result<(String, serde_json::Value)> {
     let name = split_ref(name).0;
     let Some(cid) = conn else {
-        // ponytail: ~2 MB at most; raise when real apps get bigger.
-        let html = room_text(c, origin, room, &format!("apps/{name}.html"), 2_000_000)?;
+        // 25 MB at most, as an app's audio (person.rs app_audio): the HTML is served from `decoapp://` (`open`), so
+        // WebView2's 2 MB NavigateToString limit no longer applies
+        let html = room_text(c, origin, room, &format!("apps/{name}.html"), 25 * 1024 * 1024)?;
         return Ok((html, json!({"name": name, "title": name, "inputSchema": {"type": "object"}})));
     };
     let path = format!("/api/books/{room}/connections/{cid}/ui?tool={}", crate::person::url_encode(name));
