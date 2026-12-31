@@ -546,7 +546,7 @@ In this repo:
   in one is not following its threads; an agent's reaction is not following either, server side), newest first (no unread part on top, thread 000df478); unread counts are on the rows; DMs is always by time. Both tabs show +. A row opens beside the list (`Smart.beside`: the
   sidebar stays while that room is open; the room picked by itself, on the rail, a list, the switcher or ⌘K, takes its own
   sidebar back, the room already beside the list too: `Smart::room_picked` in main.rs `open_room`, as the web's rail link
-  drops `?inbox=1`; prints: screenshots.sh `inbox-room-beside`, `inbox-room-picked`, `inbox-room-picked-again`) and keeps its place while open (`hold_open`, web holdOpen.ts); a thread's
+  drops `?inbox=1`; the room's name in the top bar of such a thread too, through `open_room`; prints: screenshots.sh `inbox-room-beside`, `inbox-room-picked`, `inbox-room-picked-again`, `inbox-room-crumb`) and keeps its place while open (`hold_open`, web holdOpen.ts); a thread's
   unsent draft takes its last line ("Rascunho: …", `LastWho::Draft`, composer.rs `unsent`). Switching tabs slides the
   list in from the tab's side, 12 pt, 200 ms, fading (none with reduced motion). Not here yet: the phone's foot bar
   (no phone), the review's action buttons (the web has none either).
