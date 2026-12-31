@@ -90,6 +90,7 @@ pub enum Event {
     /// The recording, stopped: a WAV.
     Audio(Vec<u8>),
     /// The live recognizer's words so far (all of this dictation's, macOS): drawn after the draft while it listens.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))] // only speech_mac.rs makes it
     Partial(String),
     /// The transcription's text, or why it failed.
     Text(Result<String, String>),
@@ -538,6 +539,7 @@ fn joined(base: &str, said: &str) -> String {
 }
 
 /// The live recognizer's language for the app's (`lang`): Apple's recognizers are per region.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // the live recognizer is macOS's (speech_mac.rs)
 pub fn locale(lang: &str) -> &'static str {
     match lang {
         "en" => "en-US",
@@ -547,6 +549,7 @@ pub fn locale(lang: &str) -> &'static str {
 
 /// Whether the live recognizer runs (speech_mac.rs), from what the system says; anything but `Use` or `Ask` is the
 /// Whisper-only dictation, with nothing said (the web, too, has no preview where the browser has no recognizer).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // the live recognizer is macOS's (speech_mac.rs)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LivePlan {
     /// Allowed: recognize.
@@ -561,6 +564,7 @@ pub enum LivePlan {
 /// The authorization as SFSpeechRecognizerAuthorizationStatus counts it: 0 not determined, 1 denied, 2 restricted,
 /// 3 authorized. Only the recognizer on this Mac is used (requiresOnDeviceRecognition): Apple's servers have a minute's
 /// limit per request, and the audio already goes to one server, ours.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // the live recognizer is macOS's (speech_mac.rs)
 pub fn live_plan(scripted: bool, usage_text: bool, on_device: bool, status: isize) -> LivePlan {
     if scripted || !usage_text || !on_device {
         return LivePlan::Off;
@@ -575,6 +579,7 @@ pub fn live_plan(scripted: bool, usage_text: bool, on_device: bool, status: isiz
 /// The live recognizer's results, made one text (speech_mac.rs). Each result is the words of the utterance so far; the
 /// recognizer on a Mac may start over after a pause (the next results hold only the new words: macOS 14's on-device
 /// behaviour), which it marks with the result's metadata (or `isFinal`), or not at all: what it heard before stays.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // the live recognizer is macOS's (speech_mac.rs)
 #[derive(Clone, Debug, Default)]
 pub struct Heard {
     /// The utterances it ended.
@@ -583,6 +588,7 @@ pub struct Heard {
     now: String,
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // the live recognizer is macOS's (speech_mac.rs)
 impl Heard {
     /// A result's text, and whether it ends its utterance: all the words so far.
     pub fn take(&mut self, text: &str, ended: bool) -> String {
@@ -611,6 +617,7 @@ impl Heard {
 }
 
 /// A result that starts over with no mark: much shorter than the last, and not from its first word.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))] // the live recognizer is macOS's (speech_mac.rs)
 fn restarted(last: &str, new: &str) -> bool {
     let first = |s: &str| s.split_whitespace().next().unwrap_or("").to_lowercase();
     !last.is_empty() && !new.is_empty() && new.chars().count() * 2 < last.chars().count() && first(new) != first(last)
