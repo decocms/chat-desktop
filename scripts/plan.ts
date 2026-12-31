@@ -66,13 +66,16 @@ export const automatic = (event: string) => event === "schedule" || event === "r
 const nothing = (why: string, extra: Partial<Plan> = {}): Plan => ({ version: "", cli: "", build: false, publish: false, bump: false, notes: [], why, ...extra });
 
 /** One release's bullets: why to update, short, for people (not a changelog). */
-export type Note = { version: string; pt: string[]; en: string[]; pt_desc?: string[]; en_desc?: string[] };
+export type Note = { version: string; pt: string[]; en: string[]; pt_desc?: string[]; en_desc?: string[]; phone?: boolean[] };
 /** Characters in a bullet at most (two lines of the app's update card). */
 export const NOTE_MAX = 56;
 /** Characters in a line's sentence at most ("O que há de novo" lists the line and one sentence under it). */
 export const DESC_MAX = 110;
 /** The versions whose notes a release.json carries (someone many versions behind sees the newest ones). */
 export const NOTES_HISTORY = 20;
+/** A pull request that bumps the version to this one or above must say `phone` (the versions queued when the rule came
+ *  in, Dec 31 2026, are below it and are not asked). */
+export const PHONE_FROM = "1.11.250";
 
 /** release-notes/<version>.json read: the note, or what is wrong with it. */
 export function checkNote(version: string, raw: string | undefined): Note | { error: string } {
@@ -114,7 +117,18 @@ export function checkNote(version: string, raw: string | undefined): Note | { er
   if (typeof ptDesc === "string") return { error: ptDesc };
   const enDesc = descs(o2.en_desc, "en_desc", en.length);
   if (typeof enDesc === "string") return { error: enDesc };
-  return { version, pt, en, ...(ptDesc ? { pt_desc: ptDesc } : {}), ...(enDesc ? { en_desc: enDesc } : {}) };
+  // Optional here, asked of a version bump (`asksPhone`): which lines are also new in the iOS and Android apps, by
+  // position. Their "O que há de novo" lists only the lines marked true; the web and the desktop ignore it.
+  const phone = (o as { phone?: unknown }).phone;
+  if (phone !== undefined && (!Array.isArray(phone) || phone.length !== pt.length || phone.some((p) => typeof p !== "boolean")))
+    return { error: `${file}: "phone" must have one true or false per line of "pt" (${pt.length}).` };
+  return { version, pt, en, ...(ptDesc ? { pt_desc: ptDesc } : {}), ...(enDesc ? { en_desc: enDesc } : {}), ...(phone ? { phone: phone as boolean[] } : {}) };
+}
+
+/** What to say when a bump's note does not say which lines apply to phones; "" when it does, or is not asked. */
+export function asksPhone(note: Note): string {
+  if (note.phone || newer(PHONE_FROM, note.version)) return "";
+  return `release-notes/${note.version}.json: add "phone", one true or false per line (${note.pt.length}): true when the line is also new in the iOS and Android apps, which list only those lines. None is: ${JSON.stringify(note.pt.map(() => false))}.`;
 }
 
 /** The notes up to `version`, newest first, at most NOTES_HISTORY versions; a file that does not read is left out. */
@@ -151,10 +165,13 @@ function byVersion(f: Facts): Plan {
   // asks nothing). A dry run by hand only warns.
   const note = checkNote(v, f.notes[v]);
   if ("error" in note && (publish || (f.event === "pull_request" && !tagged))) return nothing("", { error: note.error });
+  // Only the pull request fails on a missing `phone`: a release never stops for it.
+  const phone = "error" in note || tagged ? "" : asksPhone(note);
+  if (phone && f.event === "pull_request") return nothing("", { error: phone });
   const cli = f.cliInput || f.npmCli;
   if (!SEMVER.test(cli)) return nothing("", { error: "Couldn't read npm's latest @decocms/chat." });
   const plan: Plan = { version: v, cli, build: true, publish, bump: false, notes: history(f.notes, v), why: publish ? `Cargo.toml's ${v} has no release yet.` : "Dry run." };
-  return served(f, "error" in note ? { ...plan, warning: note.error } : plan);
+  return served(f, "error" in note ? { ...plan, warning: note.error } : phone ? { ...plan, warning: phone } : plan);
 }
 
 /** The installed apps update only to a version above the newest one (decocms/chat's /api/tray/latest, which reads this
