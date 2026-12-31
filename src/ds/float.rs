@@ -47,14 +47,17 @@ pub fn place(anchor: Rect, size: Vec2, side: Side, align: Align, offset: f32, bo
         Side::Right => r.right() <= bounds.right(),
         Side::Left => r.left() >= bounds.left(),
     };
-    let side = if !fits(side, at(side)) && fits(side.opposite(), at(side.opposite())) { side.opposite() } else { side };
+    // Room neither under nor over (a tall panel from the middle of a short window): beside the anchor, as floating-ui's
+    // `fallbackAxisSideDirection`, so the panel doesn't open under the pointer.
+    let beside: &[Side] = if matches!(side, Side::Top | Side::Bottom) && size.y <= bounds.height() { &[Side::Right, Side::Left] } else { &[] };
+    let side = [side, side.opposite()].iter().chain(beside).copied().find(|s| fits(*s, at(*s))).unwrap_or(side);
     let mut rect = at(side);
     let shift = |lo: f32, hi: f32, min: f32, max: f32| if hi > max { (max - hi).max(min - lo) } else if lo < min { min - lo } else { 0.0 };
     rect = match side {
         Side::Top | Side::Bottom => rect.translate(vec2(shift(rect.left(), rect.right(), bounds.left(), bounds.right()), 0.0)),
         Side::Left | Side::Right => rect.translate(vec2(0.0, shift(rect.top(), rect.bottom(), bounds.top(), bounds.bottom()))),
     };
-    // Room on neither side (a tall panel from the middle of a short window): over its anchor rather than cut, 8 from the edge.
+    // Room on no side: over its anchor rather than cut, 8 from the edge.
     if matches!(side, Side::Top | Side::Bottom) && !fits(side, rect) {
         let edge = ((bounds.height() - size.y) / 2.0).clamp(0.0, 8.0);
         rect = rect.translate(vec2(0.0, shift(rect.top(), rect.bottom(), bounds.top() + edge, bounds.bottom() - edge)));
@@ -199,18 +202,22 @@ pub fn show<R>(ctx: &Context, id: Id, anchor: Anchor, surface: &Surface, add: im
 mod tests {
     use super::*;
 
-    // The app's Compartilhar from its card in the chat, in the smallest window (900 × 560): a 340 high one fit neither under nor over
-    // the card, and the menu was cut at the window's foot.
+    // The app's Compartilhar from its card in the chat, in the smallest window (900 × 560): 316 high, it fits neither
+    // under nor over the card, and it was cut at the window's foot.
     #[test]
-    fn a_panel_with_room_on_neither_side_stays_whole() {
+    fn a_panel_with_room_neither_under_nor_over_stays_whole() {
         let bounds = Rect::from_min_size(Pos2::ZERO, vec2(900.0, 560.0));
-        let anchor = Rect::from_min_size(pos2(480.0, 320.0), vec2(32.0, 32.0));
-        let at = |h: f32| place(anchor, vec2(336.0, h), Side::Bottom, Align::End, 6.0, bounds);
-        assert_eq!((at(340.0).rect.bottom(), at(340.0).rect.height()), (552.0, 340.0));
+        let card = Rect::from_min_size(pos2(481.0, 321.0), vec2(32.0, 32.0));
+        let at = |anchor: Rect, h: f32| place(anchor, vec2(352.0, h), Side::Bottom, Align::End, 6.0, bounds);
         // with room it does not move: under the card, else over it
-        assert_eq!(at(200.0).rect.top(), 358.0);
-        assert_eq!(at(300.0).rect.bottom(), 314.0);
+        assert_eq!((at(card, 200.0).side, at(card, 200.0).rect.top()), (Side::Bottom, 359.0));
+        assert_eq!((at(card, 300.0).side, at(card, 300.0).rect.bottom()), (Side::Top, 315.0));
+        // no room: beside it
+        assert_eq!((at(card, 316.0).side, at(card, 316.0).rect.min), (Side::Right, pos2(519.0, 37.0)));
+        // nor beside it (a wide anchor): over it, whole
+        let wide = Rect::from_min_size(pos2(200.0, 321.0), vec2(500.0, 32.0));
+        assert_eq!((at(wide, 316.0).rect.bottom(), at(wide, 316.0).rect.height()), (552.0, 316.0));
         // taller than the window: from its top
-        assert_eq!(at(700.0).rect.top(), 0.0);
+        assert_eq!(at(wide, 700.0).rect.top(), 0.0);
     }
 }
