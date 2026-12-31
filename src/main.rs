@@ -45,6 +45,7 @@ mod ds;
 mod emoji;
 #[cfg(target_os = "macos")]
 mod emoji_apple;
+mod feedback;
 mod files;
 mod files_pane;
 mod fileview;
@@ -1092,6 +1093,8 @@ struct App {
     compose: broadcast_compose::Compose,
     /// "Nova thread" (new_thread.rs): the launcher, its drafts and the toast after ⌘Enter.
     new_thread: new_thread::Launcher,
+    /// "Mandar feedback" and "Novidades", from the rail's ? menu (feedback.rs).
+    feedback: feedback::State,
     /// The composer is being drawn as Nova thread's (new_thread.rs `new_thread_composer`).
     launching: bool,
     /// The room composer is drawn as the triage's reply (triage_focus.rs `triage_composer`): its field id, its send.
@@ -1558,6 +1561,7 @@ impl App {
             tracks: Default::default(),
             compose: Default::default(),
             new_thread: Default::default(),
+            feedback: Default::default(),
             launching: false,
             triage_composing: false,
             to_bottom: true,
@@ -6875,7 +6879,7 @@ impl App {
                 let corporate = company::corporate_domain(&self.me).is_some();
                 // With names (option B, thread ed209af5): one row at the rail's foot, left to right grid, search, guide,
                 // new, and the names button at its right end, under a rule; the tooltips above them. Only icons: the
-                // column, bottom up, the web's order top down: … search, guide (book-open-01 → /guide), new, names.
+                // column, bottom up, the web's order top down: … search, ? (help-circle, its menu), new, names.
                 let row_y = full.bottom() - 28.0;
                 let slot = |key: &str| rail::foot_x(key, corporate, col, full.right()).unwrap_or(col);
                 let side = if named { Side::Top } else { Side::Right };
@@ -6889,7 +6893,7 @@ impl App {
                     y = me.center().y - rail::ME_STEP;
                 }
                 // the grid is Salas da empresa (company.rs), above search, for a company email only; the cube is the home
-                for (key, icon, tip) in [("names", names_icon, names.as_str()), ("new", Icon::Plus, i18n::tr("Nova sala")), ("guide", Icon::BookOpen, i18n::tr("Guia do deco.chat")), ("search", Icon::Search, search.as_str()), ("grid", Icon::Grid, "")] {
+                for (key, icon, tip) in [("names", names_icon, names.as_str()), ("new", Icon::Plus, i18n::tr("Nova sala")), ("guide", Icon::HelpCircle, i18n::tr("Ajuda e tour")), ("search", Icon::Search, search.as_str()), ("grid", Icon::Grid, "")] {
                     let r = egui::Rect::from_center_size(if named { pos2(slot(key), row_y) } else { pos2(col, y) }, Vec2::splat(32.0));
                     if key == "grid" {
                         if corporate {
@@ -6899,30 +6903,40 @@ impl App {
                         continue;
                     }
                     let resp = ui.interact(r, egui::Id::new(("rail_btn", key)), Sense::click()).ds_tooltip_side(tip, side, 8.0);
-                    // 📖: the guide room or the app's tour again (onboarding.rs)
+                    // ?: the guide room, the tour or the welcome again (onboarding.rs), what is new and a feedback (feedback.rs)
                     let mut help = None;
-                    let mut again = false;
                     if key == "guide" {
-                        ds::menu::Dropdown::new(&resp).side(side, 8.0).align(ds::float::Align::End).show(|m| {
-                            if m.item(ds::menu::Item::new(i18n::tr("Abrir o guia")).icon(Icon::BookOpen)).clicked() {
-                                help = Some(false);
-                            }
-                            if m.item(ds::menu::Item::new(i18n::tr("Ver o tour")).icon(Icon::Target)).clicked() {
-                                help = Some(true);
-                            }
-                            // the web's "Rever onboarding" (`?onboarding=1`): the welcome from the start, for anyone
-                            if m.item(ds::menu::Item::new(i18n::tr("Rever onboarding")).icon(Icon::MessageCircle)).clicked() {
-                                again = true;
+                        let hits = &mut self.hits;
+                        // `w-52`; with names the web opens it from the button's left
+                        let align = if named { ds::float::Align::Start } else { ds::float::Align::End };
+                        ds::menu::Dropdown::new(&resp).side(side, 8.0).align(align).width(208.0).show(|m| {
+                            let en = i18n::english();
+                            for (what, icon, label) in [
+                                ("open", Icon::BookOpen, i18n::tr("Abrir o guia")),
+                                ("tour", Icon::PlayLine, i18n::tr("Ver o tour")),
+                                // the web's "Rever onboarding" (`?onboarding=1`): the welcome from the start, for anyone
+                                ("onboarding", Icon::Refresh, i18n::tr("Rever onboarding")),
+                                ("news", Icon::Stars, feedback::say(en, "Novidades")),
+                                ("feedback", Icon::MessageDots, feedback::say(en, "Mandar feedback")),
+                            ] {
+                                if what == "news" {
+                                    m.separator();
+                                }
+                                let row = m.item(ds::menu::Item::new(label).icon(icon));
+                                hits.insert(format!("rail_guide_{what}"), row.rect);
+                                if row.clicked() {
+                                    help = Some(what);
+                                }
                             }
                         });
                     }
-                    if again {
-                        self.onboarding_again();
-                    }
                     match help {
-                        Some(true) => self.tour_again(),
-                        Some(false) => self.open_guide(),
-                        None => {}
+                        Some("open") => self.open_guide(),
+                        Some("tour") => self.tour_again(),
+                        Some("onboarding") => self.onboarding_again(),
+                        Some("news") => self.open_news(),
+                        Some("feedback") => self.open_feedback(),
+                        _ => {}
                     }
                     if resp.hovered() {
                         ui.painter().rect_filled(r, radius::MD, p.sidebar_accent);
@@ -6948,7 +6962,7 @@ impl App {
                 // the new messages as the red number inside its bottom right corner; a click opens the DM, a right
                 // click is its menu. The block: py-1.5, faces gap-2.5, then gap-2.5, a 36 × 1 line, and the parent's gap-2
                 // (46 pt a face + 21). The web never caps it (its rooms shrink, then its bottom buttons go off-screen);
-                // here the faces stop where the rooms would get less than one tile, so nothing lands on 📖/🔍/+.
+                // here the faces stop where the rooms would get less than one tile, so nothing lands on ?/🔍/+.
                 let mut list_top = full.top() + lift + 73.0 + below;
                 let current = if self.nav.home { None } else { self.room_id.clone() };
                 // the rooms' list ends at the top bottom button's edge (y is one step above it: its centre 36 up, 16 to its top)

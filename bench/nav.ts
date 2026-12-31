@@ -139,7 +139,7 @@ const STATES: Record<string, { web: (p: Page) => Promise<void>; desk: string; li
   "search-none": { web: (p) => palette(p, "zzzz"), desk: "search:zzzz" },
   // the rail's grid: Salas da empresa, the rooms open to your company you're not in
   company: { web: async (p) => { await p.locator("[data-company-rooms-button]").first().click(); await p.locator("[data-company-rooms]").waitFor(); await p.waitForTimeout(600); }, desk: "company:" },
-  // the rail's 📖: your "deco.chat docs" room (GET /guide makes it and redirects there)
+  // the rail's ?: your "deco.chat docs" room (GET /guide makes it and redirects there)
   guide: { web: async (p) => { await p.getByRole("button", { name: "Guia do deco.chat" }).first().click(); await p.waitForURL((u) => !u.pathname.includes(S.room)); await p.waitForTimeout(2500); }, desk: "guide:" },
   // the rail: the DM bia wrote in (unread) right under Home, her face with the red number (web RailDm)
   // (bia writes again first, so it is unread on both sides even if an earlier run opened it)

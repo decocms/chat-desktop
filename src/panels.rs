@@ -330,6 +330,7 @@ impl App {
             }
         }
         self.company_frame(ctx);
+        self.feedback_input(ctx);
         for (job, r) in self.nav.jobs.drain() {
             match job {
                 // Nova thread's composer (new_thread.rs): its own files
@@ -381,6 +382,7 @@ impl App {
                 Job::App(generation) => self.app_answered(generation, r),
                 Job::Forward(step) => self.forward_answered(step, r),
                 Job::Ask(scope) => self.ask_sent(&scope, r),
+                Job::Feedback(step) => self.feedback_answered(step, r),
                 Job::Write("approve_rule") => {
                     self.nav.busy = false;
                     if let Err(e) = &r {
@@ -568,6 +570,8 @@ impl App {
         // "Adicionar agent" (agents.rs): here, not in the sidebar foot, which is not drawn while the sidebar is closed
         self.add_wizard(ctx, p);
         self.smart_agents_modal(ctx, p);
+        // "Mandar feedback" and "Novidades", the rail's ? menu (feedback.rs)
+        self.feedback_ui(ctx, p);
         self.room_overlays(ctx, p);
         self.snackbar(ctx, p);
     }
