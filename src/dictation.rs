@@ -13,8 +13,12 @@
 //! No microphone (denied, none) keeps the draft and says "Sem acesso ao microfone."; anything else "Não deu para
 //! ditar." (the snackbar, as the web's ComposerForm).
 //!
-//! The web previews the words with the browser's SpeechRecognition while you speak and Whisper refines them at the end;
-//! the desktop has no such recognizer, so the text comes once, at the end (one code path on macOS, Windows and Linux).
+//! The web previews the words with the browser's SpeechRecognition while you speak and Whisper refines them at the end.
+//! On macOS the words show the same way, from the system's own recognizer on this Mac (speech_mac.rs: SFSpeechRecognizer
+//! on-device, fed the dictation's audio; `Event::Partial`): they land after the draft as they come, freeze when it
+//! stops, and Whisper's text replaces them (the web's refine); a transcription that fails or says nothing keeps them.
+//! Without the recognizer (Windows, Linux; on a Mac: the permission refused, a language it has no on-device model for)
+//! the text comes once, at the end, as before. Esc and "Descartar ditado" take the live words out again.
 //! The microphone is the calls' own (call/media.rs `dictation_capture`: the platform audio device with AEC/NS/AGC, the
 //! macOS permission), so a build without the `calls` feature (dev builds; every release has it) says "Não deu para
 //! ditar.". Scripted runs never open the real microphone: `DECO_CALL_AUDIO` (a WAV) or silence, as calls.
@@ -85,6 +89,8 @@ pub enum Event {
     Failed,
     /// The recording, stopped: a WAV.
     Audio(Vec<u8>),
+    /// The live recognizer's words so far (all of this dictation's, macOS): drawn after the draft while it listens.
+    Partial(String),
     /// The transcription's text, or why it failed.
     Text(Result<String, String>),
 }
@@ -92,8 +98,9 @@ pub enum Event {
 /// The microphone and the transcription. Each call answers on `tx` with its ticket; a ticket that is no longer the
 /// dictation's is dropped there.
 pub trait Backend {
-    /// Opens the microphone: `Opened` (then, after `stop`, `Audio` or `Failed`), or `Denied` / `Failed`.
-    fn open(&mut self, ticket: u64, tx: Sender<(u64, Event)>);
+    /// Opens the microphone for speech in `lang` ("pt", "en"): `Opened` (then `Partial`s while it listens, when a live
+    /// recognizer runs, and after `stop` `Audio` or `Failed`), or `Denied` / `Failed`.
+    fn open(&mut self, ticket: u64, lang: &str, tx: Sender<(u64, Event)>);
     /// Ends the recording and hands its audio over (`Audio`).
     fn stop(&mut self, ticket: u64);
     /// Drops the recording, if any: nothing more comes for it.
@@ -165,6 +172,8 @@ pub struct Dictation {
     base: String,
     /// The draft as the dictation left it: any other change (typing) stops it.
     expected: String,
+    /// The live recognizer's words in the draft (after `base`), if any: kept when the transcription fails.
+    heard: String,
     /// When it started listening (the red dot's time).
     since: Option<Instant>,
     deadline: Option<Instant>,
@@ -193,6 +202,7 @@ impl Dictation {
             prompt: String::new(),
             base: String::new(),
             expected: String::new(),
+            heard: String::new(),
             since: None,
             deadline: None,
             send_after: false,
@@ -203,16 +213,20 @@ impl Dictation {
         }
     }
 
-    /// `DECO_DICTATION_DEMO=listening|refining` (scripted runs): that state, held, with nothing behind it.
+    /// `DECO_DICTATION_DEMO=listening|refining|live|live-refining` (scripted runs): that state, held, with nothing
+    /// behind it; `live*` with the recognizer's words in the field (macOS's live text).
     pub fn demo(which: &str) -> Option<Self> {
         let phase = match which {
-            "listening" => Phase::Recording,
-            "refining" => Phase::Refining,
+            "listening" | "live" => Phase::Recording,
+            "refining" | "live-refining" => Phase::Refining,
             _ => return None,
         };
         let mut d = Self::new(Box::new(Null));
         d.phase = phase;
-        d.demo = Some(4);
+        d.demo = Some(if which.starts_with("live") { 7 } else { 4 });
+        if which.starts_with("live") {
+            d.heard = DEMO_HEARD.to_string();
+        }
         Some(d)
     }
 
@@ -269,11 +283,12 @@ impl Dictation {
         (self.room, self.lang, self.prompt) = ask;
         self.base = draft.to_string();
         self.expected = draft.to_string();
+        self.heard.clear();
         self.since = None;
         self.send_after = false;
         self.issue = None;
         self.deadline = Some(now + OPEN_MAX);
-        self.backend.open(self.ticket, self.tx.clone());
+        self.backend.open(self.ticket, &self.lang, self.tx.clone());
     }
 
     /// "Parar de ditar" (or the space bar let go): the audio goes to the transcription. Still opening: nothing to
@@ -317,6 +332,20 @@ impl Dictation {
         self.space.held = false;
     }
 
+    /// Esc while it listens: it stops, its audio thrown away, and the live words it wrote leave the field (the draft
+    /// as it was when it started; only while the field is as the dictation left it).
+    pub fn escape(&mut self, draft: &mut String) {
+        if self.listening() && self.demo.is_none() && !self.heard.is_empty() && *draft == self.expected {
+            *draft = self.base.clone();
+        }
+        self.cancel();
+    }
+
+    /// The live words now in the field (none: no recognizer, or nothing heard yet).
+    pub fn heard(&self) -> &str {
+        &self.heard
+    }
+
     /// "Descartar ditado": stops and puts the draft back as it was when the dictation started.
     pub fn discard(&mut self, draft: &mut String) {
         if self.active() && self.demo.is_none() {
@@ -329,6 +358,11 @@ impl Dictation {
     /// times out, and takes the backend's answers.
     pub fn poll(&mut self, now: Instant, key: &str, draft: &mut String) -> Tick {
         let mut tick = Tick::default();
+        if self.demo.is_some() && !self.heard.is_empty() && !draft.ends_with(&self.heard) {
+            // the demo's live words, once, in the field it is drawn with
+            *draft = joined(draft, &self.heard);
+            tick.wrote = true;
+        }
         if self.demo.is_some() || !self.active() {
             while self.rx.try_recv().is_ok() {}
             return tick;
@@ -347,43 +381,73 @@ impl Dictation {
                     self.since = Some(now);
                     self.deadline = None;
                 }
+                // the live words, while it listens only: they freeze when it stops (the web's preview.cancel() at
+                // release), so a late one never races the transcription
+                (Phase::Recording, Event::Partial(said)) => {
+                    let said = said.trim();
+                    let text = joined(&self.base, said);
+                    if *draft != text {
+                        *draft = text;
+                        tick.wrote = true;
+                    }
+                    self.expected = draft.clone();
+                    self.heard = said.to_string();
+                }
                 (_, Event::Denied) => self.fail(Issue::NotAllowed),
                 (_, Event::Failed) => self.fail(Issue::Failed),
-                (Phase::Refining, Event::Audio(wav)) if wav.len() > AUDIO_MAX => self.fail(Issue::Failed),
+                (Phase::Refining, Event::Audio(wav)) if wav.len() > AUDIO_MAX => tick.send = self.unrefined("the recording is over the server's limit"),
                 (Phase::Refining, Event::Audio(wav)) if wav.len() < AUDIO_MIN => tick.send = self.ended(),
                 (Phase::Refining, Event::Audio(wav)) => {
                     self.deadline = Some(now + REFINE_MAX);
                     let ask = Ask { room: self.room.clone(), lang: self.lang.clone(), prompt: self.prompt.clone(), wav };
                     self.backend.transcribe(self.ticket, ask, self.tx.clone());
                 }
+                // Whisper's text replaces the live words (the web's refine); none said: the live words stay
                 (Phase::Refining, Event::Text(Ok(text))) => {
                     let said = text.trim();
                     if !said.is_empty() {
-                        let sep = if self.base.is_empty() || self.base.ends_with(char::is_whitespace) { "" } else { " " };
-                        *draft = format!("{}{sep}{said}", self.base);
+                        let text = joined(&self.base, said);
+                        if *draft != text {
+                            *draft = text;
+                            tick.wrote = true;
+                        }
                         self.expected = draft.clone();
-                        tick.wrote = true;
                     }
                     tick.send = self.ended();
                 }
-                (Phase::Refining, Event::Text(Err(e))) => {
-                    eprintln!("dictation: transcription: {e}");
-                    self.fail(Issue::Failed);
-                }
+                (Phase::Refining, Event::Text(Err(e))) => tick.send = self.unrefined(&format!("transcription: {e}")),
                 _ => {}
             }
         }
         if self.deadline.is_some_and(|d| now >= d) {
-            eprintln!("dictation: TIMEOUT in {:?}", self.phase);
-            self.fail(Issue::Failed);
+            if self.phase == Phase::Refining {
+                tick.send |= self.unrefined("TIMEOUT: no transcription");
+            } else {
+                eprintln!("dictation: TIMEOUT in {:?}", self.phase);
+                self.fail(Issue::Failed);
+            }
         }
         tick
+    }
+
+    /// The transcription failed (or never came, or the audio was too long): the live words, when there are some, stay
+    /// as the text (and Enter's send goes with them); with none, "Não deu para ditar.".
+    fn unrefined(&mut self, why: &str) -> bool {
+        eprintln!("dictation: {why}");
+        if self.heard.is_empty() {
+            self.fail(Issue::Failed);
+            false
+        } else {
+            self.ended()
+        }
     }
 
     /// When the next frame must come without input (a hold's 350 ms, a deadline, the clock's next second).
     pub fn wake_in(&self, now: Instant) -> Option<Duration> {
         let hold = self.space.at.filter(|_| self.space.pending).map(|t| t.saturating_duration_since(now));
-        let tick = (self.active() && self.demo.is_none()).then_some(Duration::from_millis(250));
+        // listening, often enough for the live words to follow the voice
+        let every = if self.phase == Phase::Recording { 120 } else { 250 };
+        let tick = (self.active() && self.demo.is_none()).then_some(Duration::from_millis(every));
         [hold, tick].into_iter().flatten().min()
     }
 
@@ -464,6 +528,93 @@ impl Dictation {
     }
 }
 
+/// What the demo's live state shows in the field.
+const DEMO_HEARD: &str = "vamos mover a entrega para sexta e avisar o time";
+
+/// The dictated text after the draft: a space between when the draft ends in a word (the web's join).
+fn joined(base: &str, said: &str) -> String {
+    let sep = if base.is_empty() || said.is_empty() || base.ends_with(char::is_whitespace) { "" } else { " " };
+    format!("{base}{sep}{said}")
+}
+
+/// The live recognizer's language for the app's (`lang`): Apple's recognizers are per region.
+pub fn locale(lang: &str) -> &'static str {
+    match lang {
+        "en" => "en-US",
+        _ => "pt-BR",
+    }
+}
+
+/// Whether the live recognizer runs (speech_mac.rs), from what the system says; anything but `Use` or `Ask` is the
+/// Whisper-only dictation, with nothing said (the web, too, has no preview where the browser has no recognizer).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LivePlan {
+    /// Allowed: recognize.
+    Use,
+    /// Never asked: ask (the system's prompt) while the recording goes on; its audio waits for the answer.
+    Ask,
+    /// No live text: a scripted run, no usage text in Info.plist (asking would abort the app), no on-device
+    /// recognizer for the language, or the permission refused / restricted.
+    Off,
+}
+
+/// The authorization as SFSpeechRecognizerAuthorizationStatus counts it: 0 not determined, 1 denied, 2 restricted,
+/// 3 authorized. Only the recognizer on this Mac is used (requiresOnDeviceRecognition): Apple's servers have a minute's
+/// limit per request, and the audio already goes to one server, ours.
+pub fn live_plan(scripted: bool, usage_text: bool, on_device: bool, status: isize) -> LivePlan {
+    if scripted || !usage_text || !on_device {
+        return LivePlan::Off;
+    }
+    match status {
+        3 => LivePlan::Use,
+        0 => LivePlan::Ask,
+        _ => LivePlan::Off,
+    }
+}
+
+/// The live recognizer's results, made one text (speech_mac.rs). Each result is the words of the utterance so far; the
+/// recognizer on a Mac may start over after a pause (the next results hold only the new words: macOS 14's on-device
+/// behaviour), which it marks with the result's metadata (or `isFinal`), or not at all: what it heard before stays.
+#[derive(Clone, Debug, Default)]
+pub struct Heard {
+    /// The utterances it ended.
+    done: String,
+    /// The one going on.
+    now: String,
+}
+
+impl Heard {
+    /// A result's text, and whether it ends its utterance: all the words so far.
+    pub fn take(&mut self, text: &str, ended: bool) -> String {
+        let t = text.trim();
+        // a recognizer that kept the whole text after an utterance ended: the new part only
+        let fresh = match t.strip_prefix(self.done.as_str()) {
+            Some(rest) if !self.done.is_empty() => rest.trim(),
+            _ => t,
+        };
+        if restarted(&self.now, fresh) {
+            self.end();
+        }
+        self.now = fresh.to_string();
+        let all = joined(&self.done, &self.now);
+        if ended {
+            self.end();
+        }
+        all
+    }
+
+    fn end(&mut self) {
+        self.done = joined(&self.done, &self.now);
+        self.now.clear();
+    }
+}
+
+/// A result that starts over with no mark: much shorter than the last, and not from its first word.
+fn restarted(last: &str, new: &str) -> bool {
+    let first = |s: &str| s.split_whitespace().next().unwrap_or("").to_lowercase();
+    !last.is_empty() && !new.is_empty() && new.chars().count() * 2 < last.chars().count() && first(new) != first(last)
+}
+
 /// `with` in place of chars `from..to` of `s`; the char index after it.
 fn splice(s: &mut String, from: usize, to: usize, with: &str) -> usize {
     let byte = |ci: usize| s.char_indices().nth(ci).map_or(s.len(), |(b, _)| b);
@@ -523,7 +674,7 @@ pub const SAMPLES_MAX: usize = (AUDIO_MAX - 44) / 2;
 struct Null;
 
 impl Backend for Null {
-    fn open(&mut self, _: u64, _: Sender<(u64, Event)>) {}
+    fn open(&mut self, _: u64, _: &str, _: Sender<(u64, Event)>) {}
     fn stop(&mut self, _: u64) {}
     fn release(&mut self) {}
     fn transcribe(&mut self, _: u64, _: Ask, _: Sender<(u64, Event)>) {}
@@ -544,15 +695,16 @@ impl Live {
 }
 
 impl Backend for Live {
-    fn open(&mut self, ticket: u64, tx: Sender<(u64, Event)>) {
+    fn open(&mut self, ticket: u64, lang: &str, tx: Sender<(u64, Event)>) {
         use std::sync::atomic::AtomicU8;
         self.release();
         let ctl = std::sync::Arc::new(AtomicU8::new(0));
         self.ctl = Some(ctl.clone());
         let scripted = self.scripted;
+        let lang = lang.to_string();
         std::thread::Builder::new()
             .name("dictation".into())
-            .spawn(move || record(scripted, ticket, ctl, tx))
+            .spawn(move || record(scripted, ticket, &lang, ctl, tx))
             .map(|_| ())
             .unwrap_or_else(|e| eprintln!("dictation: no thread: {e}"));
     }
@@ -585,13 +737,32 @@ impl Backend for Live {
     }
 }
 
+/// The recording, on the dictation's thread; on macOS the live recognizer hears the same audio as it comes (one
+/// microphone), from its first chunk (the speech permission, when never asked, is asked then: the microphone's comes
+/// first).
 #[cfg(feature = "calls")]
-fn record(scripted: bool, ticket: u64, ctl: std::sync::Arc<std::sync::atomic::AtomicU8>, tx: Sender<(u64, Event)>) {
+fn record(scripted: bool, ticket: u64, lang: &str, ctl: std::sync::Arc<std::sync::atomic::AtomicU8>, tx: Sender<(u64, Event)>) {
     use crate::call::media::{DictationError, dictation_capture};
     let opened = tx.clone();
-    match dictation_capture(scripted, &ctl, SAMPLES_MAX, &move || {
-        let _ = opened.send((ticket, Event::Opened));
-    }) {
+    #[cfg(target_os = "macos")]
+    let mut live: Option<crate::speech_mac::Live> = None;
+    #[cfg(target_os = "macos")]
+    let partials = tx.clone();
+    let mut hear = move |_pcm: &[i16]| {
+        #[cfg(target_os = "macos")]
+        live.get_or_insert_with(|| crate::speech_mac::Live::new(scripted, locale(lang), ticket, partials.clone())).feed(_pcm);
+    };
+    #[cfg(not(target_os = "macos"))]
+    let _ = lang;
+    match dictation_capture(
+        scripted,
+        &ctl,
+        SAMPLES_MAX,
+        &move || {
+            let _ = opened.send((ticket, Event::Opened));
+        },
+        &mut hear,
+    ) {
         Ok(Some(pcm)) => {
             let _ = tx.send((ticket, Event::Audio(wav(&pcm, RATE))));
         }
@@ -608,7 +779,7 @@ fn record(scripted: bool, ticket: u64, ctl: std::sync::Arc<std::sync::atomic::At
 }
 
 #[cfg(not(feature = "calls"))]
-fn record(_scripted: bool, ticket: u64, _ctl: std::sync::Arc<std::sync::atomic::AtomicU8>, tx: Sender<(u64, Event)>) {
+fn record(_scripted: bool, ticket: u64, _lang: &str, _ctl: std::sync::Arc<std::sync::atomic::AtomicU8>, tx: Sender<(u64, Event)>) {
     eprintln!("dictation: this build has no microphone (built without the `calls` feature)");
     let _ = tx.send((ticket, Event::Failed));
 }
@@ -622,6 +793,7 @@ mod tests {
     #[derive(Default)]
     struct Calls {
         opened: Vec<u64>,
+        langs: Vec<String>,
         stopped: Vec<u64>,
         released: usize,
         asks: Vec<(u64, Ask)>,
@@ -631,9 +803,10 @@ mod tests {
     struct Fake(Arc<Mutex<Calls>>);
 
     impl Backend for Fake {
-        fn open(&mut self, ticket: u64, tx: Sender<(u64, Event)>) {
+        fn open(&mut self, ticket: u64, lang: &str, tx: Sender<(u64, Event)>) {
             let mut c = self.0.lock().unwrap();
             c.opened.push(ticket);
+            c.langs.push(lang.to_string());
             c.tx = Some(tx);
         }
         fn stop(&mut self, ticket: u64) {
@@ -894,6 +1067,143 @@ mod tests {
         assert_eq!(u32::from_le_bytes(w[24..28].try_into().unwrap()), RATE);
     }
 
+    /// macOS's live words: listening, they follow the voice after the draft; stopped, they freeze; Whisper's text
+    /// replaces them.
+    #[test]
+    fn live_words_show_while_listening_and_whisper_replaces_them() {
+        let mut draft = String::from("Sobre a entrega:");
+        let (mut d, calls, t0) = listening(&mut draft);
+        assert_eq!(calls.lock().unwrap().langs, vec!["pt"], "the recognizer hears the /stt language");
+        answer(&calls, 1, Event::Partial("vamos".into()));
+        assert_eq!(d.poll(t0, KEY, &mut draft), Tick { wrote: true, send: false });
+        assert_eq!(draft, "Sobre a entrega: vamos");
+        answer(&calls, 1, Event::Partial("vamos mover pra sexta".into()));
+        d.poll(t0, KEY, &mut draft);
+        assert_eq!(draft, "Sobre a entrega: vamos mover pra sexta");
+        assert_eq!(d.heard(), "vamos mover pra sexta");
+        assert!(d.listening(), "the live words do not stop it (they are the dictation's own)");
+        d.stop(t0);
+        // a late live result after the stop never moves the text
+        answer(&calls, 1, Event::Partial("vamos mover pra sexta e".into()));
+        answer(&calls, 1, Event::Audio(speech()));
+        assert_eq!(d.poll(t0, KEY, &mut draft), Tick::default());
+        assert_eq!(draft, "Sobre a entrega: vamos mover pra sexta");
+        assert_eq!(calls.lock().unwrap().asks.len(), 1, "the audio still goes to Whisper");
+        answer(&calls, 1, Event::Text(Ok("vamos mover para sexta.".into())));
+        assert_eq!(d.poll(t0, KEY, &mut draft), Tick { wrote: true, send: false });
+        assert_eq!(draft, "Sobre a entrega: vamos mover para sexta.");
+        assert_eq!(d.phase(), Phase::Idle);
+        assert_eq!(d.take_issue(), None);
+    }
+
+    #[test]
+    fn a_failed_transcription_keeps_the_live_words() {
+        // Whisper refuses: the live words are the text, nothing said
+        let mut draft = String::from("oi");
+        let (mut d, calls, t0) = listening(&mut draft);
+        answer(&calls, 1, Event::Partial("tudo bem".into()));
+        d.poll(t0, KEY, &mut draft);
+        d.stop(t0);
+        answer(&calls, 1, Event::Audio(speech()));
+        d.poll(t0, KEY, &mut draft);
+        answer(&calls, 1, Event::Text(Err("502".into())));
+        assert_eq!(d.poll(t0, KEY, &mut draft), Tick::default());
+        assert_eq!(draft, "oi tudo bem");
+        assert!(!d.active());
+        assert_eq!(d.take_issue(), None);
+        // Enter while it listened: they are sent as they are when Whisper never answers
+        let mut draft = String::new();
+        let (mut d, calls, t0) = listening(&mut draft);
+        answer(&calls, 1, Event::Partial("pode mandar".into()));
+        d.poll(t0, KEY, &mut draft);
+        d.finish(t0);
+        answer(&calls, 1, Event::Audio(speech()));
+        d.poll(t0, KEY, &mut draft);
+        assert_eq!(d.poll(t0 + REFINE_MAX, KEY, &mut draft), Tick { wrote: false, send: true });
+        assert_eq!(draft, "pode mandar");
+        assert_eq!(d.take_issue(), None);
+        // Whisper hears nothing: the live words stay
+        let mut draft = String::new();
+        let (mut d, calls, t0) = listening(&mut draft);
+        answer(&calls, 1, Event::Partial("um teste".into()));
+        d.poll(t0, KEY, &mut draft);
+        d.stop(t0);
+        answer(&calls, 1, Event::Audio(speech()));
+        d.poll(t0, KEY, &mut draft);
+        answer(&calls, 1, Event::Text(Ok("  ".into())));
+        d.poll(t0, KEY, &mut draft);
+        assert_eq!(draft, "um teste");
+        // with no live words a failure still says "Não deu para ditar." (the test above, enter_while_listening…)
+    }
+
+    #[test]
+    fn no_live_recognizer_is_the_whisper_only_dictation() {
+        // the permission refused, no on-device model, Windows, Linux: no Partial ever comes
+        for (scripted, usage, on_device, status) in [(false, true, true, 1), (false, true, true, 2), (false, true, false, 3), (false, false, true, 3), (true, true, true, 3)] {
+            assert_eq!(live_plan(scripted, usage, on_device, status), LivePlan::Off, "{scripted} {usage} {on_device} {status}");
+        }
+        assert_eq!(live_plan(false, true, true, 3), LivePlan::Use);
+        assert_eq!(live_plan(false, true, true, 0), LivePlan::Ask);
+        assert_eq!((locale("pt"), locale("en")), ("pt-BR", "en-US"));
+        let mut draft = String::from("nota:");
+        let (mut d, calls, t0) = listening(&mut draft);
+        d.poll(t0 + Duration::from_secs(3), KEY, &mut draft);
+        assert_eq!(draft, "nota:", "nothing moves while it listens");
+        d.stop(t0);
+        answer(&calls, 1, Event::Audio(speech()));
+        d.poll(t0, KEY, &mut draft);
+        answer(&calls, 1, Event::Text(Ok("ligar amanhã".into())));
+        assert_eq!(d.poll(t0, KEY, &mut draft), Tick { wrote: true, send: false });
+        assert_eq!(draft, "nota: ligar amanhã");
+    }
+
+    #[test]
+    fn esc_takes_the_live_words_out() {
+        let mut draft = String::from("rascunho");
+        let (mut d, calls, t0) = listening(&mut draft);
+        answer(&calls, 1, Event::Partial("e mais isso".into()));
+        d.poll(t0, KEY, &mut draft);
+        assert_eq!(draft, "rascunho e mais isso");
+        d.escape(&mut draft);
+        assert_eq!(draft, "rascunho");
+        assert!(!d.active());
+        assert_eq!(calls.lock().unwrap().released, 1);
+        // what the recognizer still sends is dropped
+        answer(&calls, 1, Event::Partial("e mais isso aqui".into()));
+        d.poll(t0, KEY, &mut draft);
+        assert_eq!(draft, "rascunho");
+        // typing over the live words stops it and keeps what is in the field
+        let mut draft = String::new();
+        let (mut d, calls, t0) = listening(&mut draft);
+        answer(&calls, 1, Event::Partial("olá".into()));
+        d.poll(t0, KEY, &mut draft);
+        draft.push('!');
+        d.poll(t0, KEY, &mut draft);
+        assert!(!d.active());
+        assert_eq!(draft, "olá!");
+    }
+
+    #[test]
+    fn the_recognizers_results_make_one_text() {
+        let mut h = Heard::default();
+        assert_eq!(h.take("vamos", false), "vamos");
+        assert_eq!(h.take("Vamos mover", false), "Vamos mover");
+        // the end of an utterance (metadata), then it starts over with the new words only
+        assert_eq!(h.take("Vamos mover a entrega.", true), "Vamos mover a entrega.");
+        assert_eq!(h.take("E avisar", false), "Vamos mover a entrega. E avisar");
+        assert_eq!(h.take("E avisar o time", false), "Vamos mover a entrega. E avisar o time");
+        // a start over with no mark: much shorter, another first word
+        assert_eq!(h.take("Amanhã", false), "Vamos mover a entrega. E avisar o time Amanhã");
+        // a recognizer that keeps the whole text after an utterance ended: never twice
+        let mut h = Heard::default();
+        h.take("um dois", true);
+        assert_eq!(h.take("um dois três", false), "um dois três");
+        // a revision of the same utterance is not a start over
+        let mut h = Heard::default();
+        h.take("ligar pra ana amanhã cedo", false);
+        assert_eq!(h.take("ligar para Ana", false), "ligar para Ana");
+    }
+
     #[test]
     fn the_demo_holds_its_state() {
         let mut d = Dictation::demo("listening").unwrap();
@@ -904,5 +1214,12 @@ mod tests {
         assert_eq!(d.clock(Instant::now()), "0:04");
         assert!(Dictation::demo("refining").unwrap().refining());
         assert!(Dictation::demo("nope").is_none());
+        // the live state writes its words once into the field it is drawn with
+        let mut d = Dictation::demo("live").unwrap();
+        let mut draft = String::from("Sobre a entrega:");
+        assert!(d.poll(Instant::now(), "any", &mut draft).wrote);
+        assert_eq!(draft, format!("Sobre a entrega: {DEMO_HEARD}"));
+        assert!(!d.poll(Instant::now(), "any", &mut draft).wrote);
+        assert!(Dictation::demo("live-refining").unwrap().refining());
     }
 }

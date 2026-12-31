@@ -69,6 +69,10 @@ objc2-core-foundation = { version = "0.3", default-features = false, features = 
 objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGContext", "CGBitmapContext", "CGColorSpace", "CGImage"] }
 objc2-core-text = { version = "0.3", default-features = false, features = ["std", "objc2-core-graphics", "CTFont", "CTLine", "CTRun", "CTStringAttributes", "CTFontDescriptor"] }
 objc2-local-authentication = { version = "0.3", default-features = false, features = ["std", "block2", "LAContext", "LAError"] }
+# "Ditar texto"'s live text (src/speech_mac.rs): the Speech framework's on-device SFSpeechRecognizer, fed the dictation's
+# own 16 kHz audio as AVAudioPCMBuffers. The same objc2 0.3 family (bindings only).
+objc2-speech = { version = "0.3", default-features = false, features = ["std", "block2", "objc2-avf-audio", "SFSpeechRecognizer", "SFSpeechRecognitionRequest", "SFSpeechRecognitionResult", "SFSpeechRecognitionMetadata", "SFSpeechRecognitionTask", "SFSpeechRecognitionTaskHint", "SFTranscription", "SFTranscriptionSegment"] }
+objc2-avf-audio = { version = "0.3", default-features = false, features = ["std", "AVAudioBuffer", "AVAudioFormat", "AVAudioTypes"] }
 
 # Room apps' webview (apps.rs): WKWebView on macOS, WebView2 on Windows; none on Linux (apps.rs `nowebview`).
 [target.'cfg(not(target_os = "linux"))'.dependencies]

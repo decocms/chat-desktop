@@ -18,6 +18,7 @@ on:
       - src/call/**
       - src/call_ui.rs
       - src/dictation.rs
+      - src/speech_mac.rs
       - bench/dictation.sh
       - examples/call_loopback.rs
       - scripts/webrtc.sh

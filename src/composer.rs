@@ -2208,9 +2208,14 @@ impl App {
         if tick.send {
             self.composer_send(launching);
         }
-        // Esc stops it (its audio thrown away), before anything else in the composer takes the key
+        // Esc stops it (its audio thrown away, the live words out of the field), before anything else in the composer
+        // takes the key
         if self.dict.listening() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
-            self.dict.cancel();
+            let live = !self.dict.heard().is_empty();
+            self.dict.escape(&mut self.draft);
+            if live {
+                self.place_caret(ctx, id, self.draft.chars().count());
+            }
         }
         // the space bar: only in the focused field, with no dictation of another kind on
         let lost = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::WindowFocused(false))));

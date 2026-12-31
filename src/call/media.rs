@@ -459,9 +459,16 @@ pub enum DictationError {
 /// this process (Opus over host candidates, no server: examples/call_loopback.rs), and the receiving side's PCM read at
 /// 16 kHz mono (`NativeAudioStream`): libwebrtc hands the device's audio only to a send stream. The received track is
 /// off (volume 0: the sink still gets the audio, before the mix's gain), so nothing is played, also during a call; with
-/// no call the ADM's playout stays off. `opened` is called with the first audio. `ctl`: 0 records, 1 stops and returns
-/// the samples, 2 drops them (`Ok(None)`). Blocks the calling thread.
-pub fn dictation_capture(scripted: bool, ctl: &AtomicU8, max: usize, opened: &dyn Fn()) -> std::result::Result<Option<Vec<i16>>, DictationError> {
+/// no call the ADM's playout stays off. `opened` is called with the first audio, `hear` with each chunk as it comes
+/// (macOS's live recognizer, speech_mac.rs: the same microphone). `ctl`: 0 records, 1 stops and returns the samples, 2
+/// drops them (`Ok(None)`). Blocks the calling thread.
+pub fn dictation_capture(
+    scripted: bool,
+    ctl: &AtomicU8,
+    max: usize,
+    opened: &dyn Fn(),
+    hear: &mut dyn FnMut(&[i16]),
+) -> std::result::Result<Option<Vec<i16>>, DictationError> {
     use libwebrtc::audio_stream::native::NativeAudioStream;
     use libwebrtc::peer_connection::TrackEvent;
     let e = engine();
@@ -585,6 +592,9 @@ pub fn dictation_capture(scripted: bool, ctl: &AtomicU8, max: usize, opened: &dy
                 if !heard {
                     heard = true;
                     opened();
+                }
+                if stopped_at.is_none() {
+                    hear(&chunk);
                 }
                 pcm.extend_from_slice(&chunk);
                 if pcm.len() > max {
@@ -859,7 +869,7 @@ pub fn dictation_check() -> Result<()> {
         std::thread::sleep(Duration::from_millis(1500));
         stop.store(1, Ordering::SeqCst);
     });
-    let pcm = dictation_capture(true, &ctl, crate::dictation::SAMPLES_MAX, &move || seen.store(true, Ordering::SeqCst))
+    let pcm = dictation_capture(true, &ctl, crate::dictation::SAMPLES_MAX, &move || seen.store(true, Ordering::SeqCst), &mut |_| {})
         .map_err(|e| anyhow!("{e:?}"))?
         .ok_or_else(|| anyhow!("no audio"))?;
     let rms = (pcm.iter().map(|&x| (x as f64 / 32768.0).powi(2)).sum::<f64>() / pcm.len().max(1) as f64).sqrt();

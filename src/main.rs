@@ -2,6 +2,9 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod access;
 mod dictation;
+// "Ditar texto"'s live words on macOS (dictation.rs): the system's on-device recognizer
+#[cfg(target_os = "macos")]
+mod speech_mac;
 mod room_memo;
 mod welcome_prompt;
 mod agent_queue;
