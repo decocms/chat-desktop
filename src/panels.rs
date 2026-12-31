@@ -3,6 +3,7 @@
 //! message dialogs, and the files under messages (images inline). Reads go through /mcp with the CLI session
 //! (read_room's members, pins and message files; get_file); writes go as the person (`person::with`).
 
+use crate::app_card;
 use crate::api::{Room, display_text, split_from};
 use crate::ds::button::{Button, Size as ButtonSize, Variant};
 use crate::ds::dialog::{self, Dialog as DsDialog};
@@ -222,6 +223,11 @@ pub fn names(room: &Room) -> HashMap<String, String> {
     }
     out
 }
+
+/// The file card (`file_card`): its largest width (max-w-md), and what is neither its text nor its icons: the body's
+/// left (6 + 8), the tile and its gap (40 + 12), the body's right (8), the gap (4) and the card's right (10).
+const FILE_CARD_MAX: f32 = 448.0;
+const FILE_CARD_FIXED: f32 = 88.0;
 
 /// The room's files, newest first, one per id (from the messages read_room gave).
 pub fn room_files(room: &Room) -> Vec<Value> {
@@ -1091,21 +1097,9 @@ impl App {
         let (download, expand) = ((Icon::Download, tr("Baixar"), "file_download"), (Icon::Expand, tr("Abrir em tela cheia"), "file_expand"));
         match files::kind(f) {
             files::Kind::App(tool) => {
-                // the shared card: its body and "Abrir ao lado" open the app beside the chat, "Expandir" in the room
-                let author = f["author"].as_str().unwrap_or("");
-                let who = if matches!(author, "ai" | "@vibe") {
-                    crate::api::CHAT_NAME.into()
-                } else {
-                    names(room).get(author).cloned().unwrap_or_else(|| author.split('@').next().unwrap_or(author).to_string())
-                };
-                let meta = trf("App · {who}", &[("who", &who)]);
-                let acts = [(Icon::LayoutRight, tr("Abrir ao lado"), "app_beside"), (Icon::Expand, tr("Expandir"), "app_expand")];
+                let who = app_card::uploader(room, f["author"].as_str().unwrap_or(""));
                 let share = crate::app_share::Target::for_file(&room.room_id, &self.me_email(), f);
-                let (body, act) = self.file_card(ui, ("app_card", &id), Icon::Grid, &tool, &meta, (&acts, share.as_ref()), p);
-                if body || act.is_some() {
-                    self.open_app_in(None, &tool);
-                    self.nav.full = act == Some(1);
-                }
+                self.app_card(ui, &id, (&tool, &who), (None, &tool), share.as_ref(), p);
             }
             files::Kind::Beside => {
                 // HTML, Markdown, text: the body reads it beside the chat (so you keep chatting); ⤢ the large viewer
@@ -1145,6 +1139,36 @@ impl App {
                 }
             }
         }
+    }
+
+    /// The card of an app in a message (web AppCard.svelte), for an upload and for app_open: `label` its name and who it
+    /// is from, `app` its connection (None: the room's) and tool. Its body and "Abrir ao lado" open the app beside the
+    /// chat, "Expandir" in the room.
+    fn app_card(&mut self, ui: &mut egui::Ui, key: &str, label: (&str, &str), app: (Option<&str>, &str), share: Option<&crate::app_share::Target>, p: &Palette) {
+        let meta = trf("App · {who}", &[("who", label.1)]);
+        // a narrow card keeps its name and drops icons (app_card.rs `actions`), by the card's own width, not the window's
+        let wide = |text: &str, size: f32| ui.fonts_mut(|f| f.layout_no_wrap(text.to_string(), FontId::proportional(size), p.foreground).size().x);
+        let text_w = wide(label.0, 14.0).max(wide(&meta, 12.0)).ceil() + 1.0;
+        let shown = app_card::actions(ui.available_width().min(FILE_CARD_MAX) - FILE_CARD_FIXED, text_w, share.map(|t| self.app_share_width(ui, t)));
+        let beside = shown.beside.then_some((Icon::LayoutRight, tr("Abrir ao lado"), "app_beside"));
+        let expand = shown.expand.then_some((Icon::Expand, tr("Expandir"), "app_expand"));
+        let acts: Vec<_> = beside.into_iter().chain(expand).collect();
+        let (body, act) = self.file_card(ui, ("app_card", key), Icon::Grid, label.0, &meta, (&acts, share.filter(|_| shown.share)), p);
+        if body || act.is_some() {
+            self.open_app_in(app.0.map(String::from), app.1);
+            self.nav.full = act.is_some_and(|i| acts[i].2 == "app_expand");
+        }
+    }
+
+    /// The card app_open posted (app_card.rs), drawn as the app's. Only a room app's file has links to share.
+    pub(crate) fn app_open_card(&mut self, ui: &mut egui::Ui, room: &Room, m: &crate::api::Message, app: &app_card::AppOpen, p: &Palette) {
+        let file = if app.conn.is_none() { app_card::room_file(room, &app.tool) } else { None };
+        if app.conn.is_none() && file.is_none() {
+            self.ask_file_index(); // older than the files the room sent: its whole list, once
+        }
+        let who = app_card::who(room, app, file, &crate::person(&m.from).1);
+        let share = file.and_then(|f| crate::app_share::Target::for_file(&room.room_id, &self.me_email(), f));
+        self.app_card(ui, &format!("open:{}", m.id), (&app.title, &who), (app.conn.as_deref(), &app.tool), share.as_ref(), p);
     }
 
     /// An image inline (`image_box`, cover from the top, rounded-control, 1 px border; a click
@@ -1470,18 +1494,18 @@ impl App {
     fn file_card(&mut self, ui: &mut egui::Ui, key: (&str, &str), icon: Icon, name: &str, meta: &str, actions: (&[(Icon, &str, &str)], Option<&crate::app_share::Target>), p: &Palette) -> (bool, Option<usize>) {
         let (acts, share) = actions;
         let c = crate::ds::colors(ui.ctx());
-        let w = ui.available_width().min(448.0);
+        let w = ui.available_width().min(FILE_CARD_MAX);
         let (r, _) = ui.allocate_exact_size(vec2(w, 68.0), Sense::hover());
         ui.painter().rect_filled(r, radius::XL2, c.secondary_hover);
         let share_w = share.map_or(0.0, |target| self.app_share_width(ui, target));
-        let icons_w = acts.len() as f32 * 32.0 + share_w;
+        let icons_w = acts.len() as f32 * app_card::ICON + share_w;
         let body = egui::Rect::from_min_max(pos2(r.left() + 6.0, r.top() + 6.0), pos2(r.right() - 10.0 - icons_w - 4.0, r.bottom() - 6.0));
         let resp = ui.interact(body, egui::Id::new(key), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         let tile = egui::Rect::from_min_size(pos2(body.left() + 8.0, body.center().y - 20.0), Vec2::splat(40.0));
         ui.painter().rect_filled(tile, radius::LG, c.input);
         icons::paint(ui.painter(), tile, icon, 18.0, p.muted_fg);
         let tx = tile.right() + 12.0;
-        let tw = (body.right() - 8.0 - tx).max(20.0);
+        let tw = (w - FILE_CARD_FIXED - icons_w).max(20.0);
         let line = |text: &str, size: f32, color: Color32| {
             let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), FontId::proportional(size), color);
             job.wrap = egui::text::TextWrapping::truncate_at_width(tw);
