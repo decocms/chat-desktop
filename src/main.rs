@@ -1140,6 +1140,8 @@ struct App {
     older_armed: bool,
     /// An offset for the message list's next pass (older messages came in above: the place you read, kept).
     msg_offset: Option<f32>,
+    /// The wheel left over last pass with the pointer on the message list (`wheel_left`): the list takes it this pass.
+    wheel_left: f32,
     /// The message list's content height last frame (V1: a short conversation is padded down to the composer).
     msg_content_h: f32,
     /// The floating day pill over the message list while it scrolls (dayline.rs).
@@ -1535,6 +1537,7 @@ impl App {
             notice: None,
             older_armed: false,
             msg_offset: None,
+            wheel_left: 0.0,
             prod_dismissed: kept().and_then(|s| eframe::get_value(s, PROD_DISMISSED_KEY)).unwrap_or_default(),
             icon_hints: cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, room_icon::HINT_KEY)).unwrap_or_default(),
             room_views: kept().and_then(|s| eframe::get_value(s, ROOM_VIEWS_KEY)).unwrap_or_default(),
@@ -5440,6 +5443,7 @@ impl eframe::App for App {
         #[cfg(windows)]
         win::remember_window(frame); // the taskbar's number goes on this window (notify.rs → win.rs `taskbar_badge`)
         self.frame(ui, frame);
+        self.wheel_left = wheel_left(ui.ctx(), self.hits.get("messages").map(|r| r.expand2(vec2(CHAT_GUTTER, 0.0))));
         ds::motion::paint_exits(ui.ctx()); // menus, popovers and dialogs closed this pass leave in their own time
         ds::elevation::paint_focus_fallback(ui.ctx()); // the ring on a hand-drawn control reached with the keyboard
         self.place_msg_webs(ui.ctx(), frame);
@@ -9130,6 +9134,7 @@ impl App {
         a.shown = ctx.cumulative_frame_nr();
         let want = show.unwrap_or(egui::Rect::NOTHING);
         if let (Some(v), Some(c)) = (&a.view, &a.clip) {
+            c.cover(apps::scroll_cover(ctx));
             if (a.rect, a.visible) != (rect, want) {
                 c.place(v, rect, show, zoom);
                 (a.rect, a.visible) = (rect, want);
@@ -9631,6 +9636,7 @@ impl App {
                     .auto_shrink(false)
                     .stick_to_bottom(true)
                     .content_margin(Margin::symmetric(CHAT_GUTTER as i8, 0));
+                let left = std::mem::take(&mut self.wheel_left);
                 if let Some(y) = self.msg_offset.take() {
                     area = area.vertical_scroll_offset(y);
                 }
@@ -9984,6 +9990,7 @@ impl App {
                             ui.scroll_to_cursor_animation(Some(egui::Align::BOTTOM), animation);
                             self.to_bottom = false;
                         }
+                        take_wheel_left(ui, left);
                     });
                 // the home's item's room is its own view in the worker (live.rs `work`), the open room's another
                 if room.live.as_ref().is_some_and(|l| l.thread != view_epic) {
@@ -11880,6 +11887,23 @@ fn foot_pad(view_h: f32, content_h: f32) -> f32 {
     if content_h <= 0.0 { 0.0 } else { (view_h - content_h).max(0.0) }
 }
 
+/// The wheel no scroll area took this pass, with the pointer on the message list `list`: something over the list held
+/// the pointer (a row's hover bar, the "Visto por" popover that opens on the faces, a menu), its layer on top, so the
+/// list's ScrollArea let the wheel go and the scroll stopped dead under it (Gui, Dec 2026). The list takes it next pass,
+/// as a page scrolls on under a popover; a popover that scrolls itself keeps its wheel. Never under a dialog.
+fn wheel_left(ctx: &egui::Context, list: Option<egui::Rect>) -> f32 {
+    let over = ctx.pointer_hover_pos().is_some_and(|q| list.is_some_and(|r| r.contains(q)));
+    if !over || ctx.memory(|m| m.top_modal_layer()).is_some() { 0.0 } else { ctx.input(|i| i.smooth_scroll_delta.y) }
+}
+
+/// The list (its content's `ui`, after its rows) takes `wheel_left`'s wheel. Last: a scroll area drawn in a row (the
+/// "Visto por" popover's list) would take it first; and as a scroll delta, so a list stuck to its end lets go.
+fn take_wheel_left(ui: &egui::Ui, left: f32) {
+    if left != 0.0 {
+        ui.scroll_with_delta_animation(vec2(0.0, left), egui::style::ScrollAnimation::none());
+    }
+}
+
 /// Same rule as web/features/chat/model.ts: same author, kind and tag, < 5 min, not a reply.
 fn continues(a: &Message, b: &Message) -> bool {
     let close = match (local_time(&a.at), local_time(&b.at)) {
@@ -12339,5 +12363,47 @@ mod doc_app_tests {
         let vis = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(10.0, 10.0));
         assert_eq!(take_when_shown(Some(vis), &mut html), Some((vis, "<h1>Saúde e custos</h1>".to_string())));
         assert!(html.is_none());
+    }
+}
+
+#[cfg(test)]
+mod wheel_tests {
+    use super::{take_wheel_left, vec2, wheel_left};
+
+    /// Gui, Dec 2026: scrolling the chat, the list stopped dead once a popover over it (the "Visto por" faces' popover,
+    /// a row's hover bar) came under the pointer. The wheel nothing took goes to the list on the next pass.
+    #[test]
+    fn the_wheel_over_a_popover_on_the_list_scrolls_the_list() {
+        let ctx = egui::Context::default();
+        let at = egui::pos2(200.0, 200.0);
+        let (mut left, mut list, mut last) = (0.0, egui::Rect::NOTHING, 0.0);
+        let mut pass = |events: Vec<egui::Event>| {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 400.0))), events, ..Default::default() };
+            let mut full = ctx.run_ui(input, |ui| {
+                // the list at its end, as a room opens, as main.rs draws it
+                let out = egui::ScrollArea::vertical().stick_to_bottom(true).show(ui, |ui| {
+                    ui.allocate_space(vec2(300.0, 2000.0));
+                    // a popover drawn from a row, with a list of its own (the "Visto por" faces')
+                    egui::Area::new(egui::Id::new("popover")).order(egui::Order::Foreground).fixed_pos(at - vec2(50.0, 50.0)).show(ui.ctx(), |ui| {
+                        egui::ScrollArea::vertical().max_height(100.0).show(ui, |ui| ui.allocate_space(vec2(100.0, 100.0)));
+                    });
+                    take_wheel_left(ui, std::mem::take(&mut left));
+                });
+                (list, last) = (out.inner_rect, out.state.offset.y);
+            });
+            full.textures_delta.clear();
+            left = wheel_left(&ctx, Some(list));
+            last
+        };
+        pass(vec![egui::Event::PointerMoved(at)]);
+        let end = pass(vec![]);
+        assert!(end > 1000.0, "the list starts at its end: {end}");
+        let wheel = |phase, dy| egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, dy), phase, modifiers: Default::default() };
+        pass(vec![wheel(egui::TouchPhase::Start, 0.0)]);
+        for _ in 0..5 {
+            pass(vec![wheel(egui::TouchPhase::Move, 6.0)]);
+        }
+        let offset = pass(vec![wheel(egui::TouchPhase::End, 0.0)]);
+        assert!(end - offset > 20.0, "the list scrolled up under the popover: {end} → {offset}");
     }
 }

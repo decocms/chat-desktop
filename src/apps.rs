@@ -332,10 +332,26 @@ pub fn covered(ctx: &egui::Context, r: egui::Rect) -> bool {
     })
 }
 
+/// Gui, Dec 2026: an inline app (doc or message) is covered while the doc or chat under it scrolls, so a scroll that
+/// brings it under the pointer goes on instead of stopping in the app; it takes the wheel again once the scroll ends
+/// (no wheel for this long).
+pub const SCROLL_COVER_SECS: f32 = 0.25;
+
+/// Whether the inline apps are covered this pass: a wheel reached egui (the doc, the chat, their cover) just now.
+pub fn scroll_cover(ctx: &egui::Context) -> bool {
+    let left = SCROLL_COVER_SECS - ctx.input(|i| i.time_since_last_scroll());
+    if left > 0.0 {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f32(left)); // to uncover when it ends
+    }
+    left > 0.0
+}
+
 /// A doc's inline app sits in this NSView, the part of the doc that shows it: the webview (its child, full size) is cut
 /// at its edges, so a half-scrolled app never draws over the doc bar or out of the pane. Leaves the window on drop.
+/// The second view, over the webview while a scroll goes on (`cover`), takes the wheel and passes it up the
+/// responder chain (NSResponder's default) to eframe's view: the scroll under it goes on.
 #[cfg(target_os = "macos")]
-pub struct Clip(objc2::rc::Retained<objc2_app_kit::NSView>);
+pub struct Clip(objc2::rc::Retained<objc2_app_kit::NSView>, objc2::rc::Retained<objc2_app_kit::NSView>);
 
 /// Windows and Linux: no clipping view yet, so a doc's inline app stays its "▶ Abrir" button (it opens in the pane).
 /// ponytail: a child HWND / GtkFixed would clip it the same way, when inline apps matter there.
@@ -351,6 +367,9 @@ impl Clip {
         match *self {}
     }
     pub fn place_frame(&self, _vis: egui::Rect, _zoom: f32) {
+        match *self {}
+    }
+    pub fn cover(&self, _on: bool) {
         match *self {}
     }
 }
@@ -375,7 +394,18 @@ impl Clip {
         view.setWantsLayer(true);
         view.setClipsToBounds(true);
         root.addSubview(&view);
-        Some(Self(view))
+        let cover = NSView::initWithFrame(NSView::alloc(mtm), objc2_foundation::NSRect::ZERO);
+        cover.setAutoresizingMask(objc2_app_kit::NSAutoresizingMaskOptions::ViewWidthSizable | objc2_app_kit::NSAutoresizingMaskOptions::ViewHeightSizable);
+        Some(Self(view, cover))
+    }
+
+    /// The cover over the webview (`on`) or not. Added on first use, over the webview built after this view.
+    pub fn cover(&self, on: bool) {
+        if on && unsafe { self.1.superview() }.is_none() {
+            self.1.setFrame(self.0.bounds());
+            self.0.addSubview(&self.1);
+        }
+        self.1.setHidden(!on);
     }
 
     /// Shows the part `vis` (egui points) of the app whose whole rect is `full`; None hides it.
@@ -795,5 +825,22 @@ mod tests {
         let live = live_embeds(lines.iter().map(|(id, l)| (*id, l.as_slice())));
         assert_eq!(live, [(4, 0), (3, 2), (3, 1)].into_iter().collect());
         assert!(!live.contains(&(1, 0)), "the 4th newest waits for Carregar app");
+    }
+
+    /// Gui, Dec 2026: an inline app doesn't take the wheel while the doc or chat scrolls (it would stop the scroll that
+    /// brought it under the pointer), and does once the scroll has ended.
+    #[test]
+    fn inline_apps_are_covered_while_a_scroll_goes_on() {
+        let ctx = egui::Context::default();
+        let pass = |time: f64, events: Vec<egui::Event>| {
+            let mut full = ctx.run_ui(egui::RawInput { time: Some(time), events, ..Default::default() }, |_| {});
+            full.textures_delta.clear();
+            scroll_cover(&ctx)
+        };
+        assert!(!pass(1.0, vec![]), "no scroll yet: the app takes the wheel");
+        let wheel = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, -6.0), phase: egui::TouchPhase::Move, modifiers: Default::default() };
+        assert!(pass(2.0, vec![wheel]), "the wheel just went to the list: covered");
+        assert!(pass(2.1, vec![]), "still scrolling (a trackpad's events come up to ~70 ms apart)");
+        assert!(!pass(2.0 + f64::from(SCROLL_COVER_SECS) + 0.05, vec![]), "the scroll ended: the app takes the wheel again");
     }
 }
