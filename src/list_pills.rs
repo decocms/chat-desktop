@@ -55,12 +55,10 @@ pub fn inbox_filter(pill: InboxPill) -> ListFilter {
     }
 }
 
-/// A room's pills (web `roomPills`), as the sidebar's filter keys: Pra você and Todas (the room's chips), Não lidas
-/// (the room's threads with something new for you) and, on a computer, Fixados (the room's pinned items in the list's
-/// place; the pin button is gone, msg 4726). The desktop is always a computer.
-pub fn room_pills(pins: bool) -> &'static [&'static str] {
-    if pins { &["you", "all", "unread", "pins"] } else { &["you", "all", "unread"] }
-}
+/// A room's pills (web `ROOM_PILL_IDS`), as the sidebar's filter keys: Pra você and Todas (the room's chips) and Não
+/// lidas (the room's threads with something new for you). The room's pinned items are no pill: they are the Fixados
+/// block on top of the list, under every pill (Gui, deco.chat b1e9be13fb69 thread 88ee3af0, m12181).
+pub const ROOM_PILLS: &[&str] = &["you", "all", "unread"];
 
 /// The filter of a room pill (web `roomFilter`): Não lidas filters the room's threads; Pra você and Todas are the
 /// room's own chips.
@@ -165,11 +163,10 @@ mod tests {
     }
 
     #[test]
-    fn a_room_has_pra_voce_todas_nao_lidas_and_fixados() {
-        assert_eq!(room_pills(true), ["you", "all", "unread", "pins"]);
-        assert_eq!(room_pills(false), ["you", "all", "unread"]);
-        let filters: Vec<_> = room_pills(true).iter().map(|p| room_filter(p)).collect();
-        assert_eq!(filters, [ListFilter::All, ListFilter::All, ListFilter::Unread, ListFilter::All]);
+    fn a_room_has_pra_voce_todas_nao_lidas_and_no_fixados_pill() {
+        assert_eq!(ROOM_PILLS, ["you", "all", "unread"]);
+        let filters: Vec<_> = ROOM_PILLS.iter().map(|p| room_filter(p)).collect();
+        assert_eq!(filters, [ListFilter::All, ListFilter::All, ListFilter::Unread]);
     }
 
     #[test]
