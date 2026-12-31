@@ -342,6 +342,23 @@ mod tests {
         out.textures_delta.clear();
     }
 
+    // The hint is painted inside the row, so the row itself has to say it to a screen reader.
+    #[test]
+    fn a_row_announces_its_label_and_its_hint() {
+        let ctx = egui::Context::default();
+        crate::install_fonts(&ctx);
+        ctx.enable_accesskit();
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            ui.add(Button::new("Público").description("Qualquer pessoa com o link").leading(Icon::Globe).variant(Variant::Menu));
+            ui.add(Button::new("Copiar").variant(Variant::Menu));
+        });
+        out.textures_delta.clear();
+        let tree = out.platform_output.accesskit_update.expect("the accessibility tree");
+        let said: Vec<&str> = tree.nodes.iter().filter_map(|(_, n)| n.label()).collect();
+        assert!(said.contains(&"Público, Qualquer pessoa com o link"), "{said:?}");
+        assert!(said.contains(&"Copiar"), "a row with no hint says its label: {said:?}");
+    }
+
     // "Compartilhar" copies these two links; the web's scripts/share-links.test.ts checks the same ones.
     #[test]
     fn share_links_room_and_direct() {

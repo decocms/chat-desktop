@@ -408,6 +408,14 @@ impl Button {
         ui.painter().layout_job(job)
     }
 
+    /// What a screen reader says: the label, then the description.
+    fn spoken(&self) -> String {
+        match &self.description {
+            Some(d) => format!("{}, {d}", self.label),
+            None => self.label.clone(),
+        }
+    }
+
     /// Between the icons and the text.
     fn gap(&self) -> f32 {
         if self.description.is_some() { DESCRIPTION_GAP } else { self.size.gap() }
@@ -463,8 +471,8 @@ impl Button {
             }
             None => ui.allocate_exact_size(size, sense),
         };
-        let label = self.label.clone();
-        resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, &label));
+        let spoken = self.spoken();
+        resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, &spoken));
         if !ui.is_rect_visible(rect) {
             return resp;
         }
