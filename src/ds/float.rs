@@ -54,6 +54,11 @@ pub fn place(anchor: Rect, size: Vec2, side: Side, align: Align, offset: f32, bo
         Side::Top | Side::Bottom => rect.translate(vec2(shift(rect.left(), rect.right(), bounds.left(), bounds.right()), 0.0)),
         Side::Left | Side::Right => rect.translate(vec2(0.0, shift(rect.top(), rect.bottom(), bounds.top(), bounds.bottom()))),
     };
+    // Room on neither side (a tall panel from the middle of a short window): over its anchor rather than cut, 8 from the edge.
+    if matches!(side, Side::Top | Side::Bottom) && !fits(side, rect) {
+        let edge = ((bounds.height() - size.y) / 2.0).clamp(0.0, 8.0);
+        rect = rect.translate(vec2(0.0, shift(rect.top(), rect.bottom(), bounds.top() + edge, bounds.bottom() - edge)));
+    }
     let cross = |lo: f32, hi: f32| match align {
         Align::Start => lo,
         Align::Center => (lo + hi) / 2.0,
@@ -188,4 +193,24 @@ pub fn show<R>(ctx: &Context, id: Id, anchor: Anchor, surface: &Surface, add: im
     let esc = kids.is_empty() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
     motion::record(ctx, id, layer, Leave { secs: FLOAT_SECS, curve: EASE, scale: 0.95, origin: placed.origin });
     Shown { inner: r.inner, rect, dismissed: (pressed_outside || esc) && !opening }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // The app's Compartilhar from its card in the chat, in the smallest window (900 × 560): 340 fit neither under nor over
+    // the card, and the menu was cut at the window's foot.
+    #[test]
+    fn a_panel_with_room_on_neither_side_stays_whole() {
+        let bounds = Rect::from_min_size(Pos2::ZERO, vec2(900.0, 560.0));
+        let anchor = Rect::from_min_size(pos2(480.0, 320.0), vec2(32.0, 32.0));
+        let at = |h: f32| place(anchor, vec2(336.0, h), Side::Bottom, Align::End, 6.0, bounds);
+        assert_eq!((at(340.0).rect.bottom(), at(340.0).rect.height()), (552.0, 340.0));
+        // with room it does not move: under the card, else over it
+        assert_eq!(at(200.0).rect.top(), 358.0);
+        assert_eq!(at(300.0).rect.bottom(), 314.0);
+        // taller than the window: from its top
+        assert_eq!(at(700.0).rect.top(), 0.0);
+    }
 }
