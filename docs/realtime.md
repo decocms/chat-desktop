@@ -80,7 +80,8 @@ again counts as an open (the room is read then), and the unread line (unread.rs 
 | `doc`, `docs` | the room's doc; the open epic's doc (`docs[epic]`) |
 | `members`, `names`, `avatars`, `pending`, `invited`, `declined` | emails (invites: People's Convidados); email → name; email → picture version (photo at `/api/avatar/<email>?v=<version>`, PNG/JPEG/WebP) |
 | `online` | emails with the room open now |
-| `receipts` | agents' read cursors: `{agent, email, who, read, delivered, ts}` (14 days, ≤20) |
+| `receipts` | agents' read cursors: `{agent, email, who, read, delivered, ts}` (14 days, ≤20), and people's room-wide point (`person: true`, agent `p:<email>`, for apps that do not read `seen`) |
+| `seen` | optional (decocms/chat#1627): what each person looked at, per thread: `{email, thread, read, ts?}` (`thread` is `"main"` for the main; 14 days, ≤50 per thread). Absent (an older server): the `p:` rows are used |
 | `acks` | agents on messages: `{msg_id, agent, email, who, status: doing/done/idle/blocked/dismissed, ts, note}` |
 | `counts`, `full` | real message count per thread; threads sent whole |
 | `reminders`, `decisions` | the Lembretes and Decisões panes (src/board.rs) |
@@ -103,7 +104,7 @@ message read by id) and what the desktop does with them:
 | `meta` | `title?, folder?, summary?` | title |
 | `members` | `members, names?, avatars?, …` | names, avatars |
 | `online` | `online` | presence |
-| `receipts` | `receipts` | replaced (pushed ≤ every 2 s) |
+| `receipts` | `receipts, seen?` | `receipts` replaced (pushed ≤ every 2 s); `seen` replaced when the event has it, else the room's is kept (as the web's `reduce.ts`) |
 | `acks` / `ackRows` | `acks` | replaced / merged by (msg_id, agent) |
 | `older` | `thread, messages, more` | page merged; `more: false` → thread complete |
 | `pins` | `pins` | replaced |
@@ -126,8 +127,11 @@ Others the server takes: `ack.dismiss`, `epic.*` (rename, del, order, pin), `tit
 `files.get`, `brief.*`, `suggestion`, `msg.history`.
 
 Messages also carry `agent_name` (the agent's @name here, "claude-2"; shown as "claude-2 de Ana") and `agent_kind`
-(its mark); receipts and acks carry `name`/`kind`, and person receipts (`person: true`, agent `p:<email>`) are people's
-read points (a face with no agent mark; your own is not drawn). State `unread` = threads with a line you haven't seen
+(its mark); receipts and acks carry `name`/`kind`. The faces under a thread's messages (src/live_ui.rs
+`footer_receipts`, as the web's `footerReceipts`) are every agent's receipt plus each person's `seen` for the thread on
+screen (a face with no agent mark; your own is not drawn). Only on a server without `seen` do the person receipts
+(`person: true`, agent `p:<email>`, one point for the whole room) stand for people. ✓✓ needs a person who read the
+message (`Footer::person_read`); an agent alone gives ✓ and is still listed in "Visto por" (Agents). State `unread` = threads with a line you haven't seen
 (bold rows); a new `msg` not by you (not quiet, not for someone else) adds its thread; `thread.open {thread}` tells the
 server which thread is on screen (it reads it for you) — the desktop sends it, plus `doc.get` for an epic's doc,
 whenever the view changes; `room.here`'s beat and `room.get` carry the thread from then on.
