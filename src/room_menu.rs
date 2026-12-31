@@ -38,7 +38,7 @@ pub struct RoomMenuUi {
     edit_after_open: Option<String>,
     /// DECO_NAV (screenshots): a state held open, `search:<query>`, `menu:<id>`, `edit:<id>`, `icon:<id>`, `archive:<id>`, `leave:<id>`, `delete:<id>`, `copied:<id>`, `guide:`, `company:`.
     pub hold: Option<(String, String)>,
-    /// The rail's 📖 asked `/guide`, not answered yet.
+    /// The rail's ? menu asked `/guide`, not answered yet.
     guide_wait: bool,
     /// Stars clicked that /api/me doesn't show yet (web rooms/session `starred`): room → on. The star shows them at
     /// once; /api/me agreeing drops them (`settle_stars`), a refusal drops them all (the star goes back).
@@ -483,7 +483,7 @@ impl App {
         self.say(tr(if ok { "Copiado" } else { "Não deu para copiar o link." }));
     }
 
-    /// The rail's 📖 (web RailButton book-open-01 → `/guide`): your "deco.chat docs" room, made or brought up to this
+    /// "Abrir o guia" in the rail's ? menu (`/guide`): your "deco.chat docs" room, made or brought up to this
     /// version by the server, which redirects to it.
     pub(crate) fn open_guide(&mut self) {
         if self.room_menu.guide_wait {
@@ -622,7 +622,7 @@ impl App {
         if self.room_menu.hold.as_ref().is_some_and(|(k, _)| k == "company") && self.company_hold() {
             self.room_menu.hold = None;
         }
-        // DECO_NAV=guide: the rail's 📖, once /api/me is here
+        // DECO_NAV=guide: the rail's ?, once /api/me is here
         if self.room_menu.hold.as_ref().is_some_and(|(k, _)| k == "guide") && !self.rooms.is_empty() {
             self.room_menu.hold = None;
             self.open_guide();

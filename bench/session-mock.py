@@ -302,6 +302,19 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         n = int(self.headers.get("content-length") or 0)
         raw = self.rfile.read(n)
+        # the rail's ? menu (feedback.rs), in every mode: a print or a video, then the feedback, logged with its body
+        # (FEEDBACK_REFUSE=<status>: the send is refused with it)
+        if self.path in ("/api/feedback", "/api/feedback/files"):
+            if self.who() != "new":
+                log(f"POST {self.path} {self.who()}")
+                return self.send(401, {"error": "unauthenticated"})
+            if self.path.endswith("/files"):
+                log(f"POST {self.path} new {unquote(self.headers.get('x-filename') or '')} {self.headers.get('content-type')} {n}")
+                return self.send(200, {"ok": True, "id": "00112233445566aa"})
+            log(f"POST {self.path} new {raw.decode()}")
+            if os.environ.get("FEEDBACK_REFUSE"):
+                return self.send(int(os.environ["FEEDBACK_REFUSE"]), {"error": "refused"})
+            return self.send(200, {"ok": True, "inbox": SMART_ID})
         # mode review: the cube's Inbox (DECO_SMART=1) is SMART_ID, its room the asks' generic one
         if REVIEW and self.path == "/api/smart-inbox":
             return self.send(200, {"id": SMART_ID})
@@ -655,6 +668,11 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         who = self.who()
         log(f"GET {self.path} {who}")
+        # "Novidades" (feedback.rs): the newest release's notes, bench/update-notes.json's
+        if self.path == "/api/tray/latest":
+            with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "update-notes.json"), encoding="utf-8") as f:
+                notes = json.loads(f.read().replace("{next}", "1.12.0").replace("{app}", "1.11.0"))
+            return self.send(200, {"version": "1.12.0", "tag": "v1.12.0", "assets": {}, "notes": notes})
         # the runner's /where (no session: it is local) (DECO_RUNNER=origin): this computer is m1, the room's folder the empty one it made
         if TEAM and self.path.startswith("/where?"):
             return self.send(200, {"folder": "/Users/ana/deco-chat/produto", "home": "/Users/ana", "how": "slug", "machine": "m1", "profile": "",

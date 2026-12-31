@@ -312,16 +312,15 @@ impl App {
         }
     }
 
+    /// The system's open dialog; a scripted run opens none: `DECO_PICK=<path>` is what it picks.
+    pub(crate) fn pick_files(&self) -> Vec<std::path::PathBuf> {
+        if self.probe.is_some() { std::env::var_os("DECO_PICK").map(std::path::PathBuf::from).into_iter().collect() } else { crate::pick::files() }
+    }
+
     /// "Enviar": the picked files go to the open thread's composer (the web's `attach`).
     fn pick_for_room(&mut self, ctx: &egui::Context) {
         let Some(room) = self.room_id.clone() else { return };
-        let picked = if self.probe.is_some() {
-            // a scripted run opens no system dialog: DECO_PICK=<path> is what it picks
-            std::env::var_os("DECO_PICK").map(std::path::PathBuf::from).into_iter().collect()
-        } else {
-            crate::pick::files()
-        };
-        for path in picked {
+        for path in self.pick_files() {
             self.comp.add_path(&self.nav.jobs, ctx, &room, &path);
         }
     }

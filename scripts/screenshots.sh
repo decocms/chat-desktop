@@ -91,6 +91,7 @@
 # composer-lines (four lines typed: the buttons on the last one), composer-mention and composer-rooms (the @ and #
 # lists; # with the groups), composer-emoji (the picker with its categories), composer-emoji-recent (opened again
 # after a search and Enter: Recentes first) and composer-attach (a file's card after a failed upload).
+# help-menu, feedback, feedback-files, feedback-refused, feedback-sent, feedback-chat and news: the rail's ? menu and its two dialogs, asked by name only.
 # files (a room's Arquivos: kinds, folders, tiles), files-folder (inside reminders/: one name with two versions),
 # files-versions (that file open, its versions' menu) and files-empty (a room with no file yet).
 # reminders (a room's Lembretes: running, off, one whose schedule could not be read), reminders-form, reminders-refused
@@ -605,6 +606,19 @@ for theme in $THEMES; do
         DECO_PROBE_STEPS=wait:90,tap:filter_you,wait:30 ;;
       room-menu) shot room-menu "$theme" menus DECO_ROOM=room-expiry DECO_PROBE=steps \
         DECO_PROBE_STEPS=wait:90,hover:rail_room_Suporte,wait:10,rclick:rail_room_Suporte,wait:30 ;;
+      # the rail's ? menu (feedback.rs, the web's; chat-ux navigation.send-feedback and navigation.whats-new): the menu; the
+      # dialog as it opens; with an idea, two prints and the "+"; a send refused (429); after a send; "Ver no chat"; Novidades
+      help-menu) shot help-menu "$theme" smart DECO_SMART=1 DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:rail_guide,wait:20,hover:rail_guide_feedback,wait:30 ;;
+      feedback) shot feedback "$theme" smart DECO_SMART=1 DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:rail_guide,wait:20,tap:rail_guide_feedback,wait:30 ;;
+      feedback-files) shot feedback-files "$theme" smart DECO_SMART=1 DECO_PICK="$ROOT/assets/whats-new/dex-launch.webp" DECO_PROBE=steps \
+        "DECO_PROBE_STEPS=wait:90,tap:rail_guide,wait:20,tap:rail_guide_feedback,wait:30,tap:feedback_kind_idea,wait:5,tap:feedback_text,text:Queria abrir o guia pelo teclado.,wait:5,tap:feedback_attach,wait:60,tap:feedback_add,wait:60" ;;
+      feedback-refused) PASS=$theme-refuse FEEDBACK_REFUSE=429 shot feedback-refused "$theme" smart DECO_SMART=1 DECO_PROBE=steps \
+        "DECO_PROBE_STEPS=wait:90,tap:rail_guide,wait:20,tap:rail_guide_feedback,wait:30,text:O botão de enviar trava.,wait:5,tap:feedback_send,wait:90" ;;
+      feedback-sent) shot feedback-sent "$theme" smart DECO_SMART=1 DECO_PROBE=steps \
+        "DECO_PROBE_STEPS=wait:90,tap:rail_guide,wait:20,tap:rail_guide_feedback,wait:30,text:O botão de enviar trava.,wait:5,tap:feedback_send,wait:90" ;;
+      feedback-chat) shot feedback-chat "$theme" smart DECO_ROOM=room-expiry DECO_PROBE=steps \
+        "DECO_PROBE_STEPS=wait:90,tap:rail_guide,wait:20,tap:rail_guide_feedback,wait:30,text:O botão de enviar trava.,wait:5,tap:feedback_send,wait:90,tap:feedback_see,wait:120" ;;
+      news) shot news "$theme" smart DECO_SMART=1 DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:rail_guide,wait:20,tap:rail_guide_news,wait:90 ;;
       new-room) shot new-room "$theme" menus DECO_ROOM=room-expiry DECO_PROBE=steps DECO_PROBE_STEPS=wait:90,tap:rail_new,wait:30 ;;
       # "Ícone da sala" (src/room_icon.rs, decocms/chat#1759): Nova sala's "Escolher ícone · opcional" open (no agent row),
       # then an idea used (the row shows it); the room's dialog with "Pedir opções"; an idea picked (a preview until

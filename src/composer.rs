@@ -1342,26 +1342,10 @@ impl App {
         if !dropped.is_empty() {
             ctx.memory_mut(|m| m.request_focus(id));
         }
-        // ⌘V: files copied in Finder attach (their names are not pasted as text); else an image (a print)
-        #[cfg(any(target_os = "macos", windows))]
-        let key = crate::os::take_paste();
-        #[cfg(not(any(target_os = "macos", windows)))]
-        let key = false;
-        let text = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))));
-        if focused && (key || text) {
-            let files = clipboard_files();
-            if !files.is_empty() {
-                ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Paste(_))));
-                for f in &files {
-                    self.comp.add_path(&self.nav.jobs, ctx, &room, f);
-                }
-            } else if key && !text {
-                #[cfg(any(target_os = "macos", windows))]
-                if let Some(png) = clipboard_png() {
-                    let name = format!("print-{}.png", chrono::Local::now().format("%Y-%m-%d-%H-%M"));
-                    self.comp.add(&self.nav.jobs, ctx, &room, name, png);
-                }
-            }
+        match pasted(ctx, focused) {
+            Some(Pasted::Files(files)) => files.iter().for_each(|f| self.comp.add_path(&self.nav.jobs, ctx, &room, f)),
+            Some(Pasted::Print(name, png)) => self.comp.add(&self.nav.jobs, ctx, &room, name, png),
+            None => {}
         }
     }
 
@@ -2834,6 +2818,35 @@ pub(crate) fn emoji_popover(ctx: &egui::Context, key: &str, anchor: egui::Rect, 
 fn upload(jobs: &jobs::Jobs, id: u64, room: &str, name: String, mime: &'static str, bytes: bytes::Bytes) {
     let room = room.to_string();
     jobs.write(Job::Upload(id), jobs::origin(), move |p| p.upload(&room, &name, mime, bytes));
+}
+
+/// What ⌘V attaches: files copied in Finder (their names are not pasted as text), else an image (a print).
+pub(crate) enum Pasted {
+    Files(Vec<std::path::PathBuf>),
+    /// Its name and PNG.
+    Print(String, Vec<u8>),
+}
+
+/// This frame's ⌘V, when it brings a file and the field that takes it has the focus. A text stays for the field.
+pub(crate) fn pasted(ctx: &egui::Context, focused: bool) -> Option<Pasted> {
+    #[cfg(any(target_os = "macos", windows))]
+    let key = crate::os::take_paste();
+    #[cfg(not(any(target_os = "macos", windows)))]
+    let key = false;
+    let text = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))));
+    if !focused || !(key || text) {
+        return None;
+    }
+    let files = clipboard_files();
+    if !files.is_empty() {
+        ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Paste(_))));
+        return Some(Pasted::Files(files));
+    }
+    #[cfg(any(target_os = "macos", windows))]
+    if key && !text {
+        return clipboard_png().map(|png| Pasted::Print(format!("print-{}.png", chrono::Local::now().format("%Y-%m-%d-%H-%M")), png));
+    }
+    None
 }
 
 /// The files copied in Finder / Explorer (a paste of them attaches them, as the web's clipboardData.files).

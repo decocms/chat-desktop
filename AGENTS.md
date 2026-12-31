@@ -481,7 +481,15 @@ In this repo:
   company email only (shared/dm.ts corporateDomain), a popover beside it with the rooms open to your domain that you
   did not join (`GET /api/org/rooms`), new ones first with a "Nova" pill and a red dot on the button, Entrar
   (`POST /api/books/<id>/request`, lets you in, the room opens); opening it marks them seen (`POST /api/org/rooms/seen`).
-- The rail's 📖 (room_menu.rs `open_guide`, web RailButton book-open-01): `GET /guide` as the person, which makes or
+- The rail's ? (web AppNavigation.svelte `data-guide-menu`, "Ajuda e tour"): a menu with Abrir o guia, Ver o tour, Rever
+  onboarding, then "Novidades" and "Mandar feedback", both `src/feedback.rs` (Pamela, thread b4b2017f). Novidades reads
+  `/api/tray/latest` and shows the newest version's notes, whatever version runs here. Mandar feedback is the web's
+  modal (kind, text, up to 5 prints or videos of 10 MB by the button, a drop or ⌘V, "Incluir versão e sistema"), on the
+  web's own routes: `POST /api/feedback/files` as a file is added, then `POST /api/feedback`, so the server puts it where the
+  web's go; after it, Dex with "Ver no chat" (your Inbox). A failed send keeps the draft and its `client_id`. A scripted
+  run sends only to a server on this computer (`may_send`). Its words promise no answer: the app sends none. Prints:
+  screenshots.sh `help-menu`, `feedback`, `feedback-files`, `feedback-refused`, `feedback-sent`, `feedback-chat`, `news`.
+- Abrir o guia (room_menu.rs `open_guide`): `GET /guide` as the person, which makes or
   updates your "deco.chat docs" room and redirects to it; the landing `/b/<id>` opens like a link. Room cache
   (rooms.rs): every visited room on disk for 7 days (the web replica's expiry, 300 at most), `logout` deletes that account's and leaves `signed_out`, so the app (open or next launch) drops its rail, order
   and rooms and doesn't write them back;
@@ -792,7 +800,7 @@ In this repo:
   what you write there goes to your Inbox. Either way the conversation is kept as that DM.
   Who sees it is the web's rule (`onboardingEligible`/`welcomeEligible`): signed in, no room yet (the Inbox and the
   official chat channel don't count; DMs and groups do), and its first run not ended here (`onboarding::eligible`,
-  read once the live rooms list and the DMs came). "Rever onboarding" in the rail's 📖 menu, `--onboarding` or
+  read once the live rooms list and the DMs came). "Rever onboarding" in the rail's ? menu, `--onboarding` or
   `DECO_ONBOARDING=1` run it from the start for anyone (the web's `?onboarding=1`), keeping nothing it ends with.
   What this computer is missing comes from `deco-chat doctor --json` (decocms/chat#1420; `src/doctor.rs`), read through
   the bundled CLI when it has `doctor` (`help doctor` names it: feature-detected once, then every 30 s or on "Verificar
@@ -801,7 +809,7 @@ In this repo:
   installed but not logged in → "Entre no Claude Code" with the doctor's `claude auth login` (no stuck terminal);
   "Não apareceu?" adds what `--fix` can still do ("Consertar") and the web's "Copiar prompt". Codex has no fixer (npm,
   brew or its installer): "Como instalar". The rail comes in with the rooms, the header with "Como funciona", the
-  sidebar at the end. No dialogs, no step counter; the tour no longer runs after it (the rail's 📖 still has it).
+  sidebar at the end. No dialogs, no step counter; the tour no longer runs after it (the rail's ? still has it).
   `src/local_agents.rs` checks this computer itself (installed on PATH or the CLI's agentDirs; logged in by Claude
   Code's / Codex's own files, the Keychain item's name on macOS in a normal launch only): "Entre no Claude Code" instead
   of "Abrindo…" for good, and "Verificar de novo" starts the core again when the CLI's hour-long list missed a new

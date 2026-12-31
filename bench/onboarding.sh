@@ -72,7 +72,7 @@ run doctor-late "AGBIN=ok LOGGED=1 $DOC" $SK DECO_ONBOARDING=chat:claude@75 FR_K
 run chat-landing "AGBIN=ok LOGGED=1" $SK "DECO_ONBOARDING=chat:claude,room=Lançamento do site,stay" FR_KINDS=claude FR_ONLINE_AFTER=0 FR_ROOMS=2 FR_ORG=0
 run chat-landed "AGBIN=ok LOGGED=1" "DECO_ONBOARDING=chat:claude,room=Lançamento do site" FR_KINDS=claude FR_ONLINE_AFTER=0 FR_ROOMS=2 FR_ORG=0
 # who sees it (the web's rule): a new account (no room) gets the welcome; one with rooms never does; "Rever onboarding"
-# (DECO_ONBOARDING=1, the 📖 menu, --onboarding) runs it from the start for anyone, line by line
+# (DECO_ONBOARDING=1, the ? menu, --onboarding) runs it from the start for anyone, line by line
 run eligible-new "AGBIN=ok LOGGED=1" $SK DECO_ONBOARDING=auto FR_KINDS=none FR_ROOMS=0 FR_ORG=0
 run eligible-existing "AGBIN=ok LOGGED=1" DECO_ONBOARDING=auto FR_KINDS=none FR_ROOMS=2 FR_ORG=0
 run chat-forced "AGBIN=ok LOGGED=1" $SK DECO_ONBOARDING=1 FR_KINDS=none FR_ROOMS=2 FR_ORG=0
