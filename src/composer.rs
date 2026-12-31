@@ -1515,6 +1515,17 @@ impl App {
                 if !launching {
                     self.ask_pill(ui, p);
                 }
+                self.dictation_frame(&ctx, id, focused, launching);
+                if self.dict.refining() {
+                    // ComposerForm data-composer-transcribing: over the box, text-xs muted with a 2xs spinner
+                    let r = ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        ui.add(crate::ds::spinner::Spinner::new().size(12.0).color(p.muted_fg));
+                        ui.label(RichText::new(tr("Refinando transcrição…")).size(crate::ds::text::XS.size).color(p.muted_fg));
+                    });
+                    self.hits.insert("dictation_refining".into(), r.response.rect);
+                    ui.add_space(8.0);
+                }
                 if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
                     // the web's drop hint: rounded-control border-2 border-dashed border-primary bg-primary/10 p-4, gap-2
                     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::hover());
@@ -1586,7 +1597,11 @@ impl App {
                     i.events.retain(|e| !matches!(e, egui::Event::Key { key: Key::Enter, pressed: true, modifiers, .. } if modifiers.is_none()));
                     i.events.len() != n
                 }) {
-                    self.composer_send(launching);
+                    if self.dict.active() {
+                        self.dict.finish(std::time::Instant::now());
+                    } else {
+                        self.composer_send(launching);
+                    }
                 }
                 // COMPOSER_BOX: rounded-xl bg-muted; focus-within: inset 0 0 0 1px var(--vb-input) (no ring at rest).
                 // Floating over an expanded pane it is a card that stands out from what is under it: a border at rest
@@ -1630,12 +1645,34 @@ impl App {
                                         None => b.hover(c.secondary_hover, p.foreground),
                                     })
                                 };
-                                let more = field_icon(ui, Icon::Plus, tr("Mais opções"), self.comp.menu.then_some(c.secondary_hover));
-                                self.hits.insert("composer_more".into(), more.rect);
-                                if more.clicked() {
-                                    self.comp.menu = !self.comp.menu;
+                                let listening = self.dict.listening();
+                                if listening {
+                                    // ChatField data-composer-discard: the trash in the +'s place, destructive-text
+                                    let b = crate::ds::button::Button::icon(Icon::Trash, tr("Descartar ditado")).size(crate::ds::button::Size::Icon).color(p.destructive_text).hover(c.secondary_hover, p.destructive_text);
+                                    let discard = ui.add(b);
+                                    self.hits.insert("dictation_discard".into(), discard.rect);
+                                    if discard.clicked() {
+                                        self.dict.discard(&mut self.draft);
+                                        self.place_caret(&ctx, id, self.draft.chars().count());
+                                        ctx.memory_mut(|m| m.request_focus(id));
+                                    }
+                                    // data-composer-recording: h-9 pl-1.5 gap-1.5, a size-2 bg-destructive dot, the time
+                                    // (text-sm muted, tabular)
+                                    let time = ui.painter().layout_no_wrap(self.dict.clock(std::time::Instant::now()), crate::ds::font(crate::ds::text::SM.size, crate::ds::weight::REGULAR), p.muted_fg);
+                                    let (r, _) = ui.allocate_exact_size(vec2(6.0 + 8.0 + 6.0 + time.size().x + 2.0, 32.0), Sense::hover());
+                                    ui.painter().circle_filled(pos2(r.left() + 6.0 + 4.0, r.center().y), 4.0, p.destructive);
+                                    ui.painter().galley(crate::ds::text_pos(r.left() + 6.0 + 8.0 + 6.0, r.center().y, &time), time, p.muted_fg);
+                                    self.hits.insert("dictation_clock".into(), r);
+                                } else {
+                                    let more = field_icon(ui, Icon::Plus, tr("Mais opções"), self.comp.menu.then_some(c.secondary_hover));
+                                    self.hits.insert("composer_more".into(), more.rect);
+                                    if more.clicked() {
+                                        self.comp.menu = !self.comp.menu;
+                                    }
                                 }
-                                let w = ui.available_width() - 3.0 * 32.0 - 3.0 * 2.0;
+                                // emoji (not while listening), the mic, send
+                                let right = if listening { 2.0 } else { 3.0 };
+                                let w = ui.available_width() - right * 32.0 - right * 2.0;
                                 // FIELD_TYPE px-1.5 py-1.5, body text (14, Rafael's rule; the web's is 15) on 20 px lines. egui puts a line's leading under its glyphs
                                 // and CSS half above: the text goes down by that half
                                 let field_font = crate::ds::body(crate::ds::weight::REGULAR);
@@ -1827,20 +1864,47 @@ impl App {
                                     set_caret(&ctx, id, self.comp.last_view.chars().count());
                                     self.comp.caret = self.draft.chars().count();
                                 }
-                                let em = field_icon(ui, Icon::Smile, tr("Emoji"), self.comp.picker.is_some().then_some(p.accent));
-                                emoji_rect = em.rect;
-                                self.hits.insert("emoji_button".into(), em.rect);
-                                if em.clicked() {
-                                    self.comp.picker = if self.comp.picker.is_some() { None } else { Some(String::new()) };
+                                if !listening {
+                                    let em = field_icon(ui, Icon::Smile, tr("Emoji"), self.comp.picker.is_some().then_some(p.accent));
+                                    emoji_rect = em.rect;
+                                    self.hits.insert("emoji_button".into(), em.rect);
+                                    if em.clicked() {
+                                        self.comp.picker = if self.comp.picker.is_some() { None } else { Some(String::new()) };
+                                    }
                                 }
-                                field_icon(ui, Icon::Mic, tr("Ditar (em breve)"), None);
+                                // the mic (ChatField's slot): "Ditar texto"; while listening the red "Parar de ditar"
+                                // (bg-destructive, stop-square); while the text is on its way, a spinner, off
+                                if listening {
+                                    let b = crate::ds::button::Button::icon(Icon::StopSquare, tr("Parar de ditar")).variant(crate::ds::button::Variant::Destructive).size(crate::ds::button::Size::Icon);
+                                    let stop = ui.add(b);
+                                    self.hits.insert("dictation_stop".into(), stop.rect);
+                                    if stop.clicked() {
+                                        self.dict.stop(std::time::Instant::now());
+                                        ctx.memory_mut(|m| m.request_focus(id));
+                                    }
+                                } else if self.dict.refining() {
+                                    let (r, _) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::hover());
+                                    crate::ds::spinner::paint(ui.painter(), r.center(), 14.0, p.muted_fg, crate::ds::spinner::angle(ui.input(|i| i.time), false));
+                                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
+                                    self.hits.insert("dictation_stop".into(), r);
+                                } else {
+                                    let mic = field_icon(ui, Icon::Mic, tr("Ditar texto"), None);
+                                    self.hits.insert("composer_mic".into(), mic.rect);
+                                    if mic.clicked() {
+                                        self.dictate(&ctx, id);
+                                    }
+                                }
                                 // variant default, rounded-full; disabled (40 %) until there is something to send
                                 let files = self.comp.files.iter().any(|f| !matches!(f.state, Up::Failed(_)));
                                 let ready = (!self.draft.trim().is_empty() || files || !self.comp.quotes.is_empty()) && self.comp.ready_files().is_some();
                                 let send = ui.add(crate::ds::button::Button::icon(Icon::ArrowUp, tr("Enviar")).variant(crate::ds::button::Variant::Default).size(crate::ds::button::Size::Icon).enabled(ready).backdrop(box_fill));
                                 self.hits.insert("composer_send".into(), send.rect);
                                 if send.clicked() {
-                                    self.composer_send(launching);
+                                    if self.dict.active() {
+                                        self.dict.finish(std::time::Instant::now());
+                                    } else {
+                                        self.composer_send(launching);
+                                    }
                                 }
                             });
                         });
@@ -1849,6 +1913,12 @@ impl App {
                 // 10 files, "Aguarde os anexos.", the reply gone) go to the snackbar, 4 s, and the composer does not move
                 if let Some(err) = self.comp.error.take() {
                     self.snack.note(err, false, std::time::Instant::now());
+                }
+                // ComposerForm data-composer-dictating: text-xs destructive-text under the box (the section's gap-2)
+                if self.dict.listening() {
+                    ui.add_space(8.0);
+                    let l = ui.label(RichText::new(tr("Ouvindo… Escape para parar.")).size(crate::ds::text::XS.size).color(p.destructive_text));
+                    self.hits.insert("dictation_line".into(), l.rect);
                 }
                 // over the limit: a discreet line, not an error (the send turns the text into a .md file)
                 if composer_long(&self.comp, &self.draft) {
@@ -1876,6 +1946,11 @@ impl App {
                                     self.comp.add_path(&self.nav.jobs, &ctx, &room, &path);
                                 }
                             }
+                        }
+                        let dictate = m.item(Item::new(tr("Ditar texto")).icon(Icon::Mic));
+                        self.hits.insert("composer_dictate".into(), dictate.rect);
+                        if dictate.clicked() {
+                            self.dictate(&ctx, id);
                         }
                         let mut sigil = None;
                         let mention = m.item(Item::new(tr("Mencionar alguém")).icon(Icon::AtSign));
@@ -2090,6 +2165,136 @@ impl App {
             self.poll_dialog(&ctx, p);
             self.orphan_review(&ctx, p);
         }
+    }
+
+    /// The dictation's key: this composer field and its thread (another one stops it).
+    fn dictation_key(&self, id: egui::Id) -> String {
+        format!("{:x}|{}", id.value(), self.thread_key())
+    }
+
+    /// "Ditar texto" (the + menu, the mic, the space bar's hold): listens into this composer's draft (dictation.rs),
+    /// the field keeps the focus.
+    fn dictate(&mut self, ctx: &egui::Context, id: egui::Id) {
+        let Some(room) = self.room_id.clone() else { return };
+        self.comp.menu = false;
+        self.comp.picker = None;
+        // the transcription's prompt (drafts.ts speechPrompt): the room's name, its people, its open threads
+        let open = self.room.as_deref().filter(|r| r.room_id == room);
+        let title = open.map(|r| r.title.clone()).or_else(|| self.rooms.iter().find(|r| r.room_id == room).map(|r| r.title.clone())).unwrap_or_default();
+        let emails: Vec<&str> = open.map(|r| r.members.iter().map(|m| member_parts(m).0).collect()).unwrap_or_default();
+        let threads: Vec<&str> = open.map(|r| r.epics.iter().filter(|e| e.status != "done" && e.status != "dismissed").map(|e| e.title.as_str()).collect()).unwrap_or_default();
+        let prompt = crate::dictation::prompt(&title, &emails, &threads);
+        let lang = crate::dictation::lang(crate::i18n::english()).to_string();
+        let key = self.dictation_key(id);
+        self.dict.start(Instant::now(), &key, (room, lang, prompt), &self.draft);
+        ctx.memory_mut(|m| m.request_focus(id));
+    }
+
+    /// Once a frame while the composer is drawn: the dictation's answers (the text lands, Enter's send, the snackbar's
+    /// issue), Esc, and the space bar's hold (speech.ts keydown/keyup: a tap types its space at once, a hold of 350 ms
+    /// takes it back and dictates until the bar goes up).
+    fn dictation_frame(&mut self, ctx: &egui::Context, id: egui::Id, focused: bool, launching: bool) {
+        let now = Instant::now();
+        self.dict.seen(ctx.cumulative_pass_nr());
+        let key = self.dictation_key(id);
+        let tick = self.dict.poll(now, &key, &mut self.draft);
+        if tick.wrote {
+            self.place_caret(ctx, id, self.draft.chars().count());
+            ctx.memory_mut(|m| m.request_focus(id));
+        }
+        if let Some(issue) = self.dict.take_issue() {
+            self.comp.error = Some(tr(issue.text()).to_string());
+        }
+        if tick.send {
+            self.composer_send(launching);
+        }
+        // Esc stops it (its audio thrown away, the live words out of the field), before anything else in the composer
+        // takes the key
+        if self.dict.listening() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+            let live = !self.dict.heard().is_empty();
+            self.dict.escape(&mut self.draft);
+            if live {
+                self.place_caret(ctx, id, self.draft.chars().count());
+            }
+        }
+        // the space bar: only in the focused field, with no dictation of another kind on
+        let lost = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::WindowFocused(false))));
+        if lost && self.dict.space_lost() {
+            self.dict.stop(now);
+        }
+        if focused && (!self.dict.active() || self.dict.space_down_now()) && self.room_id.is_some() {
+            #[derive(PartialEq)]
+            enum K {
+                Down,
+                Up,
+                Other,
+            }
+            let mut keys = vec![];
+            let mut down = self.dict.space_down_now();
+            ctx.input_mut(|i| {
+                i.events.retain(|e| match e {
+                    egui::Event::Key { key: Key::Space, pressed: true, repeat, modifiers, .. } if modifiers.is_none() => {
+                        if !*repeat && !down {
+                            keys.push(K::Down);
+                        }
+                        down = true;
+                        false
+                    }
+                    egui::Event::Key { key: Key::Space, pressed: false, .. } if down => {
+                        keys.push(K::Up);
+                        down = false;
+                        false
+                    }
+                    egui::Event::Text(t) if t == " " && down => false,
+                    egui::Event::Key { pressed: true, .. } | egui::Event::Text(_) if down => {
+                        keys.push(K::Other);
+                        true
+                    }
+                    _ => true,
+                })
+            });
+            for k in keys {
+                let sel = self.composer_selection(ctx, id);
+                let caret = match k {
+                    K::Down => self.dict.space_down(now, &mut self.draft, sel),
+                    K::Up | K::Other => match self.dict.space_up(&mut self.draft, sel, k == K::Other) {
+                        crate::dictation::SpaceUp::Typed(c) => Some(c),
+                        crate::dictation::SpaceUp::Stop => {
+                            self.dict.stop(now);
+                            None
+                        }
+                        crate::dictation::SpaceUp::Nothing => None,
+                    },
+                };
+                if let Some(c) = caret {
+                    self.place_caret(ctx, id, c);
+                }
+            }
+        }
+        if let Some(c) = self.dict.space_tick(now, &mut self.draft, self.comp.caret) {
+            self.place_caret(ctx, id, c);
+            self.dictate(ctx, id);
+        }
+        if let Some(wait) = self.dict.wake_in(now) {
+            ctx.request_repaint_after(wait);
+        }
+    }
+
+    /// The caret at char `at` of the draft, in the field too (its view, where a link is its chip).
+    fn place_caret(&mut self, ctx: &egui::Context, id: egui::Id, at: usize) {
+        self.comp.caret = at;
+        let (_, tokens) = view_of(&self.draft, &field_links(&self.draft));
+        set_caret(ctx, id, to_view(&tokens, at));
+    }
+
+    /// The field's selection (or caret) in the draft's chars (the field edits a view where a link is its chip).
+    fn composer_selection(&self, ctx: &egui::Context, id: egui::Id) -> (usize, usize) {
+        let Some(r) = egui::TextEdit::load_state(ctx, id).and_then(|st| st.cursor.char_range()) else {
+            return (self.comp.caret, self.comp.caret);
+        };
+        let (_, tokens) = view_of(&self.draft, &field_links(&self.draft));
+        let (lo, hi) = (r.primary.index.0.min(r.secondary.index.0), r.primary.index.0.max(r.secondary.index.0));
+        (to_stored(&tokens, lo), to_stored(&tokens, hi))
     }
 
     /// Enter or the send button: the open thread's `send_draft`, or Nova thread's create (new_thread.rs).

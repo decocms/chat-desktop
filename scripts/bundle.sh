@@ -38,10 +38,12 @@ cp -R herdr "$APP/Contents/Resources/herdr"
 mkdir -p "$APP/Contents/Resources/assets"
 cp assets/Inter-Regular.ttf assets/Inter-SemiBold.ttf assets/Inter-LICENSE.txt "$APP/Contents/Resources/assets/"
 # The microphone's usage text only in a build with native calls: with it, any audio this app opens in-process can make
-# macOS ask for the microphone (TCC); without it, a request is refused without a prompt.
+# macOS ask for the microphone (TCC); without it, a request is refused without a prompt. The speech recognition's text
+# with it (dictation's live words, src/speech_mac.rs): without it the app never asks (asking would abort it).
 MIC_KEY=
 case ",$(printf %s "${APP_FEATURES:-}" | tr " " ,)," in *,calls,*)
-  MIC_KEY='  <key>NSMicrophoneUsageDescription</key><string>O deco.chat usa o microfone nas calls das suas salas.</string>
+  MIC_KEY='  <key>NSMicrophoneUsageDescription</key><string>O deco.chat usa o microfone nas calls das suas salas e para ditar texto.</string>
+  <key>NSSpeechRecognitionUsageDescription</key><string>O deco.chat reconhece sua fala neste Mac para mostrar o texto enquanto você dita.</string>
 ' ;;
 esac
 cat > "$APP/Contents/Info.plist" <<PLIST

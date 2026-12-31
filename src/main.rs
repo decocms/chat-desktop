@@ -1,6 +1,10 @@
 // Windows release builds open no console window (the Tauri tray did the same); debug builds keep it for the logs.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod access;
+mod dictation;
+// "Ditar texto"'s live words on macOS (dictation.rs): the system's on-device recognizer
+#[cfg(target_os = "macos")]
+mod speech_mac;
 mod room_memo;
 mod welcome_prompt;
 mod agent_queue;
@@ -1185,6 +1189,8 @@ struct App {
     reacts: unconfirmed::Reactions,
     /// The composer's files, suggestions, emoji picker and per-thread drafts (composer.rs).
     comp: composer::Composer,
+    /// "Ditar texto" (dictation.rs): the composer's dictation, one at a time.
+    dict: dictation::Dictation,
     /// The line over the composer while a pane is expanded (focus_peek.rs).
     peek: focus_peek::Peek,
     /// Queue rows taken out with × (agent_queue.rs), until the room's ack drops them.
@@ -1601,6 +1607,12 @@ impl App {
             acts: actions::Acts::default(),
             reacts: Default::default(),
             comp: composer::Composer::load(cc.storage),
+            // DECO_DICTATION_DEMO=listening|refining (scripted runs): that state held for a screenshot
+            dict: std::env::var("DECO_DICTATION_DEMO")
+                .ok()
+                .filter(|_| !cache_on())
+                .and_then(|d| dictation::Dictation::demo(&d))
+                .unwrap_or_else(|| dictation::Dictation::new(Box::new(dictation::Live::new(!cache_on())))),
             peek: Default::default(),
             queue_dismissed: HashSet::new(),
             typers: Default::default(),
@@ -12220,6 +12232,16 @@ fn main() -> eframe::Result {
     #[cfg(feature = "calls")]
     if args.len() == 2 && args[1] == "call-engine" {
         if let Err(e) = call::media::engine_check() {
+            println!("erro: {e:#}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+    // `deco-chat-desktop dictation-engine` (feature `calls`): dictation's capture path headless, from DECO_CALL_AUDIO (a
+    // WAV) or silence, never the real mic: 1.5 s recorded, the 16 kHz samples counted and their level printed.
+    #[cfg(feature = "calls")]
+    if args.len() == 2 && args[1] == "dictation-engine" {
+        if let Err(e) = call::media::dictation_check() {
             println!("erro: {e:#}");
             std::process::exit(1);
         }

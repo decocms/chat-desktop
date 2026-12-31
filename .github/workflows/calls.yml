@@ -17,6 +17,9 @@ on:
       - build.rs
       - src/call/**
       - src/call_ui.rs
+      - src/dictation.rs
+      - src/speech_mac.rs
+      - bench/dictation.sh
       - examples/call_loopback.rs
       - scripts/webrtc.sh
       - .github/workflows/calls.yml
@@ -101,6 +104,26 @@ jobs:
           EOF
           exe=target/release/examples/call_loopback; [ "$RUNNER_OS" = Windows ] && exe=$exe.exe
           "$exe" --secs 30 --wav tone.wav
+      - name: Dictation's microphone path from the WAV, headless (dictation-engine)
+        timeout-minutes: 2
+        run: |
+          exe=target/release/deco-chat-desktop; [ "$RUNNER_OS" = Windows ] && exe=$exe.exe
+          DECO_CALL_AUDIO=tone.wav "$exe" dictation-engine
+      - name: Dictation in the app against the mock's /stt (bench/dictation.sh, Linux under Xvfb as ci.yml's screenshots)
+        if: runner.os == 'Linux'
+        timeout-minutes: 8
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y xvfb libgl1-mesa-dri libegl1 libxkbcommon-x11-0 dbus-x11
+          DECO_APP=target/release/deco-chat-desktop dbus-run-session -- xvfb-run -a -s "-screen 0 1600x1000x24" \
+            bench/dictation.sh "$RUNNER_TEMP/dictation"
+      - name: Dictation's pictures
+        if: runner.os == 'Linux' && always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dictation
+          path: ${{ runner.temp }}/dictation/*.png
+          if-no-files-found: ignore
       - name: Binary size, with and without calls
         run: |
           exe=deco-chat-desktop; [ "$RUNNER_OS" = Windows ] && exe=$exe.exe
