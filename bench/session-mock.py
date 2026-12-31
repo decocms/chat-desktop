@@ -31,6 +31,9 @@ mode agents : the person's token is good: room.get answers a room where one agen
               Cursor, Copilot, OpenCode), one of them with a code block, for scripts/screenshots.sh `agents`.
 mode app-share / app-share-public: a room with a chat-authored app attachment and a private/public share state;
               files.get lists the app and GET serves it, so the app opens in the panel (app-share-open*).
+mode app-card : room r-apps: the card of an app (src/app_card.rs) from an upload and from app_open (a room app, as stored now
+              and as the raw spec of an old message; a connection's app), an agent's own card with a button to an app, and
+              thread e1 with long titles. files.get lists the room apps, uploaded by Bia; app_open is Ana's agent's.
 mode doc-apps: the person's token is good: room r-docapps's doc embeds two room apps (apps/alto.html at its top,
               apps/baixo.html below the fold), for bench/doc-apps.sh (an embed first laid out off screen still opens).
 mode chat-channel: one official receive-only channel with an attached room app and a normal DM in the sidebar.
@@ -585,6 +588,8 @@ class H(BaseHTTPRequestHandler):
                 result = asks_room((call.get("params") or {}).get("room", ""))
             elif method == "room.get" and mode in ("app-share", "app-share-public"):
                 result = share_room()
+            elif method == "room.get" and mode == "app-card":
+                result = appcard_room()
             elif method == "room.get" and mode == "doc-apps":
                 result = docapps_room()
             elif method == "room.get" and mode == "quote":
@@ -632,6 +637,8 @@ class H(BaseHTTPRequestHandler):
                         return self.send(200, {"jsonrpc": "2.0", "id": call.get("id"), "error": {"code": -32000, "message": "refused"}})
                 if mode == "doc-apps" and cmd.get("t") == "files.get":
                     result = {"events": [{"t": "files", "files": DOCAPPS_FILES}]}
+                elif mode == "app-card" and cmd.get("t") == "files.get":
+                    result = {"events": [{"t": "files", "files": APPCARD_FILES}]}
                 elif mode in ("app-share", "app-share-public") and cmd.get("t") == "files.get":
                     result = {"events": [{"t": "files", "files": share_room()["files"]}]}
                 elif mode == "chat-channel" and (call.get("params") or {}).get("room") == CHAT_CHANNEL_ID and cmd.get("t") == "files.get":
@@ -722,6 +729,8 @@ class H(BaseHTTPRequestHandler):
             return
         if mode == "firstrun" and self.firstrun_get():
             return
+        if mode == "app-card" and self.path.startswith("/api/share?book=r-apps&fid="):
+            return self.send(200, {"link": None})
         if mode in ("app-share", "app-share-public") and self.path == "/api/share?book=r-share&fid=f-report":
             token = "a" * 43
             link = {"url": f"http://{self.headers['host']}/s/{token}", "token": token}
@@ -976,6 +985,45 @@ def share_room():
                           "text": "A retrospectiva já está pronta.", "files": [file]},
                          {"id": 2, "thread": "main", "author": ana, "ts": now,
                           "text": "Obrigado, @vibe!"}]}
+
+
+APPCARD_LONG = "acompanhamento-semanal-das-entregas-do-time-de-produto-2026"
+APPCARD_FILES = [{"id": fid, "name": f"apps/{name}.html", "type": "text/html", "author": "bia@example.test", "size": 140, "ts": ts}
+                 for fid, name, ts in (("f-painel", "painel", 2000), ("f-longo", APPCARD_LONG, 1000))]
+
+
+def app_open_card(title, meta, ref, stored=True):
+    """The card app_open posts (decocms/chat shared/appCard.ts appOpenCard): `stored` as cardOf normalizes it, else the raw spec."""
+    text = {"content": meta, "style": "muted"} if stored else {"text": meta, "style": "muted"}
+    return json.dumps({"root": "c", "elements": {
+        "c": {"type": "Card", "props": {"title": title}, "children": ["t", "a"]},
+        "t": {"type": "Text", "props": text, **({"children": []} if stored else {})},
+        "a": {"type": "Actions", "children": ["b"], **({"props": {}} if stored else {})},
+        "b": {"type": "LinkButton", "props": {"label": f"Abrir {title}", "url": f"#app:{ref}"}, **({"children": []} if stored else {})}}})
+
+
+def appcard_room():
+    now, ana, bia = int(time.time() * 1000), "ana@example.test", "bia@example.test"
+    own = json.dumps({"root": "c", "elements": {
+        "c": {"type": "Card", "props": {"title": "Painel atualizado"}, "children": ["t", "a"]},
+        "t": {"type": "Text", "props": {"content": "3 entregas, 1 bloqueio. Veja no painel.", "style": "muted"}, "children": []},
+        "a": {"type": "Actions", "props": {}, "children": ["b"]},
+        "b": {"type": "LinkButton", "props": {"label": "Ver painel", "url": "#app:room/painel"}, "children": []}}})
+    room_app = lambda name, stored=True: app_open_card(name, f"apps/{name}.html · app da sala", f"room/{name}", stored)
+    long = "Acompanhamento semanal das entregas do time de produto e dos pedidos em aberto"
+    agent = {"author": ana, "kind": "agent", "agent_name": "claude"}
+    lines = [("main", {"author": bia, "kind": "agent", "agent_name": "claude", "text": "Subi o painel.", "files": [APPCARD_FILES[0]]}),
+             ("main", {**agent, "text": "Abri o painel (app da sala).", "card": room_app("painel")}),
+             ("main", {**agent, "text": "Abri o painel (mensagem antiga).", "card": room_app("painel", False)}),
+             ("main", {**agent, "text": "Abri o quadro (app de uma conexão).", "card": app_open_card("Quadro", "Rituals · app de ana", "a1b2c3d4e5f6/board?semana=1")}),
+             ("main", {**agent, "text": "Um card meu.", "card": own}),
+             ("e1", {"author": bia, "text": "O app da semana.", "files": [APPCARD_FILES[1]]}),
+             ("e1", {**agent, "text": "Abri o app.", "card": room_app(APPCARD_LONG)}),
+             ("e1", {**agent, "text": "E o da conexão.", "card": app_open_card(long, "Rituals · app da sala", "a1b2c3d4e5f6/board")})]
+    return {"t": "state", "me": ana, "book": {"title": "Produto", "owner": ana}, "members": [ana, bia],
+            "names": {ana: "Ana Teste", bia: "Bia Teste"}, "files": APPCARD_FILES[:1], "filesN": 2,
+            "epics": [{"id": "e1", "title": "App da semana", "owner": ana, "status": "doing", "created": now - 600000, "last": now, "tasks": []}],
+            "messages": [{"id": i + 1, "thread": t, "ts": now - (len(lines) - i) * 60000, "text": "", **m} for i, (t, m) in enumerate(lines)]}
 
 
 def channel_me():
