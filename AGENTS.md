@@ -486,7 +486,9 @@ In this repo:
   `/api/tray/latest` and shows the newest version's notes, whatever version runs here. Mandar feedback is the web's
   modal (kind, text, up to 5 prints or videos of 10 MB by the button, a drop or ⌘V, "Incluir versão e sistema"), on the
   web's own routes: `POST /api/feedback/files` as a file is added, then `POST /api/feedback`, so the server puts it where the
-  web's go; after it, Dex with "Ver no chat" (your Inbox). A failed send keeps the draft and its `client_id`. A scripted
+  web's go; after it, Dex with "Ver no chat" (your Inbox). While it is open, in any state, it takes every
+  drop and ⌘V (`take_input`), so none reaches the composer behind it; the UI thread checks only the count, the name and the
+  metadata (`allowed`), and the job reads the file (`Source::load`). A failed send keeps the draft and its `client_id`. A scripted
   run sends only to a server on this computer (`may_send`). Its words promise no answer: the app sends none. Prints:
   screenshots.sh `help-menu`, `feedback`, `feedback-files`, `feedback-refused`, `feedback-sent`, `feedback-chat`, `news`.
 - Abrir o guia (room_menu.rs `open_guide`): `GET /guide` as the person, which makes or

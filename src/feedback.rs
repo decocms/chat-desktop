@@ -24,6 +24,8 @@ use crate::updater::Note;
 use crate::{App, person};
 use egui::{Align2, Color32, CursorIcon, Id, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
 use serde_json::{Value, json};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 /// Prints and videos in one send (decocms/chat shared/schemas.ts FEEDBACK_FILES_MAX).
 const FILES_MAX: usize = 5;
@@ -135,10 +137,14 @@ enum Up {
     Failed(&'static str),
 }
 
+/// A print's picture, small, from the job that read it (`load`) to its tile.
+type Picture = Arc<Mutex<Option<egui::ColorImage>>>;
+
 struct File {
     id: u64,
     name: String,
     video: bool,
+    picture: Picture,
     thumb: Option<egui::TextureHandle>,
     up: Up,
 }
@@ -246,6 +252,85 @@ pub struct State {
     next: u64,
 }
 
+/// Where an attachment comes from. Nothing of it is read before `allowed` takes it.
+enum Source {
+    Path(PathBuf),
+    /// ⌘V of a print: its name and pixels.
+    Print(String, image::RgbaImage),
+}
+
+impl Source {
+    fn name(&self) -> String {
+        match self {
+            Source::Path(p) => p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+            Source::Print(name, _) => name.clone(),
+        }
+    }
+
+    /// The file, on a job's thread, and its picture. None: past the limit (it grew since `allowed`).
+    fn load(self, video: bool, picture: &Picture) -> anyhow::Result<Option<Vec<u8>>> {
+        let bytes = match self {
+            Source::Path(p) => {
+                let mut bytes = Vec::new();
+                std::io::Read::read_to_end(&mut std::io::Read::take(std::fs::File::open(p)?, FILE_BYTES + 1), &mut bytes)?;
+                bytes
+            }
+            Source::Print(_, img) => composer::png(&img).ok_or_else(|| anyhow::anyhow!("no PNG of the print"))?,
+        };
+        if bytes.len() as u64 > FILE_BYTES {
+            return Ok(None);
+        }
+        if !video {
+            *picture.lock().unwrap_or_else(|e| e.into_inner()) = crate::emoji::decode_max(&bytes, 256);
+        }
+        Ok(Some(bytes))
+    }
+}
+
+/// Whether this one can go up beside the `have` there are: its media type, or why not. The count, the name and the
+/// file's metadata only: it runs on the UI thread, so it never opens the file, whatever its size.
+fn allowed(have: usize, src: &Source) -> Result<&'static str, &'static str> {
+    if have >= FILES_MAX {
+        return Err("No máximo 5 anexos.");
+    }
+    let mime = media_type(&src.name()).ok_or("Só prints e vídeos.")?;
+    if let Source::Path(p) = src {
+        let m = std::fs::metadata(p).map_err(|e| {
+            eprintln!("feedback {}: {e}", src.name());
+            "Não deu pra anexar. Tire e tente de novo."
+        })?;
+        if !m.is_file() {
+            return Err("Só prints e vídeos.");
+        }
+        if m.len() > FILE_BYTES {
+            return Err("Arquivo grande demais (até 10 MB).");
+        }
+    }
+    Ok(mime)
+}
+
+/// The window's drops and ⌘V while the dialog is open in `phase`: always taken, so none reaches the room's composer
+/// behind it; what they bring is attached only while the feedback is being written.
+fn take_input(ctx: &egui::Context, phase: Phase) -> Vec<Source> {
+    let dropped = ctx.input_mut(|i| {
+        i.raw.hovered_files.clear(); // the composer's drop ring
+        std::mem::take(&mut i.raw.dropped_files)
+    });
+    if phase != Phase::Edit {
+        #[cfg(any(target_os = "macos", windows))]
+        let _ = crate::os::take_paste();
+        ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Paste(_))));
+        return Vec::new();
+    }
+    let mut out: Vec<Source> = dropped.iter().map(|f| Source::Path(f.path().to_path_buf())).collect();
+    match composer::pasted(ctx, true) {
+        Some(Pasted::Files(paths)) => out.extend(paths.into_iter().map(Source::Path)),
+        Some(Pasted::Print(name, img)) => out.push(Source::Print(name, img)),
+        None => {}
+    }
+    out
+}
+
 /// `s` cut to `max` UTF-16 units, never inside a character.
 fn cut(s: &str, max: usize) -> &str {
     let mut n = 0;
@@ -329,69 +414,40 @@ impl App {
 
     /// Drops on the window and ⌘V of a print, while the dialog is open: taken before the composer under it sees them.
     pub(crate) fn feedback_input(&mut self, ctx: &egui::Context) {
-        if self.feedback.draft.as_ref().is_none_or(|d| d.phase != Phase::Edit) {
-            return;
-        }
-        for f in ctx.input_mut(|i| std::mem::take(&mut i.raw.dropped_files)) {
-            self.feedback_path(ctx, f.path());
-        }
-        match composer::pasted(ctx, true) {
-            Some(Pasted::Files(paths)) => paths.iter().for_each(|p| self.feedback_path(ctx, p)),
-            Some(Pasted::Print(name, png)) => self.feedback_file(ctx, name, png),
-            None => {}
-        }
+        let Some(phase) = self.feedback.draft.as_ref().map(|d| d.phase) else { return };
+        let list = take_input(ctx, phase);
+        self.feedback_add(ctx, list);
     }
 
-    fn feedback_path(&mut self, ctx: &egui::Context, path: &std::path::Path) {
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        // its size first: a long recording is not read to be refused
-        let big = std::fs::metadata(path).is_ok_and(|m| m.len() > FILE_BYTES) && media_type(&name).is_some();
-        let bytes = if big {
-            Err("Arquivo grande demais (até 10 MB).")
-        } else {
-            std::fs::read(path).map_err(|e| {
-                eprintln!("feedback {name}: {e}");
-                "Não deu pra anexar. Tire e tente de novo."
-            })
-        };
-        match bytes {
-            Ok(bytes) => self.feedback_file(ctx, name, bytes),
-            Err(why) => {
-                if let Some(d) = &mut self.feedback.draft {
-                    d.error = Some(why);
-                }
-            }
-        }
-    }
-
-    /// A print or a video: its tile, and up it goes.
-    fn feedback_file(&mut self, ctx: &egui::Context, name: String, bytes: Vec<u8>) {
-        let Some(d) = &mut self.feedback.draft else { return };
+    /// Prints and videos: each allowed one has its tile at once, and a job reads it and sends it up.
+    fn feedback_add(&mut self, ctx: &egui::Context, list: Vec<Source>) {
+        let Some(d) = self.feedback.draft.as_mut().filter(|_| !list.is_empty()) else { return };
         d.error = None;
-        if d.files.len() >= FILES_MAX {
-            d.error = Some("No máximo 5 anexos.");
-            return;
-        }
-        let Some(mime) = media_type(&name) else {
-            d.error = Some("Só prints e vídeos.");
-            return;
-        };
-        if bytes.len() as u64 > FILE_BYTES {
-            d.error = Some("Arquivo grande demais (até 10 MB).");
-            return;
-        }
-        self.feedback.next += 1;
-        let id = self.feedback.next;
-        let video = mime.starts_with("video/");
-        let thumb = if video { None } else { crate::emoji::decode_max(&bytes, 256) }.map(|img| ctx.load_texture(format!("feedback-{id}"), img, egui::TextureOptions::LINEAR));
         let origin = jobs::origin();
         let go = may_send(self.probe.is_some(), &origin);
-        d.files.push(File { id, name: name.clone(), video, thumb, up: if go { Up::Going } else { Up::Failed("Não deu pra anexar. Tire e tente de novo.") } });
-        if go {
-            self.nav.jobs.write(Job::Feedback(Step::File(id)), origin, move |p| {
-                let (status, body) = p.api_upload_status("/api/feedback/files", &name, mime, bytes)?;
-                Ok(json!({"status": status, "body": body}))
-            });
+        for src in list {
+            let mime = match allowed(d.files.len(), &src) {
+                Ok(mime) => mime,
+                Err(why) => {
+                    d.error = Some(why);
+                    continue;
+                }
+            };
+            self.feedback.next += 1;
+            let (id, name, video, picture) = (self.feedback.next, src.name(), mime.starts_with("video/"), Picture::default());
+            let up = if go { Up::Going } else { Up::Failed("Não deu pra anexar. Tire e tente de novo.") };
+            d.files.push(File { id, name: name.clone(), video, picture: picture.clone(), thumb: None, up });
+            if go {
+                let (origin, ctx) = (origin.clone(), ctx.clone());
+                self.nav.jobs.run(Job::Feedback(Step::File(id)), move || {
+                    let Some(bytes) = src.load(video, &picture)? else { return Ok(json!({"status": 413})) };
+                    ctx.request_repaint(); // the tile has its picture
+                    person::with(&origin, |p| {
+                        let (status, body) = p.api_upload_status("/api/feedback/files", &name, mime, bytes)?;
+                        Ok(json!({"status": status, "body": body}))
+                    })
+                });
+            }
         }
     }
 
@@ -427,6 +483,11 @@ impl App {
                 self.home_route(); // your Inbox, where the copy went
             }
             return;
+        }
+        for f in &mut d.files {
+            if let Some(img) = f.picture.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                f.thumb = Some(ctx.load_texture(format!("feedback-{}", f.id), img, egui::TextureOptions::LINEAR));
+            }
         }
         let hits = &mut self.hits;
         let (mut cancel, mut send, mut pick, mut gone) = (false, false, false, None);
@@ -506,9 +567,8 @@ impl App {
             self.feedback_send();
         }
         if pick {
-            for path in self.pick_files() {
-                self.feedback_path(ctx, &path);
-            }
+            let list = self.pick_files().into_iter().map(Source::Path).collect();
+            self.feedback_add(ctx, list);
         }
     }
 
@@ -761,7 +821,7 @@ mod tests {
     use super::*;
 
     fn file(id: u64, up: Up) -> File {
-        File { id, name: format!("{id}.png"), video: false, thumb: None, up }
+        File { id, name: format!("{id}.png"), video: false, picture: Picture::default(), thumb: None, up }
     }
 
     fn draft(text: &str) -> Draft {
@@ -825,6 +885,80 @@ mod tests {
         d.phase = Phase::Sending;
         d.sent(Ok(json!({"status": 200, "body": {"ok": true}})));
         assert_eq!(d.phase, Phase::Sent);
+    }
+
+    /// Runs `f` in a frame that brought a dropped file and a pasted text.
+    fn frame_with_drop_and_paste(f: impl Fn(&egui::Context)) {
+        let raw = egui::RawInput {
+            dropped_files: vec![Arc::new(crate::probe::PathDrop("/tmp/print.png".into()))],
+            events: vec![egui::Event::Paste("texto".into())],
+            ..Default::default()
+        };
+        egui::Context::default().run_ui(raw, |ui| f(ui.ctx())).textures_delta.clear();
+    }
+
+    fn left_for_the_composer(ctx: &egui::Context) -> (usize, usize) {
+        ctx.input(|i| (i.raw.dropped_files.len(), i.events.iter().filter(|e| matches!(e, egui::Event::Paste(_))).count()))
+    }
+
+    #[test]
+    fn no_drop_or_paste_reaches_the_room_behind_the_dialog() {
+        for phase in [Phase::Sending, Phase::Sent] {
+            frame_with_drop_and_paste(|ctx| {
+                assert!(take_input(ctx, phase).is_empty(), "{phase:?}: nothing is attached to a feedback already sent");
+                assert_eq!(left_for_the_composer(ctx), (0, 0), "{phase:?}");
+            });
+        }
+        frame_with_drop_and_paste(|ctx| {
+            let got = take_input(ctx, Phase::Edit);
+            assert!(got.iter().any(|s| s.name() == "print.png"), "while writing, it is attached");
+            assert_eq!(left_for_the_composer(ctx).0, 0);
+        });
+    }
+
+    /// A file of `len` bytes on paper only (sparse).
+    fn sparse(name: &str, len: u64) -> Source {
+        let dir = std::env::temp_dir().join(format!("deco-feedback-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join(name);
+        std::fs::File::create(&p).unwrap().set_len(len).unwrap();
+        Source::Path(p)
+    }
+
+    #[test]
+    fn a_file_is_refused_before_it_is_read() {
+        // none of these exists: reading one would say "Não deu pra anexar"
+        let gone = |name: &str| Source::Path(std::env::temp_dir().join("deco-feedback-none").join(name));
+        assert_eq!(allowed(0, &gone("disco.dmg")), Err("Só prints e vídeos."));
+        assert_eq!(allowed(FILES_MAX, &gone("sexto.png")), Err("No máximo 5 anexos."));
+        assert_eq!(allowed(0, &gone("print.png")), Err("Não deu pra anexar. Tire e tente de novo."));
+        assert_eq!(allowed(0, &sparse("longa.mov", FILE_BYTES + 1)), Err("Arquivo grande demais (até 10 MB)."));
+        assert_eq!(allowed(FILES_MAX - 1, &sparse("cabe.mov", FILE_BYTES)), Ok("video/quicktime"));
+        assert_eq!(allowed(0, &Source::Path(std::env::temp_dir())), Err("Só prints e vídeos."));
+    }
+
+    /// The check on the UI thread takes a file it could not open; the job is what reads it.
+    #[cfg(unix)]
+    #[test]
+    fn only_the_job_opens_the_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let src = sparse("fechado.png", 4);
+        let Source::Path(p) = &src else { unreachable!() };
+        std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::File::open(p).is_ok() {
+            return; // root opens anything
+        }
+        assert_eq!(allowed(0, &src), Ok("image/png"));
+        assert!(src.load(false, &Picture::default()).is_err());
+    }
+
+    #[test]
+    fn the_job_reads_up_to_the_limit_and_makes_the_picture() {
+        assert!(sparse("cresceu.mov", FILE_BYTES + 1).load(true, &Picture::default()).unwrap().is_none());
+        let picture = Picture::default();
+        let bytes = Source::Print("print.png".into(), image::RgbaImage::new(600, 300)).load(false, &picture).unwrap().unwrap();
+        assert!(bytes.starts_with(b"\x89PNG"));
+        assert_eq!(picture.lock().unwrap().as_ref().map(|i| i.size), Some([256, 128]));
     }
 
     #[test]

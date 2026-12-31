@@ -1344,7 +1344,11 @@ impl App {
         }
         match pasted(ctx, focused) {
             Some(Pasted::Files(files)) => files.iter().for_each(|f| self.comp.add_path(&self.nav.jobs, ctx, &room, f)),
-            Some(Pasted::Print(name, png)) => self.comp.add(&self.nav.jobs, ctx, &room, name, png),
+            Some(Pasted::Print(name, img)) => {
+                if let Some(png) = png(&img) {
+                    self.comp.add(&self.nav.jobs, ctx, &room, name, png);
+                }
+            }
             None => {}
         }
     }
@@ -2823,9 +2827,9 @@ fn upload(jobs: &jobs::Jobs, id: u64, room: &str, name: String, mime: &'static s
 /// What ⌘V attaches: files copied in Finder (their names are not pasted as text), else an image (a print).
 pub(crate) enum Pasted {
     Files(Vec<std::path::PathBuf>),
-    /// Its name and PNG (macOS and Windows: `clipboard_png`).
+    /// Its name and pixels (macOS and Windows: `clipboard_image`); `png` is the file.
     #[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
-    Print(String, Vec<u8>),
+    Print(String, image::RgbaImage),
 }
 
 /// This frame's ⌘V, when it brings a file and the field that takes it has the focus. A text stays for the field.
@@ -2845,7 +2849,7 @@ pub(crate) fn pasted(ctx: &egui::Context, focused: bool) -> Option<Pasted> {
     }
     #[cfg(any(target_os = "macos", windows))]
     if key && !text {
-        return clipboard_png().map(|png| Pasted::Print(format!("print-{}.png", chrono::Local::now().format("%Y-%m-%d-%H-%M")), png));
+        return clipboard_image().map(|img| Pasted::Print(format!("print-{}.png", chrono::Local::now().format("%Y-%m-%d-%H-%M")), img));
     }
     None
 }
@@ -3013,17 +3017,21 @@ fn field_format(md: &[(Range<usize>, crate::md::FieldMark)], range: Range<usize>
     f
 }
 
-/// The clipboard's image as PNG, when it holds an image and no text (text pastes into the field as usual).
+/// The clipboard's image, when it holds an image and no text (text pastes into the field as usual).
 #[cfg(any(target_os = "macos", windows))]
-fn clipboard_png() -> Option<Vec<u8>> {
+fn clipboard_image() -> Option<image::RgbaImage> {
     let mut c = arboard::Clipboard::new().ok()?;
     if c.get_text().is_ok_and(|t| !t.is_empty()) {
         return None;
     }
     let img = c.get_image().ok()?;
-    let rgba = image::RgbaImage::from_raw(img.width as u32, img.height as u32, img.bytes.into_owned())?;
+    image::RgbaImage::from_raw(img.width as u32, img.height as u32, img.bytes.into_owned())
+}
+
+/// A pasted print's file.
+pub(crate) fn png(img: &image::RgbaImage) -> Option<Vec<u8>> {
     let mut out = std::io::Cursor::new(vec![]);
-    rgba.write_to(&mut out, image::ImageFormat::Png).ok()?;
+    img.write_to(&mut out, image::ImageFormat::Png).ok()?;
     Some(out.into_inner())
 }
 
