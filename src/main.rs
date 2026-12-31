@@ -732,9 +732,12 @@ const ROOM_VIEWS_KEY: &str = resume::VIEWS_KEY;
 /// eframe storage: the deploy cards dismissed with their × (`App::prod_dismissed`, live_ui.rs `prod_dismiss_key`), as
 /// the web's localStorage `vb.prod.dismissed.<email>`.
 const PROD_DISMISSED_KEY: &str = "prod_dismissed";
-/// What eframe storage keeps of one account: its recent places, rail, folders open, Ctrl+Tab order, rooms' views, unsent messages and
-/// dismissed deploy cards (removed on a sign-out).
-const ACCOUNT_KEYS: [&str; 10] = [recent::KEY, CACHE_KEY, folders::OPEN_KEY, switcher::MRU_KEY, ROOM_VIEWS_KEY, resume::CONVO_KEY, OUTBOX_KEY, convos::KEY, convos::SLOTS_KEY, PROD_DISMISSED_KEY];
+/// eframe storage: the rooms whose "Fixados" block you closed (`App::room_pins_closed`), as the web's localStorage
+/// `vb:room-pins-closed`.
+const ROOM_PINS_CLOSED_KEY: &str = "room_pins_closed";
+/// What eframe storage keeps of one account: its recent places, rail, folders open, Ctrl+Tab order, rooms' views, unsent messages,
+/// dismissed deploy cards and closed Fixados blocks (removed on a sign-out).
+const ACCOUNT_KEYS: [&str; 11] = [recent::KEY, CACHE_KEY, folders::OPEN_KEY, switcher::MRU_KEY, ROOM_VIEWS_KEY, resume::CONVO_KEY, OUTBOX_KEY, convos::KEY, convos::SLOTS_KEY, PROD_DISMISSED_KEY, ROOM_PINS_CLOSED_KEY];
 
 /// What the next launch draws before the network answers: the rail and which room was open, for the account they
 /// belong to (the rooms themselves are in rooms.rs's disk cache).
@@ -1076,6 +1079,9 @@ struct App {
     resumed: Option<(String, String)>,
     /// The deploy cards at a thread's end dismissed on this device, oldest first (live_ui.rs `prod_dismiss_key`).
     prod_dismissed: Vec<String>,
+    /// The rooms whose "Fixados" block on top of the thread list you closed on this device, oldest first (open by
+    /// default; web InboxList `closedPins`).
+    room_pins_closed: Vec<String>,
     /// The "Dê uma cara pra esta sala" banners closed on this computer (room_icon.rs `hide_hint`; outlives a sign-out,
     /// as the web's localStorage `vb.roomIconHint`).
     icon_hints: Vec<String>,
@@ -1542,6 +1548,11 @@ impl App {
             msg_offset: None,
             wheel_left: 0.0,
             prod_dismissed: kept().and_then(|s| eframe::get_value(s, PROD_DISMISSED_KEY)).unwrap_or_default(),
+            room_pins_closed: std::env::var("DECO_ROOM_PINS")
+                .ok()
+                .filter(|v| v == "closed")
+                .map(|_| vec!["*".to_string()])
+                .unwrap_or_else(|| kept().and_then(|s| eframe::get_value(s, ROOM_PINS_CLOSED_KEY)).unwrap_or_default()),
             icon_hints: cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, room_icon::HINT_KEY)).unwrap_or_default(),
             room_views: kept().and_then(|s| eframe::get_value(s, ROOM_VIEWS_KEY)).unwrap_or_default(),
             last_convo: kept().and_then(|s| eframe::get_value(s, resume::CONVO_KEY)).unwrap_or_default(),
@@ -4303,11 +4314,10 @@ impl App {
 }
 
 /// Which pill shows a row (web InboxList, version B): Pra você its rows, Todas every thread, done ones too, Não lidas
-/// the threads with something new for you (list_pills.rs), Fixados none (the pinned items take the list's place).
+/// the threads with something new for you (list_pills.rs).
 fn inbox_passes(r: &InboxLine, room: &Room, filter: &str) -> bool {
     match filter {
         "you" => r.for_you,
-        "pins" => false,
         _ => list_pills::shows(list_pills::room_filter(filter), &line_facts(r, room)),
     }
 }
@@ -5540,6 +5550,7 @@ impl eframe::App for App {
             eframe::set_value(storage, ROOM_VIEWS_KEY, &views);
             eframe::set_value(storage, resume::CONVO_KEY, &self.last_convo);
             eframe::set_value(storage, PROD_DISMISSED_KEY, &self.prod_dismissed);
+            eframe::set_value(storage, ROOM_PINS_CLOSED_KEY, &self.room_pins_closed);
             storage.set_string(convos::PINS_CLOSED_KEY, if self.convos.closed { "1" } else { "0" }.into());
         }
         self.notify.save(storage);
@@ -7175,7 +7186,7 @@ impl App {
             return;
         }
         // The inbox (web room-sidebar/InboxList + InboxRow): the top bar and its pills (version B), then one
-        // two-line row per thread, or the pinned items under Fixados; only the rows scroll.
+        // two-line row per thread, under the Fixados block; only the rows scroll.
         let me = self.me.clone();
         let handles: Vec<String> = [self.my_name.split(' ').next().unwrap_or(""), me.split('@').next().unwrap_or("")]
             .iter()
@@ -7249,8 +7260,8 @@ impl App {
         self.chip_landing.land(&room.room_id, loading || scope_loading || scope_failed, &mut self.filter);
         let landed_on = self.filter;
         // version B (web list-pills, decocms/chat#1564): the top bar (the search, always open, and + Nova thread
-        // in this room when you are in it), then the pills Pra você, Todas, Não lidas N and Fixados (the room's
-        // pinned items in the list's place: no pin button, no ⇅)
+        // in this room when you are in it), then the pills Pra você, Todas and Não lidas N (no pin button, no ⇅);
+        // the room's pinned items are the Fixados block on top of the list, under every pill
         let was_searching = self.inbox_search;
         let (bl, br) = (l, r);
         let bar = egui::Rect::from_min_max(pos2(bl, full.top() + place::BOX_PAD), pos2(br, full.top() + place::BOX_PAD + 32.0));
@@ -7274,7 +7285,7 @@ impl App {
         }
         self.inbox_search = searching;
         let pills_row = egui::Rect::from_min_max(pos2(bl, bar_end), pos2(br, bar_end + PILL_H));
-        let pill_keys = list_pills::room_pills(true);
+        let pill_keys = list_pills::ROOM_PILLS;
         if !pill_keys.contains(&self.filter) {
             self.filter = "all";
         }
@@ -7287,8 +7298,7 @@ impl App {
                     let (label, tip) = match *key {
                         "you" => ("Pra você", "Threads que esperam por você"),
                         "all" => ("Todas", "Todas as threads da sala, feitas também"),
-                        "unread" => ("Não lidas", "Só as threads com novidade para você"),
-                        _ => ("Fixados", "Os itens fixados da sala"),
+                        _ => ("Não lidas", "Só as threads com novidade para você"),
                     };
                     Pill { key, label: i18n::tr(label), tip: i18n::tr(tip), count: (*key == "unread").then_some(unread) }
                 })
@@ -7303,7 +7313,11 @@ impl App {
             let key = self.filter;
             self.chip_landing.pick(&room.room_id, key, &mut self.filter);
         }
-        let pins_open = self.filter == "pins";
+        // the room's pinned items on top of the list, under every pill (Gui, deco.chat b1e9be13fb69 thread 88ee3af0,
+        // m12181: B as Pamela made it, m12117; web InboxList): a "Fixados N" header that opens and closes the block,
+        // on the list's own background, a rule 12 px in on each side under it while it is open. Open by default; this
+        // device keeps the rooms where you closed it (`room_pins_closed`; "*" = every room, DECO_ROOM_PINS=closed).
+        let pins_open = !self.room_pins_closed.iter().any(|r| r == &room.room_id || r == "*");
         // the foot: your agent, in a muted card (you are on the rail's foot, decocms/chat#1632)
         // the update row (tray.rs) goes on top of it: 48 + 2
         let update_h = panels::update_space(ui.ctx(), self.foot_update().as_ref(), r - l) + self.foot_cards_height();
@@ -7326,11 +7340,28 @@ impl App {
             skeleton::inbox_rows(&ui.painter().with_clip_rect(span), span.left(), span.right(), list_top, rows, ink);
             return;
         }
-        // Fixados (PinnedItems): a "Fixados" header (h-7 px-3, + "Fixar um link"), the pins, a rule under
-        if pins_open && !searching {
-            let hr = egui::Rect::from_min_max(pos2(full.left(), list_top), pos2(full.right(), list_top + 28.0));
+        // Fixados (PinnedItems): a header (h-8 px-3: ⌄/› "Fixados N", + "Fixar um link"), the pins, a rule under.
+        // ponytail: the pins are not in the list's scroll; 20 open pins push the threads down until you close the block.
+        if !searching {
+            let hr = egui::Rect::from_min_max(pos2(full.left(), list_top), pos2(full.right(), list_top + 32.0));
             let ptr = egui::CursorIcon::PointingHand;
-            ui.painter().text(pos2(bl, hr.center().y), egui::Align2::LEFT_CENTER, i18n::tr("Fixados"), ds::body(ds::weight::MEDIUM), p.muted_fg);
+            let toggle = egui::Rect::from_min_max(hr.min, pos2(br - 30.0, hr.max.y));
+            let t = ui.interact(toggle, egui::Id::new("pins_toggle"), Sense::click()).on_hover_cursor(ptr);
+            self.hits.insert("pins_toggle".into(), toggle);
+            if t.clicked() {
+                if pins_open {
+                    self.room_pins_closed.push(room.room_id.clone());
+                    let n = self.room_pins_closed.len();
+                    self.room_pins_closed.drain(..n.saturating_sub(300));
+                } else {
+                    self.room_pins_closed.retain(|r| r != &room.room_id && r != "*");
+                }
+            }
+            let ink = if t.hovered() { p.foreground } else { p.muted_fg };
+            let chevron = egui::Rect::from_center_size(pos2(bl + 7.0, hr.center().y), Vec2::splat(14.0));
+            icons::paint(ui.painter(), chevron, if pins_open { Icon::ChevronDown } else { Icon::ChevronRight }, 14.0, ink);
+            let label = if room.pins.is_empty() { i18n::tr("Fixados").to_string() } else { format!("{}  {}", i18n::tr("Fixados"), room.pins.len()) };
+            ui.painter().text(pos2(chevron.right() + 6.0, hr.center().y), egui::Align2::LEFT_CENTER, label, ds::font(13.0, ds::weight::REGULAR), ink);
             let add = egui::Rect::from_center_size(pos2(br - 13.0, hr.center().y), Vec2::splat(26.0));
             let a = ui.interact(add, egui::Id::new("pins_add"), Sense::click()).on_hover_cursor(ptr).ds_tooltip(i18n::tr("Fixar um link"));
             if a.hovered() {
@@ -7344,7 +7375,7 @@ impl App {
             }
             let (mut open_app, mut open_file, mut unpin) = (None, None, None);
             let mut y = hr.bottom();
-            for (i, pin) in room.pins.iter().enumerate() {
+            for (i, pin) in room.pins.iter().enumerate().filter(|_| pins_open) {
                 // as the web's: a 32 pt tile (globe / repo / the app's marble), the name over its detail, 14 px
                 let row = egui::Rect::from_min_max(pos2(full.left(), y), pos2(full.right(), y + 60.0));
                 y += 60.0;
@@ -7434,15 +7465,18 @@ impl App {
                     ui.painter().galley(pos2(tx, cy - g.size().y / 2.0), g, ink);
                 }
             }
-            if room.pins.is_empty() {
+            if room.pins.is_empty() && pins_open {
                 let row = egui::Rect::from_min_max(pos2(full.left(), y), pos2(full.right(), y + 24.0));
                 y += 24.0;
                 ui.painter().text(pos2(bl, row.center().y), egui::Align2::LEFT_CENTER, i18n::tr("Fixar site, repo ou app"), ds::body(ds::weight::REGULAR), p.muted_fg);
             }
-            // mb-1.5 border-b pb-1.5
-            y += 6.0;
-            ui.painter().hline(full.left()..=full.right(), y, Stroke::new(1.0, p.border));
-            list_top = y + 7.0;
+            // open: my-1 h-px bg-border mx-3 (the list's own padding, bl..br)
+            if pins_open {
+                y += 4.0;
+                ui.painter().hline(bl..=br, y, Stroke::new(1.0, p.border));
+                y += 5.0;
+            }
+            list_top = y;
             if let Some((conn, tool)) = open_app {
                 self.open_app_in(conn, &tool);
             }
@@ -7488,7 +7522,7 @@ impl App {
                 if searching && !query.is_empty() {
                     return inbox::fold(&r.title).contains(&query);
                 }
-                inbox_passes(r, &room, filter) || (held == Some(r.id.as_str()) && filter != "pins")
+                inbox_passes(r, &room, filter) || held == Some(r.id.as_str())
             })
             // marked done here: out of the list while it stays done, Todas too (Gui, thread 000df478); the search
             // still finds it
@@ -7530,7 +7564,7 @@ impl App {
                 let (b, _) = ui.allocate_exact_size(vec2(mid.width(), 68.0), Sense::hover());
                 self.hits.insert("for_you_error".into(), b); // probes: the failure line
                 ui.painter().text(b.center(), egui::Align2::CENTER_CENTER, i18n::tr("Não deu para carregar as threads."), ds::font(13.0, ds::weight::REGULAR), p.muted_fg);
-            } else if rows.is_empty() && filter != "pins" {
+            } else if rows.is_empty() {
                 let (b, _) = ui.allocate_exact_size(vec2(mid.width(), 68.0), Sense::hover());
                 let msg = if room.epics.is_empty() {
                     "Nenhuma conversa ainda"

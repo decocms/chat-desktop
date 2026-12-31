@@ -1951,6 +1951,12 @@ impl App {
             "notices_open" => out(!self.open_notices.is_empty(), format!("notices open: {}", self.open_notices.len())),
             "system_open" => out(self.hits.contains_key("system_popover"), format!("system row's popover: {:?}", self.hits.get("system_popover"))),
             "pins_open" => out(self.hits.contains_key("pins_add"), format!("Fixados open: {}", self.hits.contains_key("pins_add"))),
+            // the pins over the threads, in Todas, with no Fixados pill (bench/pins-top.sh)
+            "pins_top" => {
+                let (pin, row) = (self.hits.get("pin_row").map(|r| r.top()), self.hits.get("epic_row").map(|r| r.top()));
+                let pill = self.hits.contains_key("filter_pins");
+                out(pin.zip(row).is_some_and(|(p, r)| p < r) && !pill, format!("first pin y {pin:?}, first thread y {row:?}, Fixados pill: {pill}"))
+            }
             "inbox_search_open" => out(self.hits.contains_key("room_search"), format!("search field: {}", self.hits.contains_key("room_search"))),
             "new_room_open" => out(matches!(self.nav.dialog, Some(Dialog::NewRoom { .. })), format!("dialog: {}", self.nav.dialog.is_some())),
             "status_menu" => out(self.hits.contains_key("status_done"), format!("menu open: {}", self.hits.contains_key("status_done"))),

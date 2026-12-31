@@ -1063,10 +1063,17 @@ In this repo:
   esperando você" (muted) and, with open threads, a pill (row accent at 70%, full on hover, focusable) with up to 3
   faces of the last people / agents / bots who wrote in them (the creator when none of a thread is loaded;
   `open_threads`) and "N threads abertas"; a click (or Enter) opens Todas. Probe hit `for_you_open_threads`; shots
-  `for-you-*` (session-mock.py `foryou`). Then 📌 ("Fixados") and, always last, 🔍 ("Buscar na sala (/)"; "/" opens it too)
+  `for-you-*` (session-mock.py `foryou`). Then, always last, 🔍 ("Buscar na sala (/)"; "/" opens it too)
   that opens "Buscar threads e mensagens" over the bar (`sidebar_search_field`, shared with the Inbox's and a DM's bar:
   🔍 and only the close ×, no "Limpar busca" ×, web decocms/chat#1415; it filters the rows by title and the chat's
-  messages; Esc or × closes). 📌 slides Fixados open under the bar (header + "Fixar um link", the pins, a rule). Fixados is all there is of pins
+  messages; Esc or × closes). The room's pins are the Fixados block on top of the list, under every pill (no Fixados
+  pill; Gui, deco.chat b1e9be13fb69 thread 88ee3af0, m12181: B as Pamela made it, m12117; web InboxList): a header
+  "⌄ Fixados N" with + on its right, the pins, and a rule 12 px in on each side, on the list's own background. A click
+  on the header closes it to "› Fixados N" and opens it again; it starts open and this device keeps the rooms where you
+  closed it (eframe storage `room_pins_closed`, an account key; `DECO_ROOM_PINS=closed` closes it everywhere for a run;
+  hit `pins_toggle`). The pins are not in the list's scroll: many open pins push the threads down until you close it.
+  `bench/pins-top.sh [theme]` fails when the probe `pins_top` does not see the first pin over the first thread, or sees a
+  Fixados pill (mock `threads` with `THREADS_PINS=1`). Fixados is all there is of pins
   (no top bar pane): + opens the "Fixar um link" dialog (link and optional name, `panels::Dialog::Pin`), a click opens
   the pin (an app or file beside the chat, a link in the browser), a right click its menu (open, Copiar link,
   Desafixar; probes `pins_panel`, `pins_unpin`).

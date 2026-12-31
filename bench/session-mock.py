@@ -2037,6 +2037,11 @@ def threads_room():
             "members": [ana, bia, caio], "names": NAMES, "online": [ana], "doc": "", "full": ["e1", "main"],
             # only an agent wrote there: a bold title, no mark; THREADS_UNREAD=e2,e3,e4 for more (bench/thread-stays.sh)
             "unread": os.environ.get("THREADS_UNREAD", "e2").split(","),
+            # THREADS_PINS=1: two links and a live page pinned (bench/pins-top.sh: the Fixados block over the threads)
+            "pins": [{"id": "p1", "kind": "link", "ref": "https://example.com/briefing", "title": "Briefing", "author": ana},
+                     {"id": "p2", "kind": "link", "ref": "https://github.com/example/site", "title": "Repositório do site", "author": ana},
+                     {"id": "p3", "kind": "live", "ref": "https://example.com/llms.txt", "title": "Página de teste", "author": ana}]
+                    if os.environ.get("THREADS_PINS") else [],
             "dismissedThreads": sorted(THREADS_DISMISSED)}  # as the room's state says them (Book.dismissedThreads)
 
 
