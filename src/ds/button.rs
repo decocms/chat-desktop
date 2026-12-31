@@ -283,9 +283,10 @@ impl Button {
         self
     }
 
-    /// A menu row with a muted second line under its label (web ShareButton's rows: `rounded-lg px-2 py-1.5`, the
-    /// label `font-medium` over `text-xs text-muted-foreground`). The row is as tall as the two lines, its corners
-    /// `rounded-lg`, the leading icon centered on both lines and the trailing one at the right edge.
+    /// A menu row with a muted second line under its label (web ShareButton's rows: the label `font-medium` over
+    /// `text-xs text-muted-foreground`), spaced as the DS's other two-line row (`command::Size::Lg`: gap 12, `rounded-lg`):
+    /// `px-3 py-2`, `gap-3` beside the icons, `gap-0.5` between the lines. The leading icon is centered on both lines
+    /// and the trailing one sits at the right edge.
     pub fn description(mut self, text: impl Into<String>) -> Self {
         self.description = Some(text.into());
         self
@@ -407,6 +408,11 @@ impl Button {
         ui.painter().layout_job(job)
     }
 
+    /// Between the icons and the text.
+    fn gap(&self) -> f32 {
+        if self.description.is_some() { DESCRIPTION_GAP } else { self.size.gap() }
+    }
+
     fn description_galley(&self, ui: &Ui, color: Color32) -> Option<Arc<Galley>> {
         let d = self.description.as_ref()?;
         let t = text::XS;
@@ -428,15 +434,15 @@ impl Button {
         let text_w = g.size().x.max(self.description_galley(ui, Color32::WHITE).map_or(0.0, |d| d.size().x));
         let mut w = 2.0 * self.size.pad(has_icon) + text_w;
         for _ in self.icon.iter().chain(self.trailing.iter()) {
-            w += self.icon_size + self.size.gap();
+            w += self.icon_size + self.gap();
         }
         if let Some(k) = self.kbd_galley(ui) {
             w += self.size.gap() + k.size().x + 8.0;
         }
         // `h-auto min-h-*`: the line's own padding (py) around however many lines the label takes
         let h = if self.min_height > 0.0 { h.max(self.min_height).max(g.size().y + self.min_height - self.size.text().line_height) } else { h };
-        // `py-1.5` around the label's line and the description's
-        let h = if self.description.is_some() { 2.0 * DESCRIPTION_PAD_Y + self.size.text().line_height + text::XS.line_height } else { h };
+        // `py-2` around the label's line, `gap-0.5` and the description's
+        let h = if self.description.is_some() { 2.0 * DESCRIPTION_PAD_Y + self.size.text().line_height + DESCRIPTION_LINE_GAP + text::XS.line_height } else { h };
         vec2(w.ceil().max(self.min_width), h)
     }
 
@@ -508,11 +514,11 @@ impl Button {
             let mut x = r.left() + pad;
             if let Some(i) = self.icon {
                 icons::paint(&painter, Rect::from_min_size(pos2(x, r.center().y - ic / 2.0), Vec2::splat(ic)), i, ic, fg);
-                x += ic + self.size.gap();
+                x += ic + self.gap();
             }
             let top = r.top() + DESCRIPTION_PAD_Y;
             painter.galley(pos2(x, top), g, fg);
-            painter.galley(pos2(x, top + self.size.text().line_height), d, c.muted_foreground);
+            painter.galley(pos2(x, top + self.size.text().line_height + DESCRIPTION_LINE_GAP), d, c.muted_foreground);
             if let Some(i) = self.trailing {
                 icons::paint(&painter, Rect::from_min_size(pos2(r.right() - pad - ic, r.center().y - ic / 2.0), Vec2::splat(ic)), i, ic, fg);
             }
@@ -552,8 +558,12 @@ impl Button {
     }
 }
 
-/// `py-1.5`: above the label and under the description of a row with a `description`.
-const DESCRIPTION_PAD_Y: f32 = 6.0;
+/// `py-2`: above the label and under the description of a row with a `description`.
+const DESCRIPTION_PAD_Y: f32 = super::sp(2.0);
+/// `gap-0.5`: between the label and its `description`.
+const DESCRIPTION_LINE_GAP: f32 = super::sp(0.5);
+/// `gap-3`: between a two-line row's icons and its text (`command::Size::Lg`'s).
+const DESCRIPTION_GAP: f32 = super::sp(3.0);
 
 /// `[&_svg:not([class*='size-'])]:size-4`.
 pub const ICON: f32 = 16.0;

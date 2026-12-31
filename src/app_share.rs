@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use crate::ds::button::{Button, Size, Variant};
 use crate::ds::float::{Align, Side};
 use crate::ds::popover::Popover;
+use crate::ds::sp;
 use crate::i18n::tr;
 use crate::icons::Icon;
 use crate::{App, jobs::Job};
@@ -81,6 +82,13 @@ pub(crate) fn share_links(origin: &str, room: &str, tool: &str, public: Option<&
     });
     Some((in_room, alone))
 }
+
+/// The menu's width: its longest hint ("Só o app, para qualquer pessoa com o link") on one line between the icons.
+const MENU_W: f32 = sp(84.0);
+/// The menu's side padding: `px-3`, as the web's.
+const MENU_PAD: f32 = sp(3.0);
+/// The rows' side padding (Button's `px-3` with an icon): the titles start at the rows' icons.
+const ROW_PAD: f32 = sp(3.0);
 
 /// "Quem vê este app": Privado and Público, or nothing in a Sala privada (web share.ts appShareVisibility).
 fn visibility_choices(private_room: bool) -> &'static [(bool, Icon, &'static str, &'static str)] {
@@ -221,13 +229,21 @@ impl App {
         let mut change = None;
         let mut copy = None;
         let _ = Popover::toggle(&response)
-            .configure(|p| p.align(Align::End).side(Side::Bottom, 6.0).width(Some(288.0)))
+            .configure(|p| p.align(Align::End).side(Side::Bottom, 6.0).width(Some(MENU_W)).pad(egui::vec2(MENU_PAD, sp(4.0))))
             .show(|ui| {
                 let muted = crate::ds::colors(ui.ctx()).muted_foreground;
+                // `gap-1` between the rows (web `grid gap-1`); a title adds 4 of its own: `mb-2` as the web's
+                ui.spacing_mut().item_spacing.y = sp(1.0);
                 // web ShareButton: a section's title is `text-xs font-semibold text-muted-foreground`, each row holds its
-                // icon, its label over its hint and its trailing icon (Button::description)
+                // icon, its label over its hint and its trailing icon (Button::description). The title starts where the
+                // rows' icons do (`px-3`).
                 let title = |ui: &mut Ui, text: &'static str| {
-                    ui.label(egui::RichText::new(tr(text)).font(crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::SEMIBOLD)).color(muted));
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        ui.add_space(ROW_PAD);
+                        ui.label(egui::RichText::new(tr(text)).font(crate::ds::font(crate::ds::text::XS.size, crate::ds::weight::SEMIBOLD)).color(muted));
+                    });
+                    ui.add_space(sp(1.0));
                 };
                 title(ui, "Compartilhar");
                 let public = state.as_ref().and_then(Status::link).map(|l| l.url.as_str());
@@ -244,9 +260,11 @@ impl App {
                         }
                     }
                 }
-                ui.add_space(8.0);
+                ui.add_space(sp(3.0)); // with the `gap-1`: `mt-4` between the two groups
                 if private_room {
                     let line = ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        ui.add_space(ROW_PAD);
                         ui.spacing_mut().item_spacing.x = 4.0;
                         let (r, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
                         crate::icons::paint(ui.painter(), r, Icon::Lock, 14.0, muted);
@@ -290,7 +308,8 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::{share_links, visibility_choices};
+    use super::*;
+    use crate::i18n::tr_in;
 
     // A Sala privada's app never gets a public link: its popover offers no Público (nor Privado).
     #[test]
@@ -298,6 +317,29 @@ mod tests {
         let labels = |p| visibility_choices(p).iter().map(|c| c.2).collect::<Vec<_>>();
         assert_eq!(labels(false), ["Privado", "Público"]);
         assert!(labels(true).is_empty());
+    }
+
+    // A row wider than the menu pushes its trailing icon out of the others' column (at 288 the longest hints did).
+    #[test]
+    fn every_row_fits_the_menu() {
+        let ctx = egui::Context::default();
+        crate::install_fonts(&ctx);
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            for (label, hint) in [
+                ("Link do app na sala", "Abre a sala com o app ao lado"),
+                ("Link direto do app", "Só o app, para quem está na sala"),
+                ("Link direto do app", "Só o app, para qualquer pessoa com o link"),
+                ("Privado", "Só quem está na sala"),
+                ("Público", "Qualquer pessoa com o link"),
+            ] {
+                for en in [false, true] {
+                    let row = Button::new(tr_in(en, label)).description(tr_in(en, hint)).leading(Icon::Lock).trailing(Icon::Copy).variant(Variant::Menu);
+                    let (w, room) = (row.measure(ui).x, MENU_W - 2.0 * MENU_PAD);
+                    assert!(w <= room, "{hint} (en: {en}): {w} in {room}");
+                }
+            }
+        });
+        out.textures_delta.clear();
     }
 
     // "Compartilhar" copies these two links; the web's scripts/share-links.test.ts checks the same ones.
