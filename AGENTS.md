@@ -262,7 +262,7 @@ In this repo:
   stay still (the bench's web runs with reduced motion).
 - `src/avatar.rs`: people as the web's PersonAvatar: the photo (`/api/avatar/<email>?v=<version>`, versions from the room
   state's `avatars` and /api/me) once fetched, else the generated face; room icons the same way. One fetch thread,
-  memory + disk cache (`~/Library/Caches/deco-chat-desktop/images/`), 1-minute negative cache. Live only (read_room has no versions).
+  memory + disk cache (`~/Library/Caches/deco-chat-desktop/images/`), a 403 or 404 is never asked again for that version, any other failure after a minute or when `/realtime` reconnects. Live only (read_room has no versions).
 - `src/native_app.rs`: native apps, a JSON UI spec (the web card catalog + json-render state/bindings/inputs/actions)
   drawn by egui, no webview. Built-in specs in `apps/*.json`; callTool is limited to read-only tools.
   Message cards use the same engine (`NativeApp::from_card` + `card_ui`, web CardView, chat #663/#666): one per message
@@ -587,7 +587,8 @@ In this repo:
   is open the summary is built again (`POST /api/smart-inbox/brief`: on open, each minute, 1.5 s after each action;
   brief_tick also reads the open Inbox's copy of the card, so it works with the message off screen): a thread with a new
   ask, or a newer line, after you acted on it (`came_back`) is open again, next (`grow_queue`), with "voltou: nova
-  resposta"; new rows join next too; rows that left the summary still show with their stamp (`Focus.rows`). "Feito
+  resposta"; a batch's receipt keeps what each of its rows needed (`Receipt.rows`), so each comes back on its own, and a
+  thread settled again counts once (decocms/chat#1798); new rows join next too; rows that left the summary still show with their stamp (`Focus.rows`). "Feito
   hoje" counts the summary's receipts (`done_today`), which the triage's actions join at once; the newest summary's
   local state is kept on this device (`store`, data dir `deco-chat-desktop/inbox-brief.json`, like the web's
   localStorage), so another device starts at 0. Left: room · what to do (and "voltou: …"
