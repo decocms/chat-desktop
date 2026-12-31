@@ -772,6 +772,27 @@ impl Person {
         })
     }
 
+    /// A file for a route that takes one outside a room (`/api/feedback/files`), as `upload` sends it: the status with
+    /// the body (413: too big). A 401 is renewed and retried.
+    pub fn api_upload_status(&mut self, path: &str, name: &str, mime: &str, bytes: impl Into<bytes::Bytes>) -> Result<(u16, Value)> {
+        let body: bytes::Bytes = bytes.into();
+        self.store.call(&self.origin, |token| {
+            let res = http()?
+                .post(format!("{}{path}", self.origin))
+                .timeout(Duration::from_secs(120))
+                .bearer_auth(token)
+                .header("content-type", mime)
+                .header("x-filename", url_encode(name))
+                .body(body.clone())
+                .send()?;
+            let status = res.status().as_u16();
+            if status == 401 {
+                return Err(Unauthorized.into());
+            }
+            Ok((status, res.json().unwrap_or_default()))
+        })
+    }
+
     /// A JSON POST to the web's API as the person (`/api/books/start`, `/api/friends`, `/api/books/<id>/members`).
     pub fn api_post(&mut self, path: &str, body: Value) -> Result<Value> {
         self.store.call(&self.origin, |token| api_answer(http()?.post(format!("{}{path}", self.origin)).bearer_auth(token).json(&body).send()?))

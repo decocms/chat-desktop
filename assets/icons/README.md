@@ -14,6 +14,7 @@ formatting bar) are not in the web's set: they come from the same package, `@unt
 `dist/<PascalName>.mjs`.
 `mail-01` (the welcome's end, landing.rs) is from decocms/chat `53f7f3dc`. `image-01` ("Ícone da sala", room_icon.rs) is
 from decocms/chat `12f69e12`. `eye-off` (the Inbox summary's "N dispensadas · ver", brief.rs) is from decocms/chat `b9997464`.
+`message-dots-square` and `video-recorder` (the rail's ? menu and a feedback's video, feedback.rs) are from decocms/chat `5024382d`.
 `app-laptop` is the web's own (icons.ts `appIcons`). Untitled UI has no double tick, quote or pause: `Icon::CheckCheck`,
 `TextQuote` and `Pause` are still drawn in `src/icons.rs`.
 

@@ -10,7 +10,7 @@
 //! - **The company's rooms** you can join (`GET /api/org/rooms`, as the rail's "Salas da empresa", company.rs), each
 //!   with its own Entrar (`POST /api/books/<id>/request`), and a new room (`POST /api/books/start {text}`).
 //! - **The tour**: a spotlight over each area of the app with a card beside it. It no longer runs after the first run
-//!   (the chat says how the app works, and the app comes in around it); the rail's 📖 menu still has "Ver o tour".
+//!   (the chat says how the app works, and the app comes in around it); the rail's ? menu still has "Ver o tour".
 //!
 //! Kept per account (eframe storage `onboarding`, not an account key: signing out keeps it). It starts after a login
 //! made in this window (an update never shows it to someone already signed in) and only in a normal launch.
@@ -224,7 +224,7 @@ pub fn stops_on(hits: &crate::probe::Hits) -> Vec<bool> {
 
 #[derive(Default)]
 pub struct Onboarding {
-    /// The tour at this stop (the rail's 📖 "Ver o tour").
+    /// The tour at this stop (the rail's ? "Ver o tour").
     pub tour: Option<usize>,
     /// The first run's chat (welcome.rs) while it is on screen.
     pub chat: Option<Chat>,
@@ -298,7 +298,7 @@ impl App {
         }
     }
 
-    /// "Rever onboarding" (the rail's 📖 menu, `--onboarding`, DECO_ONBOARDING=1): the welcome from the start, live,
+    /// "Rever onboarding" (the rail's ? menu, `--onboarding`, DECO_ONBOARDING=1): the welcome from the start, live,
     /// for anyone, as the web's `?onboarding=1`. What it ends with is not kept (`welcome_keep`).
     pub(crate) fn onboarding_again(&mut self) {
         self.onb.agent = AgentStep::default();
@@ -310,7 +310,7 @@ impl App {
         }
     }
 
-    /// The rail's 📖 menu: "Ver o tour".
+    /// The rail's ? menu: "Ver o tour".
     pub(crate) fn tour_again(&mut self) {
         let stops = stops_on(&self.hits);
         self.onb.tour = Some(stops.iter().position(|&on| on).unwrap_or(0));

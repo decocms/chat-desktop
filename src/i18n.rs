@@ -554,7 +554,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Baixar / abrir arquivo", "Download / open file"),
     ("Mais", "More"),
     ("Buscar", "Search"),
-    ("Guia do deco.chat", "deco.chat guide"),
+    ("Ajuda e tour", "Help and tour"),
     ("Salas da empresa", "Company rooms"),
     ("Salas da empresa, 1 nova", "Company rooms, 1 new"),
     ("Salas da empresa, {n} novas", "Company rooms, {n} new"),

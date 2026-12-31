@@ -33,6 +33,8 @@ pub enum Job {
     AppShare(crate::app_share::Target, crate::app_share::Request),
     /// A forward's work (forward_ui.rs): its files' copies, the threads of other rooms, the counts event.
     Forward(crate::forward::Step),
+    /// The rail's ? menu (feedback.rs): a file or a feedback on its way, or the newest release's notes.
+    Feedback(crate::feedback::Step),
     /// What the person chose on a question of their Claude (askbar.rs `Plan`), by its `room:thread`.
     Ask(String),
 }

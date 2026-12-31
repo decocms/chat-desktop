@@ -113,6 +113,10 @@ icons! {
     MicOff,
     /// untitled-ui video-recorder-off: "Call sem gravar" (RoomHeader's call menu).
     VideoRecorderOff,
+    /// untitled-ui video-recorder: a video attached to a feedback (feedback.rs).
+    VideoRecorder,
+    /// untitled-ui message-dots-square: "Mandar feedback" in the rail's ? menu.
+    MessageDots,
     /// The web's app-laptop and untitled-ui cloud-01 (the agent picker's Computador / Nuvem).
     Laptop,
     /// untitled-ui monitor-01: a shared screen in a call (CallPanel's "Ver a tela") and sharing mine (CallStage's
@@ -173,6 +177,8 @@ icons! {
     /// untitled-ui list: "Revisar", your answers to several questions of your Claude (askbar.rs).
     List,
     Play,
+    /// The same, in outline: "Ver o tour" in the rail's ? menu (the web's `play` is always an outline).
+    PlayLine,
     Pause,
     /// untitled-ui alert-triangle, rocket-01 and phone: a notice row's issue and deploy, a call line.
     AlertTriangle,
@@ -307,6 +313,8 @@ impl Icon {
             Icon::MicOff => svg!("microphone-off-01"),
             Icon::Monitor => svg!("monitor-01"),
             Icon::VideoRecorderOff => svg!("video-recorder-off"),
+            Icon::VideoRecorder => svg!("video-recorder"),
+            Icon::MessageDots => svg!("message-dots-square"),
             Icon::Laptop => svg!("app-laptop"),
             Icon::Cloud => svg!("cloud-01"),
             Icon::LinkExternal => svg!("link-external-01"),
@@ -339,6 +347,7 @@ impl Icon {
             Icon::AlignLeft => svg!("align-left"),
             Icon::List => svg!("list"),
             Icon::Play => filled!("play"),
+            Icon::PlayLine => svg!("play"),
             Icon::Pause => Source::Drawn("pause", Drawn::Pause),
             Icon::AlertTriangle => svg!("alert-triangle"),
             Icon::Upload => svg!("upload-01"),

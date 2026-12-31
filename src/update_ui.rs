@@ -187,15 +187,18 @@ pub fn card(ui: &mut egui::Ui, rect: Rect, v: &View, salt: &str, p: &Palette) ->
 }
 
 /// The launch art (decocms/chat public/whats-new/dex-launch.webp: Dex in Figueiredo's style, the sky on its left holds
-/// the title), loaded once.
-fn art(ctx: &egui::Context) -> egui::TextureHandle {
-    let id = egui::Id::new("whats_new_art");
+/// the title).
+const LAUNCH: &[u8] = include_bytes!("../assets/whats-new/dex-launch.webp");
+
+/// A dialog's picture, from the app's own files, loaded once under `key`.
+pub(crate) fn art(ctx: &egui::Context, key: &'static str, bytes: &[u8]) -> egui::TextureHandle {
+    let id = egui::Id::new(("dialog_art", key));
     if let Some(t) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
         return t;
     }
-    let img = image::load_from_memory(include_bytes!("../assets/whats-new/dex-launch.webp")).expect("assets/whats-new/dex-launch.webp").into_rgba8();
+    let img = image::load_from_memory(bytes).expect(key).into_rgba8();
     let size = [img.width() as usize, img.height() as usize];
-    let t = ctx.load_texture("whats-new-art", egui::ColorImage::from_rgba_unmultiplied(size, &img), egui::TextureOptions::LINEAR);
+    let t = ctx.load_texture(key, egui::ColorImage::from_rgba_unmultiplied(size, &img), egui::TextureOptions::LINEAR);
     ctx.data_mut(|d| d.insert_temp(id, t.clone()));
     t
 }
@@ -238,7 +241,7 @@ fn whats_new(ctx: &egui::Context, v: &View, p: &Palette) -> Option<String> {
         let w = ui.available_width();
         // the art, flush at the top, cut from the left (the art's sky is on its left)
         let (strip, _) = ui.allocate_exact_size(vec2(w, ART_H), Sense::hover());
-        let tex = art(ctx);
+        let tex = art(ctx, "whats-new-art", LAUNCH);
         let [iw, ih] = tex.size().map(|x| x as f32);
         let shown_w = iw * ART_H / ih;
         let uv_left = if shown_w > w { 1.0 - w / shown_w } else { 0.0 };

@@ -331,6 +331,7 @@ impl App {
             }
         }
         self.company_frame(ctx);
+        self.feedback_input(ctx);
         for (job, r) in self.nav.jobs.drain() {
             match job {
                 // Nova thread's composer (new_thread.rs): its own files
@@ -382,6 +383,7 @@ impl App {
                 Job::App(generation) => self.app_answered(generation, r),
                 Job::Forward(step) => self.forward_answered(step, r),
                 Job::Ask(scope) => self.ask_sent(&scope, r),
+                Job::Feedback(step) => self.feedback_answered(step, r),
                 Job::Write("approve_rule") => {
                     self.nav.busy = false;
                     if let Err(e) = &r {
@@ -569,6 +571,8 @@ impl App {
         // "Adicionar agent" (agents.rs): here, not in the sidebar foot, which is not drawn while the sidebar is closed
         self.add_wizard(ctx, p);
         self.smart_agents_modal(ctx, p);
+        // "Mandar feedback" and "Novidades", the rail's ? menu (feedback.rs)
+        self.feedback_ui(ctx, p);
         self.room_overlays(ctx, p);
         self.snackbar(ctx, p);
     }
@@ -1964,7 +1968,13 @@ impl App {
             "pins_top" => {
                 let (pin, row) = (self.hits.get("pin_row").map(|r| r.top()), self.hits.get("epic_row").map(|r| r.top()));
                 let pill = self.hits.contains_key("filter_pins");
-                out(pin.zip(row).is_some_and(|(p, r)| p < r) && !pill, format!("first pin y {pin:?}, first thread y {row:?}, Fixados pill: {pill}"))
+                let open = self.hits.contains_key("pins_rule");
+                out(pin.zip(row).is_some_and(|(p, r)| p < r) && !pill && open, format!("first pin y {pin:?}, first thread y {row:?}, Fixados pill: {pill}, open: {open}"))
+            }
+            // a room with no pins: the block closed by default, its header and + still there (bench/pins-top.sh)
+            "pins_empty" => {
+                let (head, add, open) = (self.hits.contains_key("pins_toggle"), self.hits.contains_key("pins_add"), self.hits.contains_key("pins_rule"));
+                out(head && add && !open && self.hits.contains_key("epic_row"), format!("header {head}, + {add}, open {open}"))
             }
             "inbox_search_open" => out(self.hits.contains_key("room_search"), format!("search field: {}", self.hits.contains_key("room_search"))),
             "new_room_open" => out(matches!(self.nav.dialog, Some(Dialog::NewRoom { .. })), format!("dialog: {}", self.nav.dialog.is_some())),

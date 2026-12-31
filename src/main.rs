@@ -46,6 +46,7 @@ mod ds;
 mod emoji;
 #[cfg(target_os = "macos")]
 mod emoji_apple;
+mod feedback;
 mod files;
 mod files_pane;
 mod fileview;
@@ -732,12 +733,12 @@ const ROOM_VIEWS_KEY: &str = resume::VIEWS_KEY;
 /// eframe storage: the deploy cards dismissed with their × (`App::prod_dismissed`, live_ui.rs `prod_dismiss_key`), as
 /// the web's localStorage `vb.prod.dismissed.<email>`.
 const PROD_DISMISSED_KEY: &str = "prod_dismissed";
-/// eframe storage: the rooms whose "Fixados" block you closed (`App::room_pins_closed`), as the web's localStorage
-/// `vb:room-pins-closed`.
-const ROOM_PINS_CLOSED_KEY: &str = "room_pins_closed";
+/// eframe storage: the rooms where you opened or closed the "Fixados" block (`App::room_pins`), as the web's localStorage
+/// `vb:room-pins-open`.
+const ROOM_PINS_KEY: &str = "room_pins_open";
 /// What eframe storage keeps of one account: its recent places, rail, folders open, Ctrl+Tab order, rooms' views, unsent messages,
 /// dismissed deploy cards and closed Fixados blocks (removed on a sign-out).
-const ACCOUNT_KEYS: [&str; 11] = [recent::KEY, CACHE_KEY, folders::OPEN_KEY, switcher::MRU_KEY, ROOM_VIEWS_KEY, resume::CONVO_KEY, OUTBOX_KEY, convos::KEY, convos::SLOTS_KEY, PROD_DISMISSED_KEY, ROOM_PINS_CLOSED_KEY];
+const ACCOUNT_KEYS: [&str; 11] = [recent::KEY, CACHE_KEY, folders::OPEN_KEY, switcher::MRU_KEY, ROOM_VIEWS_KEY, resume::CONVO_KEY, OUTBOX_KEY, convos::KEY, convos::SLOTS_KEY, PROD_DISMISSED_KEY, ROOM_PINS_KEY];
 
 /// What the next launch draws before the network answers: the rail and which room was open, for the account they
 /// belong to (the rooms themselves are in rooms.rs's disk cache).
@@ -1079,9 +1080,9 @@ struct App {
     resumed: Option<(String, String)>,
     /// The deploy cards at a thread's end dismissed on this device, oldest first (live_ui.rs `prod_dismiss_key`).
     prod_dismissed: Vec<String>,
-    /// The rooms whose "Fixados" block on top of the thread list you closed on this device, oldest first (open by
-    /// default; web InboxList `closedPins`).
-    room_pins_closed: Vec<String>,
+    /// The rooms where you opened (true) or closed the "Fixados" block on top of the thread list on this device, oldest
+    /// first; without one it is open when the room has pins (web InboxList `pinsChoice`).
+    room_pins: Vec<(String, bool)>,
     /// The "Dê uma cara pra esta sala" banners closed on this computer (room_icon.rs `hide_hint`; outlives a sign-out,
     /// as the web's localStorage `vb.roomIconHint`).
     icon_hints: Vec<String>,
@@ -1093,6 +1094,8 @@ struct App {
     compose: broadcast_compose::Compose,
     /// "Nova thread" (new_thread.rs): the launcher, its drafts and the toast after ⌘Enter.
     new_thread: new_thread::Launcher,
+    /// "Mandar feedback" and "Novidades", from the rail's ? menu (feedback.rs).
+    feedback: feedback::State,
     /// The composer is being drawn as Nova thread's (new_thread.rs `new_thread_composer`).
     launching: bool,
     /// The room composer is drawn as the triage's reply (triage_focus.rs `triage_composer`): its field id, its send.
@@ -1546,11 +1549,11 @@ impl App {
             msg_offset: None,
             wheel_left: 0.0,
             prod_dismissed: kept().and_then(|s| eframe::get_value(s, PROD_DISMISSED_KEY)).unwrap_or_default(),
-            room_pins_closed: std::env::var("DECO_ROOM_PINS")
+            room_pins: std::env::var("DECO_ROOM_PINS")
                 .ok()
                 .filter(|v| v == "closed")
-                .map(|_| vec!["*".to_string()])
-                .unwrap_or_else(|| kept().and_then(|s| eframe::get_value(s, ROOM_PINS_CLOSED_KEY)).unwrap_or_default()),
+                .map(|_| vec![("*".to_string(), false)])
+                .unwrap_or_else(|| kept().and_then(|s| eframe::get_value(s, ROOM_PINS_KEY)).unwrap_or_default()),
             icon_hints: cc.storage.filter(|_| cache_on()).and_then(|s| eframe::get_value(s, room_icon::HINT_KEY)).unwrap_or_default(),
             room_views: kept().and_then(|s| eframe::get_value(s, ROOM_VIEWS_KEY)).unwrap_or_default(),
             last_convo: kept().and_then(|s| eframe::get_value(s, resume::CONVO_KEY)).unwrap_or_default(),
@@ -1559,6 +1562,7 @@ impl App {
             tracks: Default::default(),
             compose: Default::default(),
             new_thread: Default::default(),
+            feedback: Default::default(),
             launching: false,
             triage_composing: false,
             to_bottom: true,
@@ -5547,7 +5551,7 @@ impl eframe::App for App {
             eframe::set_value(storage, ROOM_VIEWS_KEY, &views);
             eframe::set_value(storage, resume::CONVO_KEY, &self.last_convo);
             eframe::set_value(storage, PROD_DISMISSED_KEY, &self.prod_dismissed);
-            eframe::set_value(storage, ROOM_PINS_CLOSED_KEY, &self.room_pins_closed);
+            eframe::set_value(storage, ROOM_PINS_KEY, &self.room_pins);
             storage.set_string(convos::PINS_CLOSED_KEY, if self.convos.closed { "1" } else { "0" }.into());
         }
         self.notify.save(storage);
@@ -6876,7 +6880,7 @@ impl App {
                 let corporate = company::corporate_domain(&self.me).is_some();
                 // With names (option B, thread ed209af5): one row at the rail's foot, left to right grid, search, guide,
                 // new, and the names button at its right end, under a rule; the tooltips above them. Only icons: the
-                // column, bottom up, the web's order top down: … search, guide (book-open-01 → /guide), new, names.
+                // column, bottom up, the web's order top down: … search, ? (help-circle, its menu), new, names.
                 let row_y = full.bottom() - 28.0;
                 let slot = |key: &str| rail::foot_x(key, corporate, col, full.right()).unwrap_or(col);
                 let side = if named { Side::Top } else { Side::Right };
@@ -6890,7 +6894,7 @@ impl App {
                     y = me.center().y - rail::ME_STEP;
                 }
                 // the grid is Salas da empresa (company.rs), above search, for a company email only; the cube is the home
-                for (key, icon, tip) in [("names", names_icon, names.as_str()), ("new", Icon::Plus, i18n::tr("Nova sala")), ("guide", Icon::BookOpen, i18n::tr("Guia do deco.chat")), ("search", Icon::Search, search.as_str()), ("grid", Icon::Grid, "")] {
+                for (key, icon, tip) in [("names", names_icon, names.as_str()), ("new", Icon::Plus, i18n::tr("Nova sala")), ("guide", Icon::HelpCircle, i18n::tr("Ajuda e tour")), ("search", Icon::Search, search.as_str()), ("grid", Icon::Grid, "")] {
                     let r = egui::Rect::from_center_size(if named { pos2(slot(key), row_y) } else { pos2(col, y) }, Vec2::splat(32.0));
                     if key == "grid" {
                         if corporate {
@@ -6900,30 +6904,40 @@ impl App {
                         continue;
                     }
                     let resp = ui.interact(r, egui::Id::new(("rail_btn", key)), Sense::click()).ds_tooltip_side(tip, side, 8.0);
-                    // 📖: the guide room or the app's tour again (onboarding.rs)
+                    // ?: the guide room, the tour or the welcome again (onboarding.rs), what is new and a feedback (feedback.rs)
                     let mut help = None;
-                    let mut again = false;
                     if key == "guide" {
-                        ds::menu::Dropdown::new(&resp).side(side, 8.0).align(ds::float::Align::End).show(|m| {
-                            if m.item(ds::menu::Item::new(i18n::tr("Abrir o guia")).icon(Icon::BookOpen)).clicked() {
-                                help = Some(false);
-                            }
-                            if m.item(ds::menu::Item::new(i18n::tr("Ver o tour")).icon(Icon::Target)).clicked() {
-                                help = Some(true);
-                            }
-                            // the web's "Rever onboarding" (`?onboarding=1`): the welcome from the start, for anyone
-                            if m.item(ds::menu::Item::new(i18n::tr("Rever onboarding")).icon(Icon::MessageCircle)).clicked() {
-                                again = true;
+                        let hits = &mut self.hits;
+                        // `w-52`; with names the web opens it from the button's left
+                        let align = if named { ds::float::Align::Start } else { ds::float::Align::End };
+                        ds::menu::Dropdown::new(&resp).side(side, 8.0).align(align).width(208.0).show(|m| {
+                            let en = i18n::english();
+                            for (what, icon, label) in [
+                                ("open", Icon::BookOpen, i18n::tr("Abrir o guia")),
+                                ("tour", Icon::PlayLine, i18n::tr("Ver o tour")),
+                                // the web's "Rever onboarding" (`?onboarding=1`): the welcome from the start, for anyone
+                                ("onboarding", Icon::Refresh, i18n::tr("Rever onboarding")),
+                                ("news", Icon::Stars, feedback::say(en, "Novidades")),
+                                ("feedback", Icon::MessageDots, feedback::say(en, "Mandar feedback")),
+                            ] {
+                                if what == "news" {
+                                    m.separator();
+                                }
+                                let row = m.item(ds::menu::Item::new(label).icon(icon));
+                                hits.insert(format!("rail_guide_{what}"), row.rect);
+                                if row.clicked() {
+                                    help = Some(what);
+                                }
                             }
                         });
                     }
-                    if again {
-                        self.onboarding_again();
-                    }
                     match help {
-                        Some(true) => self.tour_again(),
-                        Some(false) => self.open_guide(),
-                        None => {}
+                        Some("open") => self.open_guide(),
+                        Some("tour") => self.tour_again(),
+                        Some("onboarding") => self.onboarding_again(),
+                        Some("news") => self.open_news(),
+                        Some("feedback") => self.open_feedback(),
+                        _ => {}
                     }
                     if resp.hovered() {
                         ui.painter().rect_filled(r, radius::MD, p.sidebar_accent);
@@ -6949,7 +6963,7 @@ impl App {
                 // the new messages as the red number inside its bottom right corner; a click opens the DM, a right
                 // click is its menu. The block: py-1.5, faces gap-2.5, then gap-2.5, a 36 × 1 line, and the parent's gap-2
                 // (46 pt a face + 21). The web never caps it (its rooms shrink, then its bottom buttons go off-screen);
-                // here the faces stop where the rooms would get less than one tile, so nothing lands on 📖/🔍/+.
+                // here the faces stop where the rooms would get less than one tile, so nothing lands on ?/🔍/+.
                 let mut list_top = full.top() + lift + 73.0 + below;
                 let current = if self.nav.home { None } else { self.room_id.clone() };
                 // the rooms' list ends at the top bottom button's edge (y is one step above it: its centre 36 up, 16 to its top)
@@ -7302,9 +7316,15 @@ impl App {
         }
         // the room's pinned items on top of the list, under every pill (Gui, deco.chat b1e9be13fb69 thread 88ee3af0,
         // m12181: B as Pamela made it, m12117; web InboxList): a "Fixados N" header that opens and closes the block,
-        // on the list's own background, a rule 12 px in on each side under it while it is open. Open by default; this
-        // device keeps the rooms where you closed it (`room_pins_closed`; "*" = every room, DECO_ROOM_PINS=closed).
-        let pins_open = !self.room_pins_closed.iter().any(|r| r == &room.room_id || r == "*");
+        // on the list's own background, a rule 12 px in on each side under it while it is open. Open when the room has
+        // pins, closed when it has none (Gui: "se o pinned esta vazio ele pode vir fechado default"); this device keeps
+        // the choice you made per room, which wins (`room_pins`; "*" = every room, DECO_ROOM_PINS=closed).
+        let pins_open = self
+            .room_pins
+            .iter()
+            .rev()
+            .find(|(r, _)| r == &room.room_id || r == "*")
+            .map_or(!room.pins.is_empty(), |(_, open)| *open);
         // the foot: your agent, in a muted card (you are on the rail's foot, decocms/chat#1632)
         // the update row (tray.rs) goes on top of it: 48 + 2
         let update_h = panels::update_space(ui.ctx(), self.foot_update().as_ref(), r - l) + self.foot_cards_height();
@@ -7336,13 +7356,10 @@ impl App {
             let t = ui.interact(toggle, egui::Id::new("pins_toggle"), Sense::click()).on_hover_cursor(ptr);
             self.hits.insert("pins_toggle".into(), toggle);
             if t.clicked() {
-                if pins_open {
-                    self.room_pins_closed.push(room.room_id.clone());
-                    let n = self.room_pins_closed.len();
-                    self.room_pins_closed.drain(..n.saturating_sub(300));
-                } else {
-                    self.room_pins_closed.retain(|r| r != &room.room_id && r != "*");
-                }
+                self.room_pins.retain(|(r, _)| r != &room.room_id && r != "*");
+                self.room_pins.push((room.room_id.clone(), !pins_open));
+                let n = self.room_pins.len();
+                self.room_pins.drain(..n.saturating_sub(300));
             }
             let ink = if t.hovered() { p.foreground } else { p.muted_fg };
             let chevron = egui::Rect::from_center_size(pos2(bl + 7.0, hr.center().y), Vec2::splat(14.0));
@@ -7461,6 +7478,7 @@ impl App {
             if pins_open {
                 y += 4.0;
                 ui.painter().hline(bl..=br, y, Stroke::new(1.0, p.border));
+                self.hits.insert("pins_rule".into(), egui::Rect::from_min_max(pos2(bl, y), pos2(br, y + 1.0)));
                 y += 5.0;
             }
             list_top = y;
