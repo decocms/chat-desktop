@@ -224,6 +224,11 @@ pub fn names(room: &Room) -> HashMap<String, String> {
     out
 }
 
+/// The file card (`file_card`): its largest width (max-w-md), and what is neither its text nor its icons: the body's
+/// left (6 + 8), the tile and its gap (40 + 12), the body's right (8), the gap (4) and the card's right (10).
+const FILE_CARD_MAX: f32 = 448.0;
+const FILE_CARD_FIXED: f32 = 88.0;
+
 /// The room's files, newest first, one per id (from the messages read_room gave).
 pub fn room_files(room: &Room) -> Vec<Value> {
     let mut out: Vec<Value> = vec![];
@@ -1141,11 +1146,17 @@ impl App {
     /// chat, "Expandir" in the room.
     fn app_card(&mut self, ui: &mut egui::Ui, key: &str, label: (&str, &str), app: (Option<&str>, &str), share: Option<&crate::app_share::Target>, p: &Palette) {
         let meta = trf("App · {who}", &[("who", label.1)]);
-        let acts = [(Icon::LayoutRight, tr("Abrir ao lado"), "app_beside"), (Icon::Expand, tr("Expandir"), "app_expand")];
-        let (body, act) = self.file_card(ui, ("app_card", key), Icon::Grid, label.0, &meta, (&acts, share), p);
+        // a narrow card keeps its name and drops icons (app_card.rs `actions`), by the card's own width, not the window's
+        let wide = |text: &str, size: f32| ui.fonts_mut(|f| f.layout_no_wrap(text.to_string(), FontId::proportional(size), p.foreground).size().x);
+        let text_w = wide(label.0, 14.0).max(wide(&meta, 12.0)).ceil() + 1.0;
+        let shown = app_card::actions(ui.available_width().min(FILE_CARD_MAX) - FILE_CARD_FIXED, text_w, share.map(|t| self.app_share_width(ui, t)));
+        let beside = shown.beside.then_some((Icon::LayoutRight, tr("Abrir ao lado"), "app_beside"));
+        let expand = shown.expand.then_some((Icon::Expand, tr("Expandir"), "app_expand"));
+        let acts: Vec<_> = beside.into_iter().chain(expand).collect();
+        let (body, act) = self.file_card(ui, ("app_card", key), Icon::Grid, label.0, &meta, (&acts, share.filter(|_| shown.share)), p);
         if body || act.is_some() {
             self.open_app_in(app.0.map(String::from), app.1);
-            self.nav.full = act == Some(1);
+            self.nav.full = act.is_some_and(|i| acts[i].2 == "app_expand");
         }
     }
 
@@ -1483,18 +1494,18 @@ impl App {
     fn file_card(&mut self, ui: &mut egui::Ui, key: (&str, &str), icon: Icon, name: &str, meta: &str, actions: (&[(Icon, &str, &str)], Option<&crate::app_share::Target>), p: &Palette) -> (bool, Option<usize>) {
         let (acts, share) = actions;
         let c = crate::ds::colors(ui.ctx());
-        let w = ui.available_width().min(448.0);
+        let w = ui.available_width().min(FILE_CARD_MAX);
         let (r, _) = ui.allocate_exact_size(vec2(w, 68.0), Sense::hover());
         ui.painter().rect_filled(r, radius::XL2, c.secondary_hover);
         let share_w = share.map_or(0.0, |target| self.app_share_width(ui, target));
-        let icons_w = acts.len() as f32 * 32.0 + share_w;
+        let icons_w = acts.len() as f32 * app_card::ICON + share_w;
         let body = egui::Rect::from_min_max(pos2(r.left() + 6.0, r.top() + 6.0), pos2(r.right() - 10.0 - icons_w - 4.0, r.bottom() - 6.0));
         let resp = ui.interact(body, egui::Id::new(key), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         let tile = egui::Rect::from_min_size(pos2(body.left() + 8.0, body.center().y - 20.0), Vec2::splat(40.0));
         ui.painter().rect_filled(tile, radius::LG, c.input);
         icons::paint(ui.painter(), tile, icon, 18.0, p.muted_fg);
         let tx = tile.right() + 12.0;
-        let tw = (body.right() - 8.0 - tx).max(20.0);
+        let tw = (w - FILE_CARD_FIXED - icons_w).max(20.0);
         let line = |text: &str, size: f32, color: Color32| {
             let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), FontId::proportional(size), color);
             job.wrap = egui::text::TextWrapping::truncate_at_width(tw);

@@ -273,7 +273,8 @@ In this repo:
   go there, http opens the browser. `$file` loads with key `m:<id>` (as the person, like room apps).
   Not app_open's card: `src/app_card.rs` finds it (web shared/appCard.ts `appOpenCardOf`, a strict test: an agent's own card
   with a button to an app stays) and `panels.rs` `app_card` draws it as an uploaded app's: "App · <who uploaded it>" and
-  Compartilhar for a room app, "App · <connection>" without it for a connection's. Prints: screenshots.sh `app-card*`.
+  Compartilhar for a room app, "App · <connection>" without it for a connection's. A narrow card keeps its name: `app_card::actions` drops
+  "Abrir ao lado", then "Expandir", then Compartilhar, by the card's width. Prints: screenshots.sh `app-card*`.
   A doc's ```card fence draws the same way (`native_app::doc_card`, the web's DocumentCard → cardOf; state per thread +
   block index): the `{root, elements}` spec, or one component given flat (`{"type":"table","title","columns","rows"}`,
   which the web's cardOf refuses and shows as code); anything else stays a code block. Its LinkButtons go there as a

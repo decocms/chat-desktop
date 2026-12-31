@@ -81,6 +81,33 @@ pub fn who(room: &Room, app: &AppOpen, file: Option<&Value>, author: &str) -> St
     }
 }
 
+/// A quiet icon's width on the card.
+pub const ICON: f32 = 32.0;
+/// The room a long name keeps; a shorter one needs only its own width.
+const NAME_MIN: f32 = 96.0;
+
+/// Which icons an app's card shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Actions {
+    pub share: bool,
+    pub beside: bool,
+    pub expand: bool,
+}
+
+/// The icons that leave the name its room, `room` being the card's width for its text and icons, `text` what the name
+/// and its line need and `share` the share button's width (None: nothing to share). The name wins: what a click on the
+/// card does anyway goes first ("Abrir ao lado", then "Expandir"), Compartilhar last. A wide card has them all.
+pub fn actions(room: f32, text: f32, share: Option<f32>) -> Actions {
+    let has = share.is_some();
+    let steps = [(has, true, true), (has, false, true), (has, false, false)];
+    let fits = |(s, b, e): (bool, bool, bool)| {
+        let icons = share.filter(|_| s).unwrap_or(0.0) + ICON * (b as u8 + e as u8) as f32;
+        room - icons >= text.min(NAME_MIN)
+    };
+    let (share, beside, expand) = steps.into_iter().find(|s| fits(*s)).unwrap_or((false, false, false));
+    Actions { share, beside, expand }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -174,6 +201,46 @@ mod tests {
         assert_eq!(who(&room, &app, None, "ana@x.test"), "Ana");
         assert_eq!(uploader(&room, "caio@x.test"), "caio");
         assert_eq!(uploader(&room, "ai"), crate::api::CHAT_NAME);
+    }
+
+    fn shown(room: f32, text: f32, share: Option<f32>) -> (bool, bool, bool) {
+        let a = actions(room, text, share);
+        (a.share, a.beside, a.expand)
+    }
+
+    #[test]
+    fn a_narrow_card_drops_icons_before_its_name() {
+        // a long name: beside goes first, then expand, share last
+        assert_eq!(shown(192.0, 300.0, Some(32.0)), (true, true, true));
+        assert_eq!(shown(191.0, 300.0, Some(32.0)), (true, false, true));
+        assert_eq!(shown(159.0, 300.0, Some(32.0)), (true, false, false));
+        assert_eq!(shown(127.0, 300.0, Some(32.0)), (false, false, false));
+        // a connection's app has nothing to share
+        assert_eq!(shown(160.0, 300.0, None), (false, true, true));
+        assert_eq!(shown(159.0, 300.0, None), (false, false, true));
+        assert_eq!(shown(127.0, 300.0, None), (false, false, false));
+        // a short name needs only its own width
+        assert_eq!(shown(100.0, 40.0, None), (false, false, true));
+        // "Público" is wider than the icon
+        assert_eq!(shown(191.0, 300.0, Some(90.0)), (true, false, false));
+    }
+
+    // At any width no icon is over the text: they show only where the name has its room.
+    #[test]
+    fn no_icon_is_ever_over_the_name() {
+        for room in 0..=360 {
+            for text in [10.0, 60.0, 96.0, 400.0] {
+                for share in [None, Some(32.0), Some(90.0)] {
+                    let a = actions(room as f32, text, share);
+                    let icons = share.filter(|_| a.share).unwrap_or(0.0) + ICON * (a.beside as u8 + a.expand as u8) as f32;
+                    assert!(icons == 0.0 || room as f32 - icons >= text.min(NAME_MIN), "{room} {text} {share:?} {a:?}");
+                }
+            }
+        }
+        // the normal column (358 wide, 88 of it fixed) and the widest card show every icon
+        for room in [270.0, 360.0] {
+            assert_eq!(shown(room, 400.0, Some(90.0)), (true, true, true));
+        }
     }
 
     #[test]
