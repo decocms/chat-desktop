@@ -440,15 +440,29 @@ impl App {
             text_field(ui, d, idle, hits);
             ui.add_space(16.0);
             if d.files.is_empty() {
-                ui.horizontal(|ui| {
-                    let b = ui.add(Button::new(t("Anexar print ou vídeo")).variant(Variant::Outline).size(Size::Sm).leading(Icon::Paperclip).enabled(idle));
-                    hits.insert("feedback_attach".into(), b.rect);
-                    pick |= b.clicked();
-                    // body text (AGENTS.md "Type size"; the web's is 12); under the button when it does not fit
-                    let g = ui.painter().layout_no_wrap(t("Ou cole e arraste aqui. Até 5, 10 MB cada.").into(), ds::meta(), c.muted_foreground);
-                    let (r, _) = ui.allocate_exact_size(vec2(g.size().x, 28.0), Sense::hover());
-                    ui.painter().galley(pos2(r.left(), r.center().y - g.size().y / 2.0), g, c.muted_foreground);
-                });
+                // body text (AGENTS.md "Type size"; the web's is 12); under the button when it does not fit beside it
+                // (English), as the web's `flex-wrap`: drawn past the edge, it would widen the dialog
+                let hint = ui.painter().layout_no_wrap(t("Ou cole e arraste aqui. Até 5, 10 MB cada.").into(), ds::meta(), c.muted_foreground);
+                let say_hint = |ui: &mut egui::Ui, h: f32| {
+                    let (r, _) = ui.allocate_exact_size(vec2(hint.size().x, h), Sense::hover());
+                    ui.painter().galley(pos2(r.left(), r.center().y - hint.size().y / 2.0), hint.clone(), c.muted_foreground);
+                };
+                let beside = ui
+                    .horizontal(|ui| {
+                        let b = ui.add(Button::new(t("Anexar print ou vídeo")).variant(Variant::Outline).size(Size::Sm).leading(Icon::Paperclip).enabled(idle));
+                        hits.insert("feedback_attach".into(), b.rect);
+                        pick |= b.clicked();
+                        let fits = hint.size().x <= ui.available_width();
+                        if fits {
+                            say_hint(ui, 28.0);
+                        }
+                        fits
+                    })
+                    .inner;
+                if !beside {
+                    ui.add_space(4.0);
+                    say_hint(ui, hint.size().y);
+                }
             } else {
                 ui.horizontal(|ui| {
                     for f in &d.files {
