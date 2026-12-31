@@ -37,7 +37,7 @@ const BATCH: usize = RATE as usize / 10;
 /// What waits for the permission's answer: 30 s; past it, the newest is dropped.
 const WAITING_MAX: usize = RATE as usize * 30;
 /// A recognition that ended (final, no speech, an error) starts again with the next audio, this often per dictation.
-const RESTARTS: u32 = 8;
+const RESTARTS: u32 = 20;
 
 enum Mode {
     /// The system's prompt is up: the audio waits.
@@ -182,6 +182,8 @@ impl Live {
         }
         let run = self.shared.run.fetch_add(1, Ordering::SeqCst) + 1;
         self.shared.ended.store(0, Ordering::SeqCst);
+        // what the last recognition heard stays: the new one's words come after it
+        self.shared.heard.lock().unwrap_or_else(|e| e.into_inner()).end();
         let shared = self.shared.clone();
         let handler = RcBlock::new(move |result: *mut SFSpeechRecognitionResult, error: *mut NSError| {
             if shared.run.load(Ordering::SeqCst) != run {

@@ -603,7 +603,8 @@ impl Heard {
         all
     }
 
-    fn end(&mut self) {
+    /// The utterance going on is over (also when the recognizer starts again: a new recognition's words come after).
+    pub fn end(&mut self) {
         self.done = joined(&self.done, &self.now);
         self.now.clear();
     }
@@ -1198,6 +1199,11 @@ mod tests {
         let mut h = Heard::default();
         h.take("um dois", true);
         assert_eq!(h.take("um dois três", false), "um dois três");
+        // a recognition started again (after an error, "no speech"): its words come after what was heard
+        let mut h = Heard::default();
+        h.take("primeira parte", false);
+        h.end();
+        assert_eq!(h.take("segunda parte maior que a primeira", false), "primeira parte segunda parte maior que a primeira");
         // a revision of the same utterance is not a start over
         let mut h = Heard::default();
         h.take("ligar pra ana amanhã cedo", false);
