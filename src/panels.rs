@@ -572,7 +572,7 @@ impl App {
         self.snackbar(ctx, p);
     }
 
-    /// The core (the bundled CLI's `watch` and its herdr-core `hc`) ended right after it started (tray.rs `core_end`):
+    /// The core (the bundled CLI's `watch`) ended right after it started (tray.rs `core_end`):
     /// the app used to quit without a word. Now the window stays with why, "Tentar de novo" (the core starts again) and
     /// "Sair" (paper cut 16). `DECO_CORE_FAIL_DEMO=<why>` draws it.
     pub(crate) fn core_failed_dialog(&mut self, ctx: &egui::Context, p: &Palette) {
@@ -783,13 +783,28 @@ impl App {
     pub(crate) fn home(&mut self, ui: &mut egui::Ui, p: &Palette) {
         let full = ui.max_rect();
         self.hits.insert("home".into(), full);
-        let painter = ui.painter().clone();
-        let side = egui::Rect::from_min_max(full.min, pos2(full.left() + 272.0, full.bottom()));
-        painter.rect_filled(side, egui::CornerRadius { nw: 16, sw: 16, ne: 0, se: 0 }, p.sidebar);
-        painter.vline(side.right(), side.y_range(), Stroke::new(1.0, p.border));
-        let (l, r) = (side.left() + 9.0, side.right() - 8.0);
+        // the room's own frame (main.rs): the top bar over the threads' box and the page
+        let bar = egui::Rect::from_min_size(full.min, vec2(full.width(), crate::place::BAR_H));
+        ui.painter().hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0, p.border));
+        crate::window_drag(ui, bar, "home_drag");
+        let mut start = ui.new_child(egui::UiBuilder::new().id_salt("home_bar").max_rect(bar.shrink2(vec2(13.0, 0.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        self.bar_start(&mut start, false, p);
+        let shown = self.box_shown(ui.ctx());
+        if shown > 0.0 {
+            self.threads_box(ui, full, shown, |app, ui, p| app.home_box(ui, p), p);
+        }
+        if let Some(landing) = self.smart.landing {
+            let pane = egui::Rect::from_min_max(pos2(full.left() + crate::place::BOX_COLUMN * shown, bar.bottom()), full.max);
+            self.landing_view(ui, pane, landing, p);
+        }
+    }
+
+    /// The landing's threads box: the Inbox's list, the update card and the invites at its foot.
+    fn home_box(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        let side = ui.max_rect();
+        let (l, r) = (side.left() + crate::place::BOX_PAD, side.right() - crate::place::BOX_PAD);
         let update = self.foot_update();
-        let foot = cards_foot_rect(ui.ctx(), l, r, full.bottom(), update.as_ref(), self.foot_cards_height());
+        let foot = cards_foot_rect(ui.ctx(), l, r, side.bottom(), update.as_ref(), self.foot_cards_height());
         self.smart_nav(ui, egui::Rect::from_min_max(side.min, pos2(side.right(), foot.top() - 8.0)), p);
         let row = cards_foot(ui, foot, "home_update_row", update.as_ref(), p);
         self.foot_cards(ui, foot.left(), foot.right(), foot.top() + update_space(ui.ctx(), update.as_ref(), foot.width()), p);
@@ -798,10 +813,6 @@ impl App {
             if let Some(id) = clicked {
                 self.foot_update_click(&id);
             }
-        }
-        if let Some(landing) = self.smart.landing {
-            let pane = egui::Rect::from_min_max(pos2(side.right(), full.top()), full.max);
-            self.landing_view(ui, pane, landing, p);
         }
     }
 

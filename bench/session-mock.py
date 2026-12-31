@@ -149,7 +149,7 @@ mode midia  : the person's token is good: room.get of r-texto answers rich text 
 
 Usage (bench/session-expiry.sh runs it): python3 -I bench/session-mock.py <port-file> <log-file> <mode>
 """
-import base64, hashlib, json, os, struct, sys, threading, time, zlib
+import base64, hashlib, json, os, re, struct, sys, threading, time, zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote
 
@@ -191,6 +191,11 @@ if REVIEW:
 # mode menus-new: mode menus where Ana made "Sala de teste" (room-expiry) an hour ago, with no icon, and her agent is on
 # there: "Dê uma cara pra esta sala" over its chat and "Ícone da sala" with "Pedir opções" (src/room_icon.rs)
 NEW_ROOM = mode == "menus-new"
+# mode menus-icons: mode menus where room-expiry has a grey icon (no colour) and r-vendas a red one whose colour the
+# server kept (`icon_tint`), for scripts/screenshots.sh `place-grey` and `place-icon`
+ICONS = mode == "menus-icons"
+if ICONS:
+    mode = "menus"
 if NEW_ROOM:
     mode = "menus"
 TEAM = mode == "team"
@@ -664,6 +669,16 @@ class H(BaseHTTPRequestHandler):
             self.wfile.write(raw)
             self.close_connection = True
             return
+        if ICONS and re.fullmatch(r"/api/books/[a-z-]*/icon(\?.*)?", self.path):
+            raw = flat_png((226, 88, 34) if "vendas" in self.path else (150, 150, 150))
+            self.send_response(200)
+            self.send_header("content-type", "image/png")
+            self.send_header("content-length", str(len(raw)))
+            self.send_header("connection", "close")
+            self.end_headers()
+            self.wfile.write(raw)
+            self.close_connection = True
+            return
         # an agent's own picture (agents.picture): the room's `agent-avatar/<id>`; in `agents` its roster gives Ana's
         # claude one, in TEAM her first agent has one
         if (mode == "agents" or TEAM) and "/agent-avatar/" in self.path:
@@ -783,7 +798,7 @@ class H(BaseHTTPRequestHandler):
             if mode == "forward" and fid == FORWARD_FAIL:
                 return self.send(500, {"error": "storage"})
             if mode == "files":
-                raw, ctype = FILE_BYTES.get(fid, b""), next((f["type"] for f in ROOM_FILES if f["id"] == fid), "text/plain")
+                raw, ctype = FILE_BYTES.get(fid, b""), next((f["type"] for f in ROOM_FILES + EMBED_FILES if f["id"] == fid), "text/plain")
             else:
                 raw, ctype = (FORWARD_PNG if mode == "forward" else QUOTE_PNG, "image/png") if fid.startswith("f-print") else (b"%PDF-1.4 plano de teste", "application/pdf") if fid == "f-plano" else (QUOTE_MD.encode(), "text/markdown")
             self.send_response(200)
@@ -1492,6 +1507,14 @@ def midia_room(room):
 QUOTE_MD = "# Login por WhatsApp\n\nO código chega por WhatsApp e vale 10 minutos.\n\n- envio: pronto\n- leitura: pronta\n- login: falta\n"
 
 
+def flat_png(rgb, side=64):
+    """A square PNG of one colour."""
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    rows = (b"\0" + bytes(rgb) * side) * side
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", side, side, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
+
+
 def png(w, h):
     """A w×h gradient PNG, no imaging library."""
     rows = b"".join(b"\0" + bytes(c for x in range(w) for c in (40 + x * 180 // w, 90 + y * 120 // h, 200)) for y in range(h))
@@ -1600,6 +1623,9 @@ def menus_me():
         b["favorite_at"] = 1765000000000 if b["id"] == "r-design" else None
         if b["id"] == "r-vendas":
             b["owner"] = "bia@example.test"
+        if ICONS and b["id"] in ("room-expiry", "r-vendas"):
+            b["icon"] = 1
+            b["icon_tint"] = "orange" if b["id"] == "r-vendas" else None
         if NEW_ROOM and b["id"] == "room-expiry":
             b["created_at"] = int(time.time() * 1000) - 3600000
             b["agent_on"] = 1
@@ -1901,8 +1927,33 @@ def files_seed():
             room_file("f-contrato", "contrato.pdf", "application/pdf", b"%PDF-1.4\n%%EOF\n", bia, 60 * 74)]
 
 
+def embed_app(title, body):
+    css = "body{font:14px -apple-system,system-ui,sans-serif;margin:0;padding:16px;background:#f4f7ff;color:#1a2240}" \
+          "@media(prefers-color-scheme:dark){body{background:#1b2133;color:#e6ebff}}b{font-size:28px;display:block}"
+    return f"<!doctype html><style>{css}</style><h3>{title}</h3>{body}".encode()
+
+
+EMBED_FILES = [room_file("f-grafico", "apps/grafico.html", "text/html", embed_app("Vendas da semana", "<b>R$ 48,2 mil</b>+12% sobre a anterior"), "bia@example.test", 5),
+               room_file("f-painel2", "apps/painel.html", "text/html", embed_app("Painel", "<b>3 deploys</b>hoje, nenhum com erro"), "bia@example.test", 8)]
+
+
+def embed_room():
+    """r-embed: app markers alone on a line in messages (thread c8755d21): two room apps live, a connection's app (its
+    "Abrir" button) and the oldest past the newest three ("Carregar app")."""
+    now, ana, bia = int(time.time() * 1000), "ana@example.test", "bia@example.test"
+    msgs = [{"id": 1, "thread": "main", "author": bia, "ts": now - 30 * 60000, "text": "O painel de ontem:\n[[app:room/painel|p]]"},
+            {"id": 2, "thread": "main", "author": ana, "ts": now - 20 * 60000, "text": "As vendas no app da loja:\n[[app:0123456789ab/vendas?mes=12|m]]"},
+            {"id": 3, "thread": "main", "author": bia, "ts": now - 10 * 60000, "text": "Olha o gráfico:\n[[app:room/grafico|p]]\nO que acham?"},
+            {"id": 4, "thread": "main", "author": ana, "ts": now - 5 * 60000, "text": "[[app:room/painel|p]]"}]
+    return {"t": "state", "me": ana, "book": {"title": "Sala de teste", "owner": ana}, "messages": msgs, "epics": [],
+            "members": [ana, bia], "names": {ana: "Ana Teste", bia: "Bia Teste"}, "online": [ana], "doc": "", "full": ["main"],
+            "files": EMBED_FILES, "filesN": len(EMBED_FILES), "pins": []}
+
+
 def files_room(room):
     """room.get for mode files: as the server, only the newest files, and how many there are."""
+    if room == "r-embed":
+        return embed_room()
     now, ana, bia = int(time.time() * 1000), "ana@example.test", "bia@example.test"
     files = [] if room == "r-vazia" else ROOM_FILES
     msgs = [{"id": 1, "thread": "main", "author": bia, "ts": now - 12 * 60000, "text": "Subi a capa nova.", "files": files[:1]},
@@ -1916,7 +1967,7 @@ def files_command(room, cmd):
     """The events a room command answers with (files.get, pin.add, pin.del)."""
     t = cmd.get("t")
     if t == "files.get":
-        return [] if os.environ.get("FILES_LIST") == "never" else [{"t": "files", "files": [] if room == "r-vazia" else ROOM_FILES}]
+        return [] if os.environ.get("FILES_LIST") == "never" else [{"t": "files", "files": [] if room == "r-vazia" else EMBED_FILES if room == "r-embed" else ROOM_FILES}]
     with lock:
         if t == "pin.add":
             FILE_PINS.append({"id": f"p{len(FILE_PINS) + 1}", "kind": cmd.get("kind"), "ref": cmd.get("ref"), "by": "ana@example.test"})
@@ -2184,7 +2235,7 @@ def brief_card(now):
     """chat's summary of the day (decocms/chat shared/inboxBrief.ts), as the server posts it in the Inbox: a plain card
     for other clients, the summary in its state (`inbox_brief`), drawn by src/brief.rs. The web's screens' rows (mock
     v5: six that need you, one back after a dismissal, three that look done, three stuck, three offered to "Dispensar N
-    paradas…")."""
+    paradas…"), two dismissed today ("N dispensadas · ver")."""
     def need(book, room, thread, title, verb, ago, who, line, refs, back=None):
         row = {"key": f"{book}/{thread}", "book": book, "room": room, "thread": thread, "title": title, "since": now - ago * 60000,
                "verb": verb, "who": who, "line": line, "refs": refs, "msg": 31}
@@ -2213,8 +2264,11 @@ def brief_card(now):
     sweep = [sweep_row(needs[4], "moved"), sweep_row(needs[5], "read"),
              {"key": "r-infra/e14", "book": "r-infra", "room": "Infra", "thread": "e14", "title": "Atualizar a documentação do deploy antigo da Infra",
               "since": now - 6 * 86400000, "verb": "reply", "why": "resolved", "refs": []}]
+    # "N dispensadas · ver" (decocms/chat#1763): what Ana dismissed privately today, newest first
+    dismissed = [{"key": "r-vendas/e15", "book": "r-vendas", "room": "Vendas", "thread": "e15", "title": "Planilha de metas do Q4", "since": now - 40 * 60000},
+                 {"key": "r-infra/e16", "book": "r-infra", "room": "Infra", "thread": "e16", "title": "Alerta de disco no staging", "since": now - 3 * 3600000}]
     brief = {"v": 1, "day": time.strftime("%Y-%m-%d"), "at": now, "name": "Ana", "needs": needs, "done": done, "stuck": stuck,
-             "total": {"needs": 7, "done": 3, "stuck": 3}, "sweep": sweep}
+             "total": {"needs": 7, "done": 3, "stuck": 3}, "sweep": sweep, "dismissed": dismissed}
     links = {"n": {"type": "Section", "props": {"title": "Precisa de você"}, "children": ["n0"]},
              "n0": {"type": "LinkButton", "props": {"label": "Plano do Q1 · decidir", "url": "/b/r-produto?t=e1"}, "children": []},
              "card": {"type": "Card", "props": {"title": "Resumo do dia"}, "children": ["n"]}}

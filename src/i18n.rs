@@ -65,8 +65,9 @@ const TABLE: &[(&str, &str)] = &[
     ("Pedido pra você", "A request for you"),
     ("notas, rascunhos e lembretes", "notes, drafts and reminders"),
     // the top bar's sidebar toggle (◧, ⌘\)
-    ("Fechar barra lateral", "Close sidebar"),
-    ("Abrir barra lateral", "Open sidebar"),
+    ("Mostrar threads", "Show threads"),
+    ("Recolher threads", "Hide threads"),
+    ("Fixar a barra aberta", "Keep the bar open"),
     // composer: unsent messages, errors, drafts (web composer/model.ts composerError, Message.svelte, OrphanDrafts)
     // composer: the formatting shortcuts' hints (markdownShortcuts.ts shortcutHints) and an upload's retry
     ("Negrito", "Bold"),
@@ -588,6 +589,7 @@ const TABLE: &[(&str, &str)] = &[
     ("Feito", "Done"),
     ("Sem doc ainda.", "No doc yet."),
     ("Carregando {name}…", "Loading {name}…"),
+    ("Carregar app", "Load app"),
     ("Pequeno", "Small"),
     ("Médio", "Medium"),
     ("Grande", "Large"),

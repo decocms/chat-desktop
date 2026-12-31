@@ -14,16 +14,18 @@
 //!   `back`).
 //! - Hover (or J/K focus) on a row of "Precisa de você" shows Concluir (E), Adiar até amanhã 9h (S) and Dispensar até
 //!   precisar de você (D), each with its key in the tooltip; on "Parecem concluídas", ✓ (E) and Não fechar (M). Every
-//!   action goes to the server at once, with no "Desfazer"; the row leaves now, and a refusal brings it back with its
-//!   error. "Feito aqui: …" counts what you did here.
+//!   action goes to the server at once; the row leaves now, and a refusal brings it back with its error. One row's
+//!   action has 5 s of "Desfazer" (Z; `brief_undo`, decocms/chat#1763). "Feito aqui: …" counts what you did here.
+//! - "N dispensadas · ver" opens "Dispensadas hoje" in place, each row with "Trazer de volta" (decocms/chat#1763).
 //! - Dispensar is yours only (the room command `thread.dismiss` with `private: true`, no line in the room); it comes
 //!   back when someone needs you there. A room's main has no dismissal: its waits are cleared instead
 //!   (`resolve-many`), and the next ask brings it back.
 //! - "Dispensar N paradas…" at the foot of "Precisa de você", only when the server offers rows (`sweep`), opens a list
 //!   in place: each row checked, with why ("você leu e seguiu em frente"…); uncheck what stays and "Dispensar N".
-//! - The triage's end in place: "Tudo em dia" (Dex, "X de Y triados em M min", the counts, "O que vem agora" and
-//!   "Voltar ao resumo"), one line once it was seen; stopped midway, "X de Y · faltam N", the rows still left, "Feito:
-//!   …" and "Continuar (N)" (T).
+//! - The triage is a continuous queue (decocms/chat#1763): while it is open the summary is built again and what came
+//!   back joins it. Its end in place, only when nothing waits: "Tudo em dia" (Dex, "Feito hoje: N", the counts, "O que
+//!   vem agora" and "Voltar ao resumo"), one line once it was seen; stopped midway, the summary with "Continuar
+//!   triagem" (T).
 //!
 //! The routes are the web's (no new endpoint): Concluir = `POST /api/books/<id>/threads/<epic>/done` for each thread
 //! (404: done already) and `POST /api/waits/resolve-many` for its waits; Adiar = `POST /api/smart-inbox/snooze
@@ -48,7 +50,7 @@ use crate::theme::{self, Palette};
 use chrono::{TimeZone, Timelike};
 use egui::text::{LayoutJob, TextFormat, TextWrapping};
 use egui::{Color32, FontId, Rect, Sense, Stroke, Vec2, pos2, vec2};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -180,6 +182,19 @@ pub struct Sweep {
     pub refs: Vec<String>,
 }
 
+/// A thread you dismissed privately today that did not come back yet (inboxBrief.ts BriefDismissed, decocms/chat#1763):
+/// "N dispensadas · ver" lists it with "Trazer de volta". `since`: when you dismissed it.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Dismissed {
+    pub key: String,
+    pub book: String,
+    pub room: String,
+    pub thread: String,
+    pub title: String,
+    #[serde(deserialize_with = "ms")]
+    pub since: i64,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 pub struct Total {
     pub needs: usize,
@@ -204,6 +219,10 @@ pub struct Brief {
     /// summary from before it.
     #[serde(default)]
     pub sweep: Vec<Sweep>,
+    /// "N dispensadas · ver": what you dismissed privately today and is still out, newest first. Absent on a summary
+    /// from before it (decocms/chat#1763).
+    #[serde(default)]
+    pub dismissed: Vec<Dismissed>,
 }
 
 /// The summary of a message's card (inboxBrief.ts briefOf), or None: not a summary.
@@ -263,6 +282,35 @@ impl<'a> Row<'a> {
     /// The waits a row clears (only what needs you has them).
     pub fn refs(self) -> Vec<String> {
         if let Row::Need(n) = self { n.refs.clone() } else { vec![] }
+    }
+}
+
+/// A row as the summary had it, kept: the summary built again no longer has a row you settled, and the triage still
+/// shows it with its stamp (web BriefLocal.rows), and "N dispensadas" still names it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum OwnedRow {
+    Need(Need),
+    Done(Done),
+    Stuck(Stuck),
+}
+
+impl OwnedRow {
+    pub fn row(&self) -> Row<'_> {
+        match self {
+            OwnedRow::Need(r) => Row::Need(r),
+            OwnedRow::Done(r) => Row::Done(r),
+            OwnedRow::Stuck(r) => Row::Stuck(r),
+        }
+    }
+}
+
+impl Row<'_> {
+    pub fn owned(self) -> OwnedRow {
+        match self {
+            Row::Need(r) => OwnedRow::Need(r.clone()),
+            Row::Done(r) => OwnedRow::Done(r.clone()),
+            Row::Stuck(r) => OwnedRow::Stuck(r.clone()),
+        }
     }
 }
 
@@ -337,7 +385,7 @@ pub fn remind_text(who: &Who, en: bool) -> String {
 
 // ---- what you did here ----
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Did {
     Done,
     Snoozed,
@@ -349,8 +397,8 @@ pub enum Did {
     Dismissed,
 }
 
-/// A row that left: its receipt line, and what the end counts.
-#[derive(Clone, Debug, PartialEq)]
+/// A row that left: its receipt line, and what the end counts. Kept on this device with the summary ("Feito hoje").
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Receipt {
     pub key: String,
     pub title: String,
@@ -361,12 +409,68 @@ pub struct Receipt {
     pub who: Option<String>,
     /// "Adiar" in the triage: until when (ms).
     pub until: Option<i64>,
+    /// When you did it (ms): a later line of the thread brings it back (`came_back`). None: from before that rule.
+    #[serde(default)]
+    pub at: Option<i64>,
+    /// What needed you then (the row's waits and its "voltou"): a new ask, or a new "voltou", brings it back.
+    #[serde(default)]
+    pub refs: Vec<String>,
+    #[serde(default)]
+    pub back: Option<String>,
+    /// A batch: what each of its `n` rows needed then, so each comes back on its own (`returned_keys`). Empty on one
+    /// saved before this: it only counts.
+    #[serde(default)]
+    pub rows: Vec<ReceiptRow>,
+}
+
+/// One row of a batch's receipt.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ReceiptRow {
+    pub key: String,
+    #[serde(default)]
+    pub refs: Vec<String>,
+    #[serde(default)]
+    pub back: Option<String>,
 }
 
 impl Receipt {
     pub(crate) fn new(key: &str, title: &str, did: Did) -> Self {
-        Receipt { key: key.into(), title: title.into(), did, n: None, who: None, until: None }
+        Receipt { key: key.into(), title: title.into(), did, n: None, who: None, until: None, at: None, refs: vec![], back: None, rows: vec![] }
     }
+
+    /// One row's receipt, stamped with when (`now`) and what needed you then (web SmartBrief `stampOf`).
+    pub(crate) fn of(row: Row, did: Did, now: i64) -> Self {
+        let (refs, back) = match row {
+            Row::Need(n) => (n.refs.clone(), n.back.clone()),
+            _ => (vec![], None),
+        };
+        Receipt { at: Some(now), refs, back, ..Receipt::new(row.key(), row.title(), did) }
+    }
+
+    /// One receipt for a batch ("Concluir todas", "Dispensar N"): it counts each row, and each comes back on its own
+    /// (web batchReceipt).
+    fn batch(key: &str, title: &str, did: Did, rows: Vec<ReceiptRow>, now: i64) -> Self {
+        Receipt { n: Some(rows.len()), at: Some(now), rows, ..Receipt::new(key, title, did) }
+    }
+}
+
+/// What you did with each of `keys`, one receipt a thread: a batch's row as its own (web receiptsOf).
+pub fn receipts_of(receipts: &[Receipt], keys: &[String]) -> Vec<Receipt> {
+    let mut out = vec![];
+    for r in receipts {
+        if r.rows.is_empty() {
+            out.extend(keys.contains(&r.key).then(|| r.clone()));
+        } else {
+            let mine = r.rows.iter().filter(|x| keys.contains(&x.key));
+            out.extend(mine.map(|x| Receipt { at: r.at, refs: x.refs.clone(), back: x.back.clone(), ..Receipt::new(&x.key, "", r.did) }));
+        }
+    }
+    out
+}
+
+/// The clock receipts are stamped with (ms).
+pub fn now() -> i64 {
+    chrono::Utc::now().timestamp_millis()
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -390,24 +494,171 @@ pub fn receipt_counts(receipts: &[Receipt]) -> Counts {
     }
 }
 
-/// The last triage (brief.ts `local.last`): its keys when it first started (for "X de Y"), when (ms) and how long it
-/// took (minutes, at its exit).
-#[derive(Clone, Debug, PartialEq)]
-pub struct Last {
-    pub keys: Vec<String>,
-    pub started: i64,
-    pub took: Option<i64>,
-}
-
-/// What a summary keeps on this device while the app runs (per message): what left, the receipts, whether it shows the
-/// triage's end, the last triage, and whether "Tudo em dia" was seen (one line from then on).
+/// What a summary keeps (per message): what left, the receipts ("Feito hoje"), whether it shows "Tudo em dia" and
+/// whether that was seen (one line from then on), what came back with a new answer, what you brought back from "N
+/// dispensadas", and the rows you acted on as they were. The newest summary's is also kept on this device (`store`),
+/// so "Feito hoje" survives a restart (web localStorage `vb.smartBrief`); another device starts at 0.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Local {
     pub gone: Vec<String>,
     pub receipts: Vec<Receipt>,
     pub end: bool,
-    pub last: Option<Last>,
     pub end_seen: bool,
+    /// Came back after you acted on them (`came_back`): the triage says "voltou: nova resposta".
+    pub answered: Vec<String>,
+    /// Brought back from "N dispensadas" here, until the summary is built again without them.
+    pub restored: Vec<String>,
+    /// The rows you acted on, as the summary had them (not kept on disk).
+    pub rows: HashMap<String, OwnedRow>,
+}
+
+impl Local {
+    /// Open again: out of `gone`, its receipt goes (web unsettleLocal).
+    pub fn unsettle(&mut self, key: &str) {
+        self.gone.retain(|k| k != key);
+        self.forget(&[key.to_string()]);
+    }
+
+    /// What you did with `keys` goes: a batch keeps, and counts, its other rows (web withoutReceipts).
+    fn forget(&mut self, keys: &[String]) {
+        self.receipts.retain_mut(|r| {
+            if r.rows.is_empty() {
+                return !keys.contains(&r.key);
+            }
+            r.rows.retain(|x| !keys.contains(&x.key));
+            r.n = Some(r.rows.len());
+            !r.rows.is_empty()
+        });
+    }
+
+    /// The rows of `keys` leave, with what you did (`receipts`) in place of what you did with them before: a thread
+    /// that came back counts once (web leaveLocal).
+    fn leave(&mut self, keys: &[String], receipts: &[Receipt]) {
+        self.forget(keys);
+        for k in keys {
+            if !self.gone.contains(k) {
+                self.gone.push(k.clone());
+            }
+        }
+        self.receipts.extend(receipts.iter().cloned());
+    }
+
+    pub fn remember(&mut self, row: Row) {
+        self.rows.insert(row.key().to_string(), row.owned());
+    }
+}
+
+/// "Feito hoje": what you did with this summary (a batch counts each row; web doneToday).
+pub fn done_today(receipts: &[Receipt]) -> usize {
+    receipts.iter().map(|r| r.n.unwrap_or(1)).sum()
+}
+
+/// A row of the summary as it is now came back after what you did with it (web cameBack): what needs you has an ask
+/// you did not have then, or a new "voltou"; what looks done or is stuck has a newer line. A receipt with no `at`
+/// never brings one back.
+pub fn came_back(row: Row, r: &Receipt) -> bool {
+    let Some(at) = r.at else { return false };
+    match row {
+        Row::Need(n) => n.refs.iter().any(|x| !r.refs.contains(x)) || n.back.as_ref().is_some_and(|b| r.back.as_ref() != Some(b)),
+        _ => row.since() > at,
+    }
+}
+
+/// The keys you acted on (gone) that the summary, built again, has back (web returnedKeys).
+pub fn returned_keys(b: &Brief, local: &Local) -> Vec<String> {
+    let did = receipts_of(&local.receipts, &local.gone);
+    triage_rows(b, &[])
+        .into_iter()
+        .filter(|row| did.iter().rev().find(|r| r.key == row.key()).is_some_and(|r| came_back(*row, r)))
+        .map(|row| row.key().to_string())
+        .collect()
+}
+
+/// The continuous triage (web growQueue): `fresh` keys go right after the item on screen, so they are next; one already
+/// in the queue moves there. The item on screen stays where it is.
+pub fn grow_queue(keys: &[String], at: usize, fresh: &[String]) -> (Vec<String>, usize) {
+    let cur = keys.get(at);
+    let moved: Vec<&String> = fresh.iter().filter(|k| Some(*k) != cur).fold(vec![], |mut v, k| {
+        if !v.contains(&k) {
+            v.push(k);
+        }
+        v
+    });
+    if moved.is_empty() {
+        return (keys.to_vec(), at);
+    }
+    let rest: Vec<String> = keys.iter().filter(|k| !moved.contains(k)).cloned().collect();
+    let i = cur.and_then(|c| rest.iter().position(|k| k == c));
+    let cut = i.map_or(0, |i| i + 1);
+    let mut out = rest[..cut].to_vec();
+    out.extend(moved.into_iter().cloned());
+    out.extend(rest[cut..].iter().cloned());
+    (out, i.unwrap_or(0))
+}
+
+/// The 5 s "Desfazer" (web undoStep, mock v9): how an action is taken back, or None. A room's main is never done nor
+/// dismissed (its waits were cleared), and a reply or a reminder stays in the thread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UndoStep {
+    Reopen,
+    Undismiss,
+    Unsnooze,
+    Unkeep,
+}
+
+pub fn undo_step(did: Did, thread: &str) -> Option<UndoStep> {
+    match did {
+        Did::Snoozed => Some(UndoStep::Unsnooze),
+        Did::Kept => Some(UndoStep::Unkeep),
+        _ if thread == "main" => None,
+        Did::Done => Some(UndoStep::Reopen),
+        Did::Dismissed => Some(UndoStep::Undismiss),
+        Did::Replied | Did::Reminded => None,
+    }
+}
+
+/// The request of an undo (web sendUndo): a done thread opens again (the waits Concluir cleared stay cleared: no route
+/// for that), a private dismissal ends (`thread.undismiss` via undo), a snooze ends now, a keep is forgotten.
+pub fn undo_op(book: &str, thread: &str, step: UndoStep, now: i64) -> Op {
+    let (book, thread) = (book.to_string(), thread.to_string());
+    match step {
+        UndoStep::Reopen => Op::Reopen { book, thread },
+        UndoStep::Undismiss => Op::Undismiss { book, thread, via: "undo" },
+        UndoStep::Unsnooze => Op::Unsnooze { book, thread, now },
+        UndoStep::Unkeep => Op::Unkeep { book, thread },
+    }
+}
+
+/// How long "Desfazer" stays (mock v9: 5 s), and a failed one with "Tentar de novo".
+pub const UNDO: Duration = Duration::from_secs(5);
+pub const UNDO_FAILED: Duration = Duration::from_secs(10);
+
+/// "N dispensadas · ver" (web dismissedList): what you dismissed here since the summary was built (newest first) and
+/// the summary's list, minus what you brought back and what is in the summary again. Never a room's main.
+pub fn dismissed_list(b: &Brief, local: &Local) -> Vec<Dismissed> {
+    let shown: Vec<String> = triage_rows(b, &local.gone).iter().map(|r| r.key().to_string()).collect();
+    let mut here: Vec<&Receipt> = local.receipts.iter().filter(|r| r.did == Did::Dismissed && r.n.is_none()).collect();
+    here.sort_by_key(|r| std::cmp::Reverse(r.at.unwrap_or(0)));
+    let mine = here.into_iter().filter_map(|r| {
+        let owned = local.rows.get(&r.key);
+        let row = owned.map(|o| o.row()).or_else(|| row(b, &r.key))?;
+        (row.thread() != "main").then(|| Dismissed {
+            key: row.key().into(),
+            book: row.book().into(),
+            room: row.room().into(),
+            thread: row.thread().into(),
+            title: row.title().into(),
+            since: r.at.unwrap_or_else(now),
+        })
+    });
+    let mut seen: Vec<String> = vec![];
+    mine.chain(b.dismissed.iter().cloned())
+        .filter(|d| {
+            let ok = d.thread != "main" && !seen.contains(&d.key) && !local.restored.contains(&d.key) && !shown.contains(&d.key);
+            seen.push(d.key.clone());
+            ok
+        })
+        .collect()
 }
 
 /// A thread to mark done (or dismiss), with the waits it clears.
@@ -436,6 +687,16 @@ pub enum Op {
     Reopen { book: String, thread: String },
     /// One after the other: what the triage takes back, then its new action.
     Many(Vec<Op>),
+    /// "Desfazer" of a snooze: it ends now (`POST /api/smart-inbox/snooze` with `undo: true`).
+    Unsnooze { book: String, thread: String, now: i64 },
+    /// "Desfazer" of "Manter aberta": forgotten (`POST /api/smart-inbox/keep` with `undo: true`).
+    Unkeep { book: String, thread: String },
+    /// The way back of a private dismissal: the room command `thread.undismiss` (via undo: the 5 s "Desfazer"; via
+    /// list: "Trazer de volta", whose row then says "voltou: você trouxe de volta").
+    Undismiss { book: String, thread: String, via: &'static str },
+    /// The continuous triage: the summary of the day built again now (`POST /api/smart-inbox/brief`); the card changes
+    /// in place, through the room.
+    Refresh,
 }
 
 /// An action on the summary's rows: its rows left already (with their receipts), and its requests go now; a refusal
@@ -444,8 +705,12 @@ pub enum Op {
 pub struct Act {
     pub keys: Vec<String>,
     pub receipts: Vec<Receipt>,
+    /// What you had done with these rows before (they came back since): a refusal puts it back.
+    pub before: Vec<Receipt>,
     pub op: Op,
     pub failed: &'static str,
+    /// One row's action (not a batch): its "Desfazer" once the server took it.
+    pub row: Option<OwnedRow>,
 }
 
 /// A key the summary takes: T opens the triage (or "Continuar"; triage_focus.rs has its own keys); over the rows of
@@ -483,46 +748,61 @@ pub struct View {
     pub picked: Vec<String>,
     /// "Tudo em dia" was drawn as its card: once you leave the Inbox it is one line.
     pub end_shown: bool,
+    /// "Dispensadas hoje" open, and the rows whose "Trazer de volta" is on its way.
+    pub show_dismissed: bool,
+    pub bringing: Vec<String>,
+    /// The summary as this view last merged it (`merge`).
+    seen: Option<Brief>,
+    /// What was last written to this device (`store`).
+    stored: String,
     /// `DECO_BRIEF` ran.
     preset: bool,
 }
 
 impl View {
-    /// The rows leave now with their receipts; the request goes at once (no undo, mock v5).
+    /// The rows leave now with their receipts; the request goes at once. One row's action gets 5 s of "Desfazer" once
+    /// the server took it (decocms/chat#1763).
     fn act(&mut self, keys: Vec<String>, receipts: Vec<Receipt>, op: Op, failed: &'static str) -> Act {
         self.error = None;
-        self.local.gone.extend(keys.iter().cloned());
-        self.local.receipts.extend(receipts.iter().cloned());
-        Act { keys, receipts, op, failed }
+        let before = receipts_of(&self.local.receipts, &keys);
+        self.local.leave(&keys, &receipts);
+        Act { keys, receipts, before, op, failed, row: None }
     }
 
-    /// The server refused: the rows and their receipts come back.
-    pub fn put_back(&mut self, keys: &[String], receipts: &[Receipt]) {
+    /// One row's action: stamped (`Receipt::of`), remembered, with its "Desfazer".
+    fn act_one(&mut self, row: Row, did: Did, until: Option<i64>, op: Op, failed: &'static str) -> Act {
+        self.local.remember(row);
+        let receipt = Receipt { until, ..Receipt::of(row, did, now()) };
+        Act { row: Some(row.owned()), ..self.act(vec![row.key().into()], vec![receipt], op, failed) }
+    }
+
+    /// The server refused: the rows are open again, with what you did with them `before` (web putBackLocal).
+    pub fn put_back(&mut self, keys: &[String], receipts: &[Receipt], before: &[Receipt]) {
         self.local.gone.retain(|k| !keys.contains(k));
         self.local.receipts.retain(|r| !receipts.iter().any(|x| x.key == r.key));
+        self.local.receipts.extend(before.iter().cloned());
     }
 
     pub fn conclude(&mut self, row: Row) -> Act {
         let op = Op::Done(vec![DoneRow { book: row.book().into(), thread: row.thread().into(), refs: row.refs() }]);
-        self.act(vec![row.key().into()], vec![Receipt::new(row.key(), row.title(), Did::Done)], op, "Não deu para concluir.")
+        self.act_one(row, Did::Done, None, op, "Não deu para concluir.")
     }
 
     pub fn snooze(&mut self, row: Row, until: i64) -> Act {
         let op = Op::Snooze { book: row.book().into(), thread: row.thread().into(), until };
-        let receipt = Receipt { until: Some(until), ..Receipt::new(row.key(), row.title(), Did::Snoozed) };
-        self.act(vec![row.key().into()], vec![receipt], op, "Não deu para adiar.")
+        self.act_one(row, Did::Snoozed, Some(until), op, "Não deu para adiar.")
     }
 
     /// "Dispensar até precisar de você" on a row of "Precisa de você".
     pub fn dismiss(&mut self, row: Row) -> Act {
         let op = Op::Dismiss { rows: vec![DoneRow { book: row.book().into(), thread: row.thread().into(), refs: row.refs() }], via: "row" };
-        self.act(vec![row.key().into()], vec![Receipt::new(row.key(), row.title(), Did::Dismissed)], op, "Não deu para dispensar.")
+        self.act_one(row, Did::Dismissed, None, op, "Não deu para dispensar.")
     }
 
     /// "Não fechar": that thread is not offered as done again until a newer line.
     pub fn keep(&mut self, row: Row) -> Act {
         let op = Op::Keep { book: row.book().into(), thread: row.thread().into() };
-        self.act(vec![row.key().into()], vec![Receipt::new(row.key(), row.title(), Did::Kept)], op, "Não deu para manter aberta.")
+        self.act_one(row, Did::Kept, None, op, "Não deu para manter aberta.")
     }
 
     /// "Concluir todas": every row that looks done, in one receipt.
@@ -532,7 +812,8 @@ impl View {
             return None;
         }
         let n = rows.len();
-        let receipt = Receipt { key: format!("batch:{n}:{batch}"), title: sayf(en, "{n} concluídas", &[("n", &n.to_string())]), did: Did::Done, n: Some(n), who: None, until: None };
+        let needed = rows.iter().map(|r| ReceiptRow { key: r.key.clone(), refs: vec![], back: None }).collect();
+        let receipt = Receipt::batch(&format!("batch:{n}:{batch}"), &sayf(en, "{n} concluídas", &[("n", &n.to_string())]), Did::Done, needed, now());
         let op = Op::Done(rows.iter().map(|r| DoneRow { book: r.book.clone(), thread: r.thread.clone(), refs: vec![] }).collect());
         Some(self.act(rows.iter().map(|r| r.key.clone()).collect(), vec![receipt], op, "Não deu para concluir."))
     }
@@ -552,54 +833,63 @@ impl View {
             return None;
         }
         let n = rows.len();
-        let receipt = Receipt { key: format!("sweep:{n}:{batch}"), title: sayf(en, "{n} dispensadas", &[("n", &n.to_string())]), did: Did::Dismissed, n: Some(n), who: None, until: None };
+        // a sweep row does not carry its "voltou": its row in "Precisa de você" does
+        let back = |key: &str| b.needs.iter().find(|r| r.key == key).and_then(|r| r.back.clone());
+        let needed = rows.iter().map(|r| ReceiptRow { key: r.key.clone(), refs: r.refs.clone(), back: back(&r.key) }).collect();
+        let receipt = Receipt::batch(&format!("sweep:{n}:{batch}"), &sayf(en, "{n} dispensadas", &[("n", &n.to_string())]), Did::Dismissed, needed, now());
         let op = Op::Dismiss { rows: rows.iter().map(|r| DoneRow { book: r.book.clone(), thread: r.thread.clone(), refs: r.refs.clone() }).collect(), via: "sweep" };
         Some(self.act(rows.iter().map(|r| r.key.clone()).collect(), vec![receipt], op, "Não deu para dispensar."))
     }
 
-    /// "Triar agora", or "Continuar (N)" after a stop (`resume`: it keeps its first start, for "X de Y"). False: nothing
-    /// to triage.
-    pub fn start_triage(&mut self, b: &Brief, resume: bool, now_ms: i64) -> bool {
-        let keys: Vec<String> = triage_rows(b, &self.local.gone).iter().map(|r| r.key().to_string()).collect();
-        if keys.is_empty() {
+    /// "Triar agora", or "Continuar triagem": the rows still here, in order (the queue then grows as the summary does,
+    /// `merge`). False: nothing to triage.
+    pub fn start_triage(&mut self, b: &Brief) -> bool {
+        let rows = triage_rows(b, &self.local.gone);
+        if rows.is_empty() {
             return false;
         }
-        (self.error, self.sweeping, self.focus, self.local.end) = (None, false, None, false);
-        self.local.last = match self.local.last.take() {
-            Some(l) if resume => Some(Last { took: None, ..l }),
-            _ => Some(Last { keys, started: now_ms, took: None }),
-        };
+        for r in &rows {
+            self.local.remember(*r);
+        }
+        (self.error, self.sweeping, self.focus, self.local.end, self.show_dismissed) = (None, false, None, false, false);
         true
     }
 
-    /// The triage's exit (triage_focus.rs `Exit`): its rows leave with their receipts (all sent already), its time is
-    /// kept, and the summary shows its end.
-    pub fn exit_triage(&mut self, x: crate::triage_focus::Exit, now_ms: i64) {
+    /// The triage's exit (triage_focus.rs `Exit`): its rows leave with their receipts (all sent already). Nothing
+    /// waiting: "Tudo em dia"; else the summary as it is, with "Continuar triagem" (web exitTriage).
+    pub fn exit_triage(&mut self, b: &Brief, x: crate::triage_focus::Exit) {
         self.error = None;
-        self.local.end = self.local.end || !x.receipts.is_empty() || x.waiting;
-        if let Some(l) = self.local.last.as_mut() {
-            l.took = Some((((now_ms - l.started) as f64 / 60_000.0).round() as i64).max(1));
-        }
-        self.local.gone.extend(x.gone);
+        let handled = !x.receipts.is_empty() || x.waiting;
         for r in x.receipts {
             self.triage_receipt(r);
         }
+        self.local.end = handled && triage_rows(b, &self.local.gone).is_empty();
+    }
+
+    /// The summary changed (built again): what came back after you acted on it is open again ("voltou: nova
+    /// resposta"); what you brought back and is in it now leaves `restored`. Answers the keys that came back, None when
+    /// this summary was merged already (web mergeBrief).
+    pub fn merge(&mut self, b: &Brief) -> Option<Vec<String>> {
+        if self.seen.as_ref() == Some(b) {
+            return None;
+        }
+        self.seen = Some(b.clone());
+        let back = returned_keys(b, &self.local);
+        for k in &back {
+            self.local.gone.retain(|g| g != k);
+            self.local.answered.retain(|a| a != k);
+            self.local.answered.push(k.clone());
+        }
+        // a summary built again with them on: "Tudo em dia" gives way to "Continuar triagem"
+        if self.local.end && !triage_rows(b, &self.local.gone).is_empty() {
+            self.local.end = false;
+        }
+        Some(back)
     }
 
     /// One row the triage handled: its receipt, in place of one it had (another action on it).
     pub(crate) fn triage_receipt(&mut self, r: Receipt) {
-        if !self.local.gone.contains(&r.key) {
-            self.local.gone.push(r.key.clone());
-        }
-        self.local.receipts.retain(|x| x.key != r.key);
-        self.local.receipts.push(r);
-    }
-
-    /// The last triage: how many items it had, how many were handled, and the rows still here.
-    pub fn last_rest<'a>(&self, b: &'a Brief) -> (usize, usize, Vec<Row<'a>>) {
-        let keys = self.local.last.as_ref().map(|l| l.keys.as_slice()).unwrap_or_default();
-        let rest: Vec<Row> = keys.iter().filter(|k| !self.local.gone.contains(k)).filter_map(|k| row(b, k)).collect();
-        (keys.len(), keys.len() - rest.len(), rest)
+        self.local.leave(&[r.key.clone()], &[r]);
     }
 
     /// "Voltar ao resumo": the boxes again; "Tudo em dia" is one line from now on.
@@ -659,8 +949,20 @@ impl View {
 
     /// "Lembrar" went: the row leaves with its receipt.
     pub fn reminded(&mut self, key: &str, title: &str, who: &str) {
-        self.local.gone.push(key.into());
-        self.local.receipts.push(Receipt { who: Some(who.into()), ..Receipt::new(key, title, Did::Reminded) });
+        let r = Receipt { who: Some(who.into()), at: Some(now()), ..Receipt::new(key, title, Did::Reminded) };
+        self.local.leave(&[key.into()], &[r]);
+    }
+
+    /// "Trazer de volta" went: out of the list, and back in the summary at once if you dismissed it here.
+    pub fn brought_back(&mut self, b: &Brief, key: &str) {
+        self.bringing.retain(|k| k != key);
+        self.local.restored.push(key.into());
+        if self.local.gone.iter().any(|k| k == key) {
+            self.local.unsettle(key);
+        }
+        if dismissed_list(b, &self.local).is_empty() {
+            self.show_dismissed = false;
+        }
     }
 }
 
@@ -702,7 +1004,6 @@ const COPY: &[(&str, &str)] = &[
     ("Triar agora", "Triage now"),
     ("1 item · uns {m} min · opcional", "1 item · about {m} min · optional"),
     ("{n} itens · uns {m} min · opcional", "{n} items · about {m} min · optional"),
-    ("{i} de {n}", "{i} of {n}"),
     ("Concluir", "Complete"),
     ("Adiar", "Snooze"),
     ("Responder", "Reply"),
@@ -749,11 +1050,6 @@ const COPY: &[(&str, &str)] = &[
     ("1 mantida aberta", "1 kept open"),
     ("{n} mantidas abertas", "{n} kept open"),
     ("Feito aqui: {list}", "Done here: {list}"),
-    ("Feito: {list}", "Done: {list}"),
-    ("{x} de {y}", "{x} of {y}"),
-    ("faltam {n}", "{n} left"),
-    ("Continuar ({n})", "Continue ({n})"),
-    ("{x} de {y} triados em {m} min", "{x} of {y} triaged in {m} min"),
     ("O que vem agora.", "What comes next."),
     ("A adiada volta amanhã às 9h, no próximo resumo.", "The snoozed one comes back tomorrow at 9am, in the next summary."),
     ("As adiadas voltam amanhã às 9h, no próximo resumo.", "The snoozed ones come back tomorrow at 9am, in the next summary."),
@@ -807,6 +1103,30 @@ const COPY: &[(&str, &str)] = &[
     ("Não deu para enviar.", "Couldn't send."),
     ("enviando…", "sending…"),
     ("Não dá para ler esta sala agora.", "Can't read this room right now."),
+    // the continuous triage, "Desfazer" and "N dispensadas" (decocms/chat#1763, deco.chat thread 1bc9d93e)
+    ("Feito hoje: {n}", "Done today: {n}"),
+    ("{n} esperando", "{n} waiting"),
+    ("Feito hoje: {d} · {n} esperando", "Done today: {d} · {n} waiting"),
+    ("Continuar triagem", "Continue triage"),
+    ("nova resposta", "new answer"),
+    ("você trouxe de volta", "you brought it back"),
+    ("Adiada", "Snoozed"),
+    ("Dispensada", "Dismissed"),
+    ("Desfazer", "Undo"),
+    ("Não deu para desfazer.", "Couldn't undo it."),
+    ("Tentar de novo", "Try again"),
+    ("Fechar", "Close"),
+    ("1 dispensada · ver", "1 dismissed · view"),
+    ("{n} dispensadas · ver", "{n} dismissed · view"),
+    ("Ver as dispensadas", "See the dismissed ones"),
+    ("Dispensadas hoje", "Dismissed today"),
+    (
+        "Saíram do Inbox só para você. Voltam sozinhas quando alguém precisar de você, ou agora, se trouxer de volta.",
+        "They left the Inbox for you only. They come back by themselves when someone needs you, or now, if you bring them back.",
+    ),
+    ("dispensada há {t}", "dismissed {t} ago"),
+    ("Trazer de volta", "Bring back"),
+    ("Não deu para trazer de volta.", "Could not bring it back."),
 ];
 
 pub fn say(en: bool, pt: &'static str) -> &'static str {
@@ -879,6 +1199,7 @@ pub fn back_text(back: &str, en: bool) -> Option<&'static str> {
         "task" => "tarefa atribuída a você",
         "reminder" => "lembrete para você",
         "broadcast" => "comunicado para você",
+        "restored" => "você trouxe de volta",
         _ => return None,
     };
     Some(say(en, pt))
@@ -960,14 +1281,128 @@ pub fn ago_at(ts: i64, now: i64) -> String {
 
 /// What an action sent comes back as.
 enum Sent {
-    /// A row action of the summary: its rows come back if it failed.
-    Row { view: String, keys: Vec<String>, receipts: Vec<Receipt>, failed: &'static str },
+    /// A row action of the summary: its rows come back if it failed; one row's gets its "Desfazer" if it went.
+    Row { view: String, keys: Vec<String>, receipts: Vec<Receipt>, before: Vec<Receipt>, failed: &'static str, row: Option<OwnedRow> },
     /// Lembrar: its row leaves once it went.
     Remind { view: String, key: String, title: String, who: String },
     /// The triage's reply (triage_focus.rs): the outbox row's answer; the stamp waits for the thread's copy.
     Reply { client: String },
     /// The triage's E, S, D or M (triage_focus.rs `Save`): its stamp once it went, "Não deu para salvar." if not.
-    Triage { view: String, receipt: Receipt },
+    Triage { view: String, receipt: Receipt, row: Option<OwnedRow> },
+    /// "Desfazer" (its id): open again, or "Não deu para desfazer." with "Tentar de novo".
+    Undo { id: u64 },
+    /// "Trazer de volta" in "Dispensadas hoje".
+    BringBack { view: String, key: String },
+    /// The summary built again (the continuous triage): the card changes through the room, nothing to do here.
+    Refresh,
+}
+
+/// The 5 s "Desfazer" on screen (web UndoBar): the last action of one row, on the server already.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Undo {
+    pub id: u64,
+    pub view: String,
+    pub row: OwnedRow,
+    pub did: Did,
+    pub step: UndoStep,
+    pub state: UndoState,
+    /// When it goes (none while it is on its way).
+    pub until: Instant,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UndoState {
+    Ready,
+    Sending,
+    Failed,
+}
+
+/// While the triage is open the summary is built again each minute, and this long after each action (web
+/// REFRESH_MS, SETTLED_REFRESH_MS).
+pub const REFRESH_EVERY: Duration = Duration::from_secs(60);
+pub const REFRESH_AFTER: Duration = Duration::from_millis(1500);
+
+/// Scripted runs (`DECO_BRIEF`, the screenshots) send nothing and keep nothing on disk.
+fn scripted() -> bool {
+    std::env::var("DECO_BRIEF").is_ok()
+}
+
+/// The newest summary's local state, kept on this device (web localStorage `vb.smartBrief`): what you did today
+/// survives a restart ("Feito hoje"); only one summary, the newest (a message id never goes back).
+mod store {
+    use super::{Local, Receipt};
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Default, Serialize, Deserialize)]
+    struct Stored {
+        id: String,
+        gone: Vec<String>,
+        receipts: Vec<Receipt>,
+        #[serde(default)]
+        answered: Vec<String>,
+        #[serde(default)]
+        restored: Vec<String>,
+        #[serde(default)]
+        end_seen: bool,
+    }
+
+    fn path() -> Option<std::path::PathBuf> {
+        if super::scripted() {
+            return None;
+        }
+        std::env::var_os("DECO_BRIEF_STORE").map(Into::into).or_else(|| Some(dirs::data_dir()?.join("deco-chat-desktop").join("inbox-brief.json")))
+    }
+
+    /// "room:42" → 42.
+    fn msg_of(id: &str) -> i64 {
+        id.rsplit(':').next().and_then(|m| m.parse().ok()).unwrap_or(0)
+    }
+
+    fn read() -> Option<Stored> {
+        serde_json::from_slice(&std::fs::read(path()?).ok()?).ok()
+    }
+
+    /// What this device kept for summary `id`, if it is the one kept.
+    pub fn load(id: &str) -> Option<Local> {
+        let s = read().filter(|s| s.id == id)?;
+        Some(Local { gone: s.gone, receipts: s.receipts, answered: s.answered, restored: s.restored, end_seen: s.end_seen, ..Local::default() })
+    }
+
+    /// Keeps `local` for summary `id` when it changed since `last` (what was written then), unless a newer summary is
+    /// kept already. Answers what is kept now.
+    pub fn save(id: &str, local: &Local, last: &str) -> String {
+        let s = Stored {
+            id: id.into(),
+            gone: local.gone.clone(),
+            receipts: local.receipts.clone(),
+            answered: local.answered.clone(),
+            restored: local.restored.clone(),
+            end_seen: local.end_seen,
+        };
+        let text = serde_json::to_string(&s).unwrap_or_default();
+        if text == last {
+            return text;
+        }
+        let Some(p) = path() else { return text };
+        if read().is_some_and(|old| old.id != id && msg_of(&old.id) > msg_of(id)) {
+            return text;
+        }
+        if let Some(dir) = p.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Err(e) = std::fs::write(&p, &text) {
+            eprintln!("error: inbox summary store: {e}");
+        }
+        text
+    }
+}
+
+/// A summary changed: its view merges it, and the triage open on it grows (`Focus::merge`).
+fn merge_into(v: &mut View, f: Option<&mut crate::triage_focus::Focus>, b: &Brief, now: Instant) {
+    let Some(back) = v.merge(b) else { return };
+    if let Some(f) = f {
+        f.merge(b, &back, &v.local.gone, now);
+    }
 }
 
 /// Every summary drawn while the app runs, by message ("room:id"), and the answers of what they sent.
@@ -996,6 +1431,13 @@ pub struct Briefs {
     pub reply_scope: Option<(String, String)>,
     /// Rooms asked for once for the reply's @ list (`Cmd::Warm`).
     pub reply_warm: std::collections::HashSet<String>,
+    /// The 5 s "Desfazer" on screen.
+    pub undo: Option<Undo>,
+    /// The continuous triage's next refresh (soon after an action), and the last one.
+    refresh_at: Option<Instant>,
+    refreshed: Option<Instant>,
+    /// The open room last read for a newer summary while the triage is open (its Arc's address).
+    room_seen: usize,
 }
 
 /// A triage reply sent and not landed yet (web TriageFocus `replying` + triageReply.ts).
@@ -1019,7 +1461,27 @@ pub const REPLY_COPY_WAIT: Duration = Duration::from_secs(4);
 impl Default for Briefs {
     fn default() -> Self {
         let (tx, rx) = channel();
-        Briefs { views: HashMap::new(), owner: None, drawn: None, next: 0, sent: HashMap::new(), tx, rx, preview: Default::default(), focus: None, reply_comp: None, reply_send: false, reply_wait: None, reply_retry: None, reply_scope: None, reply_warm: Default::default() }
+        Briefs {
+            views: HashMap::new(),
+            owner: None,
+            drawn: None,
+            next: 0,
+            sent: HashMap::new(),
+            tx,
+            rx,
+            preview: Default::default(),
+            focus: None,
+            reply_comp: None,
+            reply_send: false,
+            reply_wait: None,
+            reply_retry: None,
+            reply_scope: None,
+            reply_warm: Default::default(),
+            undo: None,
+            refresh_at: None,
+            refreshed: None,
+            room_seen: 0,
+        }
     }
 }
 
@@ -1046,12 +1508,64 @@ impl Briefs {
     }
 
     pub(crate) fn send_act(&mut self, view: &str, a: Act, ctx: &egui::Context) {
-        self.send(Sent::Row { view: view.into(), keys: a.keys, receipts: a.receipts, failed: a.failed }, a.op, ctx);
+        self.send(Sent::Row { view: view.into(), keys: a.keys, receipts: a.receipts, before: a.before, failed: a.failed, row: a.row }, a.op, ctx);
     }
 
     /// The triage's E, S, D or M: sent now; its answer goes to the triage (or to its summary, once it left).
     pub(crate) fn save(&mut self, view: &str, s: crate::triage_focus::Save, ctx: &egui::Context) {
-        self.send(Sent::Triage { view: view.into(), receipt: s.receipt }, s.op, ctx);
+        self.send(Sent::Triage { view: view.into(), receipt: s.receipt, row: s.row }, s.op, ctx);
+    }
+
+    /// "Desfazer" for the last action of one row, for 5 s; none for what has no way back (undo_step), and the one on
+    /// screen goes.
+    pub(crate) fn offer_undo(&mut self, view: &str, row: OwnedRow, did: Did, now: Instant) {
+        let thread = row.row().thread().to_string();
+        self.undo = undo_step(did, &thread).map(|step| {
+            self.next += 1;
+            Undo { id: self.next, view: view.into(), row, did, step, state: UndoState::Ready, until: now + UNDO }
+        });
+    }
+
+    /// "Desfazer" (or "Tentar de novo"): its way back goes now.
+    pub(crate) fn run_undo(&mut self, ctx: &egui::Context) {
+        let Some(u) = self.undo.as_mut().filter(|u| u.state != UndoState::Sending) else { return };
+        u.state = UndoState::Sending;
+        let (id, r) = (u.id, u.row.row());
+        let op = undo_op(r.book(), r.thread(), u.step, now());
+        let sid = self.id();
+        self.sent.insert(sid, Sent::Undo { id });
+        // scripted runs: the server's yes, at once (DECO_UNDO_DEMO=failed: its no)
+        if scripted() {
+            let _ = self.tx.send((sid, std::env::var("DECO_UNDO_DEMO").as_deref() != Ok("failed")));
+            return;
+        }
+        let (tx, ctx) = (self.tx.clone(), ctx.clone());
+        let origin = crate::jobs::origin();
+        std::thread::spawn(move || {
+            let ok = crate::person::saved(&origin, |pe| run(pe, &op)).unwrap_or(false);
+            let _ = tx.send((sid, ok));
+            ctx.request_repaint();
+        });
+    }
+
+    /// The summary of the day built again now (the continuous triage; "Trazer de volta").
+    fn refresh(&mut self, ctx: &egui::Context, now: Instant) {
+        (self.refresh_at, self.refreshed) = (None, Some(now));
+        if !scripted() {
+            self.send(Sent::Refresh, Op::Refresh, ctx);
+        }
+    }
+
+    /// The summary built again soon (after an action in the triage).
+    pub(crate) fn refresh_soon(&mut self) {
+        self.refresh_at = Some(Instant::now() + REFRESH_AFTER);
+    }
+
+    /// A summary built again: its view merges it, and the triage on it grows.
+    pub(crate) fn merge(&mut self, key: &str, b: &Brief, now: Instant) {
+        if let Some(v) = self.views.get_mut(key) {
+            merge_into(v, self.focus.as_mut().filter(|f| f.view == key), b, now);
+        }
     }
 
     /// The triage's reply: the outbox row's `msg`, sent now as you in the item's room (a retry sends the same one).
@@ -1126,18 +1640,40 @@ fn run(pe: &mut crate::person::Person, op: &Op) -> anyhow::Result<bool> {
             }
             Ok(true)
         }
+        Op::Unsnooze { book, thread, now } => {
+            let (status, _) = pe.api_post_status("/api/smart-inbox/snooze", json!({"book_id": book, "thread": thread, "until": now, "undo": true}))?;
+            Ok((200..300).contains(&status))
+        }
+        Op::Unkeep { book, thread } => {
+            let (status, _) = pe.api_post_status("/api/smart-inbox/keep", json!({"book_id": book, "thread": thread, "undo": true}))?;
+            Ok((200..300).contains(&status))
+        }
+        // a dismissal that is not on any more (or a public one) answers an error: it did not go
+        Op::Undismiss { book, thread, via } => Ok(pe.command(book, json!({"t": "thread.undismiss", "id": thread, "via": via})).is_ok()),
+        Op::Refresh => {
+            let (status, _) = pe.api_post_status("/api/smart-inbox/brief", json!({}))?;
+            Ok((200..300).contains(&status))
+        }
     }
+}
+
+/// What a scripted state asks of the app: the triage open (and whether it leaves at once), a "Desfazer" on screen.
+#[derive(Default)]
+struct Preset {
+    focus: Option<(crate::triage_focus::Focus, bool)>,
+    undo: Option<(OwnedRow, Did, UndoState)>,
 }
 
 /// The scripted state a summary opens in (`DECO_BRIEF`), for the screenshots; the triage's states open its focus mode
 /// (triage_focus.rs), and `end*` leave it at once (true). Nothing is sent: the server's yes is taken as said.
-fn preset(v: &mut View, b: &Brief, how: &str, en: bool, key: &str, now_ms: i64) -> Option<(crate::triage_focus::Focus, bool)> {
+fn preset(v: &mut View, b: &Brief, how: &str, en: bool, key: &str, now_ms: i64) -> Preset {
     use crate::triage_focus::{FKey, Focus, Snooze};
     let now = Instant::now();
     let local = chrono::Local::now();
     let tomorrow = tomorrow_at9(local);
     let ending = how.starts_with("end");
-    let mut f = if (ending || how.starts_with("triage")) && v.start_triage(b, false, now_ms) { Focus::start(key, b, &v.local.gone, local.date_naive()) } else { None };
+    let mut out = Preset::default();
+    let mut f = if (ending || how.starts_with("triage")) && v.start_triage(b) { Focus::start(key, b, &v.local.gone, local.date_naive()) } else { None };
     if let Some(f) = f.as_mut() {
         if how == "end-all" || how == "end-line" {
             // every item handled, one of each kind: "Tudo em dia" with its counts
@@ -1185,7 +1721,35 @@ fn preset(v: &mut View, b: &Brief, how: &str, en: bool, key: &str, now_ms: i64) 
                     f.replying = true;
                     f.text = say(en, "Vou olhar e volto aqui.").into();
                 }
+                // the snoozed one's "Desfazer", over the triage
+                "triage-undo" => {
+                    if let Some(r) = f.keys.get(1).and_then(|k| f.row_of(k)) {
+                        out.undo = Some((r.owned(), Did::Snoozed, UndoState::Ready));
+                    }
+                }
+                // the summary built again: the concluded one has a new ask, so it comes back next with "voltou: nova
+                // resposta" (on screen here)
+                "triage-answered" => {
+                    for r in f.receipts().to_vec() {
+                        v.triage_receipt(Receipt { at: Some(now_ms - 60_000), ..r });
+                    }
+                    v.seen = Some(b.clone());
+                    let mut again = b.clone();
+                    if let Some(n) = again.needs.first_mut() {
+                        n.refs.push("a-new".into());
+                    }
+                    if let Some(back) = v.merge(&again) {
+                        f.merge(&again, &back, &v.local.gone, now);
+                    }
+                    if let Some(i) = back_at(&f, &v.local.answered) {
+                        f.go(i);
+                    }
+                }
                 _ => {}
+            }
+            // what the triage did is the summary's at once ("Feito hoje")
+            for r in f.receipts().to_vec() {
+                v.triage_receipt(r);
             }
         }
     }
@@ -1204,9 +1768,24 @@ fn preset(v: &mut View, b: &Brief, how: &str, en: bool, key: &str, now_ms: i64) 
         }
         "focus" => v.focus = b.needs.first().map(|n| n.key.clone()),
         "end-line" => v.local.end_seen = true,
+        // Concluir on the first row: its "Desfazer" (undo-fail: the way back refused)
+        "undo" | "undo-fail" => {
+            if let Some(n) = b.needs.first() {
+                let a = v.conclude(Row::Need(n));
+                let state = if how == "undo" { UndoState::Ready } else { UndoState::Failed };
+                out.undo = a.row.map(|r| (r, Did::Done, state));
+            }
+        }
+        "dismissed" => v.show_dismissed = true,
         _ => {}
     }
-    f.map(|f| (f, ending))
+    out.focus = f.map(|f| (f, ending));
+    out
+}
+
+/// The item that came back, in the triage's queue.
+fn back_at(f: &crate::triage_focus::Focus, answered: &[String]) -> Option<usize> {
+    f.keys.iter().position(|k| answered.contains(k))
 }
 
 /// One line, cut with "…" at `width`.
@@ -1257,12 +1836,14 @@ fn dex(ctx: &egui::Context) -> egui::TextureHandle {
 /// What the summary's draw asked of the app.
 #[derive(Default)]
 struct Out {
-    preset: Option<(crate::triage_focus::Focus, bool)>,
+    preset: Preset,
     open: Option<(String, String)>,
     send: Vec<Act>,
     remind: Option<(String, String, String, Op)>,
-    /// "Triar agora" (false) or "Continuar" (true).
-    start: Option<bool>,
+    /// "Triar agora" / "Continuar triagem".
+    start: bool,
+    /// "Trazer de volta" on a row of "Dispensadas hoje".
+    bring: Option<Dismissed>,
 }
 
 /// A row's actions on hover: its icon, its tooltip, its probe name, its colour, and which.
@@ -1279,9 +1860,46 @@ impl App {
     /// The answers of what the summaries sent. Every frame (main.rs `ui`).
     pub(crate) fn brief_tick(&mut self, ctx: &egui::Context) {
         let smart = self.in_smart();
-        let b = &mut self.brief;
-        b.owner = b.drawn.take().or(b.owner.take()).filter(|_| smart);
         let now = Instant::now();
+        // the continuous triage: a newer summary in the open Inbox (the card edited in place) grows its queue, even
+        // while the summary's message is not drawn under it
+        let newer = self.brief.focus.as_ref().and_then(|f| {
+            let (room, msg) = f.view.rsplit_once(':')?;
+            let r = self.room.as_ref().filter(|r| r.room_id == room)?;
+            let at = std::sync::Arc::as_ptr(r) as usize;
+            if at == self.brief.room_seen {
+                return None;
+            }
+            self.brief.room_seen = at;
+            let msg: i64 = msg.parse().ok()?;
+            r.messages.iter().find(|m| m.id == msg)?.card.as_ref().and_then(of).map(|b| (f.view.clone(), b))
+        });
+        if let Some((key, nb)) = newer {
+            self.brief.merge(&key, &nb, now);
+        }
+        let b = &mut self.brief;
+        // while it is open: on open, each minute, and soon after each action
+        if b.focus.is_some() {
+            let due = b.refresh_at.is_some_and(|t| now >= t) || b.refreshed.is_none_or(|t| now >= t + REFRESH_EVERY);
+            if due {
+                b.refresh(ctx, now);
+            }
+            let next = b.refresh_at.into_iter().chain(b.refreshed.map(|t| t + REFRESH_EVERY)).min();
+            if let Some(t) = next {
+                ctx.request_repaint_after(t.saturating_duration_since(now));
+            }
+        } else {
+            b.refresh_at = None;
+        }
+        // "Desfazer" goes after its 5 s (a failed one after 10), never while its way back is on its way
+        if let Some(u) = b.undo.as_ref().filter(|u| u.state != UndoState::Sending) {
+            if now >= u.until {
+                b.undo = None;
+            } else {
+                ctx.request_repaint_after(u.until - now);
+            }
+        }
+        b.owner = b.drawn.take().or(b.owner.take()).filter(|_| smart);
         // leaving the Inbox: "Tudo em dia", seen, is one line from now on (the web's onDestroy, mock v5 note 6)
         if !smart {
             for v in b.views.values_mut().filter(|v| v.end_shown) {
@@ -1290,10 +1908,17 @@ impl App {
         }
         while let Ok((id, ok)) = b.rx.try_recv() {
             match b.sent.remove(&id) {
-                Some(Sent::Row { view, keys, receipts, failed }) if !ok => {
-                    if let Some(v) = b.views.get_mut(&view) {
-                        v.put_back(&keys, &receipts);
-                        v.error = Some(failed);
+                Some(Sent::Row { view, keys, receipts, before, failed, row }) => {
+                    if !ok {
+                        if let Some(v) = b.views.get_mut(&view) {
+                            v.put_back(&keys, &receipts, &before);
+                            v.error = Some(failed);
+                        }
+                    } else if let (Some(row), Some(r)) = (row, receipts.first()) {
+                        b.offer_undo(&view, row, r.did, now);
+                    } else {
+                        // a batch has no "Desfazer"; the one of the action before it goes
+                        b.undo = None;
                     }
                 }
                 Some(Sent::Remind { view, key, title, who }) => {
@@ -1301,25 +1926,75 @@ impl App {
                         (v.sending, v.asking) = (false, None);
                         if ok {
                             v.reminded(&key, &title, &who);
+                            b.undo = None;
                         } else {
                             v.error = Some("Não deu para lembrar.");
                         }
                     }
                 }
-                Some(Sent::Triage { view, receipt }) => match b.focus.as_mut().filter(|f| f.view == view) {
-                    Some(f) => f.saved(receipt, ok, now),
-                    // the triage left before the answer: its summary shows it (or says it failed)
-                    None => {
-                        if let Some(v) = b.views.get_mut(&view) {
-                            if ok {
-                                v.local.end = true;
-                                v.triage_receipt(receipt);
-                            } else {
-                                v.error = Some("Não deu para salvar.");
+                Some(Sent::Triage { view, receipt, row }) => {
+                    let open = b.focus.as_mut().filter(|f| f.view == view);
+                    let here = open.is_some();
+                    if let Some(f) = open {
+                        f.saved(receipt.clone(), ok, now);
+                    }
+                    if let Some(v) = b.views.get_mut(&view) {
+                        if ok {
+                            // the summary has it at once ("Feito hoje"); after the triage left, "Tudo em dia" when
+                            // nothing is left
+                            v.triage_receipt(receipt.clone());
+                            if !here {
+                                v.local.end = v.seen.as_ref().is_some_and(|s| triage_rows(s, &v.local.gone).is_empty());
                             }
+                        } else if !here {
+                            v.error = Some("Não deu para salvar.");
                         }
                     }
-                },
+                    if ok {
+                        if let Some(row) = row {
+                            b.offer_undo(&view, row, receipt.did, now);
+                        }
+                        b.refresh_at = Some(now + REFRESH_AFTER);
+                    }
+                }
+                Some(Sent::Undo { id }) => {
+                    let Some(u) = b.undo.clone().filter(|u| u.id == id) else { continue };
+                    if !ok {
+                        b.undo = Some(Undo { state: UndoState::Failed, until: now + UNDO_FAILED, ..u });
+                        continue;
+                    }
+                    b.undo = None;
+                    // open again, here and in the triage (the item on screen again)
+                    let key = u.row.row().key().to_string();
+                    let focus = b.focus.as_mut().filter(|f| f.view == u.view);
+                    let triage = focus.is_some();
+                    if let Some(f) = focus {
+                        f.unsettle(&key);
+                    }
+                    if let Some(v) = b.views.get_mut(&u.view) {
+                        v.local.unsettle(&key);
+                        v.local.answered.retain(|k| *k != key);
+                        if !triage {
+                            v.local.end = false;
+                        }
+                    }
+                }
+                Some(Sent::BringBack { view, key }) => {
+                    if let Some(v) = b.views.get_mut(&view) {
+                        if ok {
+                            let seen = v.seen.clone();
+                            if let Some(s) = seen {
+                                v.brought_back(&s, &key);
+                            }
+                        } else {
+                            v.bringing.retain(|k| *k != key);
+                            v.error = Some("Não deu para trazer de volta.");
+                        }
+                    }
+                    if ok {
+                        b.refresh(ctx, now);
+                    }
+                }
                 Some(Sent::Reply { client }) => {
                     // the row in the thread: ok waits for the copy, a refusal stays "Não enviada · Tentar de novo"
                     self.outbox.answer(&client, if ok { Ok(()) } else { Err("failed".into()) }, now);
@@ -1350,7 +2025,11 @@ impl App {
             self.brief.drawn = Some((msg, key.clone()));
         }
         let owns = self.brief.owner.as_ref().is_some_and(|(_, k)| *k == key);
-        let mut v = self.brief.views.remove(&key).unwrap_or_default();
+        // a summary seen first in this run: what this device kept of it ("Feito hoje" across a restart)
+        let mut v = self.brief.views.remove(&key).unwrap_or_else(|| View { local: store::load(&key).unwrap_or_default(), ..View::default() });
+        // the summary built again (the continuous triage asks for it): what came back opens again, and the triage open
+        // on it grows
+        merge_into(&mut v, self.brief.focus.as_mut().filter(|f| f.view == key), b, Instant::now());
         let mut out = Out::default();
         if !v.preset {
             v.preset = true;
@@ -1358,14 +2037,14 @@ impl App {
                 out.preset = preset(&mut v, b, &how, en, &key, now_ms);
             }
         }
-        let (last_total, last_done, rest) = v.last_rest(b);
-        let resume = v.local.end && !rest.is_empty();
         // the keys: T opens the triage (its focus mode has its own; "Continuar" after a stop); over the rows J/K, and E
         // S D M Enter Esc on the focused one; never while typing, under a dialog, or with the triage open
+        let queue = triage_rows(b, &v.local.gone).len();
+        // "Tudo em dia" only when nothing is waiting (a row that arrives since takes the summary back)
+        let end = v.local.end && queue == 0;
         if owns && self.brief.focus.is_none() && !self.keys_elsewhere(ui.ctx()) {
-            let shown = if v.local.end { vec![] } else { v.shown_rows(b) };
+            let shown = if end { vec![] } else { v.shown_rows(b) };
             let focused = v.focus.as_ref().is_some_and(|k| shown.iter().any(|r| r.key() == k));
-            let queue = !triage_rows(b, &v.local.gone).is_empty();
             let pressed = ui.input_mut(|i| {
                 [
                     (egui::Key::T, Key::T),
@@ -1381,7 +2060,7 @@ impl App {
                 .into_iter()
                 .find(|(k, mine)| {
                     let wanted = match mine {
-                        Key::T => queue,
+                        Key::T => queue > 0,
                         Key::J | Key::K => !shown.is_empty(),
                         _ => focused,
                     };
@@ -1390,7 +2069,7 @@ impl App {
                 .map(|(_, mine)| mine)
             });
             match pressed {
-                Some(Key::T) => out.start = Some(resume),
+                Some(Key::T) => out.start = true,
                 Some(k) => {
                     let (send, open, _) = v.row_key(b, k, tomorrow);
                     out.send.extend(send);
@@ -1401,7 +2080,6 @@ impl App {
         }
         let w = ui.available_width().min(MAX_W);
         let g = groups(b, &v.local.gone);
-        let end = v.local.end;
         // the greeting, with the counts of now
         {
             let hour = chrono::Local.timestamp_millis_opt(sent_at).single().map_or(9, |t| t.hour());
@@ -1419,13 +2097,12 @@ impl App {
         }
         ui.add_space(10.0);
         let counts = receipt_counts(&v.local.receipts);
-        if end && rest.is_empty() && v.local.end_seen {
+        if end && v.local.end_seen {
             self.brief_end_line(ui, &mut v, counts, w, en, p);
-        } else if end && rest.is_empty() {
-            v.end_shown = true;
-            self.brief_end_card(ui, &mut v, counts, (last_total, last_done), w, en, p);
         } else if end {
-            self.brief_partial(ui, &mut v, &rest, counts, (last_total, last_done), w, en, now_ms, &mut out, p);
+            v.end_shown = true;
+            let dismissed = dismissed_list(b, &v.local).len();
+            self.brief_end_card(ui, &mut v, counts, dismissed, w, en, p);
         } else {
             self.brief_groups(ui, &mut v, b, &g, counts, w, en, now_ms, tomorrow, &mut out, p);
         }
@@ -1436,12 +2113,13 @@ impl App {
             ui.painter().galley(r.min, gal, p.destructive_text);
             self.hits.insert("brief_error".into(), r);
         }
-        if let Some(resume) = out.start
-            && v.start_triage(b, resume, now_ms)
-        {
+        if out.start && v.start_triage(b) {
             // the triage opens over the room (triage_focus.rs), the queue as it is now; a new one reads its threads again
             self.brief.focus = crate::triage_focus::Focus::start(&key, b, &v.local.gone, chrono::Local::now().date_naive());
             self.brief.preview.reset();
+            // the summary is built again now, then each minute while it is open (brief_tick)
+            self.brief.refresh_at = Some(Instant::now());
+            self.brief.room_seen = 0;
             // the keys are the triage's now, not the composer's
             ui.ctx().memory_mut(|m| {
                 if let Some(id) = m.focused() {
@@ -1458,8 +2136,29 @@ impl App {
             v.error = None;
             self.brief.send(Sent::Remind { view: key.clone(), key: rkey, title, who }, op, &ctx);
         }
-        self.brief.views.insert(key, v);
-        if let Some((f, end)) = out.preset {
+        if let Some(d) = out.bring.filter(|d| !v.bringing.contains(&d.key)) {
+            v.error = None;
+            if scripted() {
+                v.brought_back(b, &d.key);
+            } else {
+                v.bringing.push(d.key.clone());
+                self.brief.send(Sent::BringBack { view: key.clone(), key: d.key.clone() }, Op::Undismiss { book: d.book, thread: d.thread, via: "list" }, &ctx);
+            }
+        }
+        // the newest summary's state, kept on this device
+        if self.brief.drawn.as_ref().is_some_and(|(_, k)| *k == key) {
+            v.stored = store::save(&key, &v.local, &v.stored);
+        }
+        self.brief.views.insert(key.clone(), v);
+        if let Some((row, did, state)) = out.preset.undo {
+            self.brief.offer_undo(&key, row, did, Instant::now());
+            if let Some(u) = self.brief.undo.as_mut() {
+                u.state = state;
+                // the screenshots: it stays
+                u.until = Instant::now() + Duration::from_secs(3600);
+            }
+        }
+        if let Some((f, end)) = out.preset.focus {
             if end {
                 self.triage_exit(&ctx, f, None);
             } else {
@@ -1556,7 +2255,15 @@ impl App {
 
     /// "+N mais" / "Mostrar menos" (and "Dispensar N paradas…"): a quiet row at a box's foot.
     fn brief_more(&mut self, ui: &mut egui::Ui, r: Rect, icon: Option<Icon>, text: String, hit: &str, p: &Palette) -> bool {
-        ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, p.border));
+        self.brief_more_at(ui, r, icon, text, hit, true, p)
+    }
+
+    /// `brief_more`, with or without the line over it (none for "N dispensadas · ver" alone, out of a box).
+    #[allow(clippy::too_many_arguments)]
+    fn brief_more_at(&mut self, ui: &mut egui::Ui, r: Rect, icon: Option<Icon>, text: String, hit: &str, line: bool, p: &Palette) -> bool {
+        if line {
+            ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, p.border));
+        }
         let resp = ui.interact(r.shrink2(vec2(1.0, 0.0)).with_min_y(r.top() + 1.0), egui::Id::new(("brief_more", hit)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         let color = if resp.hovered() { p.foreground } else { p.muted_fg };
         if resp.hovered() {
@@ -1580,10 +2287,18 @@ impl App {
         // ---- Triar agora (T) · N itens · uns M min · opcional, on top ----
         let queue = triage_rows(b, &v.local.gone).len();
         if queue > 0 {
-            let bt = Button::new(say(en, "Triar agora")).size(Size::Lg).leading(Icon::List).kbd("T");
+            // after you did something today: "Continuar triagem" with "Feito hoje: N · N esperando" (decocms/chat#1763)
+            let done = done_today(&v.local.receipts);
+            let bt = Button::new(say(en, if done > 0 { "Continuar triagem" } else { "Triar agora" })).size(Size::Lg).leading(Icon::List).kbd("T");
             let bs = bt.measure(ui);
             let m = triage_minutes(queue).to_string();
-            let meta = if queue == 1 { sayf(en, "1 item · uns {m} min · opcional", &[("m", &m)]) } else { sayf(en, "{n} itens · uns {m} min · opcional", &[("n", &queue.to_string()), ("m", &m)]) };
+            let meta = if done > 0 {
+                sayf(en, "Feito hoje: {d} · {n} esperando", &[("d", &done.to_string()), ("n", &queue.to_string())])
+            } else if queue == 1 {
+                sayf(en, "1 item · uns {m} min · opcional", &[("m", &m)])
+            } else {
+                sayf(en, "{n} itens · uns {m} min · opcional", &[("n", &queue.to_string()), ("m", &m)])
+            };
             let inner = w - 24.0;
             // flex-wrap: the words beside the button, or under it when they don't fit
             let side = ui.painter().layout_no_wrap(meta.clone(), crate::ds::font(13.0, crate::ds::weight::REGULAR), p.muted_fg).size().x + 12.0 + bs.x <= inner;
@@ -1594,7 +2309,7 @@ impl App {
             let br = Rect::from_min_size(pos2(bx.left() + 12.0, bx.top() + 12.0), bs);
             self.hits.insert("brief_triage".into(), br);
             if place(ui, br, ("triage", &b.day), bt).clicked() {
-                out.start = Some(false);
+                out.start = true;
             }
             let at = if side { pos2(br.right() + 12.0, br.center().y - mg.size().y / 2.0) } else { pos2(br.left(), br.bottom() + 8.0) };
             ui.painter().galley(at, mg, p.muted_fg);
@@ -1613,12 +2328,16 @@ impl App {
             ui.add_space(10.0);
         }
         let sweep = sweep_rows(b, &v.local.gone);
-        // ---- Precisa de você: 3 rows, "+N mais", "Dispensar N paradas…" ----
+        // "N dispensadas · ver": what you dismissed privately today (decocms/chat#1763)
+        let dismissed = dismissed_list(b, &v.local);
+        let dismissed_line = !dismissed.is_empty() && !v.show_dismissed;
+        let dismissed_text = if dismissed.len() == 1 { say(en, "1 dispensada · ver").to_string() } else { sayf(en, "{n} dispensadas · ver", &[("n", &dismissed.len().to_string())]) };
+        // ---- Precisa de você: 3 rows, "+N mais", "Dispensar N paradas…", "N dispensadas · ver" ----
         if !g.needs.is_empty() {
             let shown: Vec<&Need> = g.needs.iter().copied().take(if v.more[0] { usize::MAX } else { NEEDS_ROWS }).collect();
             let more = g.needs.len() > NEEDS_ROWS;
             let sweep_line = !sweep.is_empty() && !v.sweeping;
-            let h = HEAD_H + ROW_H * shown.len() as f32 + MORE_H * (usize::from(more) + usize::from(sweep_line)) as f32;
+            let h = HEAD_H + ROW_H * shown.len() as f32 + MORE_H * (usize::from(more) + usize::from(sweep_line) + usize::from(dismissed_line)) as f32;
             let (bx, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
             fill(ui, bx, p);
             let head = self.brief_head(ui, bx, Icon::CircleAlert, format!("{} · {}", say(en, "Precisa de você"), g.total.needs), p);
@@ -1659,12 +2378,31 @@ impl App {
             }
             if sweep_line {
                 let r = Rect::from_min_size(pos2(bx.left(), y), vec2(w, MORE_H));
+                y += MORE_H;
                 let text = if sweep.len() == 1 { say(en, "Dispensar 1 parada…").to_string() } else { sayf(en, "Dispensar {n} paradas…", &[("n", &sweep.len().to_string())]) };
                 if self.brief_more(ui, r, Some(Icon::BellOff), text, "brief_sweep_open", p) {
                     v.open_sweep(b);
                 }
             }
+            if dismissed_line {
+                let r = Rect::from_min_size(pos2(bx.left(), y), vec2(w, MORE_H));
+                if self.brief_more(ui, r, Some(Icon::EyeOff), dismissed_text.clone(), "brief_dismissed_open", p) {
+                    (v.show_dismissed, v.sweeping, v.focus) = (true, false, None);
+                }
+            }
             outline(ui, bx, p);
+            ui.add_space(10.0);
+        } else if dismissed_line {
+            // nothing needs you: the line alone, under the summary's top, with no box
+            let (r, _) = ui.allocate_exact_size(vec2(w, MORE_H), Sense::hover());
+            if self.brief_more_at(ui, r, Some(Icon::EyeOff), dismissed_text, "brief_dismissed_open", false, p) {
+                (v.show_dismissed, v.sweeping, v.focus) = (true, false, None);
+            }
+            ui.add_space(10.0);
+        }
+        // ---- Dispensadas hoje: each row with "Trazer de volta" ----
+        if v.show_dismissed && !dismissed.is_empty() {
+            self.brief_dismissed(ui, v, b, &dismissed, w, en, now_ms, out, p);
             ui.add_space(10.0);
         }
         // ---- Dispensar N paradas: the list to review, every row checked ----
@@ -1913,15 +2651,15 @@ impl App {
         self.hits.insert("brief_end".into(), r);
     }
 
-    /// "Tudo em dia" (mock v5, note 6): Dex with no background, "X de Y triados em M min", the counts, "O que vem agora"
-    /// and "Voltar ao resumo". No confetti.
+    /// "Tudo em dia" (mock v5, note 6): Dex with no background, "Feito hoje: N", the counts, "O que vem agora" (with
+    /// "Ver as dispensadas" when you dismissed some today) and "Voltar ao resumo". No confetti.
     #[allow(clippy::too_many_arguments)]
-    fn brief_end_card(&mut self, ui: &mut egui::Ui, v: &mut View, counts: Counts, (total, done): (usize, usize), w: f32, en: bool, p: &Palette) {
+    fn brief_end_card(&mut self, ui: &mut egui::Ui, v: &mut View, counts: Counts, dismissed: usize, w: f32, en: bool, p: &Palette) {
         let (img_w, img_h) = (132.0, 97.0);
         let tx_w = w - 16.0 - img_w - 14.0 - 16.0;
         let head = wrapped(ui, say(en, "Tudo em dia"), crate::ds::font(16.0, crate::ds::weight::SEMIBOLD), p.foreground, tx_w);
-        let took = v.local.last.as_ref().and_then(|l| l.took).unwrap_or(1);
-        let line = (total > 0).then(|| wrapped(ui, sayf(en, "{x} de {y} triados em {m} min", &[("x", &done.to_string()), ("y", &total.to_string()), ("m", &took.to_string())]), crate::ds::font(13.0, crate::ds::weight::REGULAR), p.muted_fg, tx_w));
+        let done = done_today(&v.local.receipts);
+        let line = Some(wrapped(ui, sayf(en, "Feito hoje: {n}", &[("n", &done.to_string())]), crate::ds::font(13.0, crate::ds::weight::REGULAR), p.muted_fg, tx_w));
         let words = count_line(counts, en);
         let tally = (!words.is_empty()).then(|| wrapped(ui, words, crate::ds::font(13.0, crate::ds::weight::REGULAR), p.muted_fg, tx_w));
         let text_h = head.size().y + line.as_ref().map_or(0.0, |g| g.size().y) + tally.as_ref().map_or(0.0, |g| g.size().y);
@@ -1932,9 +2670,18 @@ impl App {
         job.append(&next_line(counts, en), 0.0, TextFormat::simple(crate::ds::font(13.0, crate::ds::weight::REGULAR), p.muted_fg));
         job.wrap.max_width = w - 32.0 - 26.0;
         let next = ui.fonts_mut(|f| f.layout_job(job));
+        // "Ver as dispensadas", underlined, after the sentence (on a line of its own when it doesn't fit)
+        let link = (dismissed > 0).then(|| ui.painter().layout_no_wrap(say(en, "Ver as dispensadas").into(), crate::ds::font(13.0, crate::ds::weight::REGULAR), p.muted_fg));
+        let next_w = w - 32.0 - 26.0;
+        let last_row_w = next.rows.last().map_or(0.0, |r| r.rect().right());
+        let link_inline = link.as_ref().is_some_and(|l| last_row_w + 6.0 + l.size().x <= next_w);
+        let link_h = match &link {
+            Some(l) if !link_inline => l.size().y + 2.0,
+            _ => 0.0,
+        };
         let back = Button::new(say(en, "Voltar ao resumo")).variant(Variant::Outline).size(Size::Sm);
         let bs = back.measure(ui);
-        let foot_h = 12.0 + next.size().y + 10.0 + bs.y + 14.0;
+        let foot_h = 12.0 + next.size().y + link_h + 10.0 + bs.y + 14.0;
         let (bx, _) = ui.allocate_exact_size(vec2(w, top_h + foot_h), Sense::hover());
         fill(ui, bx, p);
         let top = Rect::from_min_size(bx.min, vec2(w, top_h));
@@ -1955,8 +2702,25 @@ impl App {
         let ny = top.bottom() + 12.0;
         icons::paint(ui.painter(), Rect::from_center_size(pos2(bx.left() + 24.0, ny + 9.0), Vec2::splat(16.0)), Icon::Sun, 16.0, p.muted_fg);
         let nh = next.size().y;
+        let last_row = next.rows.last().map(|r| r.rect());
         ui.painter().galley(pos2(bx.left() + 42.0, ny), next, p.muted_fg);
-        let br = Rect::from_min_size(pos2(bx.left() + 16.0, ny + nh + 10.0), bs);
+        if let Some(l) = link {
+            let at = match (link_inline, last_row) {
+                (true, Some(r)) => pos2(bx.left() + 42.0 + r.right() + 6.0, ny + r.center().y - l.size().y / 2.0),
+                _ => pos2(bx.left() + 42.0, ny + nh + 2.0),
+            };
+            let lr = Rect::from_min_size(at, l.size());
+            let resp = ui.interact(lr, egui::Id::new("brief_dismissed_link"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            let c = if resp.hovered() { p.foreground } else { p.muted_fg };
+            ui.painter().galley_with_override_text_color(lr.min, l, c);
+            ui.painter().hline(lr.x_range(), lr.bottom(), Stroke::new(1.0, c));
+            self.hits.insert("brief_dismissed_link".into(), lr);
+            if resp.clicked() {
+                v.back_to_summary();
+                v.show_dismissed = true;
+            }
+        }
+        let br = Rect::from_min_size(pos2(bx.left() + 16.0, ny + nh + link_h + 10.0), bs);
         self.hits.insert("brief_back".into(), br);
         if place(ui, br, "end_back", back).clicked() {
             v.back_to_summary();
@@ -1965,82 +2729,160 @@ impl App {
         self.hits.insert("brief_end".into(), bx);
     }
 
-    /// Stopped midway (mock v5, note 8): "X de Y · faltam N", the rows still left (one line each), "Feito: …" and
-    /// "Continuar (N)" (T).
+    /// "Dispensadas hoje" (web SmartBrief `data-brief-dismissed`, mock v9): in place, under "Precisa de você". Its title,
+    /// the line that says where they went, ✕; each row the room's icon, the title, "Sala · dispensada há X" and
+    /// "Trazer de volta" (`thread.undismiss` via list: the row says "voltou: você trouxe de volta").
     #[allow(clippy::too_many_arguments)]
-    fn brief_partial(&mut self, ui: &mut egui::Ui, v: &mut View, rest: &[Row], counts: Counts, (total, done): (usize, usize), w: f32, en: bool, now_ms: i64, out: &mut Out, p: &Palette) {
-        let mut job = LayoutJob::default();
-        job.append(&sayf(en, "{x} de {y}", &[("x", &done.to_string()), ("y", &total.to_string())]), 0.0, TextFormat::simple(crate::ds::body(crate::ds::weight::SEMIBOLD), p.foreground));
-        job.append(&format!(" · {}", sayf(en, "faltam {n}", &[("n", &rest.len().to_string())])), 0.0, TextFormat::simple(crate::ds::body(crate::ds::weight::REGULAR), p.muted_fg));
-        job.wrap.max_width = w - 28.0;
-        let head = ui.fonts_mut(|f| f.layout_job(job));
-        let row_h = 32.0;
-        let words = count_line(counts, en);
-        let tally = (!words.is_empty()).then(|| wrapped(ui, sayf(en, "Feito: {list}", &[("list", &words)]), crate::ds::font(12.5, crate::ds::weight::REGULAR), p.muted_fg, w - 28.0));
-        let go = Button::new(sayf(en, "Continuar ({n})", &[("n", &rest.len().to_string())])).kbd("T");
-        let gs = go.measure(ui);
-        let head_h = 12.0 + head.size().y + 10.0;
-        let foot_h = tally.as_ref().map_or(0.0, |g| 10.0 + g.size().y) + 12.0 + gs.y + 12.0;
-        let (bx, _) = ui.allocate_exact_size(vec2(w, head_h + row_h * rest.len() as f32 + foot_h), Sense::hover());
+    fn brief_dismissed(&mut self, ui: &mut egui::Ui, v: &mut View, b: &Brief, list: &[Dismissed], w: f32, en: bool, now_ms: i64, out: &mut Out, p: &Palette) {
+        let tg = wrapped(ui, say(en, "Dispensadas hoje"), crate::ds::body(crate::ds::weight::SEMIBOLD), p.foreground, w - 12.0 - 40.0);
+        let dg = wrapped(
+            ui,
+            say(en, "Saíram do Inbox só para você. Voltam sozinhas quando alguém precisar de você, ou agora, se trouxer de volta."),
+            crate::ds::font(12.5, crate::ds::weight::REGULAR),
+            p.muted_fg,
+            w - 12.0 - 40.0,
+        );
+        let top_h = 10.0 + tg.size().y + 2.0 + dg.size().y + 10.0;
+        let (bx, _) = ui.allocate_exact_size(vec2(w, top_h + ROW_H * list.len() as f32), Sense::hover());
         fill(ui, bx, p);
-        ui.painter().galley(pos2(bx.left() + 14.0, bx.top() + 12.0), head, p.foreground);
-        let mut y = bx.top() + head_h;
-        for (i, r) in rest.iter().enumerate() {
-            let rr = Rect::from_min_size(pos2(bx.left() + 1.0, y), vec2(w - 2.0, row_h));
-            ui.painter().hline(rr.x_range(), rr.top(), Stroke::new(1.0, p.border));
-            y += row_h;
-            let icon = self.rooms.iter().find(|x| x.room_id == r.book()).and_then(|x| x.icon);
-            let tile = Rect::from_center_size(pos2(rr.left() + 21.0, rr.center().y), Vec2::splat(16.0));
-            crate::avatar::paint_room(ui.ctx(), ui.painter(), tile, r.room(), 4.0, icon.map(|ic| (r.book(), ic)));
-            let what = match r {
-                Row::Need(n) => verb(n.verb, en).to_string(),
-                Row::Done(_) => say(en, "parece concluída").into(),
-                Row::Stuck(s) => match &s.who {
-                    Some(who) => sayf(en, "espera {name}", &[("name", &who.name)]),
-                    None => sayf(en, "parada há {t}", &[("t", &ago_at(s.since, now_ms))]),
-                },
-            };
-            let font = crate::ds::font(13.0, crate::ds::weight::REGULAR);
-            let wg = ui.painter().layout_no_wrap(what, crate::ds::meta(), p.muted_fg);
-            let wx = rr.right() - 13.0 - wg.size().x;
-            let mut x = tile.right() + 8.0;
-            // the room's name, when there is room for it and for the title
-            let room = ui.painter().layout_no_wrap(r.room().to_string(), font.clone(), p.muted_fg);
-            if wx - x - room.size().x - 8.0 > 120.0 {
-                let rw = room.size().x;
-                ui.painter().galley(pos2(x, rr.center().y - room.size().y / 2.0), room, p.muted_fg);
-                x += rw + 8.0;
+        let tgh = tg.size().y;
+        ui.painter().galley(pos2(bx.left() + 12.0, bx.top() + 10.0), tg, p.foreground);
+        ui.painter().galley(pos2(bx.left() + 12.0, bx.top() + 12.0 + tgh), dg, p.muted_fg);
+        // ✕ (IconButton icon-sm)
+        let xr = Rect::from_min_size(pos2(bx.right() - 8.0 - 28.0, bx.top() + 6.0), Vec2::splat(28.0));
+        let xresp = ui.interact(xr, egui::Id::new(("brief_dismissed_close", &b.day)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        if xresp.hovered() {
+            ui.painter().rect_filled(xr, radius::MD, p.accent);
+        }
+        icons::paint(ui.painter(), Rect::from_center_size(xr.center(), Vec2::splat(16.0)), Icon::X, 16.0, p.muted_fg);
+        self.hits.insert("brief_dismissed_close".into(), xr);
+        if xresp.ds_tooltip(say(en, "Fechar")).clicked() {
+            v.show_dismissed = false;
+        }
+        let mut y = bx.top() + top_h;
+        let font = crate::ds::body(crate::ds::weight::REGULAR);
+        for (i, d) in list.iter().enumerate() {
+            let r = Rect::from_min_size(pos2(bx.left() + 1.0, y), vec2(w - 2.0, ROW_H));
+            ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, p.border));
+            y += ROW_H;
+            let bt = Button::new(say(en, "Trazer de volta")).variant(Variant::Outline).size(Size::Xs).leading(Icon::ReplyBack).enabled(!v.bringing.contains(&d.key));
+            let bw = bt.measure(ui).x;
+            let br = Rect::from_center_size(pos2(r.right() - 8.0 - bw / 2.0, r.center().y), vec2(bw, Size::Xs.height()));
+            let icon = self.rooms.iter().find(|x| x.room_id == d.book).and_then(|x| x.icon);
+            let tile = Rect::from_center_size(pos2(r.left() + 20.0, r.center().y), Vec2::splat(16.0));
+            crate::avatar::paint_room(ui.ctx(), ui.painter(), tile, &d.room, 4.0, icon.map(|ic| (d.book.as_str(), ic)));
+            let tx = tile.right() + 10.0;
+            let tw = br.left() - 10.0 - tx;
+            let t1 = galley(ui, d.title.clone(), font.clone(), p.foreground, tw);
+            let sub = format!("{} · {}", d.room, sayf(en, "dispensada há {t}", &[("t", &ago_at(d.since, now_ms))]));
+            let t2 = galley(ui, sub, crate::ds::meta(), p.muted_fg, tw);
+            let top = r.center().y - (t1.size().y + t2.size().y) / 2.0;
+            let (cut, h1) = (t1.elided, t1.size().y);
+            ui.painter().galley(pos2(tx, top), t1, p.foreground);
+            ui.painter().galley(pos2(tx, top + h1), t2, p.muted_fg);
+            let tresp = ui.interact(Rect::from_min_max(r.min, pos2(br.left() - 4.0, r.bottom())), egui::Id::new(("brief_dismissed_row", &d.key)), Sense::hover());
+            if cut {
+                tresp.on_hover_text(d.title.clone());
             }
-            let tg = galley(ui, r.title(), font, p.foreground, wx - 10.0 - x);
-            ui.painter().galley(pos2(x, rr.center().y - tg.size().y / 2.0), tg, p.foreground);
-            ui.painter().galley(pos2(wx, rr.center().y - wg.size().y / 2.0), wg, p.muted_fg);
-            self.hits.insert(format!("brief_rest_{i}"), rr);
-        }
-        ui.painter().hline(bx.x_range(), y, Stroke::new(1.0, p.border));
-        if let Some(g) = tally {
-            y += 10.0;
-            let gh = g.size().y;
-            ui.painter().galley(pos2(bx.left() + 14.0, y), g, p.muted_fg);
-            self.hits.insert("brief_tally".into(), Rect::from_min_size(pos2(bx.left() + 14.0, y), vec2(w - 28.0, gh)));
-            y += gh;
-        }
-        let gr = Rect::from_min_size(pos2(bx.left() + 14.0, y + 12.0), gs);
-        self.hits.insert("brief_continue".into(), gr);
-        if place(ui, gr, "continue", go).clicked() {
-            out.start = Some(true);
-        }
-        let lg = ui.painter().layout_no_wrap(say(en, "voltar ao resumo").into(), crate::ds::body(crate::ds::weight::REGULAR), p.muted_fg);
-        let lr = Rect::from_min_size(pos2(gr.right() + 14.0, gr.center().y - lg.size().y / 2.0), lg.size());
-        let resp = ui.interact(lr, egui::Id::new("brief_partial_back"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-        let c = if resp.hovered() { p.foreground } else { p.muted_fg };
-        ui.painter().galley(lr.min, lg, c);
-        ui.painter().hline(lr.x_range(), lr.bottom(), Stroke::new(1.0, c));
-        self.hits.insert("brief_back".into(), lr);
-        if resp.clicked() {
-            v.back_to_summary();
+            self.hits.insert(format!("brief_dismissed_row_{i}"), r);
+            self.hits.insert(format!("brief_bring_back_{i}"), br);
+            if place(ui, br, ("bring_back", &d.key), bt).clicked() {
+                out.bring = Some(d.clone());
+            }
         }
         outline(ui, bx, p);
-        self.hits.insert("brief_end".into(), bx);
+        self.hits.insert("brief_dismissed".into(), bx);
+    }
+
+    /// The 5 s "Desfazer" (web UndoBar, mock v9), over the room's card at its foot: what happened ("Concluída · <título>")
+    /// and "Desfazer Z"; failed, "Não deu para desfazer." with "Tentar de novo" and ✕. Over the triage it is centred on
+    /// the item, not on its thread column. Z, ⌘Z or Ctrl+Z when no text field has the keys (Shift and Alt never).
+    /// Drawn each frame after the triage (main.rs), in the smart Inbox only.
+    pub(crate) fn brief_undo(&mut self, ctx: &egui::Context, surface: Rect, p: &Palette) {
+        if !self.in_smart() {
+            return;
+        }
+        let Some(u) = self.brief.undo.clone() else { return };
+        let en = crate::i18n::english();
+        // the key, when nothing else has the keyboard
+        if u.state != UndoState::Sending && !self.keys_elsewhere(ctx) {
+            let pressed = ctx.input_mut(|i| {
+                let m = i.modifiers;
+                let hit = i.key_pressed(egui::Key::Z) && !m.shift && !m.alt;
+                if hit {
+                    i.consume_key(m, egui::Key::Z);
+                }
+                hit
+            });
+            if pressed {
+                self.brief.run_undo(ctx);
+                return;
+            }
+        }
+        let triage = self.brief.focus.is_some();
+        let cx = if triage { surface.left() + (surface.width() - crate::triage_focus::ASIDE_W.min((surface.width()) * 0.45)) / 2.0 } else { surface.center().x };
+        let (icon, word) = match u.did {
+            Did::Done => (Icon::Check, say(en, "Concluída")),
+            Did::Snoozed => (Icon::Clock, say(en, "Adiada")),
+            Did::Kept => (Icon::X, say(en, "Mantida aberta")),
+            _ => (Icon::BellOff, say(en, "Dispensada")),
+        };
+        let failed = u.state == UndoState::Failed;
+        let c = crate::ds::colors(ctx);
+        let text_font = crate::ds::font(14.0, crate::ds::weight::REGULAR);
+        let max_w = (surface.width() - 24.0).min(560.0);
+        let button = if failed {
+            Button::new(say(en, "Tentar de novo")).variant(Variant::Ghost).size(Size::Sm)
+        } else {
+            Button::new(say(en, "Desfazer")).variant(Variant::Ghost).size(Size::Sm).leading(Icon::ReplyBack).kbd("Z").enabled(u.state != UndoState::Sending)
+        };
+        let id = egui::Id::new("brief_undo");
+        egui::Area::new(id).order(egui::Order::Foreground).fixed_pos(surface.min).constrain(false).show(ctx, |ui| {
+            let bs = button.measure(ui);
+            let close_w = if failed { 4.0 + 28.0 } else { 0.0 };
+            let fixed = 14.0 + 16.0 + 8.0 + 8.0 + bs.x + close_w + 6.0;
+            let mut job = LayoutJob::default();
+            if failed {
+                job.append(say(en, "Não deu para desfazer."), 0.0, TextFormat::simple(text_font.clone(), p.foreground));
+            } else {
+                job.append(word, 0.0, TextFormat::simple(crate::ds::font(14.0, crate::ds::weight::MEDIUM), p.foreground));
+                job.append(&format!(" · {}", u.row.row().title()), 0.0, TextFormat::simple(text_font.clone(), p.muted_fg));
+            }
+            job.wrap = TextWrapping::truncate_at_width((max_w - fixed).max(40.0));
+            let text = ui.fonts_mut(|f| f.layout_job(job));
+            let wd = fixed + text.size().x;
+            let rect = Rect::from_center_size(pos2(cx, surface.bottom() - 80.0 - 20.0), vec2(wd, 44.0));
+            let painter = ui.painter().clone();
+            painter.extend(crate::ds::elevation::outer(rect, 12.0, &crate::ds::elevation::SHADOW_LG));
+            painter.rect_filled(rect, 12.0, p.muted);
+            painter.rect_stroke(rect, 12.0, Stroke::new(1.0, c.hairline), egui::StrokeKind::Outside);
+            let cy = rect.center().y;
+            let mut x = rect.left() + 14.0;
+            let (ic, ic_c) = if failed { (Icon::CircleAlert, p.destructive_text) } else { (icon, p.muted_fg) };
+            icons::paint(&painter, Rect::from_center_size(pos2(x + 8.0, cy), Vec2::splat(16.0)), ic, 16.0, ic_c);
+            x += 16.0 + 8.0;
+            let tw = text.size().x;
+            painter.galley(pos2(x, cy - text.size().y / 2.0), text, p.foreground);
+            x += tw + 8.0;
+            let br = Rect::from_min_size(pos2(x, cy - bs.y / 2.0), bs);
+            self.hits.insert("brief_undo".into(), rect);
+            self.hits.insert(if failed { "brief_undo_retry".into() } else { "brief_undo_button".into() }, br);
+            if place(ui, br, "brief_undo_button", button).clicked() {
+                self.brief.run_undo(ctx);
+            }
+            if failed {
+                let xr = Rect::from_min_size(pos2(br.right() + 4.0, cy - 14.0), Vec2::splat(28.0));
+                let resp = ui.interact(xr, egui::Id::new("brief_undo_close"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                if resp.hovered() {
+                    painter.rect_filled(xr, radius::MD, p.accent);
+                }
+                icons::paint(&painter, Rect::from_center_size(xr.center(), Vec2::splat(16.0)), Icon::X, 16.0, p.muted_fg);
+                self.hits.insert("brief_undo_close".into(), xr);
+                if resp.ds_tooltip(say(en, "Fechar")).clicked() {
+                    self.brief.undo = None;
+                }
+            }
+        });
     }
 }
 
@@ -2071,6 +2913,259 @@ mod tests {
     }
 
     #[test]
+    fn what_came_back_opens_again_and_only_with_a_new_ask_or_a_newer_line() {
+        let b = brief();
+        let mut v = View::default();
+        v.merge(&b);
+        // Concluir on e1 (ask a40), Não fechar on e5 (its line at 0)
+        v.conclude(Row::Need(&b.needs[0]));
+        v.keep(Row::Done(&b.done[0]));
+        let at = v.local.receipts[1].at.unwrap();
+        assert_eq!(v.local.receipts[0].refs, ["a40"]);
+        // the same summary again: nothing comes back
+        let mut same = b.clone();
+        same.at = 1;
+        assert_eq!(v.merge(&same), Some(vec![]));
+        assert_eq!(v.merge(&same), None, "merged already");
+        // a new ask on e1, a newer line on e5
+        let mut again = same.clone();
+        again.needs[0].refs.push("a41".into());
+        again.done[0].since = at + 1000;
+        assert_eq!(v.merge(&again), Some(vec!["r/e1".into(), "r/e5".into()]));
+        assert!(v.local.gone.is_empty());
+        assert_eq!(v.local.answered, ["r/e1", "r/e5"]);
+        // "Feito hoje" still counts both
+        assert_eq!(done_today(&v.local.receipts), 2);
+        // a new "voltou" brings one back too; a receipt with no `at` never does
+        let r = Receipt { at: Some(0), ..Receipt::new("r/e2", "Frete", Did::Dismissed) };
+        let mut n = b.needs[1].clone();
+        assert!(!came_back(Row::Need(&n), &Receipt { back: Some("agent".into()), ..r.clone() }));
+        n.back = Some("restored".into());
+        assert!(came_back(Row::Need(&n), &Receipt { back: Some("agent".into()), ..r.clone() }));
+        assert!(!came_back(Row::Need(&n), &Receipt { at: None, ..r }));
+    }
+
+    /// `brief()` with an ask on e4, which "Dispensar N paradas…" offers too (with e30, past the card).
+    fn stale() -> Brief {
+        let mut b = brief();
+        b.needs[3].refs = vec!["d1".into()];
+        b.sweep[0].refs = vec!["d1".into()];
+        b
+    }
+
+    /// `b` built again, with `change`.
+    fn again(b: &Brief, change: impl FnOnce(&mut Brief)) -> Brief {
+        let mut b = Brief { at: b.at + 1, ..b.clone() };
+        change(&mut b);
+        b
+    }
+
+    fn sweep_all(v: &mut View, b: &Brief) -> Act {
+        v.open_sweep(b);
+        v.confirm_sweep(b, false, 7).expect("rows to dismiss")
+    }
+
+    #[test]
+    fn a_new_ask_after_dispensar_n_brings_back_that_row_only() {
+        let b = stale();
+        let mut v = View::default();
+        v.merge(&b);
+        sweep_all(&mut v, &b);
+        // the same rows again, or the ask you had then already settled: nothing comes back
+        let same = again(&b, |_| ());
+        assert_eq!(v.merge(&same), Some(vec![]));
+        let settled = again(&same, |b| b.needs[3].refs.clear());
+        assert_eq!(v.merge(&settled), Some(vec![]));
+        // a new ask on e4: it alone is open again, with "voltou: nova resposta"
+        let asked = again(&settled, |b| b.needs[3].refs = vec!["d1".into(), "d2".into()]);
+        assert_eq!(v.merge(&asked), Some(vec!["r/e4".into()]));
+        assert_eq!((v.local.gone.clone(), v.local.answered.clone()), (vec!["r/e30".to_string()], vec!["r/e4".to_string()]));
+        assert_eq!(done_today(&v.local.receipts), 2, "what you did still counts");
+        // then the other one, by itself (it was past the card)
+        let both = again(&asked, |b| {
+            let e30 = Need { key: "r/e30".into(), thread: "e30".into(), refs: vec!["f1".into()], ..b.needs[0].clone() };
+            b.needs.push(e30);
+        });
+        assert_eq!(v.merge(&both), Some(vec!["r/e30".into()]));
+    }
+
+    #[test]
+    fn a_new_voltou_after_dispensar_n_brings_it_back_and_the_one_it_had_does_not() {
+        let mut b = stale();
+        b.needs[3].back = Some("agent".into());
+        let mut v = View::default();
+        v.merge(&b);
+        sweep_all(&mut v, &b);
+        let same = again(&b, |_| ());
+        assert_eq!(v.merge(&same), Some(vec![]));
+        let called = again(&same, |b| b.needs[3].back = Some("mention".into()));
+        assert_eq!(v.merge(&called), Some(vec!["r/e4".into()]));
+    }
+
+    #[test]
+    fn a_newer_line_or_an_ask_after_concluir_todas_brings_back_that_row_only() {
+        let b = brief();
+        let mut v = View::default();
+        v.merge(&b);
+        v.conclude_all(&b, false, 1).expect("three rows");
+        let same = again(&b, |_| ());
+        assert_eq!(v.merge(&same), Some(vec![]));
+        let line = again(&same, |b| b.done[0].since = now() + 60_000);
+        assert_eq!(v.merge(&line), Some(vec!["r/e5".into()]));
+        // e6 needs you now
+        let ask = again(&line, |b| {
+            let e6 = b.done.remove(1);
+            let need = Need { key: e6.key, thread: e6.thread, refs: vec!["g1".into()], ..b.needs[0].clone() };
+            b.needs.push(need);
+        });
+        assert_eq!(v.merge(&ask), Some(vec!["r/e6".into()]));
+        assert_eq!(v.local.gone, ["r/e8"]);
+        assert_eq!(done_today(&v.local.receipts), 3);
+    }
+
+    #[test]
+    fn a_thread_settled_again_counts_once_in_feito_hoje() {
+        let b = stale();
+        let mut v = View::default();
+        v.merge(&b);
+        // after a batch: two threads, then one of them again
+        sweep_all(&mut v, &b);
+        let asked = again(&b, |b| b.needs[3].refs.push("d2".into()));
+        v.merge(&asked);
+        v.conclude(Row::Need(&asked.needs[3]));
+        assert_eq!(receipt_counts(&v.local.receipts), Counts { done: 1, dismissed: 1, ..Counts::default() });
+        // after an action of its own
+        v.snooze(Row::Need(&asked.needs[0]), 9);
+        let more = again(&asked, |b| b.needs[0].refs.push("a41".into()));
+        assert_eq!(v.merge(&more), Some(vec!["r/e1".into()]));
+        v.conclude(Row::Need(&more.needs[0]));
+        assert_eq!(receipt_counts(&v.local.receipts), Counts { done: 2, dismissed: 1, ..Counts::default() });
+        // "Lembrar" twice
+        v.reminded("r/e7", "Webhook", "Bia");
+        v.local.gone.retain(|k| k != "r/e7");
+        v.reminded("r/e7", "Webhook", "Bia");
+        assert_eq!(done_today(&v.local.receipts), 4);
+    }
+
+    #[test]
+    fn desfazer_on_a_row_that_came_back_from_a_batch_leaves_the_others_settled() {
+        let b = stale();
+        let mut v = View::default();
+        v.merge(&b);
+        assert!(sweep_all(&mut v, &b).row.is_none(), "a batch has no Desfazer");
+        let asked = again(&b, |b| b.needs[3].refs.push("d2".into()));
+        v.merge(&asked);
+        assert!(v.conclude(Row::Need(&asked.needs[3])).row.is_some());
+        // "Desfazer" (brief_tick, Sent::Undo): e4 is open, e30 is not
+        v.local.unsettle("r/e4");
+        assert_eq!((v.local.gone.clone(), done_today(&v.local.receipts)), (vec!["r/e30".to_string()], 1));
+        let same = again(&asked, |_| ());
+        assert_eq!(v.merge(&same), Some(vec![]));
+    }
+
+    #[test]
+    fn a_refusal_after_a_batch_keeps_what_you_did_before() {
+        let b = stale();
+        let mut v = View::default();
+        v.merge(&b);
+        // the batch itself refused: all its rows are open, nothing counts
+        let a = sweep_all(&mut v, &b);
+        v.put_back(&a.keys, &a.receipts, &a.before);
+        assert!(v.local.gone.is_empty() && v.local.receipts.is_empty());
+        // e4 came back from a batch, and its next action is refused: the two still count, once each
+        sweep_all(&mut v, &b);
+        let asked = again(&b, |b| b.needs[3].refs.push("d2".into()));
+        v.merge(&asked);
+        let a = v.snooze(Row::Need(&asked.needs[3]), 9);
+        v.put_back(&a.keys, &a.receipts, &a.before);
+        assert_eq!(v.local.gone, ["r/e30"]);
+        assert_eq!(receipt_counts(&v.local.receipts), Counts { dismissed: 2, ..Counts::default() });
+    }
+
+    #[test]
+    fn trazer_de_volta_takes_one_row_out_of_its_batch_and_the_last_takes_the_batch() {
+        let b = stale();
+        let mut v = View::default();
+        sweep_all(&mut v, &b);
+        v.brought_back(&b, "r/e4");
+        assert_eq!((v.local.gone.clone(), done_today(&v.local.receipts)), (vec!["r/e30".to_string()], 1));
+        v.brought_back(&b, "r/e30");
+        assert!(v.local.gone.is_empty() && v.local.receipts.is_empty());
+    }
+
+    #[test]
+    fn a_batch_kept_on_disk_comes_back_too_and_one_from_before_only_counts() {
+        let b = stale();
+        let mut v = View::default();
+        sweep_all(&mut v, &b);
+        let text = serde_json::to_string(&v.local.receipts).unwrap();
+        let mut kept = View { local: Local { gone: v.local.gone.clone(), receipts: serde_json::from_str(&text).unwrap(), ..Local::default() }, ..View::default() };
+        let asked = again(&b, |b| b.needs[3].refs.push("d2".into()));
+        assert_eq!(kept.merge(&asked), Some(vec!["r/e4".into()]));
+        // saved by an older version: it loads and counts, its rows stay out
+        let old = json!([{"key": "sweep:2:1", "title": "2 dispensadas", "did": "Dismissed", "n": 2, "who": null, "until": null, "at": 1, "refs": [], "back": null}]);
+        let mut old = View { local: Local { gone: vec!["r/e4".into(), "r/e30".into()], receipts: serde_json::from_value(old).unwrap(), ..Local::default() }, ..View::default() };
+        assert_eq!(old.merge(&asked), Some(vec![]));
+        assert_eq!(done_today(&old.local.receipts), 2);
+    }
+
+    #[test]
+    fn the_queue_takes_fresh_keys_right_after_the_item_on_screen() {
+        let k = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(grow_queue(&k(&["a", "b", "c"]), 1, &k(&["x", "a"])), (k(&["b", "x", "a", "c"]), 0));
+        assert_eq!(grow_queue(&k(&["a", "b"]), 0, &k(&["a"])), (k(&["a", "b"]), 0));
+        assert_eq!(grow_queue(&k(&["a", "b"]), 1, &k(&["y"])), (k(&["a", "b", "y"]), 1));
+        assert_eq!(grow_queue(&[], 0, &k(&["y"])), (k(&["y"]), 0));
+    }
+
+    #[test]
+    fn desfazer_goes_back_by_action_and_never_for_a_main_a_reply_or_a_batch() {
+        assert_eq!(undo_step(Did::Done, "e1"), Some(UndoStep::Reopen));
+        assert_eq!(undo_step(Did::Dismissed, "e1"), Some(UndoStep::Undismiss));
+        assert_eq!(undo_step(Did::Snoozed, "main"), Some(UndoStep::Unsnooze));
+        assert_eq!(undo_step(Did::Kept, "e5"), Some(UndoStep::Unkeep));
+        assert_eq!((undo_step(Did::Done, "main"), undo_step(Did::Dismissed, "main"), undo_step(Did::Replied, "e1")), (None, None, None));
+        assert_eq!(undo_op("r", "e1", UndoStep::Undismiss, 9), Op::Undismiss { book: "r".into(), thread: "e1".into(), via: "undo" });
+        assert_eq!(undo_op("r", "e1", UndoStep::Unsnooze, 9), Op::Unsnooze { book: "r".into(), thread: "e1".into(), now: 9 });
+        assert_eq!(undo_op("r", "e1", UndoStep::Reopen, 9), Op::Reopen { book: "r".into(), thread: "e1".into() });
+        let b = brief();
+        let mut v = View::default();
+        // one row: its row rides with the act; a batch has none
+        assert!(v.snooze(Row::Need(&b.needs[0]), 5).row.is_some());
+        assert!(v.conclude_all(&b, false, 1).unwrap().row.is_none());
+        // undone: open again
+        v.local.unsettle("r/e1");
+        assert!(!v.local.gone.contains(&"r/e1".to_string()) && v.local.receipts.iter().all(|r| r.key != "r/e1"));
+    }
+
+    #[test]
+    fn the_dismissed_list_is_todays_plus_what_left_here_minus_what_came_back() {
+        let mut b = brief();
+        b.dismissed = serde_json::from_value(json!([
+            {"key": "r/e20", "book": "r", "room": "Vendas", "thread": "e20", "title": "Antiga", "since": 5},
+            {"key": "r/e2", "book": "r", "room": "Design", "thread": "e2", "title": "Frete", "since": 4}
+        ]))
+        .unwrap();
+        let mut v = View::default();
+        // e2 is in the summary again (it came back): not listed
+        assert_eq!(dismissed_list(&b, &v.local).iter().map(|d| d.key.as_str()).collect::<Vec<_>>(), ["r/e20"]);
+        // dismissed here: first; a main never (its waits were cleared)
+        v.dismiss(Row::Need(&b.needs[0]));
+        v.dismiss(Row::Need(&b.needs[2]));
+        let l = dismissed_list(&b, &v.local);
+        assert_eq!(l.iter().map(|d| d.key.as_str()).collect::<Vec<_>>(), ["r/e1", "r/e20"]);
+        assert_eq!(l[0].title, "Plano do Q1");
+        // "Trazer de volta" on e1: back in the summary, out of the list
+        v.show_dismissed = true;
+        v.brought_back(&b, "r/e1");
+        assert!(!v.local.gone.contains(&"r/e1".to_string()));
+        assert_eq!(dismissed_list(&b, &v.local).len(), 1);
+        v.brought_back(&b, "r/e20");
+        assert!(!v.show_dismissed, "the list closes once empty");
+        assert_eq!(back_text("restored", false), Some("você trouxe de volta"));
+    }
+
+    #[test]
     fn it_reads_v5_and_a_verb_it_does_not_know_still_shows() {
         let b = brief();
         assert_eq!(b.needs[1].back.as_deref(), Some("agent"));
@@ -2092,7 +3187,7 @@ mod tests {
         assert_eq!(a.op, Op::Dismiss { rows: vec![DoneRow { book: "r".into(), thread: "e1".into(), refs: vec!["a40".into()] }], via: "row" });
         assert_eq!((a.failed, groups(&b, &v.local.gone).needs.len()), ("Não deu para dispensar.", 3));
         assert_eq!(receipt_counts(&v.local.receipts).dismissed, 1);
-        v.put_back(&a.keys, &a.receipts);
+        v.put_back(&a.keys, &a.receipts, &a.before);
         assert!(v.local.gone.is_empty() && v.local.receipts.is_empty());
         // a main's Dispensar clears its waits (run: resolve-many), it keeps its refs
         let a = v.dismiss(Row::Need(&b.needs[2]));
@@ -2136,18 +3231,22 @@ mod tests {
     }
 
     #[test]
-    fn the_end_counts_the_last_triage_and_continue_keeps_its_start() {
+    fn the_end_is_tudo_em_dia_only_when_nothing_waits() {
         let b = brief();
         let mut v = View::default();
-        assert!(v.start_triage(&b, false, 0));
-        let all = v.local.last.as_ref().unwrap().keys.len();
-        v.exit_triage(crate::triage_focus::Exit { gone: vec!["r/e1".into()], receipts: vec![Receipt::new("r/e1", "Plano", Did::Done)], waiting: false }, 150_000);
-        let (total, done, rest) = v.last_rest(&b);
-        assert_eq!((total, done, rest.len(), v.local.end), (all, 1, all - 1, true));
-        assert_eq!(v.local.last.as_ref().unwrap().took, Some(3));
-        // Continuar: the same start, "X de Y" over all of it
-        assert!(v.start_triage(&b, true, 200_000));
-        assert_eq!((v.local.last.as_ref().unwrap().started, v.local.end), (0, false));
+        assert!(v.start_triage(&b));
+        v.exit_triage(&b, crate::triage_focus::Exit { gone: vec!["r/e1".into()], receipts: vec![Receipt::new("r/e1", "Plano", Did::Done)], waiting: false });
+        // stopped midway: the summary as it is ("Continuar triagem"), no "X de Y" card
+        assert!(!v.local.end);
+        assert_eq!(done_today(&v.local.receipts), 1);
+        let all: Vec<Receipt> = triage_rows(&b, &[]).iter().map(|r| Receipt::new(r.key(), r.title(), Did::Done)).collect();
+        v.exit_triage(&b, crate::triage_focus::Exit { gone: vec![], receipts: all, waiting: false });
+        assert!(v.local.end);
+        // a row that arrives since takes the summary back
+        let mut again = b.clone();
+        again.stuck.push(serde_json::from_value(json!({"key": "r/e40", "book": "r", "room": "P", "thread": "e40", "title": "Nova", "since": 0})).unwrap());
+        v.merge(&again);
+        assert!(!v.local.end);
         v.back_to_summary();
         assert!(v.local.end_seen);
         let c = Counts { done: 4, snoozed: 3, replied: 1, dismissed: 3, kept: 1 };

@@ -320,6 +320,12 @@ impl Button {
         self
     }
 
+    /// No tooltip, an icon button's label's included (it stays the accessible name): what the button opened is under it.
+    pub fn no_tip(mut self) -> Self {
+        self.tip = None;
+        self
+    }
+
     /// The IconButton's `tooltipSide`.
     pub fn tooltip_side(mut self, side: Side, offset: f32) -> Self {
         self.tip = self.tip.map(|t| t.side(side, offset));

@@ -7,7 +7,7 @@
 //!    ou app do Claude") or ChatGPT (neutral, "Codex ou app do ChatGPT"), and "Conectar depois", a secondary
 //!    button of its own width below that card and below the waiting card (decocms/chat#1656).
 //! 2. The waiting card: your agent's tile with a presence dot and one status line, "Esperando…" → "Conectando…" →
-//!    "Online ✓", that moves on its own: the app connects this computer's agent itself (the bundled deco-chat and hc,
+//!    "Online ✓", that moves on its own: the app connects this computer's agent itself (the bundled deco-chat,
 //!    onboarding.rs `agent_tick`), with no prompt to copy. Not installed, not logged in or this computer not connected
 //!    yet: said in the card, with what to do. "Não apareceu?" after 60 s.
 //! 3. Your rooms ("Você já está em…") and the company's to join, each only when there are some; "Como funciona", three
@@ -1340,14 +1340,17 @@ impl App {
         let mut inbox = false;
         egui::Panel::top("welcome_dm_top")
             .exact_size(52.0)
-            .frame(egui::Frame::new().fill(p.background).inner_margin(egui::Margin { left: 20, right: 13, top: 0, bottom: 0 }))
+            .frame(egui::Frame::new().fill(p.background).inner_margin(egui::Margin { left: 13, right: 13, top: 0, bottom: 0 }))
             .show_separator_line(false)
             .show(ui, |ui| {
                 let m = ui.max_rect();
-                let bar = Rect::from_min_max(pos2(m.left() - 20.0, m.top()), pos2(m.right() + 13.0, m.bottom()));
+                let bar = Rect::from_min_max(pos2(m.left() - 13.0, m.top()), pos2(m.right() + 13.0, m.bottom()));
                 ui.painter().hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0, p.border));
                 crate::window_drag(ui, bar, "top_drag");
-                let face = Rect::from_min_size(pos2(m.left(), m.center().y - 12.0), Vec2::splat(24.0));
+                // a DM is an Inbox's place: the bar starts as the others do (main.rs `bar_start`)
+                let mut start = ui.new_child(egui::UiBuilder::new().id_salt("welcome_dm_start").max_rect(m).layout(egui::Layout::left_to_right(egui::Align::Center)));
+                self.bar_start(&mut start, true, p);
+                let face = Rect::from_min_size(pos2(start.min_rect().right() + 8.0, m.center().y - 12.0), Vec2::splat(24.0));
                 chat_face(ui, face);
                 let g = ui.painter().layout_no_wrap("chat".into(), ds::body(weight::MEDIUM), p.foreground);
                 let gw = g.size().x;
