@@ -42,7 +42,7 @@ fn room_of(path: &str) -> Option<String> {
 }
 
 /// The web's appRouteTarget: `#app:<connection>[/<tool>]`, each a plain name.
-fn app_of(hash: &str) -> Option<(String, Option<String>)> {
+pub(crate) fn app_of(hash: &str) -> Option<(String, Option<String>)> {
     let rest = hash.strip_prefix("#app:")?;
     let (conn, tool) = match rest.split_once('/') {
         Some((c, t)) => (c, Some(t)),

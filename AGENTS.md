@@ -271,6 +271,9 @@ In this repo:
   body, each Actions in a muted footer band, Fields in 2 equal columns, bordered table. Buttons: `setState` runs locally,
   `callTool` is shown off, else `reply`/`value`/label is your answer (`card_answer`); LinkButton `#e…`/`#doc`/`#app:room/…`
   go there, http opens the browser. `$file` loads with key `m:<id>` (as the person, like room apps).
+  Not app_open's card: `src/app_card.rs` finds it (web shared/appCard.ts `appOpenCardOf`, a strict test: an agent's own card
+  with a button to an app stays) and `panels.rs` `app_card` draws it as an uploaded app's: "App · <who uploaded it>" and
+  Compartilhar for a room app, "App · <connection>" without it for a connection's. Prints: screenshots.sh `app-card*`.
   A doc's ```card fence draws the same way (`native_app::doc_card`, the web's DocumentCard → cardOf; state per thread +
   block index): the `{root, elements}` spec, or one component given flat (`{"type":"table","title","columns","rows"}`,
   which the web's cardOf refuses and shows as code); anything else stays a code block. Its LinkButtons go there as a

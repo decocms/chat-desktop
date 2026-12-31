@@ -15,6 +15,7 @@ mod actions;
 mod agent_browser;
 mod agents;
 mod api;
+mod app_card;
 mod app_share;
 mod app_update;
 mod applinks;
@@ -2101,7 +2102,7 @@ impl App {
     }
 
     /// A file chip or a `#f<id>` link names a file the open room's partial list lacks: `files.get` once for this read
-    /// (web rich-text/fileIndex.ts `load`); its answer re-reads the chips' names (`md::set_files`'s key).
+    /// (web rich-text/fileIndex.ts `load`), or an app_open card a room app whose file it lacks; its answer re-reads the chips' names (`md::set_files`'s key).
     fn ask_file_index(&mut self) {
         let Some(room) = self.room.as_ref().filter(|r| self.room_id.as_deref() == Some(r.room_id.as_str())) else { return };
         let Some(live) = room.live.as_ref().filter(|l| l.connected) else { return };
@@ -10678,6 +10679,11 @@ impl App {
                                 under = Under::Media;
                                 ui.add_space(6.0); // web pt-1.5
                                 self.track_ui(ui, m.id, t, p);
+                            } else if let Some(app) = m.card.as_ref().filter(|_| summary.is_none()).and_then(app_card::of) {
+                                // app_open's card is the app's, the same as an uploaded one, and laid out as its files
+                                under = Under::Media;
+                                ui.add_space(ds::sp(2.0) - 4.0);
+                                rows::files(ui, &[app], |ui, app| self.app_open_card(ui, room, m, app, p));
                             } else if let Some(card) = m.card.as_ref().filter(|_| summary.is_none()) {
                                 under = Under::Media;
                                 block_last = true;
