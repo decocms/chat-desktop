@@ -2823,7 +2823,8 @@ fn upload(jobs: &jobs::Jobs, id: u64, room: &str, name: String, mime: &'static s
 /// What ⌘V attaches: files copied in Finder (their names are not pasted as text), else an image (a print).
 pub(crate) enum Pasted {
     Files(Vec<std::path::PathBuf>),
-    /// Its name and PNG.
+    /// Its name and PNG (macOS and Windows: `clipboard_png`).
+    #[cfg_attr(not(any(target_os = "macos", windows)), allow(dead_code))]
     Print(String, Vec<u8>),
 }
 
