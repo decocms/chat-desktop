@@ -1059,11 +1059,13 @@ In this repo:
   messages; Esc or × closes). The room's pins are the Fixados block on top of the list, under every pill (no Fixados
   pill; Gui, deco.chat b1e9be13fb69 thread 88ee3af0, m12181: B as Pamela made it, m12117; web InboxList): a header
   "⌄ Fixados N" with + on its right, the pins, and a rule 12 px in on each side, on the list's own background. A click
-  on the header closes it to "› Fixados N" and opens it again; it starts open and this device keeps the rooms where you
-  closed it (eframe storage `room_pins_closed`, an account key; `DECO_ROOM_PINS=closed` closes it everywhere for a run;
-  hit `pins_toggle`). The pins are not in the list's scroll: many open pins push the threads down until you close it.
-  `bench/pins-top.sh [theme]` fails when the probe `pins_top` does not see the first pin over the first thread, or sees a
-  Fixados pill (mock `threads` with `THREADS_PINS=1`). Fixados is all there is of pins
+  on the header closes it to "› Fixados N" and opens it again; it starts open, or closed in a room with no pins (Gui: "se
+  o pinned esta vazio ele pode vir fechado default"; the + stays), and this device keeps the choice you made per room,
+  which wins (eframe storage `room_pins_open`, an account key; `DECO_ROOM_PINS=closed` closes it everywhere for a run;
+  hits `pins_toggle`, `pins_rule` while open). The pins are not in the list's scroll: many open pins push the threads down until you close it.
+  `bench/pins-top.sh [theme]` fails when the probe `pins_top` does not see the block open with the first pin over the
+  first thread, or sees a Fixados pill (mock `threads` with `THREADS_PINS=1`), or when `pins_empty` (no pins) does not
+  see it closed with its header and +. Fixados is all there is of pins
   (no top bar pane): + opens the "Fixar um link" dialog (link and optional name, `panels::Dialog::Pin`), a click opens
   the pin (an app or file beside the chat, a link in the browser), a right click its menu (open, Copiar link,
   Desafixar; probes `pins_panel`, `pins_unpin`).

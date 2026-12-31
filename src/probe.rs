@@ -357,6 +357,7 @@ impl Probe {
             // thread, in Pra você; then in Todas
             "pins_open" => Some(wait(2)),
             "pins_top" => Some([wait(60), tap("filter_all"), wait(20)].concat()),
+            "pins_empty" => Some(wait(60)),
             // the chat's small lines (notices.rs, system_line.rs): the issues open by a click, the system row's popover
             "notices_open" => Some([tap("notice_issue"), wait(3)].concat()),
             "system_open" => Some([tap("system_line"), wait(30)].concat()),
