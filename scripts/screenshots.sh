@@ -623,7 +623,7 @@ for theme in $THEMES; do
         DECO_PROBE_STEPS=wait:90,rclick:room_heading,wait:30 ;;
       settings-cloud) shot settings-cloud "$theme" inbox DECO_HOME=1 DECO_SETTINGS=cloud DECO_PROBE=steps DECO_PROBE_STEPS=wait:120 ;;
       settings-account) shot settings-account "$theme" inbox DECO_HOME=1 DECO_SETTINGS=account ;;
-      archived) shot archived "$theme" menus DECO_HOME=1 DECO_SETTINGS=archived ;;
+      archived) shot archived "$theme" menus-icons DECO_HOME=1 DECO_SETTINGS=archived ;;
       archived-restored) shot archived-restored "$theme" menus DECO_HOME=1 DECO_SETTINGS=archived DECO_PROBE=write_steps \
         "DECO_PROBE_STEPS=wait:60,tap:archived_restore_Site antigo,wait:160" ;;
       # the composer of the room Produto

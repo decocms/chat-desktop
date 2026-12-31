@@ -7530,7 +7530,7 @@ impl App {
                 }
             }
             let level = self.notify.level(&room.room_id);
-            let room_icon = self.rooms.iter().find(|r| r.room_id == room.room_id).and_then(|r| r.icon);
+            let room_icon = company::room_icon(&room.room_id, &self.rooms, &self.company.rooms, &self.invites.list);
             // a row whose place changed slides there (web InboxList's flipList); another room, chip or search does not
             let (flip, origin, layer) = (egui::Id::new("sidebar_flip"), ui.min_rect().top(), ui.layer_id());
             flip::Flip::begin(ui.ctx(), flip, &format!("{}\n{filter}\n{searching}\n{query}", room.room_id));
@@ -8703,7 +8703,7 @@ impl App {
         let Some(id) = self.room_id.clone() else { return false };
         let title = self.room_title();
         let listed = self.rooms.iter().find(|x| x.room_id == id).cloned();
-        let icon = listed.as_ref().and_then(|x| x.icon);
+        let icon = company::room_icon(&id, &self.rooms, &self.company.rooms, &self.invites.list);
         let pill = !self.inbox_place();
         let unread = !main && self.room.as_ref().and_then(|r| r.live.as_ref()).is_some_and(|l| l.unread.contains("main"));
         let draft = !main && self.comp.unsent(&id, "main").is_some();
@@ -8742,8 +8742,11 @@ impl App {
             None => {
                 let tint = match &listed {
                     Some(x) => room_tint::shown(ui.ctx(), x),
-                    // a room not on your list (opened by a link): its marble's
-                    None => room_tint::of_marble(&title),
+                    // a room not on your list (opened by a link, or from the company's): its icon's, else its marble's
+                    None => match icon {
+                        Some(v) => avatar::room_icon_tint(ui.ctx(), &id, v),
+                        None => room_tint::of_marble(&title),
+                    },
                 };
                 self.hits.insert("place_pill".into(), body);
                 place::paint_pill(ui, body, max, &place::Pill { title: &title, tint, icon: place::Icon::Room { id: &id, icon } }, p)
