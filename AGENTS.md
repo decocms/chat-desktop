@@ -92,6 +92,11 @@ standalone "deco.chat Desktop.app" (`v0.x` releases, `release.sh`, its self-upda
   short, describing new features", a reason to update. A version bump adds `release-notes/<version>.json`:
   `{"pt": ["..."], "en": ["..."]}`, 1 to 3 lines for people (not a changelog: "Resumo do dia no Inbox, com triagem"),
   each at most 56 characters (one line of the card, cut with "…"; the pointer or the focus on the card grows it upward and shows them whole), English the same lines (optional; the card falls back to pt).
+  Also `"phone": [true, false, ...]`, one per line: true only when the line is also new, and already merged, in **both**
+  chat-ios and chat-android (chat-ux's `data/requirements.json`: `ios` and `android` are `ok`), and its words make sense
+  on a phone (no keyboard shortcut, "Mac", "Windows", "barra lateral"). The phones' "O que há de novo" lists only those
+  lines, of the newest version that has one. A pull request that bumps the version (1.11.250 on) fails without it. To
+  mark an older version's line later, edit its file: no version bump, the next release carries it.
   Write them from the PRs since the last release (`git log v<last>..main`). `scripts/plan.ts` checks the file: a
   pull request that bumps the version, and the release, fail without it (a dry run by hand only warns); a CLI patch
   (automatic) has none. The release's notes open with them ("## Novidades", "## What's new"), and its `release.json`
