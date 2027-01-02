@@ -1332,12 +1332,16 @@ impl App {
         self.hits.insert("typing_line".into(), rect);
     }
 
-    /// Drops on the window and ⌘V of an image go to the open room's composer.
-    fn composer_input(&mut self, ctx: &egui::Context, id: egui::Id, focused: bool) {
+    /// Drops on the window and ⌘V of an image go to the open room's composer, unless a dialog is over it (`layer`:
+    /// the composer's; ds/dialog.rs `takes_files`). Nova thread's composer is in its dialog, so it takes them.
+    fn composer_input(&mut self, ctx: &egui::Context, layer: egui::LayerId, id: egui::Id, focused: bool) {
         let Some(room) = self.room_id.clone() else { return };
-        let dropped: Vec<_> = ctx.input(|i| i.raw.dropped_files.clone());
-        for f in &dropped {
-            self.comp.add_path(&self.nav.jobs, ctx, &room, f.path());
+        if !crate::ds::dialog::takes_files(ctx, layer) {
+            return;
+        }
+        let dropped = crate::ds::dialog::dropped(ctx, layer);
+        for path in &dropped {
+            self.comp.add_path(&self.nav.jobs, ctx, &room, path);
         }
         if !dropped.is_empty() {
             ctx.memory_mut(|m| m.request_focus(id));
@@ -1419,10 +1423,8 @@ impl App {
         if !launching {
             self.typing_tick(focused);
         }
-        // the room's composer takes no drop or paste while Nova thread is over it
-        if launching || self.new_thread.target.is_none() {
-            self.composer_input(&ctx, id, focused);
-        }
+        let layer = ui.layer_id();
+        self.composer_input(&ctx, layer, id, focused);
         let (members, names) = self.room.as_ref().map(|r| (r.members.clone(), crate::panels::names(r))).unwrap_or_default();
         emoji::recent_account(&self.me_email());
         let rooms = mention_rooms(&self.rooms, &self.groups);
@@ -1503,7 +1505,7 @@ impl App {
                 if !launching {
                     self.ask_pill(ui, p);
                 }
-                if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
+                if crate::ds::dialog::takes_files(&ctx, layer) && ctx.input(|i| !i.raw.hovered_files.is_empty()) {
                     // the web's drop hint: rounded-control border-2 border-dashed border-primary bg-primary/10 p-4, gap-2
                     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::hover());
                     ui.painter().rect_filled(r, radius::CONTROL, p.primary.gamma_multiply(0.1));

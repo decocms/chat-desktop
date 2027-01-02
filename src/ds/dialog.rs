@@ -303,6 +303,31 @@ pub fn confirm_footer(ui: &mut Ui, action: &str, variant: Variant, busy: bool) -
     })
 }
 
+/// Whether a field on `layer` may take the files dropped on the window or pasted: no dialog is over it. A drop has no
+/// place of its own (the window gets it), so without this it went to the room's composer behind any dialog. It is the
+/// modal layer's rule, so it holds for every dialog, the palette and the file viewer, and a field inside the top dialog
+/// still takes them.
+pub fn takes_files(ctx: &Context, layer: LayerId) -> bool {
+    ctx.memory(|m| m.is_above_modal_layer(layer))
+}
+
+/// The files dropped on the window this frame, for a field on `layer`.
+pub fn dropped(ctx: &Context, layer: LayerId) -> Vec<std::path::PathBuf> {
+    if !takes_files(ctx, layer) {
+        return Vec::new();
+    }
+    ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect())
+}
+
+/// The frame's end: a ⌘V no field of the open dialog took is over, so the composer behind it doesn't take it when the
+/// dialog closes.
+pub fn drop_unused_paste(ctx: &Context) {
+    if ctx.memory(|m| m.top_modal_layer()).is_some() {
+        #[cfg(any(target_os = "macos", windows))]
+        let _ = crate::os::take_paste();
+    }
+}
+
 /// The buttons of the web's simple dialogs (Nova sala: `flex flex-wrap gap-2` in a `space-y-3`
 /// form): a row from the left, 8 apart, 12 under the fields. Cancelar first, then the action.
 pub fn actions<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
@@ -312,4 +337,59 @@ pub fn actions<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
         add(ui)
     })
     .inner
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    /// What the room's composer and a field inside the dialog get of a dropped file, in the frame after both are drawn.
+    fn drop_over(ctx: &Context, dialog: bool) -> (usize, usize) {
+        let mut got = (0, 0);
+        for _ in 0..3 {
+            let raw = egui::RawInput { dropped_files: vec![Arc::new(crate::probe::PathDrop("/tmp/print.png".into()))], ..Default::default() };
+            let mut full = ctx.run_ui(raw, |ui| {
+                got = (dropped(ui.ctx(), ui.layer_id()).len(), 0);
+                if dialog {
+                    let _ = Dialog::new("over_the_room").show(ui.ctx(), |ui| got.1 = dropped(ui.ctx(), ui.layer_id()).len());
+                }
+            });
+            full.textures_delta.clear();
+        }
+        got
+    }
+
+    #[test]
+    fn a_drop_stays_in_the_dialog_over_the_room() {
+        let ctx = Context::default();
+        crate::install_fonts(&ctx);
+        assert_eq!(drop_over(&ctx, false), (1, 0), "no dialog: the composer takes it");
+        assert_eq!(drop_over(&ctx, true), (0, 1), "a dialog that takes files (Nova thread) gets it; the composer behind gets none");
+        assert_eq!(drop_over(&ctx, false), (1, 0), "closed: the composer takes files again");
+    }
+
+    /// The same for a dialog with no field for files (Nova sala), and for one that is not ours (the palette's egui::Modal).
+    #[test]
+    fn a_dialog_that_takes_no_files_keeps_them_from_the_room() {
+        for ours in [true, false] {
+            let ctx = Context::default();
+            crate::install_fonts(&ctx);
+            let mut behind = usize::MAX;
+            for _ in 0..3 {
+                let raw = egui::RawInput { dropped_files: vec![Arc::new(crate::probe::PathDrop("/tmp/print.png".into()))], ..Default::default() };
+                let mut full = ctx.run_ui(raw, |ui| {
+                    behind = dropped(ui.ctx(), ui.layer_id()).len();
+                    assert_eq!(takes_files(ui.ctx(), ui.layer_id()), behind > 0);
+                    if ours {
+                        let _ = Dialog::new("nova_sala").show(ui.ctx(), |_| ());
+                    } else {
+                        egui::Modal::new(Id::new("palette")).show(ui.ctx(), |ui| ui.allocate_space(vec2(10.0, 10.0)));
+                    }
+                });
+                full.textures_delta.clear();
+            }
+            assert_eq!(behind, 0, "ours: {ours}");
+        }
+    }
 }

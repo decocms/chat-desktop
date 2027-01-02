@@ -491,6 +491,9 @@ In this repo:
   metadata (`allowed`), and the job reads the file (`Source::load`). A failed send keeps the draft and its `client_id`. A scripted
   run sends only to a server on this computer (`may_send`). Its words promise no answer: the app sends none. Prints:
   screenshots.sh `help-menu`, `feedback`, `feedback-files`, `feedback-refused`, `feedback-sent`, `feedback-chat`, `news`.
+- Files dropped on the window or pasted go to the top layer only (ds/dialog.rs `takes_files`, `dropped`): with any dialog,
+  the palette or the file viewer open, the room's composer behind takes none. A dialog with a field for files (Nova
+  thread) asks the same with its own layer. A new field that takes files must ask too, never read `raw.dropped_files`.
 - Abrir o guia (room_menu.rs `open_guide`): `GET /guide` as the person, which makes or
   updates your "deco.chat docs" room and redirects to it; the landing `/b/<id>` opens like a link. Room cache
   (rooms.rs): every visited room on disk for 7 days (the web replica's expiry, 300 at most), `logout` deletes that account's and leaves `signed_out`, so the app (open or next launch) drops its rail, order
